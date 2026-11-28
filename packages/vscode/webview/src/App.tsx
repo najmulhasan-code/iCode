@@ -63,6 +63,14 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
   }, [store, working]);
   return (
     <div className="flex h-full flex-col">
+      {/*
+        Tells a screen reader once that a reply is on its way. It is always
+        here and outside the conversation, which is marked busy while a reply
+        is written and may hold its changes back until then.
+      */}
+      <div role="status" className="sr-only">
+        {working && state.pending.reply === '' ? 'iCode is working' : ''}
+      </div>
       {empty ? <Welcome /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
     </div>
@@ -221,8 +229,8 @@ function EndNote({ text }: { text: string }): ReactNode {
 
 /**
  * Shown from the moment a message is sent until the reply starts: the moving
- * mark, the word, and a timer that counts up. A screen reader is told once
- * that iCode is working; the timer is not read out as it ticks.
+ * mark, the word, and a timer that counts up. The timer is not read out as it
+ * ticks; a screen reader is told by the status line of the chat.
  */
 function Working({ startedAt }: { startedAt: number }): ReactNode {
   const [now, setNow] = useState(() => performance.now());
@@ -237,9 +245,7 @@ function Working({ startedAt }: { startedAt: number }): ReactNode {
   return (
     <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
       <Mark className="moving h-4 w-4" />
-      <span className="shimmer" role="status">
-        Working
-      </span>
+      <span className="shimmer">Working</span>
       <span aria-hidden="true" className="text-[12px] tabular-nums opacity-80">
         {formatElapsed(now - startedAt)}
       </span>

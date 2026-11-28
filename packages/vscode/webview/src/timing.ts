@@ -13,6 +13,11 @@ export function formatElapsed(milliseconds: number): string {
   return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
 }
 
+/** A measured time in a sentence. Under a second it is said in words, since "0s" reads as nothing. */
+function spell(elapsedMs: number): string {
+  return elapsedMs < 1000 ? 'less than 1s' : formatElapsed(elapsedMs);
+}
+
 /** Words for a reply that ended in another way than finishing, when no time is known. */
 const NOTE_WITHOUT_TIME: Partial<Record<StopReason, string>> = {
   cancelled: 'Stopped.',
@@ -34,7 +39,7 @@ export function endNote(
   if (elapsedMs === undefined) {
     return NOTE_WITHOUT_TIME[stopReason];
   }
-  const time = formatElapsed(elapsedMs);
+  const time = spell(elapsedMs);
   switch (stopReason) {
     case 'end':
       return `Worked for ${time}`;
@@ -49,21 +54,31 @@ export function endNote(
 
 /** The quiet line under a failure, when its time is known. */
 export function failureNote(elapsedMs: number | undefined): string | undefined {
-  return elapsedMs === undefined ? undefined : `Failed after ${formatElapsed(elapsedMs)}`;
+  return elapsedMs === undefined ? undefined : `Failed after ${spell(elapsedMs)}`;
 }
 
 /**
- * Whether a key press stops the reply being written: Escape, while a reply is
- * being written, unless the key finishes a composed character or something
- * else on the page has already taken it.
+ * Whether a key press stops the reply being written: a fresh press of Escape
+ * while a reply is being written. A key that is held down repeats, and its
+ * repeats do nothing here: the press that closed the chat list or the
+ * meter's details must not go on to stop the reply. A key that finishes a
+ * composed character, or that something else on the page has taken, is left
+ * alone too.
  */
 export function stopsReply(
   event: {
     readonly key: string;
+    readonly repeat: boolean;
     readonly isComposing: boolean;
     readonly defaultPrevented: boolean;
   },
   working: boolean,
 ): boolean {
-  return working && event.key === 'Escape' && !event.isComposing && !event.defaultPrevented;
+  return (
+    working &&
+    event.key === 'Escape' &&
+    !event.repeat &&
+    !event.isComposing &&
+    !event.defaultPrevented
+  );
 }

@@ -224,6 +224,16 @@ describe('how long a request took', () => {
     expect(port.posted.at(-1)).not.toHaveProperty('elapsedMs');
   });
 
+  it('is rounded down, so a time is never shown longer than it was', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    clock.elapsed += 999.6;
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ elapsedMs: 999 });
+  });
+
   it('never goes below zero, whatever the clock does', async () => {
     const { port, sends, clock } = await setup();
     port.send(1, 'hello');

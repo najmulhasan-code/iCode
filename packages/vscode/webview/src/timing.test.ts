@@ -20,6 +20,12 @@ describe('formatElapsed', () => {
 });
 
 describe('endNote', () => {
+  it('says a time under a second in words', () => {
+    expect(endNote('end', 0)).toBe('Worked for less than 1s');
+    expect(endNote('cancelled', 999)).toBe('Stopped after less than 1s');
+    expect(endNote('end', 1000)).toBe('Worked for 1s');
+  });
+
   it('says "Worked for" only for a reply that finished', () => {
     expect(endNote('end', 14_400)).toBe('Worked for 14s');
     expect(endNote('cancelled', 6_000)).toBe('Stopped after 6s');
@@ -45,6 +51,7 @@ describe('endNote', () => {
 describe('failureNote', () => {
   it('says how long a failed request took, when that is known', () => {
     expect(failureNote(2_500)).toBe('Failed after 2s');
+    expect(failureNote(400)).toBe('Failed after less than 1s');
     expect(failureNote(undefined)).toBeUndefined();
   });
 });
@@ -52,6 +59,7 @@ describe('failureNote', () => {
 describe('stopsReply', () => {
   const press = (change: object = {}) => ({
     key: 'Escape',
+    repeat: false,
     isComposing: false,
     defaultPrevented: false,
     ...change,
@@ -61,6 +69,15 @@ describe('stopsReply', () => {
     expect(stopsReply(press(), true)).toBe(true);
     expect(stopsReply(press(), false)).toBe(false);
     expect(stopsReply(press({ key: 'Enter' }), true)).toBe(false);
+  });
+
+  it('ignores the repeats of a held key, and acts on the next fresh press', () => {
+    // Held down: the first event closed the details or the list and was taken.
+    expect(stopsReply(press({ defaultPrevented: true }), true)).toBe(false);
+    expect(stopsReply(press({ repeat: true }), true)).toBe(false);
+    expect(stopsReply(press({ repeat: true }), true)).toBe(false);
+    // Released and pressed again.
+    expect(stopsReply(press(), true)).toBe(true);
   });
 
   it('leaves alone a key that finishes a composed character', () => {

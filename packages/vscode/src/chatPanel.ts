@@ -628,7 +628,8 @@ export class ChatPanelController {
     /** The time the request took, kept with the chat so that a reopened chat shows it again. */
     let elapsedMs = 0;
     const measure = (): void => {
-      elapsedMs = Math.max(0, Math.round(this.#elapsed() - started));
+      // Rounded down, like a timer: a time is never shown longer than it was.
+      elapsedMs = Math.max(0, Math.floor(this.#elapsed() - started));
     };
     try {
       const { stopReason, context } = await this.#chat.send(text, (piece) => {
