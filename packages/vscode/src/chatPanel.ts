@@ -622,16 +622,18 @@ export class ChatPanelController {
       });
       outcome = { text: reply, stopReason };
       record.entries.push({ kind: 'reply', text: reply, stopReason });
-      // The engine keeps nothing of a declined request, so the size from
-      // before it still holds. After any other reply without a size, the old
-      // one may be wrong and is dropped.
-      if (stopReason !== 'refusal') {
-        record.context =
-          context === undefined ? { kind: 'unavailable' } : { kind: 'known', ...context };
-      }
+      // An old size is never kept: the model or its limit may have changed
+      // since it was counted, and nothing here can tell.
+      record.context =
+        context === undefined ? { kind: 'unavailable' } : { kind: 'known', ...context };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The request failed.';
       outcome = { error: message };
+      // A failed request leaves an estimate that can no longer be trusted,
+      // for the same reason. A chat that had none still has none.
+      if (record.context !== undefined) {
+        record.context = { kind: 'unavailable' };
+      }
       if (error instanceof ConversationLostError) {
         // Nothing was sent. The message leaves the chat and goes back to the composer.
         lost = true;
@@ -656,18 +658,19 @@ export class ChatPanelController {
       return;
     }
     this.#recordOutcome(id, outcome);
+    const known = record.context === undefined ? {} : { context: record.context };
     if ('error' in outcome) {
       post(
         lost
-          ? { type: 'error', id, message: outcome.error, withdraw: true }
-          : { type: 'error', id, message: outcome.error },
+          ? { type: 'error', id, message: outcome.error, withdraw: true, ...known }
+          : { type: 'error', id, message: outcome.error, ...known },
       );
     } else {
       post({
         type: 'end',
         id,
         stopReason: outcome.stopReason,
-        ...(record.context === undefined ? {} : { context: record.context }),
+        ...known,
       });
     }
   }

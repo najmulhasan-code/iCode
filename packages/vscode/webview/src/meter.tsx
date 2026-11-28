@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useReducer } from 'react';
 import type { ContextState } from '../../src/panelProtocol';
 
 /** What the meter draws and says for one state of a chat's context. */
@@ -20,6 +20,9 @@ export interface MeterView {
 /** From this share on the number is written out and the disc changes colour. */
 const HIGH_PERCENT = 80;
 const FULL_PERCENT = 95;
+
+/** What the person can do. Nothing here promises that iCode shortens the conversation itself. */
+const ADVICE = 'Shorten the next message or start a new chat if it fills.';
 
 function whole(value: number): string {
   return value.toLocaleString('en-US');
@@ -46,9 +49,9 @@ export function describeContext(context: ContextState): MeterView {
     return {
       shape: 'unavailable',
       level: 'calm',
-      label: 'Context estimate unavailable',
+      label: 'Context estimate unavailable. It appears again when the engine can give one.',
       title: 'Context estimate unavailable',
-      detail: ['The last reply was not counted. The next counted reply brings it back.'],
+      detail: ['There is no reliable estimate now. It appears again when the engine can give one.'],
     };
   }
   const { usedTokens, limitTokens } = context;
@@ -65,18 +68,18 @@ export function describeContext(context: ContextState): MeterView {
   const percent = Math.min(100, Math.floor((usedTokens / limitTokens) * 100));
   const level = percent >= FULL_PERCENT ? 'full' : percent >= HIGH_PERCENT ? 'high' : 'calm';
   const counts = `${whole(usedTokens)} of ${whole(limitTokens)} tokens`;
+  const sentence = `Context about ${String(percent)} percent full, ${counts}, an estimate`;
   return {
     shape: 'disc',
     percent,
     level,
     ...(level === 'calm' ? {} : { short: `${String(percent)}%` }),
-    label: `Context about ${String(percent)} percent full, ${counts}, an estimate`,
+    // What to do when it fills is said to a screen reader too, not only shown.
+    label: level === 'calm' ? sentence : `${sentence}. ${ADVICE}`,
     title: `Context about ${String(percent)}% full`,
     detail: [
       counts,
-      level === 'calm'
-        ? "An estimate from the provider's last count."
-        : 'An estimate. Shorten the next message or start a new chat if it fills.',
+      level === 'calm' ? "An estimate from the provider's last count." : `An estimate. ${ADVICE}`,
     ],
   };
 }
@@ -104,20 +107,70 @@ function Shape({ view }: { view: MeterView }): ReactNode {
   );
 }
 
+/** Whether the pointer is on the meter or its details, whether it has the focus, and whether Escape closed it. */
+export interface DetailsState {
+  readonly hovered: boolean;
+  readonly focused: boolean;
+  readonly dismissed: boolean;
+}
+
+export type DetailsEvent = 'enter' | 'leave' | 'focus' | 'blur' | 'escape';
+
+export const DETAILS_CLOSED: DetailsState = { hovered: false, focused: false, dismissed: false };
+
+/**
+ * When the details are open: while the pointer is on the meter or it has the
+ * focus, until Escape. Escape closes them wherever the focus is, and they
+ * stay closed until the pointer or the focus comes to the meter anew.
+ */
+export function detailsReducer(state: DetailsState, event: DetailsEvent): DetailsState {
+  switch (event) {
+    case 'enter':
+      return { ...state, hovered: true, dismissed: false };
+    case 'leave':
+      return { ...state, hovered: false };
+    case 'focus':
+      return { ...state, focused: true, dismissed: false };
+    case 'blur':
+      return { ...state, focused: false };
+    case 'escape':
+      return { ...state, dismissed: true };
+  }
+}
+
+export function detailsOpen(state: DetailsState): boolean {
+  return (state.hovered || state.focused) && !state.dismissed;
+}
+
 /**
  * How full the chat's context is, inside the composer. Nothing is drawn until
  * a reply has ended. The details open on hover and on keyboard focus, stay
- * open while the pointer is on them, and close with Escape. Nothing moves.
+ * open while the pointer is on them or on the way to them, and close with
+ * Escape wherever the focus is. Nothing moves.
  */
 export function ContextMeter({ context }: { context: ContextState | null }): ReactNode {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [details, tell] = useReducer(detailsReducer, DETAILS_CLOSED);
+  const open = detailsOpen(details);
+  // The details can be open while the cursor is in the text box, so Escape is
+  // heard on the whole page, and only while they are open.
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        tell('escape');
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
   if (context === null) {
     return null;
   }
   const view = describeContext(context);
-  const open = (hovered || focused) && !dismissed;
   // With a known limit this is a meter. Otherwise it is a labelled picture.
   const semantics =
     view.percent === undefined
@@ -136,24 +189,16 @@ export function ContextMeter({ context }: { context: ContextState | null }): Rea
       tabIndex={0}
       className="context-meter relative flex h-[22px] items-center gap-[5px] rounded px-[3px]"
       onMouseEnter={() => {
-        setHovered(true);
-        setDismissed(false);
+        tell('enter');
       }}
       onMouseLeave={() => {
-        setHovered(false);
+        tell('leave');
       }}
       onFocus={() => {
-        setFocused(true);
-        setDismissed(false);
+        tell('focus');
       }}
       onBlur={() => {
-        setFocused(false);
-      }}
-      onKeyDown={(event: KeyboardEvent<HTMLSpanElement>) => {
-        if (event.key === 'Escape' && open) {
-          event.stopPropagation();
-          setDismissed(true);
-        }
+        tell('blur');
       }}
     >
       {view.short !== undefined && (

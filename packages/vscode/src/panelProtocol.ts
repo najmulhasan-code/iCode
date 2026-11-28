@@ -51,6 +51,8 @@ export type PanelMessage =
       readonly id: number;
       readonly message: string;
       readonly withdraw?: true;
+      /** Where the chat's context stands now, when the failure changed that. */
+      readonly context?: ContextState;
     }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**

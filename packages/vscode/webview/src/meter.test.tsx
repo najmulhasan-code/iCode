@@ -1,6 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ContextMeter, describeContext } from './meter';
+import {
+  ContextMeter,
+  DETAILS_CLOSED,
+  type DetailsEvent,
+  describeContext,
+  detailsOpen,
+  detailsReducer,
+} from './meter';
 
 const known = (usedTokens: number, limitTokens?: number) =>
   ({ kind: 'known', usedTokens, ...(limitTokens === undefined ? {} : { limitTokens }) }) as const;
@@ -29,8 +36,14 @@ describe('describeContext', () => {
   });
 
   it('says everything in one sentence, and that it is an estimate', () => {
+    expect(describeContext(known(620_000, 1_000_000)).label).toBe(
+      'Context about 62 percent full, 620,000 of 1,000,000 tokens, an estimate',
+    );
+  });
+
+  it('tells a screen reader what to do when nearly full, as the details show it', () => {
     expect(describeContext(known(860_000, 1_000_000)).label).toBe(
-      'Context about 86 percent full, 860,000 of 1,000,000 tokens, an estimate',
+      'Context about 86 percent full, 860,000 of 1,000,000 tokens, an estimate. Shorten the next message or start a new chat if it fills.',
     );
   });
 
@@ -57,10 +70,43 @@ describe('describeContext', () => {
     expect(view.detail.join(' ')).toContain('An estimate');
   });
 
-  it('says so when there is no estimate, without any number', () => {
+  it('says so when there is no estimate, without any number, reason or promise of when', () => {
     const view = describeContext({ kind: 'unavailable' });
-    expect(view).toMatchObject({ shape: 'unavailable', label: 'Context estimate unavailable' });
-    expect(`${view.label} ${view.title} ${view.short ?? ''}`).not.toMatch(/\d/);
+    const text = `${view.label} ${view.title} ${view.detail.join(' ')} ${view.short ?? ''}`;
+    expect(view.shape).toBe('unavailable');
+    expect(view.label).toContain('Context estimate unavailable');
+    expect(text).not.toMatch(/\d|not counted|next/);
+  });
+});
+
+describe('the details of the meter', () => {
+  const after = (...events: DetailsEvent[]) =>
+    detailsOpen(events.reduce(detailsReducer, DETAILS_CLOSED));
+
+  it('open while the pointer is on the meter and close when it leaves', () => {
+    expect(after()).toBe(false);
+    expect(after('enter')).toBe(true);
+    expect(after('enter', 'leave')).toBe(false);
+  });
+
+  it('open with keyboard focus and close when the focus moves on', () => {
+    expect(after('focus')).toBe(true);
+    expect(after('focus', 'blur')).toBe(false);
+  });
+
+  it('stay open with the focus when only the pointer leaves', () => {
+    expect(after('focus', 'enter', 'leave')).toBe(true);
+  });
+
+  it('close with Escape, also when they were opened by the pointer', () => {
+    expect(after('enter', 'escape')).toBe(false);
+    expect(after('focus', 'escape')).toBe(false);
+  });
+
+  it('stay closed after Escape until the pointer or the focus comes anew', () => {
+    expect(after('focus', 'enter', 'escape', 'leave')).toBe(false);
+    expect(after('enter', 'escape', 'leave', 'enter')).toBe(true);
+    expect(after('focus', 'escape', 'blur', 'focus')).toBe(true);
   });
 });
 
@@ -75,6 +121,7 @@ describe('ContextMeter', () => {
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('aria-valuenow="86"');
     expect(html).toContain('aria-valuetext="Context about 86 percent full');
+    expect(html).toContain('Shorten the next message or start a new chat');
     expect(html).toContain('>86%<');
   });
 

@@ -212,8 +212,9 @@ describe('how full the context is', () => {
     expect(port.posted.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
   });
 
-  it('keeps the size from before a declined request, which the engine does not keep', async () => {
-    const { port, sends } = await setup();
+  it('is unavailable after a declined request: the model may have changed since the size was counted', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
     port.send(1, 'hello');
     sends[0]?.end('end', size);
     await settle();
@@ -223,8 +224,40 @@ describe('how full the context is', () => {
 
     expect(port.posted.at(-1)).toMatchObject({
       stopReason: 'refusal',
-      context: { kind: 'known', ...size },
+      context: { kind: 'unavailable' },
     });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
+  });
+
+  it('is unavailable after a failed request, for the page and for the stored chat', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+    port.send(2, 'too much');
+    sends[1]?.fail('This is more than the model accepts.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      context: { kind: 'unavailable' },
+    });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
+  });
+
+  it('stays nothing when the first request of a chat fails', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error' });
+    expect(port.posted.at(-1)).not.toHaveProperty('context');
   });
 
   it('belongs to its chat: a new chat has none, and the old chat shows its own again', async () => {
@@ -853,7 +886,7 @@ describe("a chat that iCode's engine has lost", () => {
   it('refuses the message, gives it back to the composer, and stays listed and readable', async () => {
     const { controller, port, sends } = await lostChat();
 
-    expect(port.posted.at(-1)).toEqual({
+    expect(port.posted.at(-1)).toMatchObject({
       type: 'error',
       id: 2,
       message: new ConversationLostError().message,

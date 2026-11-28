@@ -287,12 +287,15 @@ export class ChatStore {
       });
       return;
     }
+    // A failure says where the context stands only when it changed that.
+    const context = data.context ?? this.#state.context;
     if (data.withdraw === true) {
       // The message was not sent. It goes back into the composer, and the reason is shown.
       this.#returned.push(pending.id);
       const entries: ChatEntry[] = [...this.#state.entries, { kind: 'error', text: data.message }];
       this.#set({
         pending: null,
+        context,
         draft: joinDraft(pending.text, this.#state.draft),
         entries,
         focusComposer: this.#state.focusComposer + 1,
@@ -308,6 +311,7 @@ export class ChatStore {
     entries.push({ kind: 'error', text: data.message });
     this.#set({
       pending: null,
+      context,
       entries,
       focusComposer: this.#state.focusComposer + 1,
       toReport: this.#expectOutcome(data.id, entries.length - 1),

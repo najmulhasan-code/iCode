@@ -66,6 +66,26 @@ describe('how full the context is', () => {
     expect(page.state().context).toEqual({ kind: 'unavailable' });
   });
 
+  it('is replaced by a failure that says so, and kept by one that does not', () => {
+    const page = open();
+    page.show(1);
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', context: known });
+
+    const refused = page.send('second');
+    page.store.receive({ type: 'error', id: refused.id, message: 'Not now.', withdraw: true });
+    expect(page.state().context).toEqual(known);
+
+    const failed = page.send('third');
+    page.store.receive({
+      type: 'error',
+      id: failed.id,
+      message: 'The request failed.',
+      context: { kind: 'unavailable' },
+    });
+    expect(page.state().context).toEqual({ kind: 'unavailable' });
+  });
+
   it('follows the chat that is shown', () => {
     const page = open();
     page.show(1);

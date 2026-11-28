@@ -256,6 +256,19 @@ body {
   box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
 }
 
+/*
+ * The details sit a little above the meter. This fills the space between
+ * them, so the pointer never leaves the meter on its way up.
+ */
+.context-details::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 8px;
+}
+
 .composer:focus-within {
   border-color: var(--vscode-focusBorder);
 }
