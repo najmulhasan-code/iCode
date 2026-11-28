@@ -113,10 +113,24 @@ export function checkedUsage(reported: {
 
 /**
  * Something a model produces while it replies. A reply is any number of
- * `text` events followed by exactly one `end` event.
+ * `text` and `thinking` events followed by exactly one `end` event.
+ *
+ * A `thinking` event tells that the model started or stopped thinking, or
+ * carries the next piece of the readable summary of its thinking. `block`
+ * tells the blocks of one reply apart. The text is a summary a person may
+ * read. What a provider keeps private about the thinking, such as a
+ * signature, never travels in an event. A block may start and end without
+ * any text, and a reply that fails or is stopped may leave a block open.
  */
 export type ModelEvent =
   | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'thinking'; readonly block: number; readonly step: 'start' | 'end' }
+  | {
+      readonly type: 'thinking';
+      readonly block: number;
+      readonly step: 'text';
+      readonly text: string;
+    }
   | {
       readonly type: 'end';
       readonly reason: ModelStopReason;

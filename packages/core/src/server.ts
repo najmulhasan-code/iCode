@@ -1,10 +1,12 @@
 import {
   CANCEL_METHOD,
   CHAT_DELTA_METHOD,
+  CHAT_THINKING_METHOD,
   CHAT_SEND_METHOD,
   CONVERSATION_CREATE_METHOD,
   type ChatDeltaParams,
   type ChatSendResult,
+  type ChatThinkingParams,
   type ContextSize,
   type ConversationCreateResult,
   CoreErrorCode,
@@ -346,6 +348,19 @@ export async function serve(options: ServerOptions): Promise<void> {
             const params: ChatDeltaParams = { requestId: request.id, text: step.value.text };
             await Promise.race([
               send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
+              cancelled,
+            ]);
+            if (controller.signal.aborted) {
+              stopReason = 'cancelled';
+            }
+          } else if (step.value.type === 'thinking') {
+            const event = step.value;
+            const params: ChatThinkingParams =
+              event.step === 'text'
+                ? { requestId: request.id, block: event.block, step: 'text', text: event.text }
+                : { requestId: request.id, block: event.block, step: event.step };
+            await Promise.race([
+              send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
               cancelled,
             ]);
             if (controller.signal.aborted) {

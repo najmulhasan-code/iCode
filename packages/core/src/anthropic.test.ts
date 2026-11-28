@@ -911,6 +911,86 @@ describe('a reply kept as ordered parts', () => {
   });
 });
 
+describe('the thinking of a model', () => {
+  const thinkingReply = (blocks: Parameters<typeof blockEvents>[0]) =>
+    standIn((response) => {
+      startStream(response);
+      writeEvents(response, blockEvents(blocks));
+      response.end();
+    });
+  const steps = (events: readonly ModelEvent[]) =>
+    events.filter((event) => event.type === 'thinking' || event.type === 'text');
+
+  it('is told as it starts, as its summary arrives and as it ends, before the answer', async () => {
+    const api = await thinkingReply([
+      { type: 'thinking', thinking: 'Reading the parser.', signature: 'PRIVATE_SIGNATURE' },
+      { type: 'text', text: 'Done.' },
+    ]);
+
+    const events = await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    expect(steps(events)).toEqual([
+      { type: 'thinking', block: 0, step: 'start' },
+      { type: 'thinking', block: 0, step: 'text', text: 'Reading the parser.' },
+      { type: 'thinking', block: 0, step: 'end' },
+      { type: 'text', text: 'Done.' },
+    ]);
+  });
+
+  it('never puts the signature into an event', async () => {
+    const api = await thinkingReply([
+      { type: 'thinking', thinking: 'Reading.', signature: 'PRIVATE_SIGNATURE' },
+      { type: 'text', text: 'Done.' },
+    ]);
+
+    const events = await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    const told = events.filter((event) => event.type !== 'end');
+    expect(JSON.stringify(told)).not.toContain('PRIVATE_SIGNATURE');
+  });
+
+  it('is told without text when the provider keeps it unreadable', async () => {
+    const api = await thinkingReply([
+      { type: 'thinking', thinking: '', signature: 'sig' },
+      { type: 'redacted_thinking', data: 'PRIVATE_DATA' },
+      { type: 'text', text: 'Done.' },
+    ]);
+
+    const events = await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    expect(steps(events)).toEqual([
+      { type: 'thinking', block: 0, step: 'start' },
+      { type: 'thinking', block: 0, step: 'end' },
+      { type: 'thinking', block: 1, step: 'start' },
+      { type: 'thinking', block: 1, step: 'end' },
+      { type: 'text', text: 'Done.' },
+    ]);
+    expect(JSON.stringify(steps(events))).not.toContain('PRIVATE_DATA');
+  });
+
+  it('is told block by block when a reply has several', async () => {
+    const api = await thinkingReply([
+      { type: 'thinking', thinking: 'First.', signature: 'a' },
+      { type: 'text', text: 'Part one. ' },
+      { type: 'thinking', thinking: 'Second.', signature: 'b' },
+      { type: 'text', text: 'Part two.' },
+    ]);
+
+    const events = await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    expect(
+      steps(events).map((event) => (event.type === 'thinking' ? event.block : 'text')),
+    ).toEqual([0, 0, 0, 'text', 2, 2, 2, 'text']);
+  });
+
+  it('is asked for as a readable summary only from a model on the list', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(api.requests[1]?.body).not.toHaveProperty('thinking');
+  });
+});
+
 describe('echoAfterFallback', () => {
   it('leaves everything as it is when no other model took over', () => {
     const blocks = [
@@ -976,9 +1056,10 @@ describe('a request whose replayed thinking no longer matches its conversation',
 
     expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'end' });
     expect(api.requests).toHaveLength(2);
-    expect(api.requests[0]?.body.thinking).toBeUndefined();
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(api.requests[1]?.body.thinking).toEqual({
       type: 'adaptive',
+      display: 'summarized',
       block_binding: { prefix_mismatch_behavior: 'drop_block' },
     });
     expect(api.requests[1]?.headers['anthropic-beta']).toContain(
@@ -998,9 +1079,10 @@ describe('a request whose replayed thinking no longer matches its conversation',
     await collect(modelFor(api.url, { model: 'claude-opus-5-5' }), undefined, recovered);
 
     expect(api.requests).toHaveLength(4);
-    expect(api.requests[2]?.body.thinking).toBeUndefined();
+    expect(api.requests[2]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(api.requests[3]?.body.thinking).toEqual({
       type: 'adaptive',
+      display: 'summarized',
       block_binding: { prefix_mismatch_behavior: 'drop_block' },
     });
   });
@@ -1033,7 +1115,7 @@ describe('a request whose replayed thinking no longer matches its conversation',
     expect(api.requests[0]?.headers['anthropic-beta']).toContain(
       'thinking-binding-controls-2026-08-01',
     );
-    expect(api.requests[0]?.body.thinking).toBeUndefined();
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(lines).toEqual([
       'the API reports a thinking block of the history: thinking_mismatch_allowed (prefix_binding_mismatch) at messages.1.content.0',
       'the API reports a thinking block of the history: unknown (unknown) at unknown',

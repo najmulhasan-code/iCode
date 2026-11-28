@@ -371,6 +371,77 @@ describe('a conversation', () => {
   });
 });
 
+describe('the thinking of a model', () => {
+  const thinking = (block: number, step: 'start' | 'end'): ModelEvent => ({
+    type: 'thinking',
+    block,
+    step,
+  });
+  const summary = (block: number, text: string): ModelEvent => ({
+    type: 'thinking',
+    block,
+    step: 'text',
+    text,
+  });
+  const told = (client: ReturnType<typeof connect>) =>
+    client.received
+      .filter((message) => 'method' in message && message.method === 'chat/thinking')
+      .map((message) => (message as { params: unknown }).params);
+
+  it('is passed on in order, naming the request, before the reply is answered', async () => {
+    const client = connect([
+      {
+        events: [
+          thinking(0, 'start'),
+          summary(0, 'Reading '),
+          summary(0, 'the parser.'),
+          thinking(0, 'end'),
+          ...say('Done.'),
+          END,
+        ],
+      },
+    ]);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    await client.response(id);
+
+    expect(told(client)).toEqual([
+      { requestId: id, block: 0, step: 'start' },
+      { requestId: id, block: 0, step: 'text', text: 'Reading ' },
+      { requestId: id, block: 0, step: 'text', text: 'the parser.' },
+      { requestId: id, block: 0, step: 'end' },
+    ]);
+    await client.end();
+  });
+
+  it('is not part of what the conversation keeps or sends as text', async () => {
+    const client = connect([
+      { events: [thinking(0, 'start'), summary(0, 'Private musing.'), ...say('Done.'), END] },
+      { events: [END] },
+    ]);
+    await client.request('conversation/create');
+    await client.request('chat/send', { conversationId: 'c1', text: 'hi' });
+    await client.request('chat/send', { conversationId: 'c1', text: 'again' });
+
+    expect(JSON.stringify(client.seen[1])).not.toContain('Private musing.');
+    await client.end();
+  });
+
+  it('can be left open by a reply that is stopped, which still gets its one answer', async () => {
+    const client = connect([{ events: [thinking(0, 'start'), summary(0, 'Still ')], hang: true }]);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    while (told(client).length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    client.send({ method: '$/cancel', params: { id } });
+
+    expect(await client.response(id)).toMatchObject({ result: { stopReason: 'cancelled' } });
+    expect(told(client).at(-1)).toMatchObject({ step: 'text' });
+    await client.end();
+  });
+});
+
 describe('the size of a conversation', () => {
   const counted: ModelEvent = {
     type: 'end',
