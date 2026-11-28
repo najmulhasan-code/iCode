@@ -164,13 +164,17 @@ function Meter({ view }: { view: MeterView }): ReactNode {
       return undefined;
     }
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
+        // Marked as taken, so that this press closes the details and does
+        // nothing else on the page, such as stopping a reply.
+        event.preventDefault();
         tell('escape');
       }
     };
-    document.addEventListener('keydown', onKey);
+    // Heard before the page's own handlers.
+    document.addEventListener('keydown', onKey, true);
     return () => {
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
   // With a known limit this is a meter. Otherwise it is a labelled picture.

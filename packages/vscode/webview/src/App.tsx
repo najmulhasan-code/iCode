@@ -4,13 +4,15 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import type { ChatEntry } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import { type ChatState, type ChatStore, NOTE_BY_STOP_REASON } from './store';
+import type { ChatState, ChatStore } from './store';
+import { endNote, failureNote, formatElapsed, stopsReply } from './timing';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -41,8 +43,34 @@ export function App({ store }: { store: ChatStore }): ReactNode {
 
 function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const empty = state.entries.length === 0 && state.pending === null;
+  const working = state.pending !== null;
+  // Escape stops the reply, wherever the cursor is. Anything that takes the
+  // key first, such as the open details of the meter, keeps it.
+  useEffect(() => {
+    if (!working) {
+      return undefined;
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (stopsReply(event, true)) {
+        event.preventDefault();
+        store.stop();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [store, working]);
   return (
     <div className="flex h-full flex-col">
+      {/*
+        Tells a screen reader once that a reply is on its way. It is always
+        here and outside the conversation, which is marked busy while a reply
+        is written and may hold its changes back until then.
+      */}
+      <div role="status" className="sr-only">
+        {working && state.pending.reply === '' ? 'iCode is working' : ''}
+      </div>
       {empty ? <Welcome /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
     </div>
@@ -123,7 +151,7 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
         <>
           <UserMessage text={pending.text} />
           {pending.reply === '' ? (
-            <Working />
+            <Working key={pending.id} startedAt={pending.startedAt} />
           ) : (
             <Markdown
               text={pending.reply}
@@ -154,13 +182,17 @@ function Entry({
     return <UserMessage text={entry.text} />;
   }
   if (entry.kind === 'error') {
+    const failed = failureNote(entry.elapsedMs);
     return (
-      <p ref={shownRef} className="text-[var(--vscode-errorForeground)]">
-        {entry.text}
-      </p>
+      <div className="flex flex-col gap-1">
+        <p ref={shownRef} className="text-[var(--vscode-errorForeground)]">
+          {entry.text}
+        </p>
+        {failed !== undefined && <EndNote text={failed} />}
+      </div>
     );
   }
-  const note = entry.stopReason === undefined ? undefined : NOTE_BY_STOP_REASON[entry.stopReason];
+  const note = endNote(entry.stopReason, entry.elapsedMs);
   return (
     <div className="group flex flex-col gap-1">
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
@@ -176,9 +208,7 @@ function Entry({
           />
         )}
       </div>
-      {note !== undefined && (
-        <p className="text-[var(--vscode-descriptionForeground)] italic">{note}</p>
-      )}
+      {note !== undefined && <EndNote text={note} />}
       {entry.text !== '' && <ReplyActions text={entry.text} store={store} />}
     </div>
   );
@@ -192,14 +222,33 @@ function UserMessage({ text }: { text: string }): ReactNode {
   );
 }
 
-function Working(): ReactNode {
+/** The quiet line that says how a request ended and how long it took. */
+function EndNote({ text }: { text: string }): ReactNode {
+  return <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{text}</p>;
+}
+
+/**
+ * Shown from the moment a message is sent until the reply starts: the moving
+ * mark, the word, and a timer that counts up. The timer is not read out as it
+ * ticks; a screen reader is told by the status line of the chat.
+ */
+function Working({ startedAt }: { startedAt: number }): ReactNode {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(performance.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
   return (
-    <div
-      className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]"
-      role="status"
-    >
+    <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
       <Mark className="moving h-4 w-4" />
       <span className="shimmer">Working</span>
+      <span aria-hidden="true" className="text-[12px] tabular-nums opacity-80">
+        {formatElapsed(now - startedAt)}
+      </span>
     </div>
   );
 }

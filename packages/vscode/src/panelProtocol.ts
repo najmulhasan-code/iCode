@@ -13,12 +13,19 @@ export interface ChatListItem {
 
 /**
  * One thing a chat shows, in order. A reply without a stop reason is the part
- * of a reply that was written before the request failed.
+ * of a reply that was written before the request failed. `elapsedMs` is how
+ * long the request took, from the moment the extension accepted the message
+ * to its end, on a clock that cannot jump.
  */
 export type ChatEntry =
   | { readonly kind: 'user'; readonly text: string }
-  | { readonly kind: 'reply'; readonly text: string; readonly stopReason?: StopReason }
-  | { readonly kind: 'error'; readonly text: string };
+  | {
+      readonly kind: 'reply';
+      readonly text: string;
+      readonly stopReason?: StopReason;
+      readonly elapsedMs?: number;
+    }
+  | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number };
 
 /**
  * What is known about how full a chat's context is, once a reply has ended:
@@ -39,6 +46,8 @@ export type PanelMessage =
       readonly type: 'end';
       readonly id: number;
       readonly stopReason: StopReason;
+      /** How long the request took. */
+      readonly elapsedMs?: number;
       /** Where the chat's context stands after this reply. */
       readonly context?: ContextState;
     }
@@ -51,6 +60,8 @@ export type PanelMessage =
       readonly id: number;
       readonly message: string;
       readonly withdraw?: true;
+      /** How long the request took. Left out for a message that was never sent. */
+      readonly elapsedMs?: number;
       /** Where the chat's context stands now, when the failure changed that. */
       readonly context?: ContextState;
     }
