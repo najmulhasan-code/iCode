@@ -1,4 +1,4 @@
-import type { StopReason } from '@icode/protocol';
+import type { ContextSize, StopReason } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type ChatBackend, ChatPanelController, type PanelMessage } from './chatPanel';
 import { ConversationLostError, type ConversationRef } from './chatSession';
@@ -15,7 +15,7 @@ function fakeChat() {
     text: string;
     conversation: string;
     piece: (text: string) => void;
-    end: (stopReason: StopReason) => void;
+    end: (stopReason: StopReason, context?: ContextSize) => void;
     fail: (message: string) => void;
   }[] = [];
   let cancels = 0;
@@ -41,7 +41,9 @@ function fakeChat() {
           text,
           conversation: state.current.id,
           piece: onText,
-          end: resolve,
+          end: (stopReason, context) => {
+            resolve({ stopReason, ...(context === undefined ? {} : { context }) });
+          },
           fail: (message) => {
             reject(new Error(message));
           },
@@ -181,6 +183,97 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
   await settle();
 }
 
+describe('how full the context is', () => {
+  const size = { usedTokens: 860_000, limitTokens: 1_000_000 };
+
+  it('goes to the page with the end of a reply, as the engine told it', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+
+    expect(port.posted.at(-1)).toEqual({
+      type: 'end',
+      id: 1,
+      stopReason: 'end',
+      context: { kind: 'known', ...size },
+    });
+  });
+
+  it('is unavailable after a reply the engine gave no size for, and never the old size', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+    port.send(2, 'and then?');
+    sends[1]?.end('cancelled');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
+  });
+
+  it('is unavailable after a declined request: the model may have changed since the size was counted', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+    port.send(2, 'something declined');
+    sends[1]?.end('refusal');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      stopReason: 'refusal',
+      context: { kind: 'unavailable' },
+    });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
+  });
+
+  it('is unavailable after a failed request, for the page and for the stored chat', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+    port.send(2, 'too much');
+    sends[1]?.fail('This is more than the model accepts.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      context: { kind: 'unavailable' },
+    });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
+  });
+
+  it('stays nothing when the first request of a chat fails', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error' });
+    expect(port.posted.at(-1)).not.toHaveProperty('context');
+  });
+
+  it('belongs to its chat: a new chat has none, and the old chat shows its own again', async () => {
+    const { controller, port, sends } = await setup();
+    const first = port.key;
+    port.send(1, 'hello');
+    sends[0]?.end('end', size);
+    await settle();
+
+    await controller.newChat();
+    expect(port.shows.at(-1)).not.toHaveProperty('context');
+    await controller.open(first ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({ context: { kind: 'known', ...size } });
+  });
+});
+
 describe('a message from the page', () => {
   it('is sent, and its pieces and its end go back with the same number', async () => {
     const { port, sends } = await setup();
@@ -194,7 +287,7 @@ describe('a message from the page', () => {
     expect(port.posted).toEqual([
       { type: 'text', id: 7, text: 'Hi' },
       { type: 'text', id: 7, text: ' there' },
-      { type: 'end', id: 7, stopReason: 'end' },
+      { type: 'end', id: 7, stopReason: 'end', context: { kind: 'unavailable' } },
     ]);
   });
 
@@ -235,7 +328,7 @@ describe('a message from the page', () => {
     ]);
     sends[0]?.end('end');
     await settle();
-    expect(port.posted.at(-1)).toEqual({ type: 'end', id: 1, stopReason: 'end' });
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', id: 1, stopReason: 'end' });
   });
 
   it.each([
@@ -272,7 +365,7 @@ describe('a message from the page', () => {
     expect(cancels()).toBe(1);
     sends[0]?.end('cancelled');
     await settle();
-    expect(port.posted).toEqual([{ type: 'end', id: 1, stopReason: 'cancelled' }]);
+    expect(port.posted).toMatchObject([{ type: 'end', id: 1, stopReason: 'cancelled' }]);
   });
 });
 
@@ -515,7 +608,7 @@ describe('a new chat', () => {
 
     sends[0]?.end('cancelled');
     await expect(started).resolves.toBe('started');
-    expect(port.posted.at(-1)).toEqual({ type: 'end', id: 1, stopReason: 'cancelled' });
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', id: 1, stopReason: 'cancelled' });
     expect(port.shows).toHaveLength(2);
   });
 
@@ -793,7 +886,7 @@ describe("a chat that iCode's engine has lost", () => {
   it('refuses the message, gives it back to the composer, and stays listed and readable', async () => {
     const { controller, port, sends } = await lostChat();
 
-    expect(port.posted.at(-1)).toEqual({
+    expect(port.posted.at(-1)).toMatchObject({
       type: 'error',
       id: 2,
       message: new ConversationLostError().message,

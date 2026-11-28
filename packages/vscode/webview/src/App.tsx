@@ -9,6 +9,7 @@ import {
 import type { ChatEntry } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
+import { ContextMeter } from './meter';
 import { type ChatState, type ChatStore, NOTE_BY_STOP_REASON } from './store';
 
 /** One of VS Code's own icons. */
@@ -278,7 +279,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           }}
           className="max-h-[200px] w-full resize-none bg-transparent leading-[1.45] text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)]"
         />
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-end gap-2">
+          {/* Keyed by the chat, so open details never carry over to another chat. */}
+          <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {working ? (
             <button
               type="button"

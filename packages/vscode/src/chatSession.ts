@@ -7,6 +7,7 @@ import {
   type ChatDeltaParams,
   type ChatSendParams,
   type ChatSendResult,
+  type ContextSize,
   CoreErrorCode,
   type ModelProvider,
   type NotificationMessage,
@@ -71,6 +72,28 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
   ['connection', 'The provider could not be reached. Check the connection and the address.'],
 ]);
 
+/** How a reply ended, and where the conversation's context stands if the core said. */
+export interface ReplyEnd {
+  readonly stopReason: StopReason;
+  readonly context?: ContextSize;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** The context size from an answer of the core, if it has the expected shape. */
+function readContext(value: unknown): ContextSize | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { usedTokens, limitTokens } = value as { usedTokens?: unknown; limitTokens?: unknown };
+  if (!isCount(usedTokens)) {
+    return undefined;
+  }
+  return { usedTokens, ...(isCount(limitTokens) && limitTokens > 0 ? { limitTokens } : {}) };
+}
+
 function toChatError(error: unknown): ChatError {
   if (error instanceof ChatError) {
     return error;
@@ -130,7 +153,7 @@ export class ChatSession {
    *
    * @throws ChatError with a message for the person using the editor.
    */
-  async send(text: string, onText: (text: string) => void): Promise<StopReason> {
+  async send(text: string, onText: (text: string) => void): Promise<ReplyEnd> {
     // One reply at a time: the settings sent to the core and the reply that
     // follows must belong to the same request.
     if (this.#sending) {
@@ -152,11 +175,11 @@ export class ChatSession {
         );
       }
       if (this.#wasCancelled()) {
-        return 'cancelled';
+        return { stopReason: 'cancelled' };
       }
       const session = await core.session();
       if (this.#wasCancelled()) {
-        return 'cancelled';
+        return { stopReason: 'cancelled' };
       }
       const params: SetModelParams = { ...settings, apiKey };
       const fingerprint = JSON.stringify(params);
@@ -168,7 +191,7 @@ export class ChatSession {
         this.#applied = { generation: session.generation, fingerprint };
       }
       if (this.#wasCancelled()) {
-        return 'cancelled';
+        return { stopReason: 'cancelled' };
       }
       if (
         this.#conversation !== undefined &&
@@ -184,7 +207,7 @@ export class ChatSession {
         this.#conversation = { generation: session.generation, id: created.conversationId };
       }
       if (this.#wasCancelled()) {
-        return 'cancelled';
+        return { stopReason: 'cancelled' };
       }
 
       const chat: ChatSendParams = { conversationId: this.#conversation.id, text };
@@ -193,7 +216,8 @@ export class ChatSession {
       this.#active = { session, id: sent.id };
       try {
         const result = (await sent.response) as ChatSendResult;
-        return result.stopReason;
+        const context = readContext(result.context);
+        return { stopReason: result.stopReason, ...(context === undefined ? {} : { context }) };
       } finally {
         this.#listeners.delete(sent.id);
         this.#active = undefined;

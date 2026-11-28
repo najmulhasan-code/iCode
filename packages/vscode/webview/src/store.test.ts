@@ -37,6 +37,68 @@ function open() {
   };
 }
 
+describe('how full the context is', () => {
+  const known = { kind: 'known', usedTokens: 500, limitTokens: 1000 } as const;
+
+  it('is nothing until a reply has ended, then what the extension said with the end', () => {
+    const page = open();
+    page.show(1);
+    expect(page.state().context).toBeNull();
+
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'end', id, stopReason: 'end', context: known });
+    expect(page.state().context).toEqual(known);
+  });
+
+  it('is replaced by each end, also by one that says it is unavailable', () => {
+    const page = open();
+    page.show(1);
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', context: known });
+    const second = page.send('again');
+    page.store.receive({
+      type: 'end',
+      id: second.id,
+      stopReason: 'cancelled',
+      context: { kind: 'unavailable' },
+    });
+
+    expect(page.state().context).toEqual({ kind: 'unavailable' });
+  });
+
+  it('is replaced by a failure that says so, and kept by one that does not', () => {
+    const page = open();
+    page.show(1);
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', context: known });
+
+    const refused = page.send('second');
+    page.store.receive({ type: 'error', id: refused.id, message: 'Not now.', withdraw: true });
+    expect(page.state().context).toEqual(known);
+
+    const failed = page.send('third');
+    page.store.receive({
+      type: 'error',
+      id: failed.id,
+      message: 'The request failed.',
+      context: { kind: 'unavailable' },
+    });
+    expect(page.state().context).toEqual({ kind: 'unavailable' });
+  });
+
+  it('follows the chat that is shown', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'end', id, stopReason: 'end', context: known });
+
+    page.show(2);
+    expect(page.state().context).toBeNull();
+    page.store.receive({ type: 'show', seq: 99, key: 1, entries: [], draft: '', context: known });
+    expect(page.state().context).toEqual(known);
+  });
+});
+
 describe('the chat page', () => {
   it('sends nothing until it has been shown a chat', () => {
     const page = open();
