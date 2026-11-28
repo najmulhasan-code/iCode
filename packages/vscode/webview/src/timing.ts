@@ -1,0 +1,69 @@
+import type { StopReason } from '@icode/protocol';
+
+/** A length of time as a running timer shows it: 14s, 1m 5s, 1h 2m. Seconds are never rounded up. */
+export function formatElapsed(milliseconds: number): string {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  if (seconds < 60) {
+    return `${String(seconds)}s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${String(minutes)}m ${String(seconds % 60)}s`;
+  }
+  return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
+}
+
+/** Words for a reply that ended in another way than finishing, when no time is known. */
+const NOTE_WITHOUT_TIME: Partial<Record<StopReason, string>> = {
+  cancelled: 'Stopped.',
+  max_tokens: 'The reply reached the length limit.',
+  refusal: 'The model declined this request.',
+};
+
+/**
+ * The quiet line under a reply. It says how the reply ended and how long it
+ * took, and only a reply that finished is said to have worked.
+ */
+export function endNote(
+  stopReason: StopReason | undefined,
+  elapsedMs: number | undefined,
+): string | undefined {
+  if (stopReason === undefined) {
+    return undefined;
+  }
+  if (elapsedMs === undefined) {
+    return NOTE_WITHOUT_TIME[stopReason];
+  }
+  const time = formatElapsed(elapsedMs);
+  switch (stopReason) {
+    case 'end':
+      return `Worked for ${time}`;
+    case 'cancelled':
+      return `Stopped after ${time}`;
+    case 'max_tokens':
+      return `Reached the length limit after ${time}`;
+    case 'refusal':
+      return `Declined by the model after ${time}`;
+  }
+}
+
+/** The quiet line under a failure, when its time is known. */
+export function failureNote(elapsedMs: number | undefined): string | undefined {
+  return elapsedMs === undefined ? undefined : `Failed after ${formatElapsed(elapsedMs)}`;
+}
+
+/**
+ * Whether a key press stops the reply being written: Escape, while a reply is
+ * being written, unless the key finishes a composed character or something
+ * else on the page has already taken it.
+ */
+export function stopsReply(
+  event: {
+    readonly key: string;
+    readonly isComposing: boolean;
+    readonly defaultPrevented: boolean;
+  },
+  working: boolean,
+): boolean {
+  return working && event.key === 'Escape' && !event.isComposing && !event.defaultPrevented;
+}

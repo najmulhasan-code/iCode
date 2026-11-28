@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { endNote, failureNote, formatElapsed, stopsReply } from './timing';
+
+describe('formatElapsed', () => {
+  it.each([
+    [0, '0s'],
+    [999, '0s'],
+    [1000, '1s'],
+    [14_900, '14s'],
+    [59_999, '59s'],
+    [60_000, '1m 0s'],
+    [65_400, '1m 5s'],
+    [3_599_999, '59m 59s'],
+    [3_600_000, '1h 0m'],
+    [3_725_000, '1h 2m'],
+    [-500, '0s'],
+  ])('writes %i milliseconds as %s', (milliseconds, text) => {
+    expect(formatElapsed(milliseconds)).toBe(text);
+  });
+});
+
+describe('endNote', () => {
+  it('says "Worked for" only for a reply that finished', () => {
+    expect(endNote('end', 14_400)).toBe('Worked for 14s');
+    expect(endNote('cancelled', 6_000)).toBe('Stopped after 6s');
+    expect(endNote('max_tokens', 65_000)).toBe('Reached the length limit after 1m 5s');
+    expect(endNote('refusal', 3_000)).toBe('Declined by the model after 3s');
+    for (const reason of ['cancelled', 'max_tokens', 'refusal'] as const) {
+      expect(endNote(reason, 1000)).not.toContain('Worked');
+    }
+  });
+
+  it('keeps the plain words for a reply whose time is not known', () => {
+    expect(endNote('end', undefined)).toBeUndefined();
+    expect(endNote('cancelled', undefined)).toBe('Stopped.');
+    expect(endNote('max_tokens', undefined)).toBe('The reply reached the length limit.');
+    expect(endNote('refusal', undefined)).toBe('The model declined this request.');
+  });
+
+  it('says nothing for the part of a reply written before a failure', () => {
+    expect(endNote(undefined, 5_000)).toBeUndefined();
+  });
+});
+
+describe('failureNote', () => {
+  it('says how long a failed request took, when that is known', () => {
+    expect(failureNote(2_500)).toBe('Failed after 2s');
+    expect(failureNote(undefined)).toBeUndefined();
+  });
+});
+
+describe('stopsReply', () => {
+  const press = (change: object = {}) => ({
+    key: 'Escape',
+    isComposing: false,
+    defaultPrevented: false,
+    ...change,
+  });
+
+  it('is Escape while a reply is being written', () => {
+    expect(stopsReply(press(), true)).toBe(true);
+    expect(stopsReply(press(), false)).toBe(false);
+    expect(stopsReply(press({ key: 'Enter' }), true)).toBe(false);
+  });
+
+  it('leaves alone a key that finishes a composed character', () => {
+    expect(stopsReply(press({ isComposing: true }), true)).toBe(false);
+  });
+
+  it('leaves alone a key something else on the page has taken', () => {
+    expect(stopsReply(press({ defaultPrevented: true }), true)).toBe(false);
+  });
+});

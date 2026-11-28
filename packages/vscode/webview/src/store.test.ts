@@ -37,6 +37,33 @@ function open() {
   };
 }
 
+describe('how long a request took', () => {
+  it('is kept with the reply and with a failure, as the extension said', () => {
+    const page = open();
+    page.show(1);
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', elapsedMs: 14_400 });
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', elapsedMs: 14_400 });
+
+    const second = page.send('again');
+    page.store.receive({ type: 'error', id: second.id, message: 'Failed.', elapsedMs: 2_500 });
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'error', elapsedMs: 2_500 });
+  });
+
+  it('notes when a message was sent, for the running timer', () => {
+    const posted: PageMessage[] = [];
+    const store = new ChatStore(
+      (message) => posted.push(message),
+      () => 42_000,
+    );
+    store.receive({ type: 'show', seq: 1, key: 1, entries: [], draft: '', carry: false });
+    store.setDraft('hello');
+    store.send();
+
+    expect(store.getState().pending).toMatchObject({ startedAt: 42_000 });
+  });
+});
+
 describe('how full the context is', () => {
   const known = { kind: 'known', usedTokens: 500, limitTokens: 1000 } as const;
 

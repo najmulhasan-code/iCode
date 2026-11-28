@@ -1,12 +1,4 @@
-import type { StopReason } from '@icode/protocol';
 import type { ChatEntry, ChatListItem, ContextState, PanelMessage } from '../../src/panelProtocol';
-
-/** Words shown under a reply that ended for a reason other than finishing. */
-export const NOTE_BY_STOP_REASON: Partial<Record<StopReason, string>> = {
-  cancelled: 'Stopped.',
-  max_tokens: 'The reply reached the length limit.',
-  refusal: 'The model declined this request.',
-};
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -14,6 +6,8 @@ export interface Pending {
   readonly text: string;
   readonly reply: string;
   readonly token?: number | undefined;
+  /** When it was sent, on the page's own clock. Only for the running timer. */
+  readonly startedAt: number;
 }
 
 /** The chat list, while it is shown in place of the chat. */
@@ -98,8 +92,11 @@ export class ChatStore {
   readonly #copies = new Map<number, (ok: boolean) => void>();
   #nextCopy = 1;
 
-  constructor(post: (message: PageMessage) => void) {
+  readonly #clock: () => number;
+
+  constructor(post: (message: PageMessage) => void, clock: () => number = () => performance.now()) {
     this.#post = post;
+    this.#clock = clock;
   }
 
   getState = (): ChatState => this.#state;
@@ -257,7 +254,10 @@ export class ChatStore {
     const id = this.#nextId;
     this.#nextId += 1;
     const draft = fromComposer ? '' : this.#state.draft;
-    this.#set({ pending: { id, text: trimmed, reply: '', token }, draft });
+    this.#set({
+      pending: { id, text: trimmed, reply: '', token, startedAt: this.#clock() },
+      draft,
+    });
     // A message typed into the composer empties it, and the send says so.
     this.#post({ type: 'send', id, chat: chatKey, text: trimmed, draft, token });
     return true;
@@ -276,7 +276,12 @@ export class ChatStore {
       const entries: ChatEntry[] = [
         ...this.#state.entries,
         { kind: 'user', text: pending.text },
-        { kind: 'reply', text: pending.reply, stopReason: data.stopReason },
+        {
+          kind: 'reply',
+          text: pending.reply,
+          stopReason: data.stopReason,
+          ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
+        },
       ];
       this.#set({
         pending: null,
@@ -308,7 +313,11 @@ export class ChatStore {
     if (pending.reply !== '') {
       entries.push({ kind: 'reply', text: pending.reply });
     }
-    entries.push({ kind: 'error', text: data.message });
+    entries.push({
+      kind: 'error',
+      text: data.message,
+      ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
+    });
     this.#set({
       pending: null,
       context,

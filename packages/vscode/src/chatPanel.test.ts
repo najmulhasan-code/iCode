@@ -165,8 +165,11 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
 
 async function setup() {
   const chat = fakeChat();
-  const clock = { now: 1_000_000 };
-  const controller = new ChatPanelController(chat.backend, { now: () => clock.now });
+  const clock = { now: 1_000_000, elapsed: 5_000 };
+  const controller = new ChatPanelController(chat.backend, {
+    now: () => clock.now,
+    elapsed: () => clock.elapsed,
+  });
   const port = page(controller);
   controller.attach(port);
   await settle();
@@ -183,6 +186,55 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
   await settle();
 }
 
+describe('how long a request took', () => {
+  it('is measured from accepting the message to the end of the reply, and kept with the chat', async () => {
+    const { controller, port, sends, clock } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    clock.elapsed += 14_400;
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', elapsedMs: 14_400 });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', elapsedMs: 14_400 });
+  });
+
+  it('is told for a stopped reply and for a failed request too', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    clock.elapsed += 6_000;
+    sends[0]?.end('cancelled');
+    await settle();
+    expect(port.posted.at(-1)).toMatchObject({ stopReason: 'cancelled', elapsedMs: 6_000 });
+
+    port.send(2, 'again');
+    clock.elapsed += 2_500;
+    sends[1]?.fail('The provider could not be reached.');
+    await settle();
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', elapsedMs: 2_500 });
+  });
+
+  it('is not told for a message that was never sent', async () => {
+    const { port } = await setup();
+    port.send(1, '   ');
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', withdraw: true });
+    expect(port.posted.at(-1)).not.toHaveProperty('elapsedMs');
+  });
+
+  it('never goes below zero, whatever the clock does', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    clock.elapsed -= 1_000;
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ elapsedMs: 0 });
+  });
+});
+
 describe('how full the context is', () => {
   const size = { usedTokens: 860_000, limitTokens: 1_000_000 };
 
@@ -196,6 +248,7 @@ describe('how full the context is', () => {
       type: 'end',
       id: 1,
       stopReason: 'end',
+      elapsedMs: 0,
       context: { kind: 'known', ...size },
     });
   });
@@ -287,7 +340,7 @@ describe('a message from the page', () => {
     expect(port.posted).toEqual([
       { type: 'text', id: 7, text: 'Hi' },
       { type: 'text', id: 7, text: ' there' },
-      { type: 'end', id: 7, stopReason: 'end', context: { kind: 'unavailable' } },
+      { type: 'end', id: 7, stopReason: 'end', elapsedMs: 0, context: { kind: 'unavailable' } },
     ]);
   });
 
@@ -298,7 +351,7 @@ describe('a message from the page', () => {
     await settle();
 
     expect(port.posted).toEqual([
-      { type: 'error', id: 1, message: 'The provider rejected the API key.' },
+      { type: 'error', id: 1, message: 'The provider rejected the API key.', elapsedMs: 0 },
     ]);
   });
 
@@ -420,7 +473,7 @@ describe('a page that opens', () => {
     expect(second.posted).toEqual([]);
     expect(second.shows[0]?.entries).toEqual([
       { kind: 'user', text: 'old question' },
-      { kind: 'reply', text: 'old reply', stopReason: 'cancelled' },
+      { kind: 'reply', text: 'old reply', stopReason: 'cancelled', elapsedMs: 0 },
     ]);
   });
 
@@ -902,7 +955,7 @@ describe("a chat that iCode's engine has lost", () => {
     await settle();
     expect(second.shows[0]?.entries).toEqual([
       { kind: 'user', text: 'topic A' },
-      { kind: 'reply', text: 'ok', stopReason: 'end' },
+      { kind: 'reply', text: 'ok', stopReason: 'end', elapsedMs: 0 },
       { kind: 'error', text: new ConversationLostError().message },
     ]);
     // Later messages are refused before anything is sent.

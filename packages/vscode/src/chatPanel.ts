@@ -158,6 +158,7 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
 export class ChatPanelController {
   readonly #chat: ChatBackend;
   readonly #now: () => number;
+  readonly #elapsed: () => number;
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
   #port: PanelPort | undefined;
@@ -190,6 +191,8 @@ export class ChatPanelController {
     chat: ChatBackend,
     options: {
       readonly now?: () => number;
+      /** Milliseconds on a clock that only moves forward, for measuring how long a request takes. */
+      readonly elapsed?: () => number;
       readonly confirmTimeout?: number;
       readonly displayTimeout?: number;
       readonly actions?: PanelActions;
@@ -197,6 +200,7 @@ export class ChatPanelController {
   ) {
     this.#chat = chat;
     this.#now = options.now ?? Date.now;
+    this.#elapsed = options.elapsed ?? (() => performance.now());
     this.#confirmTimeout = options.confirmTimeout ?? CONFIRM_TIMEOUT_MS;
     this.#displayTimeout = options.displayTimeout ?? DISPLAY_TIMEOUT_MS;
     this.#actions = options.actions;
@@ -599,12 +603,18 @@ export class ChatPanelController {
       const record = this.#current;
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
-      this.#activeDone = this.#run(port, id, trimmed, record);
+      this.#activeDone = this.#run(port, id, trimmed, record, this.#elapsed());
     }
   }
 
   /** Runs one request and records it in the chat it was sent in, whatever happens to the page. */
-  async #run(port: PanelPort, id: number, text: string, record: ChatRecord): Promise<void> {
+  async #run(
+    port: PanelPort,
+    id: number,
+    text: string,
+    record: ChatRecord,
+    started: number,
+  ): Promise<void> {
     this.#active = { port, id };
     // Pieces and the outcome go only to the page that asked, while it is still open.
     const post = (message: PanelMessage): void => {
@@ -615,19 +625,26 @@ export class ChatPanelController {
     let reply = '';
     let outcome: ChatOutcome;
     let lost = false;
+    /** The time the request took, kept with the chat so that a reopened chat shows it again. */
+    let elapsedMs = 0;
+    const measure = (): void => {
+      elapsedMs = Math.max(0, Math.round(this.#elapsed() - started));
+    };
     try {
       const { stopReason, context } = await this.#chat.send(text, (piece) => {
         reply += piece;
         post({ type: 'text', id, text: piece });
       });
+      measure();
       outcome = { text: reply, stopReason };
-      record.entries.push({ kind: 'reply', text: reply, stopReason });
+      record.entries.push({ kind: 'reply', text: reply, stopReason, elapsedMs });
       // An old size is never kept: the model or its limit may have changed
       // since it was counted, and nothing here can tell.
       record.context =
         context === undefined ? { kind: 'unavailable' } : { kind: 'known', ...context };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The request failed.';
+      measure();
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,
       // for the same reason. A chat that had none still has none.
@@ -649,7 +666,7 @@ export class ChatPanelController {
         if (reply !== '') {
           record.entries.push({ kind: 'reply', text: reply });
         }
-        record.entries.push({ kind: 'error', text: message });
+        record.entries.push({ kind: 'error', text: message, elapsedMs });
       }
     }
     this.#active = undefined;
@@ -663,13 +680,14 @@ export class ChatPanelController {
       post(
         lost
           ? { type: 'error', id, message: outcome.error, withdraw: true, ...known }
-          : { type: 'error', id, message: outcome.error, ...known },
+          : { type: 'error', id, message: outcome.error, elapsedMs, ...known },
       );
     } else {
       post({
         type: 'end',
         id,
         stopReason: outcome.stopReason,
+        elapsedMs,
         ...known,
       });
     }
