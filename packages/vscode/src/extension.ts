@@ -128,7 +128,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
     sendMessage: async (text) => {
       let reply = '';
-      const stopReason = await session.send(text, (piece) => {
+      const { stopReason } = await session.send(text, (piece) => {
         reply += piece;
       });
       return { text: reply, stopReason };

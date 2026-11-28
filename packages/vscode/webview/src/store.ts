@@ -1,5 +1,5 @@
 import type { StopReason } from '@icode/protocol';
-import type { ChatEntry, ChatListItem, PanelMessage } from '../../src/panelProtocol';
+import type { ChatEntry, ChatListItem, ContextState, PanelMessage } from '../../src/panelProtocol';
 
 /** Words shown under a reply that ended for a reason other than finishing. */
 export const NOTE_BY_STOP_REASON: Partial<Record<StopReason, string>> = {
@@ -33,6 +33,8 @@ export interface ChatState {
   readonly pending: Pending | null;
   /** The text in the composer. */
   readonly draft: string;
+  /** How full the chat's context is. Null until a reply has ended. */
+  readonly context: ContextState | null;
   readonly history: HistoryState | null;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
@@ -59,6 +61,7 @@ const INITIAL: ChatState = {
   entries: [],
   pending: null,
   draft: '',
+  context: null,
   history: null,
   focusComposer: 0,
   toReport: [],
@@ -278,6 +281,7 @@ export class ChatStore {
       this.#set({
         pending: null,
         entries,
+        context: data.context ?? null,
         focusComposer: this.#state.focusComposer + 1,
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
@@ -343,6 +347,7 @@ export class ChatStore {
       chatKey: data.key,
       entries: data.entries,
       draft: data.carry ? draft : data.draft,
+      context: data.context ?? null,
       focusComposer: this.#state.focusComposer + 1,
     });
   }

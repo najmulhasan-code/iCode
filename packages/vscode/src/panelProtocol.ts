@@ -21,12 +21,27 @@ export type ChatEntry =
   | { readonly kind: 'error'; readonly text: string };
 
 /**
+ * What is known about how full a chat's context is, once a reply has ended:
+ * the engine's estimate, or that the last reply left it without one. An old
+ * estimate is never passed on as the current one.
+ */
+export type ContextState =
+  | { readonly kind: 'known'; readonly usedTokens: number; readonly limitTokens?: number }
+  | { readonly kind: 'unavailable' };
+
+/**
  * A message from the extension to the page. Every reply message names the
  * request it belongs to.
  */
 export type PanelMessage =
   | { readonly type: 'text'; readonly id: number; readonly text: string }
-  | { readonly type: 'end'; readonly id: number; readonly stopReason: StopReason }
+  | {
+      readonly type: 'end';
+      readonly id: number;
+      readonly stopReason: StopReason;
+      /** Where the chat's context stands after this reply. */
+      readonly context?: ContextState;
+    }
   /**
    * With `withdraw`, the message was not sent: it was refused, or the chat
    * can no longer be continued. Its text goes back into the composer.
@@ -50,6 +65,8 @@ export type PanelMessage =
       readonly entries: readonly ChatEntry[];
       readonly draft: string;
       readonly carry: boolean;
+      /** Left out for a chat without a reply. */
+      readonly context?: ContextState;
     }
   /** Show the chat list in the panel, in place of the chat. */
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }

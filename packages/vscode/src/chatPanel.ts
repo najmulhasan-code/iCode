@@ -1,7 +1,7 @@
 import type { StopReason } from '@icode/protocol';
 import { chatListItems } from './chatList';
-import type { ChatEntry, PanelMessage } from './panelProtocol';
-import { ConversationLostError, type ConversationRef } from './chatSession';
+import type { ChatEntry, ContextState, PanelMessage } from './panelProtocol';
+import { ConversationLostError, type ConversationRef, type ReplyEnd } from './chatSession';
 import { validateLink } from './links';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from './panelProtocol';
@@ -22,7 +22,7 @@ export interface PanelPort {
 
 /** The part of a chat session the panel uses. */
 export interface ChatBackend {
-  send(text: string, onText: (text: string) => void): Promise<StopReason>;
+  send(text: string, onText: (text: string) => void): Promise<ReplyEnd>;
   cancel(): void;
   setAside(): Promise<ConversationRef | undefined>;
   resume(conversation: ConversationRef | undefined): Promise<void>;
@@ -79,6 +79,8 @@ interface ChatRecord {
   conversation: ConversationRef | undefined;
   lastUsed: number;
   lost: boolean;
+  /** How full the context is, once a reply has ended. */
+  context: ContextState | undefined;
 }
 
 /** A `show` message that the page has not confirmed yet. */
@@ -449,6 +451,7 @@ export class ChatPanelController {
       conversation: undefined,
       lastUsed: this.#now(),
       lost: false,
+      context: undefined,
     };
     this.#nextKey += 1;
     this.#records.set(record.key, record);
@@ -480,6 +483,7 @@ export class ChatPanelController {
         entries: [...record.entries],
         draft: record.draft,
         carry,
+        ...(record.context === undefined ? {} : { context: record.context }),
       });
     });
   }
@@ -612,12 +616,19 @@ export class ChatPanelController {
     let outcome: ChatOutcome;
     let lost = false;
     try {
-      const stopReason = await this.#chat.send(text, (piece) => {
+      const { stopReason, context } = await this.#chat.send(text, (piece) => {
         reply += piece;
         post({ type: 'text', id, text: piece });
       });
       outcome = { text: reply, stopReason };
       record.entries.push({ kind: 'reply', text: reply, stopReason });
+      // The engine keeps nothing of a declined request, so the size from
+      // before it still holds. After any other reply without a size, the old
+      // one may be wrong and is dropped.
+      if (stopReason !== 'refusal') {
+        record.context =
+          context === undefined ? { kind: 'unavailable' } : { kind: 'known', ...context };
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The request failed.';
       outcome = { error: message };
@@ -652,7 +663,12 @@ export class ChatPanelController {
           : { type: 'error', id, message: outcome.error },
       );
     } else {
-      post({ type: 'end', id, stopReason: outcome.stopReason });
+      post({
+        type: 'end',
+        id,
+        stopReason: outcome.stopReason,
+        ...(record.context === undefined ? {} : { context: record.context }),
+      });
     }
   }
 

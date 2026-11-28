@@ -191,6 +191,71 @@ body {
   outline-offset: 1px;
 }
 
+/* The context meter. Its numbers use the normal text colour; only the disc is coloured. */
+
+.context-meter {
+  color: var(--vscode-foreground);
+  cursor: default;
+}
+
+.context-meter:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.context-disc {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.context-disc .rim {
+  fill: none;
+  stroke: var(--vscode-foreground);
+  stroke-width: 1.25;
+  opacity: 0.55;
+}
+
+.context-disc .rim.dashed {
+  stroke-dasharray: 2.6 2.6;
+}
+
+.context-disc .wedge {
+  fill: none;
+  stroke: var(--vscode-foreground);
+  stroke-width: 8;
+  opacity: 0.6;
+}
+
+.context-disc.high .wedge {
+  stroke: var(--vscode-editorWarning-foreground);
+  opacity: 1;
+}
+
+.context-disc.full .wedge {
+  stroke: var(--vscode-editorError-foreground);
+  opacity: 1;
+}
+
+.context-details {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 10;
+  width: max-content;
+  max-width: min(230px, 70vw);
+  padding: 6px 9px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border));
+  border-radius: 5px;
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+}
+
 .composer:focus-within {
   border-color: var(--vscode-focusBorder);
 }
