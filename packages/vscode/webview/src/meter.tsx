@@ -149,6 +149,12 @@ export function detailsOpen(state: DetailsState): boolean {
  * Escape wherever the focus is. Nothing moves.
  */
 export function ContextMeter({ context }: { context: ContextState | null }): ReactNode {
+  // The part that remembers the pointer and the focus exists only while there
+  // is something to show, so nothing of it outlives the meter.
+  return context === null ? null : <Meter view={describeContext(context)} />;
+}
+
+function Meter({ view }: { view: MeterView }): ReactNode {
   const [details, tell] = useReducer(detailsReducer, DETAILS_CLOSED);
   const open = detailsOpen(details);
   // The details can be open while the cursor is in the text box, so Escape is
@@ -167,10 +173,6 @@ export function ContextMeter({ context }: { context: ContextState | null }): Rea
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
-  if (context === null) {
-    return null;
-  }
-  const view = describeContext(context);
   // With a known limit this is a meter. Otherwise it is a labelled picture.
   const semantics =
     view.percent === undefined
