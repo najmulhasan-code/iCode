@@ -42,6 +42,7 @@ function connect(
   scripts: readonly Script[],
   limits?: () => Promise<ModelLimits>,
   now?: () => number,
+  elapsed?: () => number,
 ) {
   const seen: (readonly ChatMessage[])[] = [];
   const model: Model = {
@@ -68,6 +69,11 @@ function connect(
       }
     },
   };
+  return { seen, ...connectModel(model, elapsed, now) };
+}
+
+/** A core with the given model, and what a test needs to talk to it. */
+function connectModel(model: Model, elapsed?: () => number, now?: () => number) {
   const received: Message[] = [];
   const waiters: (() => void)[] = [];
   const pending: string[] = [];
@@ -109,6 +115,7 @@ function connect(
     info: { name: 'test-core', version: '0' },
     log: () => undefined,
     ...(now === undefined ? {} : { now }),
+    ...(elapsed === undefined ? {} : { elapsed }),
   });
   const send = (message: object): void => {
     pending.push(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -125,7 +132,6 @@ function connect(
   };
   send(INITIALIZE);
   return {
-    seen,
     received,
     send,
     response,
@@ -409,7 +415,38 @@ describe('the thinking of a model', () => {
       { requestId: id, block: 0, step: 'start' },
       { requestId: id, block: 0, step: 'text', text: 'Reading ' },
       { requestId: id, block: 0, step: 'text', text: 'the parser.' },
-      { requestId: id, block: 0, step: 'end' },
+      { requestId: id, block: 0, step: 'end', elapsedMs: expect.any(Number) as number },
+    ]);
+    await client.end();
+  });
+
+  it('is passed on only where it fits: a block starts once, and gets nothing before its start or after its end', async () => {
+    const client = connect([
+      {
+        events: [
+          summary(5, 'no start'),
+          thinking(5, 'end'),
+          thinking(0, 'start'),
+          thinking(0, 'start'),
+          thinking(0, 'end'),
+          summary(0, 'late'),
+          thinking(0, 'end'),
+          // A block that has ended is not opened again.
+          thinking(0, 'start'),
+          summary(0, 'again'),
+          thinking(0, 'end'),
+          ...say('Done.'),
+          END,
+        ],
+      },
+    ]);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    const answer = await client.response(id);
+
+    expect(told(client).map((step) => (step as { step: string }).step)).toEqual(['start', 'end']);
+    expect((answer as { result: { thinking: unknown } }).result.thinking).toEqual([
+      { summary: '', elapsedMs: expect.any(Number) as number },
     ]);
     await client.end();
   });
@@ -438,6 +475,260 @@ describe('the thinking of a model', () => {
 
     expect(await client.response(id)).toMatchObject({ result: { stopReason: 'cancelled' } });
     expect(told(client).at(-1)).toMatchObject({ step: 'text' });
+    await client.end();
+  });
+});
+
+describe('what the core measures about a request', () => {
+  /** A clock the test moves. Each event of a script can move it first. */
+  function timed(events: readonly (ModelEvent | number)[], extra: Partial<Script> = {}) {
+    const clock = { at: 50_000 };
+    const steps: ModelEvent[] = [];
+    const jumps: number[] = [];
+    let pending = 0;
+    for (const item of events) {
+      if (typeof item === 'number') {
+        pending += item;
+      } else {
+        steps.push(item);
+        jumps.push(pending);
+        pending = 0;
+      }
+    }
+    let index = 0;
+    const model: Model = {
+      async *stream(request) {
+        for (const event of steps) {
+          await Promise.resolve();
+          clock.at += jumps[index] ?? 0;
+          index += 1;
+          yield event;
+        }
+        clock.at += pending;
+        if (extra.hang === true) {
+          await new Promise<void>((resolve) => {
+            request.signal.addEventListener('abort', () => {
+              resolve();
+            });
+          });
+        }
+        if (extra.failure !== undefined) {
+          throw extra.failure;
+        }
+      },
+    };
+    return { clock, model };
+  }
+  const start = (block: number): ModelEvent => ({ type: 'thinking', block, step: 'start' });
+  const stop = (block: number): ModelEvent => ({ type: 'thinking', block, step: 'end' });
+  const words = (block: number, text: string): ModelEvent => ({
+    type: 'thinking',
+    block,
+    step: 'text',
+    text,
+  });
+
+  it('tells how long the request took and how long each stretch of thinking took', async () => {
+    const { clock, model } = timed([
+      1_000,
+      start(0),
+      words(0, 'Reading.'),
+      9_400.7,
+      stop(0),
+      ...say('Part one. '),
+      start(2),
+      2_000,
+      stop(2),
+      ...say('Part two.'),
+      500,
+      END,
+    ]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(await client.request('chat/send', { conversationId: 'c1', text: 'hi' })).toMatchObject({
+      result: {
+        stopReason: 'end',
+        elapsedMs: 12_900,
+        thinking: [
+          { summary: 'Reading.', elapsedMs: 9_400 },
+          { summary: '', elapsedMs: 2_000 },
+        ],
+      },
+    });
+    // Each end step tells the time of its own block, which the answer repeats.
+    const ends = client.received
+      .filter((message) => 'method' in message && message.method === 'chat/thinking')
+      .map((message) => (message as { params: { step: string; elapsedMs?: number } }).params)
+      .filter((step) => step.step === 'end')
+      .map((step) => step.elapsedMs);
+    expect(ends).toEqual([9_400, 2_000]);
+    await client.end();
+  });
+
+  it('tells no thinking for a reply without any', async () => {
+    const { clock, model } = timed([...say('ok'), 300, END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    const answer = await client.request('chat/send', { conversationId: 'c1', text: 'hi' });
+    expect(answer).toMatchObject({ result: { elapsedMs: 300 } });
+    expect((answer as { result: object }).result).not.toHaveProperty('thinking');
+    await client.end();
+  });
+
+  it('adds the time the client says the person had already waited, when that can be right', async () => {
+    const { clock, model } = timed([...say('ok'), 300, END, ...say('ok'), 300, END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+    const send = { conversationId: 'c1', text: 'hi' };
+
+    expect(await client.request('chat/send', { ...send, waitedMs: 2_500 })).toMatchObject({
+      result: { elapsedMs: 2_800 },
+    });
+    await client.end();
+  });
+
+  it('believes a wait of at most ten minutes', async () => {
+    const { clock, model } = timed([...say('ok'), 300, END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(
+      await client.request('chat/send', { conversationId: 'c1', text: 'hi', waitedMs: 86_400_000 }),
+    ).toMatchObject({ result: { elapsedMs: 600_300 } });
+    await client.end();
+  });
+
+  it.each([-1, 1.5, '2500'])('counts a wait of %s as nothing', async (waitedMs) => {
+    const { clock, model } = timed([...say('ok'), 300, END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(
+      await client.request('chat/send', { conversationId: 'c1', text: 'hi', waitedMs }),
+    ).toMatchObject({ result: { elapsedMs: 300 } });
+    await client.end();
+  });
+
+  it('ends a stretch of thinking that was open when the reply was stopped, with its time', async () => {
+    const { clock, model } = timed([400, start(0), words(0, 'Still ')], { hang: true });
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    // Until the piece of the summary has been passed on, whatever the machine's speed.
+    const summarised = () =>
+      client.received.some(
+        (message) =>
+          'method' in message &&
+          message.method === 'chat/thinking' &&
+          (message.params as { step?: string }).step === 'text',
+      );
+    while (!summarised()) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    clock.at += 6_000;
+    client.send({ method: '$/cancel', params: { id } });
+
+    expect(await client.response(id)).toMatchObject({
+      result: {
+        stopReason: 'cancelled',
+        elapsedMs: 6_400,
+        thinking: [{ summary: 'Still ', elapsedMs: 6_000 }],
+      },
+    });
+    await client.end();
+  });
+
+  it('tells the same with a failure, so that what was thought before it stays readable', async () => {
+    const { clock, model } = timed([500, start(0), words(0, 'Reading.'), 2_000], {
+      failure: new ModelError('overloaded', 'detail', 529),
+    });
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(await client.request('chat/send', { conversationId: 'c1', text: 'hi' })).toMatchObject({
+      error: {
+        code: CoreErrorCode.ModelRequestFailed,
+        data: {
+          kind: 'overloaded',
+          elapsedMs: 2_500,
+          thinking: [{ summary: 'Reading.', elapsedMs: 2_000 }],
+        },
+      },
+    });
+    await client.end();
+  });
+
+  it('tells the same with a failure of another kind, such as a reply without an end', async () => {
+    const { clock, model } = timed([500, start(0), words(0, 'Reading.'), 2_000]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(await client.request('chat/send', { conversationId: 'c1', text: 'hi' })).toMatchObject({
+      error: {
+        code: ErrorCode.InternalError,
+        data: { elapsedMs: 2_500, thinking: [{ summary: 'Reading.', elapsedMs: 2_000 }] },
+      },
+    });
+    await client.end();
+  });
+
+  it('tells the same with a stop that the model resists, when stopping it throws', async () => {
+    const clock = { at: 50_000 };
+    let asked = 0;
+    // A model that starts to think, then never goes on, and throws when told to stop.
+    const model: Model = {
+      stream: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => {
+            asked += 1;
+            return asked === 1
+              ? Promise.resolve({
+                  done: false as const,
+                  value: { type: 'thinking', block: 0, step: 'start' },
+                })
+              : new Promise<never>(() => undefined);
+          },
+          return: () => {
+            throw new Error('this model cannot be stopped');
+          },
+        }),
+      }),
+    };
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    const started = () =>
+      client.received.some((message) => 'method' in message && message.method === 'chat/thinking');
+    while (!started()) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    clock.at += 3_000;
+    client.send({ method: '$/cancel', params: { id } });
+
+    expect(await client.response(id)).toMatchObject({
+      result: {
+        stopReason: 'cancelled',
+        elapsedMs: 3_000,
+        thinking: [{ summary: '', elapsedMs: 3_000 }],
+      },
+    });
+    // One answer only, however the stop went.
+    expect(client.received.filter((message) => 'id' in message && message.id === id)).toHaveLength(
+      1,
+    );
+    await client.end();
+  });
+
+  it('never tells a time below zero, whatever the clock does', async () => {
+    const { clock, model } = timed([start(0), -5_000, stop(0), ...say('ok'), END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(await client.request('chat/send', { conversationId: 'c1', text: 'hi' })).toMatchObject({
+      result: { elapsedMs: 0, thinking: [{ elapsedMs: 0 }] },
+    });
     await client.end();
   });
 });

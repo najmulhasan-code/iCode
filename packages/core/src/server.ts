@@ -22,6 +22,7 @@ import {
   ProtocolError,
   type RequestId,
   type RequestMessage,
+  type RequestTiming,
   SET_MODEL_METHOD,
   type SetModelParams,
   type StopReason,
@@ -29,6 +30,7 @@ import {
   encodeMessage,
   isCancelParams,
   isChatSendParams,
+  readWaitedMs,
   isInitializeParams,
   isNotification,
   isRequest,
@@ -75,6 +77,8 @@ export interface ServerOptions {
   readonly log?: (text: string) => void;
   /** The time in milliseconds. By default the system clock. */
   readonly now?: () => number;
+  /** Milliseconds on a clock that only moves forward, for measuring how long things take. */
+  readonly elapsed?: () => number;
   /** How long to wait for pending output after the client stops sending. */
   readonly shutdownTimeoutMs?: number;
 }
@@ -234,6 +238,7 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** When a model may be asked again: never (`Infinity`), or from a time on. */
   const askAgain = new WeakMap<Model, number>();
   const now = options.now ?? Date.now;
+  const elapsed = options.elapsed ?? (() => performance.now());
 
   /**
    * Asks a model's provider for its limits, without making anything wait for
@@ -315,7 +320,25 @@ export async function serve(options: ServerOptions): Promise<void> {
     text: string,
     model: Model,
     conversation: Conversation,
+    waitedMs: number,
   ): Promise<void> => {
+    const started = elapsed();
+    // Rounded down, like a timer: a time is never told longer than it was.
+    const since = (from: number): number => Math.max(0, Math.floor(elapsed() - from));
+    // The model's thinking, block by block in the order it started. A block
+    // starts once and ends once; a step that does not fit is not passed on.
+    const blocks = new Map<number, { summary: string; from: number; elapsedMs?: number }>();
+    /** What was measured, with every block that is still open ended now. */
+    const timing = (): RequestTiming => {
+      const thinking = [...blocks.values()].map((block) => ({
+        summary: block.summary,
+        elapsedMs: block.elapsedMs ?? since(block.from),
+      }));
+      return {
+        elapsedMs: waitedMs + since(started),
+        ...(thinking.length === 0 ? {} : { thinking }),
+      };
+    };
     const controller = new AbortController();
     running.set(request.id, controller);
     const cancelled = whenAborted(controller.signal);
@@ -325,6 +348,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     let parts: readonly MessagePart[] | undefined;
     let usage: ModelUsage | undefined;
     let rerouted = false;
+    let leftOut = false;
     askLimits(model);
     try {
       const stream = model.stream({
@@ -355,14 +379,41 @@ export async function serve(options: ServerOptions): Promise<void> {
             }
           } else if (step.value.type === 'thinking') {
             const event = step.value;
-            const params: ChatThinkingParams =
-              event.step === 'text'
-                ? { requestId: request.id, block: event.block, step: 'text', text: event.text }
-                : { requestId: request.id, block: event.block, step: event.step };
-            await Promise.race([
-              send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
-              cancelled,
-            ]);
+            const block = blocks.get(event.block);
+            const about = { requestId: request.id, block: event.block };
+            let params: ChatThinkingParams | undefined;
+            // A step that fits no block is left out, and that is said once:
+            // it means the adapter broke the rule about blocks.
+            const leaveOut = (): void => {
+              if (!leftOut) {
+                leftOut = true;
+                log('a step of the thinking fitted no open block and was left out');
+              }
+            };
+            if (event.step === 'start') {
+              if (block === undefined) {
+                blocks.set(event.block, { summary: '', from: elapsed() });
+                params = { ...about, step: 'start' };
+              } else {
+                leaveOut();
+              }
+            } else if (block === undefined || block.elapsedMs !== undefined) {
+              leaveOut();
+            } else {
+              if (event.step === 'text') {
+                block.summary += event.text;
+                params = { ...about, step: 'text', text: event.text };
+              } else {
+                block.elapsedMs = since(block.from);
+                params = { ...about, step: 'end', elapsedMs: block.elapsedMs };
+              }
+            }
+            if (params !== undefined) {
+              await Promise.race([
+                send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
+                cancelled,
+              ]);
+            }
             if (controller.signal.aborted) {
               stopReason = 'cancelled';
             }
@@ -381,6 +432,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       const counts: TokenUsage | undefined = usage === undefined ? undefined : checkedUsage(usage);
       let result: ChatSendResult = {
         stopReason: controller.signal.aborted ? 'cancelled' : stopReason,
+        ...timing(),
         ...(counts === undefined ? {} : { usage: counts }),
       };
       // A turn the conversation did not keep, such as a reply without text,
@@ -394,12 +446,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     } catch (error) {
       turn.end(controller.signal.aborted ? [{ kind: 'text', text: written }] : undefined);
       if (controller.signal.aborted) {
-        const result: ChatSendResult = { stopReason: 'cancelled' };
+        const result: ChatSendResult = { stopReason: 'cancelled', ...timing() };
         await reply(request.id, result);
       } else if (error instanceof ModelError) {
         // The provider's own wording stays in the log. The client gets the kind.
         log(`model request failed (${error.kind}): ${error.message}`);
-        const data: ModelRequestFailedData = { kind: error.kind };
+        const data: ModelRequestFailedData = { kind: error.kind, ...timing() };
         await send({
           jsonrpc: '2.0',
           id: request.id,
@@ -411,7 +463,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         });
       } else {
         log(`chat request failed: ${describe(error)}`);
-        await fail(request.id, ErrorCode.InternalError, 'the model request failed');
+        // The time and the thinking are told with this failure too.
+        const data: RequestTiming = timing();
+        await send({
+          jsonrpc: '2.0',
+          id: request.id,
+          error: { code: ErrorCode.InternalError, message: 'the model request failed', data },
+        });
       }
     } finally {
       // Has no effect when the turn has ended, even if the next one has begun.
@@ -471,7 +529,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     // A request keeps the model it started with, even if another is chosen meanwhile.
-    const task = chat(request, request.params.text, model, conversation)
+    const task = chat(
+      request,
+      request.params.text,
+      model,
+      conversation,
+      readWaitedMs(request.params),
+    )
       .catch((error: unknown) => {
         closeConnection(error);
       })

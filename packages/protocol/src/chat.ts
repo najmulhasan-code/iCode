@@ -30,6 +30,37 @@ export interface ChatSendParams {
   readonly conversationId: string;
   /** The message from the user. It must contain more than white space. */
   readonly text: string;
+  /**
+   * How long the person had already waited when this request was sent, in
+   * milliseconds: the time the client spent getting ready, such as starting
+   * the core. The core adds it to the time it measures, so that the time it
+   * reports is the time the person waited. Left out, it counts as nothing.
+   */
+  readonly waitedMs?: number;
+}
+
+/**
+ * One stretch of the model's thinking in a reply: the readable summary the
+ * provider gave, which can be empty, and how long it took, measured by the
+ * core from the provider's start signal to its end on a clock that only
+ * moves forward.
+ */
+export interface ThinkingNote {
+  readonly summary: string;
+  readonly elapsedMs: number;
+}
+
+/**
+ * What the core measured about a request that reached a model, whatever its
+ * outcome: how long it took, and the model's thinking in the order it
+ * started, with every stretch ended. It comes with the answer, and in the
+ * `data` of the error when the request failed.
+ */
+export interface RequestTiming {
+  /** From the moment the core accepted the request to its end, plus `waitedMs`. */
+  readonly elapsedMs: number;
+  /** Left out when the model did not think. */
+  readonly thinking?: readonly ThinkingNote[];
 }
 
 /**
@@ -67,7 +98,7 @@ export interface ContextSize {
   readonly limitTokens?: number;
 }
 
-export interface ChatSendResult {
+export interface ChatSendResult extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
   /**
    * Left out when the counts are unknown; after a reply that was stopped,
@@ -91,18 +122,26 @@ export interface ChatDeltaParams {
 
 /**
  * One step of the model's thinking during a reply. A reply can have several
- * thinking blocks; `block` tells them apart. A block starts, may get summary
- * text, and ends. A reply that fails or is stopped can leave a block without
- * its end, so a client ends every open block when the request is answered.
+ * thinking blocks; `block` tells them apart. A block starts once, may get
+ * summary text, and ends once. A reply that fails or is stopped can leave a
+ * block without its end step. The answer to the request then holds every
+ * block, ended, with its time.
  */
 export type ChatThinkingParams =
-  | { readonly requestId: RequestId; readonly block: number; readonly step: 'start' | 'end' }
+  | { readonly requestId: RequestId; readonly block: number; readonly step: 'start' }
   | {
       readonly requestId: RequestId;
       readonly block: number;
       readonly step: 'text';
       /** Readable text written for a person. Never a provider's private data. */
       readonly text: string;
+    }
+  | {
+      readonly requestId: RequestId;
+      readonly block: number;
+      readonly step: 'end';
+      /** How long this stretch of thinking took, as the core measured it. */
+      readonly elapsedMs: number;
     };
 
 export interface CancelParams {
@@ -136,7 +175,55 @@ export function isChatThinkingParams(value: unknown): value is ChatThinkingParam
   if (value.step === 'text') {
     return typeof value.text === 'string';
   }
-  return value.step === 'start' || value.step === 'end';
+  if (value.step === 'end') {
+    return isDuration(value.elapsedMs);
+  }
+  return value.step === 'start';
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Longer than any request can take. A time above it is a fault and is not shown. */
+export const MAX_ELAPSED_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether a value can be a time a request or a stretch of thinking took. */
+function isDuration(value: unknown): value is number {
+  return isCount(value) && value <= MAX_ELAPSED_MS;
+}
+
+/** The longest wait a client is believed to report before its request. */
+export const MAX_WAITED_MS = 600_000;
+
+/**
+ * The time a client says the person waited before a request. A longer wait
+ * than is believed counts as the longest one, so that a very slow start is
+ * still told as slow. A value that is not a count counts as nothing.
+ */
+export function readWaitedMs(params: unknown): number {
+  const waited = isRecord(params) ? params.waitedMs : undefined;
+  return isCount(waited) ? Math.min(waited, MAX_WAITED_MS) : 0;
+}
+
+/** Reads what the core measured about a request from an answer or from the data of a failure. */
+export function readRequestTiming(value: unknown): Partial<RequestTiming> {
+  if (!isRecord(value)) {
+    return {};
+  }
+  const isNote = (note: unknown): note is ThinkingNote =>
+    isRecord(note) && typeof note.summary === 'string' && isDuration(note.elapsedMs);
+  // The list is taken whole or not at all: with one bad entry the order and
+  // the number of stretches can no longer be trusted.
+  const listed: unknown = value.thinking;
+  const thinking =
+    Array.isArray(listed) && listed.length > 0 && listed.every(isNote)
+      ? listed.map(({ summary, elapsedMs }) => ({ summary, elapsedMs }))
+      : undefined;
+  return {
+    ...(isDuration(value.elapsedMs) ? { elapsedMs: value.elapsedMs } : {}),
+    ...(thinking === undefined ? {} : { thinking }),
+  };
 }
 
 export function isConversationCreateResult(value: unknown): value is ConversationCreateResult {
@@ -171,7 +258,7 @@ export const CoreErrorCode = {
 } as const;
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */
-export interface ModelRequestFailedData {
+export interface ModelRequestFailedData extends Partial<RequestTiming> {
   /**
    * The kind of failure, for example `authentication` or `rate_limit`.
    * `context_overflow` means the conversation is longer than the model accepts.

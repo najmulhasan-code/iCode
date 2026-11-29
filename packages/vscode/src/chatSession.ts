@@ -11,6 +11,7 @@ import {
   type ContextSize,
   CoreErrorCode,
   type ModelProvider,
+  type RequestTiming,
   type NotificationMessage,
   type RequestId,
   RpcError,
@@ -19,15 +20,20 @@ import {
   type StopReason,
   isChatThinkingParams,
   isConversationCreateResult,
+  readRequestTiming,
 } from '@icode/protocol';
 import type { CoreSession } from './coreProcess';
 import type { ModelSettings } from './settings';
 
 /** A failure with a message written for the person using the editor. */
 export class ChatError extends Error {
-  constructor(message: string) {
+  /** What the core measured about the request, when the failure came from it. */
+  readonly timing: Partial<RequestTiming>;
+
+  constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
     this.name = 'ChatError';
+    this.timing = timing;
   }
 }
 
@@ -58,6 +64,8 @@ export interface ChatSessionDependencies {
   readonly readSettings: () => ModelSettings;
   /** Reads the saved API key of a provider, if there is one. */
   readonly readKey: (provider: ModelProvider) => PromiseLike<string | undefined>;
+  /** Milliseconds on a clock that only moves forward. By default the system's. */
+  readonly elapsed?: () => number;
 }
 
 const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
@@ -76,8 +84,10 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
 
 /** One step of the model's thinking during a reply, as the core tells it. */
 export type ThinkingStep =
-  | { readonly block: number; readonly step: 'start' | 'end' }
-  | { readonly block: number; readonly step: 'text'; readonly text: string };
+  | { readonly block: number; readonly step: 'start' }
+  | { readonly block: number; readonly step: 'text'; readonly text: string }
+  /** With the time the core measured for this stretch of thinking. */
+  | { readonly block: number; readonly step: 'end'; readonly elapsedMs: number };
 
 interface ReplyListener {
   readonly onText: (text: string) => void;
@@ -87,7 +97,7 @@ interface ReplyListener {
 }
 
 /** How a reply ended, and where the conversation's context stands if the core said. */
-export interface ReplyEnd {
+export interface ReplyEnd extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
   readonly context?: ContextSize;
 }
@@ -116,10 +126,14 @@ function toChatError(error: unknown): ChatError {
     if (error.code === CoreErrorCode.ModelRequestFailed) {
       const data = error.data as { kind?: unknown } | undefined;
       const kind = typeof data?.kind === 'string' ? data.kind : '';
-      return new ChatError(MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.');
+      return new ChatError(
+        MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.',
+        readRequestTiming(error.data),
+      );
     }
-    // Other error answers carry messages written in the core, which are safe to show.
-    return new ChatError(error.message);
+    // Other error answers carry messages written in the core, which are safe to
+    // show, and what the core measured when the request had reached a model.
+    return new ChatError(error.message, readRequestTiming(error.data));
   }
   return new ChatError(error instanceof Error ? error.message : 'The request failed.');
 }
@@ -157,7 +171,9 @@ export class ChatSession {
         this.#listenerOf(step.requestId)?.onThinking?.(
           step.step === 'text'
             ? { block: step.block, step: 'text', text: step.text }
-            : { block: step.block, step: step.step },
+            : step.step === 'end'
+              ? { block: step.block, step: 'end', elapsedMs: step.elapsedMs }
+              : { block: step.block, step: 'start' },
         );
       }
       return;
@@ -200,6 +216,10 @@ export class ChatSession {
     }
     this.#sending = true;
     this.#cancelRequested = false;
+    // The person waits from here on, also while the core starts and the
+    // model is chosen. The core is told how long, and adds it to its own time.
+    const clock = this.#dependencies.elapsed ?? (() => performance.now());
+    const accepted = clock();
     let ended!: () => void;
     this.#sendDone = new Promise((resolve) => {
       ended = resolve;
@@ -249,7 +269,11 @@ export class ChatSession {
         return { stopReason: 'cancelled' };
       }
 
-      const chat: ChatSendParams = { conversationId: this.#conversation.id, text };
+      const chat: ChatSendParams = {
+        conversationId: this.#conversation.id,
+        text,
+        waitedMs: Math.max(0, Math.floor(clock() - accepted)),
+      };
       const sent = session.connection.send(CHAT_SEND_METHOD, chat);
       this.#listeners.set(sent.id, {
         onText,
@@ -260,7 +284,11 @@ export class ChatSession {
       try {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
-        return { stopReason: result.stopReason, ...(context === undefined ? {} : { context }) };
+        return {
+          stopReason: result.stopReason,
+          ...readRequestTiming(result),
+          ...(context === undefined ? {} : { context }),
+        };
       } finally {
         this.#listeners.delete(sent.id);
         this.#active = undefined;
