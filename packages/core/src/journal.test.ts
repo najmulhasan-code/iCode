@@ -294,6 +294,7 @@ describe('reading a journal', () => {
     ['a second header', [HEADER, HEADER]],
     ['a header without a format', [['header', { sessionId: 's1' }]]],
     ['a turn that ends without having started', [HEADER, END]],
+    ['an end without a number when no turn is open', [HEADER, ['turn-end', { kept: true }]]],
     ['a turn that ends twice', [HEADER, START, END, END]],
     ['a turn that starts while another is open', [HEADER, START, ['turn-start', { turn: 1 }]]],
     ['an end for another turn than the open one', [HEADER, START, ['turn-end', { turn: 9 }]]],
@@ -308,6 +309,42 @@ describe('reading a journal', () => {
 
     expect(reading.end).toBe('damaged');
     expect(reading.records).toHaveLength(written.length - 1);
+  });
+
+  it('refuses a line with the wrong number, though it is chained to the line before', () => {
+    // Line 0, then a line that calls itself 2. Its check value fits, so only
+    // the numbering can tell that a line is missing.
+    const header = encodeLine({ seq: 0, t: 'header', body: { format: 1 } }, '');
+    const skipped = encodeLine({ seq: 2, t: 'note', body: {} }, header.sum);
+    const again = encodeLine({ seq: 0, t: 'note', body: {} }, header.sum);
+
+    for (const second of [skipped, again]) {
+      const reading = readJournal(Uint8Array.from([...header.bytes, ...second.bytes]));
+      expect(reading).toMatchObject({ end: 'damaged', validBytes: header.bytes.length });
+      expect(reading.reason).toMatch(/numbered/);
+    }
+  });
+
+  it('refuses bytes that are not UTF-8, also when they would read as a known character', () => {
+    // A line that holds the replacement character, which is what bytes that
+    // are not UTF-8 turn into when they are read leniently. Its three bytes
+    // are swapped for one byte that is not UTF-8: read leniently, the line
+    // would be the same text with the same check value.
+    const header = encodeLine({ seq: 0, t: 'header', body: { format: 1 } }, '');
+    const line = encodeLine({ seq: 1, t: 'note', body: { x: '�' } }, header.sum);
+    const at = Buffer.from(line.bytes).indexOf(Buffer.from([0xef, 0xbf, 0xbd]));
+    const swapped = Uint8Array.from([
+      ...line.bytes.subarray(0, at),
+      0xff,
+      ...line.bytes.subarray(at + 3),
+    ]);
+
+    expect(at).toBeGreaterThan(0);
+    expect(readJournal(Uint8Array.from([...header.bytes, ...line.bytes])).end).toBe('clean');
+    expect(readJournal(Uint8Array.from([...header.bytes, ...swapped]))).toMatchObject({
+      end: 'damaged',
+      reason: 'a line is not UTF-8',
+    });
   });
 
   it('refuses a line of a kind it does not know', () => {
@@ -642,18 +679,25 @@ describe('a write or a force to disk that fails', () => {
     expect(journal.state.next).toBe(1);
   });
 
-  it('ends all writing when other bytes stand where the line belongs', async () => {
+  it('ends all writing when other bytes stand where the line belongs, and does not write over them', async () => {
     const { file, journal } = await started();
     const at = file.bytes.length;
     const write = file.write.bind(file);
-    // Something else wrote here, and then the write of this process fails.
-    file.write = async () => {
-      await write(utf8('OTHER'), at);
-      throw new Error('write failed');
+    let first = true;
+    // Something else wrote here, and then the write of this process fails,
+    // once. Every later write would work, so only the comparison stops it.
+    file.write = async (bytes, position) => {
+      if (first) {
+        first = false;
+        await write(utf8('OTHER'), at);
+        throw new Error('write failed');
+      }
+      return write(bytes, position);
     };
 
     await expect(journal.append('turn-start', { turn: 0 })).rejects.toBeInstanceOf(JournalStopped);
     expect(text(file.bytes.subarray(at))).toBe('OTHER');
+    expect(file.log).not.toContain(`truncate ${String(at)}`);
   });
 
   it('ends all writing when the file is longer than this process left it', async () => {
