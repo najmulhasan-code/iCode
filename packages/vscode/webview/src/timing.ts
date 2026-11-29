@@ -132,3 +132,22 @@ export function stopsReply(
 export function composerTakesFocus(active: unknown, page: unknown, composer: unknown): boolean {
   return active === null || active === page || active === composer;
 }
+
+/**
+ * What a key press in the text box does. A fresh press of Enter sends the
+ * message. The repeats of a held Enter do nothing at all: a key held on
+ * another control, such as Stop, must not send what is typed once the cursor
+ * arrives here. Shift with Enter, a key that finishes a composed character,
+ * and every other key are left to the text box.
+ */
+export function enterKey(event: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly repeat: boolean;
+  readonly isComposing: boolean;
+}): 'send' | 'nothing' | 'other' {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) {
+    return 'other';
+  }
+  return event.repeat ? 'nothing' : 'send';
+}

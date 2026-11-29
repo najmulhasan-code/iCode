@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   composerTakesFocus,
   endNote,
+  enterKey,
   failureNote,
   formatElapsed,
   headline,
@@ -167,5 +168,32 @@ describe('composerTakesFocus', () => {
 
   it('leaves the cursor where the person put it', () => {
     expect(composerTakesFocus(thoughtLine, page, composer)).toBe(false);
+  });
+});
+
+describe('enterKey', () => {
+  const press = (change: object = {}) => ({
+    key: 'Enter',
+    shiftKey: false,
+    repeat: false,
+    isComposing: false,
+    ...change,
+  });
+
+  it('sends on a fresh press of Enter', () => {
+    expect(enterKey(press())).toBe('send');
+  });
+
+  it('does nothing for the repeats of a held Enter, and sends again after a release', () => {
+    expect(enterKey(press({ repeat: true }))).toBe('nothing');
+    expect(enterKey(press({ repeat: true }))).toBe('nothing');
+    expect(enterKey(press())).toBe('send');
+  });
+
+  it('leaves a new line, a composed character and other keys to the text box', () => {
+    expect(enterKey(press({ shiftKey: true }))).toBe('other');
+    expect(enterKey(press({ shiftKey: true, repeat: true }))).toBe('other');
+    expect(enterKey(press({ isComposing: true }))).toBe('other');
+    expect(enterKey(press({ key: 'a' }))).toBe('other');
   });
 });

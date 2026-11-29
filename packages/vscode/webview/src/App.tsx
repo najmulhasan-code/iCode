@@ -15,6 +15,7 @@ import type { ChatState, ChatStore, PendingThinking } from './store';
 import {
   composerTakesFocus,
   endNote,
+  enterKey,
   failureNote,
   formatElapsed,
   headline,
@@ -445,8 +446,16 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           }}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
             // Enter sends. Shift and Enter starts a new line.
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            const enter = enterKey({
+              key: event.key,
+              shiftKey: event.shiftKey,
+              repeat: event.repeat,
+              isComposing: event.nativeEvent.isComposing,
+            });
+            if (enter !== 'other') {
               event.preventDefault();
+            }
+            if (enter === 'send') {
               store.send();
             }
           }}
