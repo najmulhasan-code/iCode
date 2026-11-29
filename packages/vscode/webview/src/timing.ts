@@ -52,6 +52,43 @@ export function endNote(
   }
 }
 
+/** The line that stands for a stretch of thinking that has ended. */
+export function thoughtNote(elapsedMs: number): string {
+  return `Thought for ${spell(elapsedMs)}`;
+}
+
+/** The longest headline the working line shows. */
+const HEADLINE_LENGTH = 48;
+
+/**
+ * A few words of what the model is thinking about, from the summary so far:
+ * the start of its latest sentence, cut at a word. A sentence that has only
+ * just begun says nothing yet, so the one before it stays. Nothing is returned
+ * while there is nothing worth showing.
+ */
+export function headline(summary: string): string | undefined {
+  const sentences = summary
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(?<=[.!?:])\s+/)
+    .filter((sentence) => sentence !== '');
+  const latest = sentences.at(-1);
+  if (latest === undefined) {
+    return undefined;
+  }
+  const chosen = latest.length < 12 && sentences.length > 1 ? sentences.at(-2) : latest;
+  // A word or two that grows letter by letter only flickers.
+  if (chosen === undefined || chosen.length < 12) {
+    return undefined;
+  }
+  if (chosen.length <= HEADLINE_LENGTH) {
+    return chosen.replace(/[.:]$/, '');
+  }
+  const cut = chosen.slice(0, HEADLINE_LENGTH);
+  const atWord = cut.lastIndexOf(' ');
+  return `${(atWord > 20 ? cut.slice(0, atWord) : cut).replace(/[,;:]$/, '')}…`;
+}
+
 /** The quiet line under a failure, when its time is known. */
 export function failureNote(elapsedMs: number | undefined): string | undefined {
   return elapsedMs === undefined ? undefined : `Failed after ${spell(elapsedMs)}`;

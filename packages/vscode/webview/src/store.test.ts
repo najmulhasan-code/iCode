@@ -37,6 +37,68 @@ function open() {
   };
 }
 
+describe('the thinking of the model', () => {
+  it('is gathered while the reply is written: started, summarised, ended with its time', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    expect(page.state().pending?.thinking).toEqual([{ block: 0, summary: '' }]);
+
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading ' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'the parser.' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 9_000 });
+    expect(page.state().pending?.thinking).toEqual([
+      { block: 0, summary: 'Reading the parser.', elapsedMs: 9_000 },
+    ]);
+  });
+
+  it('ignores steps of another request, a second start, and anything after a block has ended', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'thinking', id: id + 1, block: 0, step: 'start' });
+    page.store.receive({ type: 'thinking', id, block: 3, step: 'text', text: 'no start' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 1_000 });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'late' });
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 5_000 });
+
+    expect(page.state().pending?.thinking).toEqual([{ block: 0, summary: '', elapsedMs: 1_000 }]);
+  });
+
+  it('is kept with the reply as the extension recorded it, never as part of its text', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    page.store.receive({ type: 'text', id, text: 'Done.' });
+    const thinking = [{ summary: 'Reading the parser.', elapsedMs: 9_000 }];
+    page.store.receive({ type: 'end', id, stopReason: 'end', thinking });
+
+    expect(page.state().entries.at(-1)).toEqual({
+      kind: 'reply',
+      text: 'Done.',
+      stopReason: 'end',
+      thinking,
+    });
+  });
+
+  it('stays with a failed request that wrote no text', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    const thinking = [{ summary: 'Reading.', elapsedMs: 2_000 }];
+    page.store.receive({ type: 'error', id, message: 'Failed.', thinking });
+
+    expect(page.state().entries.slice(-2)).toEqual([
+      { kind: 'reply', text: '', thinking },
+      { kind: 'error', text: 'Failed.' },
+    ]);
+  });
+});
+
 describe('how long a request took', () => {
   it('is kept with the reply and with a failure, as the extension said', () => {
     const page = open();

@@ -1,7 +1,12 @@
 import type { StopReason } from '@icode/protocol';
 import { chatListItems } from './chatList';
-import type { ChatEntry, ContextState, PanelMessage } from './panelProtocol';
-import { ConversationLostError, type ConversationRef, type ReplyEnd } from './chatSession';
+import type { ChatEntry, ContextState, PanelMessage, ThinkingNote } from './panelProtocol';
+import {
+  ConversationLostError,
+  type ConversationRef,
+  type ReplyEnd,
+  type ThinkingStep,
+} from './chatSession';
 import { validateLink } from './links';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from './panelProtocol';
@@ -22,7 +27,11 @@ export interface PanelPort {
 
 /** The part of a chat session the panel uses. */
 export interface ChatBackend {
-  send(text: string, onText: (text: string) => void): Promise<ReplyEnd>;
+  send(
+    text: string,
+    onText: (text: string) => void,
+    onThinking?: (step: ThinkingStep) => void,
+  ): Promise<ReplyEnd>;
   cancel(): void;
   setAside(): Promise<ConversationRef | undefined>;
   resume(conversation: ConversationRef | undefined): Promise<void>;
@@ -627,18 +636,60 @@ export class ChatPanelController {
     let lost = false;
     /** The time the request took, kept with the chat so that a reopened chat shows it again. */
     let elapsedMs = 0;
-    const measure = (): void => {
+    const since = (from: number): number =>
       // Rounded down, like a timer: a time is never shown longer than it was.
-      elapsedMs = Math.max(0, Math.floor(this.#elapsed() - started));
+      Math.max(0, Math.floor(this.#elapsed() - from));
+    const measure = (): void => {
+      elapsedMs = since(started);
     };
+    // The model's thinking, block by block in the order it started. Each block
+    // starts once and ends once; anything late or out of order is ignored.
+    const blocks = new Map<number, { summary: string; from: number; elapsedMs?: number }>();
+    const onThinking = (step: ThinkingStep): void => {
+      const block = blocks.get(step.block);
+      if (step.step === 'start') {
+        if (block === undefined) {
+          blocks.set(step.block, { summary: '', from: this.#elapsed() });
+          post({ type: 'thinking', id, block: step.block, step: 'start' });
+        }
+      } else if (block === undefined || block.elapsedMs !== undefined) {
+        return;
+      } else if (step.step === 'text') {
+        block.summary += step.text;
+        post({ type: 'thinking', id, block: step.block, step: 'text', text: step.text });
+      } else {
+        block.elapsedMs = since(block.from);
+        post({
+          type: 'thinking',
+          id,
+          block: step.block,
+          step: 'end',
+          elapsedMs: block.elapsedMs,
+        });
+      }
+    };
+    /** The thinking of the request, with every block that is still open ended now. */
+    const thought = (): { thinking?: ThinkingNote[] } => {
+      const notes = [...blocks.values()].map((block) => ({
+        summary: block.summary,
+        elapsedMs: block.elapsedMs ?? since(block.from),
+      }));
+      return notes.length === 0 ? {} : { thinking: notes };
+    };
+    let notes: { thinking?: ThinkingNote[] };
     try {
-      const { stopReason, context } = await this.#chat.send(text, (piece) => {
-        reply += piece;
-        post({ type: 'text', id, text: piece });
-      });
+      const { stopReason, context } = await this.#chat.send(
+        text,
+        (piece) => {
+          reply += piece;
+          post({ type: 'text', id, text: piece });
+        },
+        onThinking,
+      );
       measure();
+      notes = thought();
       outcome = { text: reply, stopReason };
-      record.entries.push({ kind: 'reply', text: reply, stopReason, elapsedMs });
+      record.entries.push({ kind: 'reply', text: reply, stopReason, elapsedMs, ...notes });
       // An old size is never kept: the model or its limit may have changed
       // since it was counted, and nothing here can tell.
       record.context =
@@ -646,6 +697,7 @@ export class ChatPanelController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The request failed.';
       measure();
+      notes = thought();
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,
       // for the same reason. A chat that had none still has none.
@@ -664,8 +716,9 @@ export class ChatPanelController {
           record.draft = joinDraft(text, record.draft);
         }
       } else {
-        if (reply !== '') {
-          record.entries.push({ kind: 'reply', text: reply });
+        // What was written and thought before the failure stays readable.
+        if (reply !== '' || notes.thinking !== undefined) {
+          record.entries.push({ kind: 'reply', text: reply, ...notes });
         }
         record.entries.push({ kind: 'error', text: message, elapsedMs });
       }
@@ -681,7 +734,7 @@ export class ChatPanelController {
       post(
         lost
           ? { type: 'error', id, message: outcome.error, withdraw: true, ...known }
-          : { type: 'error', id, message: outcome.error, elapsedMs, ...known },
+          : { type: 'error', id, message: outcome.error, elapsedMs, ...notes, ...known },
       );
     } else {
       post({
@@ -689,6 +742,7 @@ export class ChatPanelController {
         id,
         stopReason: outcome.stopReason,
         elapsedMs,
+        ...notes,
         ...known,
       });
     }

@@ -1,4 +1,10 @@
-import type { ChatEntry, ChatListItem, ContextState, PanelMessage } from '../../src/panelProtocol';
+import type {
+  ChatEntry,
+  ChatListItem,
+  ContextState,
+  PanelMessage,
+  ThinkingNote,
+} from '../../src/panelProtocol';
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -8,6 +14,15 @@ export interface Pending {
   readonly token?: number | undefined;
   /** When it was sent, on the page's own clock. Only for the running timer. */
   readonly startedAt: number;
+  /** The model's thinking so far, in the order it started. */
+  readonly thinking: readonly PendingThinking[];
+}
+
+/** One stretch of thinking of the reply being written. It has no time until it has ended. */
+export interface PendingThinking {
+  readonly block: number;
+  readonly summary: string;
+  readonly elapsedMs?: number;
 }
 
 /** The chat list, while it is shown in place of the chat. */
@@ -140,6 +155,9 @@ export class ChatStore {
           this.#post({ type: 'rejected', token: data.token });
         }
         return;
+      case 'thinking':
+        this.#think(data);
+        return;
       case 'text':
       case 'end':
       case 'error':
@@ -255,12 +273,37 @@ export class ChatStore {
     this.#nextId += 1;
     const draft = fromComposer ? '' : this.#state.draft;
     this.#set({
-      pending: { id, text: trimmed, reply: '', token, startedAt: this.#clock() },
+      pending: { id, text: trimmed, reply: '', token, startedAt: this.#clock(), thinking: [] },
       draft,
     });
     // A message typed into the composer empties it, and the send says so.
     this.#post({ type: 'send', id, chat: chatKey, text: trimmed, draft, token });
     return true;
+  }
+
+  /** A step of the model's thinking. Each block starts once and ends once; the rest is ignored. */
+  #think(data: Extract<PanelMessage, { type: 'thinking' }>): void {
+    const { pending } = this.#state;
+    if (pending?.id !== data.id) {
+      return;
+    }
+    const known = pending.thinking.find((block) => block.block === data.block);
+    let thinking: readonly PendingThinking[];
+    if (data.step === 'start') {
+      if (known !== undefined) {
+        return;
+      }
+      thinking = [...pending.thinking, { block: data.block, summary: '' }];
+    } else if (known === undefined || known.elapsedMs !== undefined) {
+      return;
+    } else {
+      const next: PendingThinking =
+        data.step === 'text'
+          ? { ...known, summary: known.summary + data.text }
+          : { ...known, elapsedMs: data.elapsedMs };
+      thinking = pending.thinking.map((block) => (block === known ? next : block));
+    }
+    this.#set({ pending: { ...pending, thinking } });
   }
 
   #answer(data: Extract<PanelMessage, { type: 'text' | 'end' | 'error' }>): void {
@@ -272,6 +315,9 @@ export class ChatStore {
       this.#set({ pending: { ...pending, reply: pending.reply + data.text } });
       return;
     }
+    // The extension's own record of the thinking, with every block ended.
+    const thought: { thinking?: readonly ThinkingNote[] } =
+      data.thinking === undefined ? {} : { thinking: data.thinking };
     if (data.type === 'end') {
       const entries: ChatEntry[] = [
         ...this.#state.entries,
@@ -281,6 +327,7 @@ export class ChatStore {
           text: pending.reply,
           stopReason: data.stopReason,
           ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
+          ...thought,
         },
       ];
       this.#set({
@@ -310,8 +357,8 @@ export class ChatStore {
       return;
     }
     const entries: ChatEntry[] = [...this.#state.entries, { kind: 'user', text: pending.text }];
-    if (pending.reply !== '') {
-      entries.push({ kind: 'reply', text: pending.reply });
+    if (pending.reply !== '' || data.thinking !== undefined) {
+      entries.push({ kind: 'reply', text: pending.reply, ...thought });
     }
     entries.push({
       kind: 'error',

@@ -12,6 +12,16 @@ export interface ChatListItem {
 }
 
 /**
+ * One stretch of thinking in a reply: the readable summary the provider gave,
+ * which can be empty, and how long the thinking took, measured by the
+ * extension from the provider's start signal to its end.
+ */
+export interface ThinkingNote {
+  readonly summary: string;
+  readonly elapsedMs: number;
+}
+
+/**
  * One thing a chat shows, in order. A reply without a stop reason is the part
  * of a reply that was written before the request failed. `elapsedMs` is how
  * long the request took, from the moment the extension accepted the message
@@ -24,6 +34,8 @@ export type ChatEntry =
       readonly text: string;
       readonly stopReason?: StopReason;
       readonly elapsedMs?: number;
+      /** The model's thinking before and between the text, in order. Never part of the answer. */
+      readonly thinking?: readonly ThinkingNote[];
     }
   | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number };
 
@@ -42,12 +54,38 @@ export type ContextState =
  */
 export type PanelMessage =
   | { readonly type: 'text'; readonly id: number; readonly text: string }
+  /**
+   * The model started thinking, the next piece of the summary of its
+   * thinking, or the end of that thinking with the time it took.
+   */
+  | {
+      readonly type: 'thinking';
+      readonly id: number;
+      readonly block: number;
+      readonly step: 'start';
+    }
+  | {
+      readonly type: 'thinking';
+      readonly id: number;
+      readonly block: number;
+      readonly step: 'text';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'thinking';
+      readonly id: number;
+      readonly block: number;
+      readonly step: 'end';
+      readonly elapsedMs: number;
+    }
   | {
       readonly type: 'end';
       readonly id: number;
       readonly stopReason: StopReason;
       /** How long the request took. */
       readonly elapsedMs?: number;
+      /** The thinking of the whole reply, every block ended. It replaces what the page gathered. */
+      readonly thinking?: readonly ThinkingNote[];
       /** Where the chat's context stands after this reply. */
       readonly context?: ContextState;
     }
@@ -62,6 +100,8 @@ export type PanelMessage =
       readonly withdraw?: true;
       /** How long the request took. Left out for a message that was never sent. */
       readonly elapsedMs?: number;
+      /** The thinking done before the failure, every block ended. */
+      readonly thinking?: readonly ThinkingNote[];
       /** Where the chat's context stands now, when the failure changed that. */
       readonly context?: ContextState;
     }

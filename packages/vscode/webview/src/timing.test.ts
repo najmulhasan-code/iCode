@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endNote, failureNote, formatElapsed, stopsReply } from './timing';
+import { endNote, failureNote, formatElapsed, headline, stopsReply, thoughtNote } from './timing';
 
 describe('formatElapsed', () => {
   it.each([
@@ -45,6 +45,49 @@ describe('endNote', () => {
 
   it('says nothing for the part of a reply written before a failure', () => {
     expect(endNote(undefined, 5_000)).toBeUndefined();
+  });
+});
+
+describe('thoughtNote', () => {
+  it('says how long the model thought', () => {
+    expect(thoughtNote(9_400)).toBe('Thought for 9s');
+    expect(thoughtNote(300)).toBe('Thought for less than 1s');
+  });
+});
+
+describe('headline', () => {
+  it('is nothing while there is nothing worth showing', () => {
+    expect(headline('')).toBeUndefined();
+    expect(headline('  \n ')).toBeUndefined();
+    expect(headline('Hm')).toBeUndefined();
+    expect(headline('The loop in')).toBeUndefined();
+    expect(headline('The loop in parser')).toBe('The loop in parser');
+  });
+
+  it('is a short sentence whole, without its full stop', () => {
+    expect(headline('Reading the parser.')).toBe('Reading the parser');
+  });
+
+  it('is the start of a long sentence, cut at a word', () => {
+    expect(
+      headline(
+        'The interval runs from 9:40 to 13:05, which works out to 3 hours and 25 minutes.\n\n',
+      ),
+    ).toBe('The interval runs from 9:40 to 13:05, which…');
+  });
+
+  it('follows the latest sentence, once that has got going', () => {
+    const first = 'Reading the parser first.';
+    expect(headline(`${first} Now`)).toBe('Reading the parser first');
+    expect(headline(`${first} Now checking the tokenizer`)).toBe('Now checking the tokenizer');
+  });
+
+  it('never exceeds its length, also for one long word', () => {
+    expect(headline('x'.repeat(200))?.length).toBeLessThanOrEqual(49);
+  });
+
+  it('treats line breaks like spaces', () => {
+    expect(headline('Reading\nthe   parser.')).toBe('Reading the parser');
   });
 });
 

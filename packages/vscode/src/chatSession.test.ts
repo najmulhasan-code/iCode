@@ -303,6 +303,34 @@ describe('ChatSession.cancel', () => {
     await expect(reply).resolves.toEqual({ stopReason: 'end', ...expected });
   });
 
+  it('passes the steps of the thinking on to the request they belong to, and ignores malformed ones', async () => {
+    const context = setup();
+    const steps: unknown[] = [];
+    const reply = context.chat.send(
+      'hi',
+      () => undefined,
+      (step) => steps.push(step),
+    );
+    const id = await prepare(context);
+    const tell = (params: object) => {
+      context.fromCore({ method: 'chat/thinking', params });
+    };
+    tell({ requestId: id, block: 0, step: 'start' });
+    tell({ requestId: id, block: 0, step: 'text', text: 'Reading.' });
+    tell({ requestId: 999, block: 0, step: 'text', text: 'not mine' });
+    tell({ requestId: id, block: -1, step: 'start' });
+    tell({ requestId: id, block: 0, step: 'text' });
+    tell({ requestId: id, block: 0, step: 'end' });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+
+    expect(steps).toEqual([
+      { block: 0, step: 'start' },
+      { block: 0, step: 'text', text: 'Reading.' },
+      { block: 0, step: 'end' },
+    ]);
+  });
+
   it('does nothing when no reply is being written, and does not affect the next one', async () => {
     const context = setup();
     const { chat, sent, fromCore } = context;

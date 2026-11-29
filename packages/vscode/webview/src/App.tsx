@@ -7,12 +7,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ChatEntry } from '../../src/panelProtocol';
+import type { ChatEntry, ThinkingNote } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
 import type { ChatState, ChatStore } from './store';
-import { endNote, failureNote, formatElapsed, stopsReply } from './timing';
+import { endNote, failureNote, formatElapsed, headline, stopsReply, thoughtNote } from './timing';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -150,8 +150,21 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
       {pending !== null && (
         <>
           <UserMessage text={pending.text} />
+          {/* Thinking that has ended folds into one line each, in order. */}
+          {pending.thinking.map((block) =>
+            block.elapsedMs === undefined ? null : (
+              <Thought
+                key={block.block}
+                note={{ summary: block.summary, elapsedMs: block.elapsedMs }}
+              />
+            ),
+          )}
           {pending.reply === '' ? (
-            <Working key={pending.id} startedAt={pending.startedAt} />
+            <Working
+              key={pending.id}
+              startedAt={pending.startedAt}
+              thinking={pending.thinking.find((block) => block.elapsedMs === undefined)?.summary}
+            />
           ) : (
             <Markdown
               text={pending.reply}
@@ -195,6 +208,9 @@ function Entry({
   const note = endNote(entry.stopReason, entry.elapsedMs);
   return (
     <div className="group flex flex-col gap-1">
+      {entry.thinking?.map((thought, index) => (
+        <Thought key={index} note={thought} />
+      ))}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
       <div ref={shownRef}>
         {entry.text !== '' && (
@@ -222,6 +238,47 @@ function UserMessage({ text }: { text: string }): ReactNode {
   );
 }
 
+function workingLabel(thinking: string | undefined): string {
+  if (thinking === undefined) {
+    return 'Working';
+  }
+  const about = headline(thinking);
+  return about === undefined ? 'Thinking' : `Thinking: ${about}`;
+}
+
+/**
+ * A stretch of thinking that has ended: one quiet line with its time. With a
+ * summary it opens and closes on a click or a key. Without one it is plain
+ * text, so there is never a line that opens onto nothing.
+ */
+function Thought({ note }: { note: ThinkingNote }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const label = thoughtNote(note.elapsedMs);
+  const summary = note.summary.trim();
+  if (summary === '') {
+    return <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{label}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-1 text-[12px] text-[var(--vscode-descriptionForeground)]">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="thought-toggle flex items-center gap-1 self-start rounded"
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
+        {label}
+      </button>
+      {open && (
+        // Plain text: a summary is never drawn as Markdown or mistaken for the answer.
+        <p className="thought-summary whitespace-pre-wrap">{summary}</p>
+      )}
+    </div>
+  );
+}
+
 /** The quiet line that says how a request ended and how long it took. */
 function EndNote({ text }: { text: string }): ReactNode {
   return <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{text}</p>;
@@ -232,7 +289,14 @@ function EndNote({ text }: { text: string }): ReactNode {
  * mark, the word, and a timer that counts up. The timer is not read out as it
  * ticks; a screen reader is told by the status line of the chat.
  */
-function Working({ startedAt }: { startedAt: number }): ReactNode {
+function Working({
+  startedAt,
+  thinking,
+}: {
+  startedAt: number;
+  /** The summary so far, while the provider says the model is thinking. */
+  thinking?: string | undefined;
+}): ReactNode {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const timer = setInterval(() => {
@@ -244,9 +308,10 @@ function Working({ startedAt }: { startedAt: number }): ReactNode {
   }, []);
   return (
     <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
-      <Mark className="moving h-4 w-4" />
-      <span className="shimmer">Working</span>
-      <span aria-hidden="true" className="text-[12px] tabular-nums opacity-80">
+      <Mark className="moving h-4 w-4 flex-none" />
+      {/* "Thinking" only once the provider has said so, with a few words of what about. */}
+      <span className="shimmer min-w-0 truncate">{workingLabel(thinking)}</span>
+      <span aria-hidden="true" className="flex-none text-[12px] tabular-nums opacity-80">
         {formatElapsed(now - startedAt)}
       </span>
     </div>
