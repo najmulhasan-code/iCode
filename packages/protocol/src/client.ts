@@ -91,6 +91,15 @@ export class ClientConnection {
     return { id, response };
   }
 
+  /**
+   * Whether a request is still waiting for its answer. It stops waiting the
+   * moment its answer is read, before anything that awaits the answer runs,
+   * so a notification that arrives right behind the answer can be told apart.
+   */
+  isWaiting(id: RequestId): boolean {
+    return this.#pending.has(id);
+  }
+
   /** Sends a request and waits for its result. */
   request(method: string, params?: object): Promise<unknown> {
     return this.send(method, params).response;

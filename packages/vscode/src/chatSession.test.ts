@@ -57,8 +57,19 @@ function setup(options: { holdKey?: boolean; holdCore?: boolean; key?: string | 
   const fromCore = (message: object): void => {
     connection.receive(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   };
+  /** Several messages in one piece, as they arrive when the core writes them together. */
+  const fromCoreTogether = (messages: readonly object[]): void => {
+    connection.receive(
+      messages
+        .map(
+          (message) => `${JSON.stringify({ jsonrpc: '2.0', ...message })}
+`,
+        )
+        .join(''),
+    );
+  };
   const methods = () => sent.map((message) => ('method' in message ? message.method : 'response'));
-  return { chat, sent, state, key, core, fromCore, methods };
+  return { chat, sent, state, key, core, fromCore, fromCoreTogether, methods };
 }
 
 /**
@@ -301,6 +312,63 @@ describe('ChatSession.cancel', () => {
     });
 
     await expect(reply).resolves.toEqual({ stopReason: 'end', ...expected });
+  });
+
+  it('passes the steps of the thinking on to the request they belong to, and ignores malformed ones', async () => {
+    const context = setup();
+    const steps: unknown[] = [];
+    const reply = context.chat.send(
+      'hi',
+      () => undefined,
+      (step) => steps.push(step),
+    );
+    const id = await prepare(context);
+    const tell = (params: object) => {
+      context.fromCore({ method: 'chat/thinking', params });
+    };
+    tell({ requestId: id, block: 0, step: 'start' });
+    tell({ requestId: id, block: 0, step: 'text', text: 'Reading.' });
+    tell({ requestId: 999, block: 0, step: 'text', text: 'not mine' });
+    tell({ requestId: id, block: -1, step: 'start' });
+    tell({ requestId: id, block: 0, step: 'text' });
+    tell({ requestId: id, block: 0, step: 'end' });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+
+    expect(steps).toEqual([
+      { block: 0, step: 'start' },
+      { block: 0, step: 'text', text: 'Reading.' },
+      { block: 0, step: 'end' },
+    ]);
+  });
+
+  it.each<[string, object]>([
+    ['its answer', { result: { stopReason: 'end' } }],
+    ['a failure', { error: { code: -32004, message: 'failed', data: { kind: 'overloaded' } } }],
+  ])('passes nothing on that arrives right behind %s, in the same piece', async (_name, answer) => {
+    const context = setup();
+    const steps: unknown[] = [];
+    const pieces: string[] = [];
+    const reply = context.chat.send(
+      'hi',
+      (piece) => pieces.push(piece),
+      (step) => steps.push(step),
+    );
+    const id = await prepare(context);
+    context.fromCore({
+      method: 'chat/thinking',
+      params: { requestId: id, block: 0, step: 'start' },
+    });
+    // No turn of the event loop between the answer and what follows it.
+    context.fromCoreTogether([
+      { id, ...answer },
+      { method: 'chat/thinking', params: { requestId: id, block: 0, step: 'text', text: 'LATE' } },
+      { method: 'chat/delta', params: { requestId: id, text: 'LATE' } },
+    ]);
+    await reply.catch(() => undefined);
+
+    expect(steps).toEqual([{ block: 0, step: 'start' }]);
+    expect(pieces).toEqual([]);
   });
 
   it('does nothing when no reply is being written, and does not affect the next one', async () => {

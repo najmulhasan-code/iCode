@@ -1,7 +1,7 @@
 import type { ContextSize, StopReason } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type ChatBackend, ChatPanelController, type PanelMessage } from './chatPanel';
-import { ConversationLostError, type ConversationRef } from './chatSession';
+import { ConversationLostError, type ConversationRef, type ThinkingStep } from './chatSession';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -15,6 +15,7 @@ function fakeChat() {
     text: string;
     conversation: string;
     piece: (text: string) => void;
+    think: (step: ThinkingStep) => void;
     end: (stopReason: StopReason, context?: ContextSize) => void;
     fail: (message: string) => void;
   }[] = [];
@@ -28,7 +29,7 @@ function fakeChat() {
     hold?: Promise<void> | undefined;
   } = { current: undefined, lost: new Set() };
   const backend: ChatBackend = {
-    send: (text, onText) => {
+    send: (text, onText, onThinking) => {
       if (state.current !== undefined && state.lost.has(state.current.id)) {
         return Promise.reject(new ConversationLostError());
       }
@@ -41,6 +42,7 @@ function fakeChat() {
           text,
           conversation: state.current.id,
           piece: onText,
+          think: (step) => onThinking?.(step),
           end: (stopReason, context) => {
             resolve({ stopReason, ...(context === undefined ? {} : { context }) });
           },
@@ -185,6 +187,126 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
   context.sends.at(-1)?.end('end');
   await settle();
 }
+
+describe('the thinking of the model', () => {
+  it('goes to the page step by step, with the time the extension measured', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Reading ' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'the parser.' });
+    clock.elapsed += 9_400;
+    sends[0]?.think({ block: 0, step: 'end' });
+
+    expect(port.posted).toEqual([
+      { type: 'thinking', id: 1, block: 0, step: 'start' },
+      { type: 'thinking', id: 1, block: 0, step: 'text', text: 'Reading ' },
+      { type: 'thinking', id: 1, block: 0, step: 'text', text: 'the parser.' },
+      { type: 'thinking', id: 1, block: 0, step: 'end', elapsedMs: 9_400 },
+    ]);
+  });
+
+  it('is kept with the reply, apart from its text, and shown again when the chat is reopened', async () => {
+    const { controller, port, sends, clock } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Reading the parser.' });
+    clock.elapsed += 9_000;
+    sends[0]?.think({ block: 0, step: 'end' });
+    sends[0]?.piece('Done.');
+    sends[0]?.end('end');
+    await settle();
+
+    const thinking = [{ summary: 'Reading the parser.', elapsedMs: 9_000 }];
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', thinking });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({
+      kind: 'reply',
+      text: 'Done.',
+      thinking,
+    });
+  });
+
+  it('ends a block that was still open when the reply was stopped, once, with its time', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Still ' });
+    clock.elapsed += 6_000;
+    sends[0]?.end('cancelled');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      stopReason: 'cancelled',
+      thinking: [{ summary: 'Still ', elapsedMs: 6_000 }],
+    });
+    expect(port.posted.filter((message) => message.type === 'thinking')).toHaveLength(2);
+  });
+
+  it('stays readable after a failure, also when no text was written', async () => {
+    const { controller, port, sends, clock } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Reading.' });
+    clock.elapsed += 2_000;
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+
+    const thinking = [{ summary: 'Reading.', elapsedMs: 2_000 }];
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', thinking });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.slice(-2)).toMatchObject([
+      { kind: 'reply', text: '', thinking },
+      { kind: 'error' },
+    ]);
+  });
+
+  it('keeps several blocks in the order they started', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    for (const block of [0, 2]) {
+      sends[0]?.think({ block, step: 'start' });
+      sends[0]?.think({ block, step: 'text', text: `Block ${String(block)}.` });
+      sends[0]?.think({ block, step: 'end' });
+    }
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      thinking: [{ summary: 'Block 0.' }, { summary: 'Block 2.' }],
+    });
+  });
+
+  it('ignores a second start, and text or an end for a block that is unknown or has ended', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 5, step: 'text', text: 'no start' });
+    sends[0]?.think({ block: 5, step: 'end' });
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'end' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'late' });
+    sends[0]?.think({ block: 0, step: 'end' });
+
+    expect(port.posted.map((message) => (message.type === 'thinking' ? message.step : ''))).toEqual(
+      ['start', 'end'],
+    );
+  });
+
+  it('adds nothing to a reply without thinking', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted.at(-1)).not.toHaveProperty('thinking');
+  });
+});
 
 describe('how long a request took', () => {
   it('is measured from accepting the message to the end of the reply, and kept with the chat', async () => {

@@ -52,6 +52,47 @@ export function endNote(
   }
 }
 
+/** The line that stands for a stretch of thinking that has ended. */
+export function thoughtNote(elapsedMs: number): string {
+  return `Thought for ${spell(elapsedMs)}`;
+}
+
+/** The longest headline the working line shows. */
+const HEADLINE_LENGTH = 48;
+
+/**
+ * A few words of what the model is thinking about, from the summary so far:
+ * the start of its latest sentence, cut at a word. The words are the model's
+ * own prose and are shown as such, after "Thinking:", never as a title. A
+ * sentence that has only just begun says nothing yet, so the one before it
+ * stays. Nothing is returned while there is nothing worth showing.
+ */
+export function headline(summary: string): string | undefined {
+  // A word that is still arriving is left out, so the line changes word by
+  // word and never letter by letter.
+  const whole = /[\s.!?:,;]$/.test(summary) ? summary : summary.replace(/\S+$/, '');
+  const sentences = whole
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(?<=[.!?:])\s+/)
+    .filter((sentence) => sentence !== '');
+  const latest = sentences.at(-1);
+  if (latest === undefined) {
+    return undefined;
+  }
+  const chosen = latest.length < 12 && sentences.length > 1 ? sentences.at(-2) : latest;
+  // A word or two that grows letter by letter only flickers.
+  if (chosen === undefined || chosen.length < 12) {
+    return undefined;
+  }
+  if (chosen.length <= HEADLINE_LENGTH) {
+    return chosen.replace(/[.:]$/, '');
+  }
+  const cut = chosen.slice(0, HEADLINE_LENGTH);
+  const atWord = cut.lastIndexOf(' ');
+  return `${(atWord > 20 ? cut.slice(0, atWord) : cut).replace(/[,;:]$/, '')}…`;
+}
+
 /** The quiet line under a failure, when its time is known. */
 export function failureNote(elapsedMs: number | undefined): string | undefined {
   return elapsedMs === undefined ? undefined : `Failed after ${spell(elapsedMs)}`;
@@ -81,4 +122,32 @@ export function stopsReply(
     !event.isComposing &&
     !event.defaultPrevented
   );
+}
+
+/**
+ * Whether the composer takes the cursor when a reply has ended: only when
+ * nothing else holds it. `active` is the element with the focus, `page` the
+ * element that has it when nothing does, `composer` the text box itself.
+ */
+export function composerTakesFocus(active: unknown, page: unknown, composer: unknown): boolean {
+  return active === null || active === page || active === composer;
+}
+
+/**
+ * What a key press in the text box does. A fresh press of Enter sends the
+ * message. The repeats of a held Enter do nothing at all: a key held on
+ * another control, such as Stop, must not send what is typed once the cursor
+ * arrives here. Shift with Enter, a key that finishes a composed character,
+ * and every other key are left to the text box.
+ */
+export function enterKey(event: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly repeat: boolean;
+  readonly isComposing: boolean;
+}): 'send' | 'nothing' | 'other' {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) {
+    return 'other';
+  }
+  return event.repeat ? 'nothing' : 'send';
 }

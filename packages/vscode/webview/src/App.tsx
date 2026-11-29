@@ -7,12 +7,21 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ChatEntry } from '../../src/panelProtocol';
+import type { ChatEntry, ThinkingNote } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import type { ChatState, ChatStore } from './store';
-import { endNote, failureNote, formatElapsed, stopsReply } from './timing';
+import type { ChatState, ChatStore, PendingThinking } from './store';
+import {
+  composerTakesFocus,
+  endNote,
+  enterKey,
+  failureNote,
+  formatElapsed,
+  headline,
+  stopsReply,
+  thoughtNote,
+} from './timing';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -132,6 +141,20 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
     }
   };
   const { pending } = state;
+  // The message being answered and its reply stand where their entries will.
+  const shown: readonly (ChatEntry | LiveReply)[] =
+    pending === null
+      ? state.entries
+      : [
+          ...state.entries,
+          { kind: 'user', text: pending.text },
+          {
+            kind: 'live',
+            text: pending.reply,
+            thinking: pending.thinking,
+            startedAt: pending.startedAt,
+          },
+        ];
   return (
     <div
       ref={scroller}
@@ -144,28 +167,19 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
         atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
       }}
     >
-      {state.entries.map((entry, index) => (
+      {shown.map((entry, index) => (
         <Entry key={index} entry={entry} store={store} shownRef={register(index)} />
       ))}
-      {pending !== null && (
-        <>
-          <UserMessage text={pending.text} />
-          {pending.reply === '' ? (
-            <Working key={pending.id} startedAt={pending.startedAt} />
-          ) : (
-            <Markdown
-              text={pending.reply}
-              streaming
-              onOpenLink={(url) => {
-                store.openLink(url);
-              }}
-              onCopy={(text) => store.copy(text)}
-            />
-          )}
-        </>
-      )}
     </div>
   );
+}
+
+/** The reply that is being written, drawn in the place its entry will take. */
+interface LiveReply {
+  readonly kind: 'live';
+  readonly text: string;
+  readonly thinking: readonly PendingThinking[];
+  readonly startedAt: number;
 }
 
 function Entry({
@@ -173,7 +187,7 @@ function Entry({
   store,
   shownRef,
 }: {
-  entry: ChatEntry;
+  entry: ChatEntry | LiveReply;
   store: ChatStore;
   /** Receives the element that shows the entry's outcome. */
   shownRef: (element: HTMLElement | null) => void;
@@ -192,24 +206,79 @@ function Entry({
       </div>
     );
   }
-  const note = endNote(entry.stopReason, entry.elapsedMs);
+  // A reply is drawn by the same component while it is written and once it
+  // has ended, in the same place, so what the person opened stays open.
+  if (entry.kind === 'live') {
+    return (
+      <Reply
+        text={entry.text}
+        thinking={entry.thinking}
+        startedAt={entry.startedAt}
+        store={store}
+        shownRef={shownRef}
+      />
+    );
+  }
+  return (
+    <Reply
+      text={entry.text}
+      thinking={entry.thinking ?? []}
+      note={endNote(entry.stopReason, entry.elapsedMs)}
+      store={store}
+      shownRef={shownRef}
+    />
+  );
+}
+
+/**
+ * One reply: its thinking, folded, then its text, then what is going on now
+ * or how it ended. `startedAt` is set while the reply is being written.
+ */
+export function Reply({
+  text,
+  thinking,
+  startedAt,
+  note,
+  store,
+  shownRef,
+}: {
+  text: string;
+  /** A stretch without a time has not ended yet. */
+  thinking: readonly { readonly summary: string; readonly elapsedMs?: number }[];
+  startedAt?: number | undefined;
+  note?: string | undefined;
+  store: ChatStore;
+  shownRef: (element: HTMLElement | null) => void;
+}): ReactNode {
+  const live = startedAt !== undefined;
+  const active = live ? thinking.find((block) => block.elapsedMs === undefined) : undefined;
   return (
     <div className="group flex flex-col gap-1">
+      {/* Thinking that has ended folds into one line each, in the order it started. */}
+      {thinking.map((block, index) =>
+        block.elapsedMs === undefined ? null : (
+          <Thought key={index} note={{ summary: block.summary, elapsedMs: block.elapsedMs }} />
+        ),
+      )}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
       <div ref={shownRef}>
-        {entry.text !== '' && (
+        {text !== '' && (
           <Markdown
-            text={entry.text}
-            streaming={false}
-            onCopy={(text) => store.copy(text)}
+            text={text}
+            streaming={live}
+            onCopy={(copied) => store.copy(copied)}
             onOpenLink={(url) => {
               store.openLink(url);
             }}
           />
         )}
       </div>
+      {/* Shown until the text starts, and again whenever the model thinks once more. */}
+      {live && (text === '' || active !== undefined) && (
+        <Working startedAt={startedAt} thinking={active?.summary} />
+      )}
       {note !== undefined && <EndNote text={note} />}
-      {entry.text !== '' && <ReplyActions text={entry.text} store={store} />}
+      {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
   );
 }
@@ -218,6 +287,47 @@ function UserMessage({ text }: { text: string }): ReactNode {
   return (
     <div className="max-w-[85%] self-end rounded-xl border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-3 py-1.5 break-words whitespace-pre-wrap text-[var(--vscode-input-foreground)]">
       {text}
+    </div>
+  );
+}
+
+function workingLabel(thinking: string | undefined): string {
+  if (thinking === undefined) {
+    return 'Working';
+  }
+  const about = headline(thinking);
+  return about === undefined ? 'Thinking' : `Thinking: ${about}`;
+}
+
+/**
+ * A stretch of thinking that has ended: one quiet line with its time. With a
+ * summary it opens and closes on a click or a key. Without one it is plain
+ * text, so there is never a line that opens onto nothing.
+ */
+function Thought({ note }: { note: ThinkingNote }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const label = thoughtNote(note.elapsedMs);
+  const summary = note.summary.trim();
+  if (summary === '') {
+    return <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{label}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-1 text-[12px] text-[var(--vscode-descriptionForeground)]">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="thought-toggle flex items-center gap-1 self-start rounded"
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
+        {label}
+      </button>
+      {open && (
+        // Plain text: a summary is never drawn as Markdown or mistaken for the answer.
+        <p className="thought-summary whitespace-pre-wrap">{summary}</p>
+      )}
     </div>
   );
 }
@@ -232,7 +342,14 @@ function EndNote({ text }: { text: string }): ReactNode {
  * mark, the word, and a timer that counts up. The timer is not read out as it
  * ticks; a screen reader is told by the status line of the chat.
  */
-function Working({ startedAt }: { startedAt: number }): ReactNode {
+function Working({
+  startedAt,
+  thinking,
+}: {
+  startedAt: number;
+  /** The summary so far, while the provider says the model is thinking. */
+  thinking?: string | undefined;
+}): ReactNode {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const timer = setInterval(() => {
@@ -244,9 +361,10 @@ function Working({ startedAt }: { startedAt: number }): ReactNode {
   }, []);
   return (
     <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
-      <Mark className="moving h-4 w-4" />
-      <span className="shimmer">Working</span>
-      <span aria-hidden="true" className="text-[12px] tabular-nums opacity-80">
+      <Mark className="moving h-4 w-4 flex-none" />
+      {/* "Thinking" only once the provider has said so, with a few words of what about. */}
+      <span className="shimmer min-w-0 truncate">{workingLabel(thinking)}</span>
+      <span aria-hidden="true" className="flex-none text-[12px] tabular-nums opacity-80">
         {formatElapsed(now - startedAt)}
       </span>
     </div>
@@ -299,6 +417,13 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   useEffect(() => {
     input.current?.focus();
   }, [state.focusComposer]);
+  // After a reply the cursor comes back here, unless the person has put it
+  // somewhere else, such as on a line of the reply they opened.
+  useEffect(() => {
+    if (composerTakesFocus(document.activeElement, document.body, input.current)) {
+      input.current?.focus();
+    }
+  }, [state.replyEnded]);
   const placeholder =
     state.entries.length === 0 ? 'Describe a task' : 'Ask a follow-up or describe a task';
   return (
@@ -321,8 +446,16 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           }}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
             // Enter sends. Shift and Enter starts a new line.
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            const enter = enterKey({
+              key: event.key,
+              shiftKey: event.shiftKey,
+              repeat: event.repeat,
+              isComposing: event.nativeEvent.isComposing,
+            });
+            if (enter !== 'other') {
               event.preventDefault();
+            }
+            if (enter === 'send') {
               store.send();
             }
           }}
@@ -332,12 +465,18 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {working ? (
+            // The two buttons are separate elements. Otherwise the Stop button
+            // that has the focus would become the Send button and keep it,
+            // and the next key press would send what is typed.
             <button
+              key="stop"
               type="button"
               aria-label="Stop"
               title="Stop"
               onClick={() => {
                 store.stop();
+                // The button goes away, so the cursor returns to the text.
+                input.current?.focus();
               }}
               className="round-button flex h-[26px] w-[26px] items-center justify-center rounded-full"
             >
@@ -345,6 +484,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             </button>
           ) : (
             <button
+              key="send"
               type="submit"
               aria-label="Send"
               title="Send"

@@ -2,6 +2,7 @@ import {
   CANCEL_METHOD,
   CHAT_DELTA_METHOD,
   CHAT_SEND_METHOD,
+  CHAT_THINKING_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChatDeltaParams,
@@ -16,6 +17,7 @@ import {
   SET_MODEL_METHOD,
   type SetModelParams,
   type StopReason,
+  isChatThinkingParams,
   isConversationCreateResult,
 } from '@icode/protocol';
 import type { CoreSession } from './coreProcess';
@@ -72,6 +74,18 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
   ['connection', 'The provider could not be reached. Check the connection and the address.'],
 ]);
 
+/** One step of the model's thinking during a reply, as the core tells it. */
+export type ThinkingStep =
+  | { readonly block: number; readonly step: 'start' | 'end' }
+  | { readonly block: number; readonly step: 'text'; readonly text: string };
+
+interface ReplyListener {
+  readonly onText: (text: string) => void;
+  readonly onThinking: ((step: ThinkingStep) => void) | undefined;
+  /** Whether the request still waits for its answer. Nothing is passed on after that. */
+  readonly waiting: () => boolean;
+}
+
 /** How a reply ended, and where the conversation's context stands if the core said. */
 export interface ReplyEnd {
   readonly stopReason: StopReason;
@@ -122,7 +136,7 @@ function toChatError(error: unknown): ChatError {
  */
 export class ChatSession {
   readonly #dependencies: ChatSessionDependencies;
-  readonly #listeners = new Map<RequestId, (text: string) => void>();
+  readonly #listeners = new Map<RequestId, ReplyListener>();
   #applied: { readonly generation: number; readonly fingerprint: string } | undefined;
   #conversation: ConversationRef | undefined;
   #active: { readonly session: CoreSession; readonly id: RequestId } | undefined;
@@ -137,13 +151,34 @@ export class ChatSession {
 
   /** Routes a notification from the core to the request it belongs to. */
   handleNotification(notification: NotificationMessage): void {
+    if (notification.method === CHAT_THINKING_METHOD) {
+      const step = notification.params;
+      if (isChatThinkingParams(step)) {
+        this.#listenerOf(step.requestId)?.onThinking?.(
+          step.step === 'text'
+            ? { block: step.block, step: 'text', text: step.text }
+            : { block: step.block, step: step.step },
+        );
+      }
+      return;
+    }
     if (notification.method !== CHAT_DELTA_METHOD) {
       return;
     }
     const params = notification.params as Partial<ChatDeltaParams> | undefined;
     if (params?.requestId !== undefined && typeof params.text === 'string') {
-      this.#listeners.get(params.requestId)?.(params.text);
+      this.#listenerOf(params.requestId)?.onText(params.text);
     }
+  }
+
+  /**
+   * The listener of a request that still waits for its answer. The listener
+   * is removed a moment after the answer is read, so a piece that arrives
+   * right behind the answer is refused here.
+   */
+  #listenerOf(id: RequestId): ReplyListener | undefined {
+    const listener = this.#listeners.get(id);
+    return listener?.waiting() === true ? listener : undefined;
   }
 
   /**
@@ -153,7 +188,11 @@ export class ChatSession {
    *
    * @throws ChatError with a message for the person using the editor.
    */
-  async send(text: string, onText: (text: string) => void): Promise<ReplyEnd> {
+  async send(
+    text: string,
+    onText: (text: string) => void,
+    onThinking?: (step: ThinkingStep) => void,
+  ): Promise<ReplyEnd> {
     // One reply at a time: the settings sent to the core and the reply that
     // follows must belong to the same request.
     if (this.#sending) {
@@ -212,7 +251,11 @@ export class ChatSession {
 
       const chat: ChatSendParams = { conversationId: this.#conversation.id, text };
       const sent = session.connection.send(CHAT_SEND_METHOD, chat);
-      this.#listeners.set(sent.id, onText);
+      this.#listeners.set(sent.id, {
+        onText,
+        onThinking,
+        waiting: () => session.connection.isWaiting(sent.id),
+      });
       this.#active = { session, id: sent.id };
       try {
         const result = (await sent.response) as ChatSendResult;

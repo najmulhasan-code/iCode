@@ -185,7 +185,18 @@ body {
   background: var(--vscode-toolbar-hoverBackground);
 }
 
+.thought-toggle:hover {
+  color: var(--vscode-foreground);
+}
+
+.thought-summary {
+  margin-left: 6px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--vscode-widget-border, var(--vscode-input-border, currentColor));
+}
+
 .icon-button:focus-visible,
+.thought-toggle:focus-visible,
 .round-button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
