@@ -1,5 +1,6 @@
 import { type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { MAX_ELAPSED_MS } from '@icode/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
 import { Conversation } from './conversation.js';
@@ -12,11 +13,12 @@ import {
   textMessage,
 } from './model.js';
 import {
+  INTERNAL_FAILURE,
   type RequestDescription,
+  SessionRecordError,
   type SessionReading,
   type TurnEnd,
   type TurnStart,
-  canContinue,
   messagesForRequest,
   readSession,
   readTurnEnd,
@@ -25,7 +27,8 @@ import {
   turnStartBody,
 } from './sessionRecords.js';
 
-type Line = [JournalKind, Record<string, unknown>];
+type Body = Readonly<Record<string, unknown>>;
+type Line = [JournalKind, Body];
 
 const HEADER: Line = ['header', { format: 1, file: 'file-1' }];
 const REQUEST: RequestDescription = {
@@ -33,7 +36,6 @@ const REQUEST: RequestDescription = {
   builder: 1,
   endpoint: 'https://api.example',
   model: 'model-a',
-  settings: { thinking: 'adaptive' },
 };
 
 /**
@@ -54,7 +56,15 @@ function written(lines: readonly Line[]): readonly JournalRecord[] {
   return read.records;
 }
 
+/** The session the lines hold, after a header. It must hold no damage. */
 function reading(lines: readonly Line[]): SessionReading {
+  const read = damaged(lines);
+  expect(read.damage).toBeUndefined();
+  return read;
+}
+
+/** The session the lines hold, after a header, whether or not a line is bad. */
+function damaged(lines: readonly Line[]): SessionReading {
   const read = readSession(written([HEADER, ...lines]));
   if (typeof read === 'string') {
     throw new Error(read);
@@ -62,15 +72,9 @@ function reading(lines: readonly Line[]): SessionReading {
   return read;
 }
 
-function refusal(lines: readonly Line[]): string {
-  const read = readSession(written([HEADER, ...lines]));
-  expect(read).toBeTypeOf('string');
-  return read as string;
-}
-
-const start = (turn: number, user = `question ${String(turn)}`): Line => [
+const start = (turn: number, user = `question ${String(turn)}`, at?: number): Line => [
   'turn-start',
-  turnStartBody({ turn, user, request: REQUEST }),
+  turnStartBody({ turn, user, request: REQUEST, ...(at === undefined ? {} : { at }) }),
 ];
 const end = (ended: TurnEnd): Line => ['turn-end', turnEndBody(ended)];
 const text = (value: string): MessagePart => ({ kind: 'text', text: value });
@@ -78,59 +82,113 @@ const text = (value: string): MessagePart => ({ kind: 'text', text: value });
 /** A turn that was answered and kept, as plain text. */
 const kept = (turn: number, answer = `answer ${String(turn)}`): Line[] => [
   start(turn),
-  end({
-    turn,
-    outcome: 'reply',
-    stopReason: 'end',
-    text: answer,
-    kept: true,
-    parts: [text(answer)],
-  }),
+  end({ turn, outcome: 'reply', stopReason: 'end', text: answer, parts: [text(answer)] }),
+];
+const failed = (turn: number): Line[] => [
+  start(turn),
+  end({ turn, outcome: 'failed', kind: 'connection', text: '' }),
 ];
 
 describe('the body of a line that starts a turn', () => {
   it('comes back as it was written', () => {
-    const started: TurnStart = { turn: 3, user: ' as typed\n', request: REQUEST };
+    const started: TurnStart = { turn: 3, user: ' as typed\n', request: REQUEST, at: 1_700_000 };
 
-    expect(readTurnStart(turnStartBody(started))).toEqual(started);
+    expect(readTurnStart(turnStartBody(started))).toStrictEqual(started);
   });
 
-  it('says only what is known about the request', () => {
+  it('says only what is known', () => {
     const body = turnStartBody({
       turn: 0,
       user: 'hi',
       request: { adapter: 'scripted', builder: 1 },
     });
 
-    expect(body).toEqual({ turn: 0, user: 'hi', request: { adapter: 'scripted', builder: 1 } });
-    expect(Object.keys(body.request as object)).toEqual(['adapter', 'builder']);
-    expect(readTurnStart(body)).toEqual({
+    expect(JSON.stringify(body)).toBe(
+      '{"turn":0,"user":"hi","request":{"adapter":"scripted","builder":1}}',
+    );
+    expect(readTurnStart(body)).toStrictEqual({
       turn: 0,
       user: 'hi',
       request: { adapter: 'scripted', builder: 1 },
     });
   });
 
-  it.each<[string, Record<string, unknown>]>([
-    ['no number', { user: 'hi', request: REQUEST }],
-    ['a number that is not a count', { turn: -1, user: 'hi', request: REQUEST }],
-    ['a number as text', { turn: '0', user: 'hi', request: REQUEST }],
-    ['no text', { turn: 0, request: REQUEST }],
-    ['a text that is not text', { turn: 0, user: ['hi'], request: REQUEST }],
-    ['no request', { turn: 0, user: 'hi' }],
-    ['a request that is a list', { turn: 0, user: 'hi', request: [] }],
-    ['a request without an adapter', { turn: 0, user: 'hi', request: { builder: 1 } }],
-    ['a request without a version of building', { turn: 0, user: 'hi', request: { adapter: 'a' } }],
+  it('cannot be changed after it is made, and shares nothing with what it was made from', () => {
+    const request = { ...REQUEST };
+    const body = turnStartBody({ turn: 0, user: 'hi', request });
+    request.model = 'changed later';
+
+    expect(Object.isFrozen(body)).toBe(true);
+    expect(Object.isFrozen(body.request)).toBe(true);
+    expect((body.request as RequestDescription).model).toBe('model-a');
+  });
+
+  const good = { turn: 0, user: 'hi', request: REQUEST };
+  it.each<[string, Record<string, unknown>, string]>([
+    ['no number', { ...good, turn: undefined }, 'a turn starts without its number'],
+    ['a number below zero', { ...good, turn: -1 }, 'a turn starts without its number'],
+    ['a number with a fraction', { ...good, turn: 0.5 }, 'a turn starts without its number'],
+    ['a number as text', { ...good, turn: '0' }, 'a turn starts without its number'],
+    ['no text', { ...good, user: undefined }, 'a turn starts without its text'],
+    ['a text that is a list', { ...good, user: ['hi'] }, 'a turn starts without its text'],
+    ['an empty text', { ...good, user: '' }, 'a turn starts without its text'],
+    ['a text of spaces only', { ...good, user: ' \n\t' }, 'a turn starts without its text'],
+    ['no request', { ...good, request: undefined }, 'a request names no adapter'],
+    ['a request that is a list', { ...good, request: [] }, 'a request names no adapter'],
+    ['a request that is nothing', { ...good, request: null }, 'a request names no adapter'],
+    ['no adapter', { ...good, request: { builder: 1 } }, 'a request names no adapter'],
     [
-      'a version of building that is not a count',
-      { turn: 0, user: 'hi', request: { adapter: 'a', builder: 1.5 } },
+      'an empty adapter',
+      { ...good, request: { adapter: '', builder: 1 } },
+      'a request names no adapter',
     ],
-    ['an address that is not text', { turn: 0, user: 'hi', request: { ...REQUEST, endpoint: 1 } }],
-    ['a model that is not text', { turn: 0, user: 'hi', request: { ...REQUEST, model: 1 } }],
-    ['settings that are a list', { turn: 0, user: 'hi', request: { ...REQUEST, settings: [] } }],
-    ['settings that are text', { turn: 0, user: 'hi', request: { ...REQUEST, settings: 'x' } }],
-  ])('is refused with %s', (_name, body) => {
-    expect(readTurnStart(body)).toBeTypeOf('string');
+    [
+      'no version of building',
+      { ...good, request: { adapter: 'a' } },
+      'a request names no version of building',
+    ],
+    [
+      'a version of building with a fraction',
+      { ...good, request: { adapter: 'a', builder: 1.5 } },
+      'a request names no version of building',
+    ],
+    [
+      'an address that is a number',
+      { ...good, request: { ...REQUEST, endpoint: 1 } },
+      'the address of a request is not written as an address is written',
+    ],
+    [
+      'an address written another way than the one way',
+      { ...good, request: { ...REQUEST, endpoint: 'https://API.example/' } },
+      'the address of a request is not written as an address is written',
+    ],
+    [
+      'an address with a query, where a key could be',
+      { ...good, request: { ...REQUEST, endpoint: 'https://api.example/v1?api-key=secret' } },
+      'the address of a request is not written as an address is written',
+    ],
+    [
+      'an address with a user name',
+      { ...good, request: { ...REQUEST, endpoint: ['https://user', 'api.example'].join('@') } },
+      'the address of a request is not written as an address is written',
+    ],
+    [
+      'a model that is a number',
+      { ...good, request: { ...REQUEST, model: 1 } },
+      'the model of a request is not text',
+    ],
+    ['a time that is text', { ...good, at: 'now' }, 'the time of a line is not a count'],
+    ['a time below zero', { ...good, at: -1 }, 'the time of a line is not a count'],
+  ])('is refused with %s, by the reader and by the writer', (_name, body, reason) => {
+    expect(readTurnStart(body)).toBe(reason);
+    expect(() => turnStartBody(body as unknown as TurnStart)).toThrow(SessionRecordError);
+  });
+
+  it('does not hold settings, where a key could end up', () => {
+    const withSettings = { ...REQUEST, settings: { apiKey: 'secret' } };
+    const read = readTurnStart({ turn: 0, user: 'hi', request: withSettings });
+
+    expect(JSON.stringify(read)).not.toContain('secret');
   });
 });
 
@@ -140,7 +198,6 @@ const FULL_REPLY: TurnEnd = {
   outcome: 'reply',
   stopReason: 'end',
   text: 'Hello.',
-  kept: true,
   parts: [
     { kind: 'provider', source: { ...BLOCK, block: { type: 'thinking', signature: 'sig' } } },
     { kind: 'text', text: 'Hello.', source: { ...BLOCK, block: { type: 'text', text: 'Hello.' } } },
@@ -151,6 +208,7 @@ const FULL_REPLY: TurnEnd = {
   rerouted: true,
   elapsedMs: 1200,
   thinking: [{ summary: 'Thought about it.', elapsedMs: 800 }],
+  at: 1_700_000_000_000,
 };
 
 describe('the body of a line that ends a turn', () => {
@@ -158,7 +216,15 @@ describe('the body of a line that ends a turn', () => {
     ['a reply with everything known', FULL_REPLY],
     [
       'a reply with nothing but what must be there',
-      { turn: 2, outcome: 'reply', stopReason: 'refusal', text: '', kept: false },
+      { turn: 2, outcome: 'reply', stopReason: 'refusal', text: '' },
+    ],
+    [
+      'a reply that was declined after it wrote text',
+      { turn: 2, outcome: 'reply', stopReason: 'refusal', text: 'I cannot', elapsedMs: 5 },
+    ],
+    [
+      'a reply that reached its limit',
+      { turn: 0, outcome: 'reply', stopReason: 'max_tokens', text: 'a', parts: [text('a')] },
     ],
     [
       'a reply that was stopped and kept as its text',
@@ -167,9 +233,22 @@ describe('the body of a line that ends a turn', () => {
         outcome: 'reply',
         stopReason: 'cancelled',
         text: 'Half a',
-        kept: true,
         parts: [text('Half a')],
         elapsedMs: 0,
+      },
+    ],
+    [
+      'a reply that was stopped before it wrote anything',
+      { turn: 1, outcome: 'reply', stopReason: 'cancelled', text: '' },
+    ],
+    [
+      'a reply without text that counts were given for',
+      {
+        turn: 1,
+        outcome: 'reply',
+        stopReason: 'end',
+        text: '',
+        usage: { inputTokens: 3, outputTokens: 0 },
       },
     ],
     [
@@ -177,32 +256,51 @@ describe('the body of a line that ends a turn', () => {
       {
         turn: 1,
         outcome: 'failed',
-        kind: 'network',
-        message: 'The connection was lost.',
+        kind: 'connection',
         text: 'Half a',
         elapsedMs: 3000,
         thinking: [{ summary: '', elapsedMs: 0 }],
+        at: 5,
       },
     ],
+    ['a failure before any text', { turn: 0, outcome: 'failed', kind: 'authentication', text: '' }],
     [
-      'a failure before any text',
-      { turn: 0, outcome: 'failed', kind: 'auth', message: 'The key was refused.', text: '' },
+      'a failure that did not come from the model',
+      { turn: 0, outcome: 'failed', kind: INTERNAL_FAILURE, text: '' },
     ],
-    ['a turn the core stopped under', { turn: 0, outcome: 'interrupted', why: 'stopped' }],
+    [
+      'a failure of a kind this code does not know',
+      { turn: 0, outcome: 'failed', kind: 'a_later_kind', text: '' },
+    ],
+    ['a turn the core stopped under', { turn: 0, outcome: 'interrupted', why: 'core-stopped' }],
+    [
+      'a turn the core stopped under, with what it had',
+      {
+        turn: 0,
+        outcome: 'interrupted',
+        why: 'core-stopped',
+        text: 'Half a',
+        elapsedMs: 9,
+        thinking: [{ summary: 'Began.', elapsedMs: 4 }],
+        at: 7,
+      },
+    ],
     ['a turn copied while open', { turn: 0, outcome: 'interrupted', why: 'copied' }],
+    ['an outcome not saved for the setting', { turn: 0, outcome: 'not-saved', why: 'setting' }],
+    ['an outcome not saved for its size', { turn: 0, outcome: 'not-saved', why: 'too-large' }],
   ])('comes back as it was written: %s', (_name, ended) => {
     const body = turnEndBody(ended);
 
-    expect(readTurnEnd(body)).toEqual(ended);
+    expect(readTurnEnd(body)).toStrictEqual(ended);
     // Through the bytes of a line as well. A note may hold any body, so the
     // turn needs no turns before it here.
     const [, line] = written([HEADER, ['note', body]]);
-    expect(readTurnEnd(line?.body ?? {})).toEqual(ended);
+    expect(readTurnEnd(line?.body ?? {})).toStrictEqual(ended);
   });
 
   it('tells a count that is not known from a count of zero', () => {
     const unknown = readTurnEnd(
-      turnEndBody({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'a', kept: false }),
+      turnEndBody({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'a', parts: [text('a')] }),
     );
     const zero = readTurnEnd(
       turnEndBody({
@@ -210,142 +308,390 @@ describe('the body of a line that ends a turn', () => {
         outcome: 'reply',
         stopReason: 'end',
         text: 'a',
-        kept: false,
+        parts: [text('a')],
         usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
         context: { usedTokens: 0 },
         elapsedMs: 0,
         thinking: [],
+        at: 0,
       }),
     );
 
-    for (const member of ['usage', 'context', 'elapsedMs', 'thinking', 'model', 'rerouted']) {
-      expect(unknown).not.toHaveProperty(member);
-    }
-    expect(zero).toMatchObject({
+    expect(Object.keys(unknown as object)).toEqual([
+      'turn',
+      'outcome',
+      'stopReason',
+      'text',
+      'parts',
+    ]);
+    expect(zero).toStrictEqual({
+      turn: 0,
+      outcome: 'reply',
+      stopReason: 'end',
+      text: 'a',
+      parts: [text('a')],
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
       context: { usedTokens: 0 },
       elapsedMs: 0,
       thinking: [],
+      at: 0,
     });
-    expect((zero as { usage: object }).usage).not.toHaveProperty('cacheWriteTokens');
-    expect((zero as { context: object }).context).not.toHaveProperty('limitTokens');
   });
 
-  it('writes nothing for what is not known', () => {
+  it('writes nothing for what is not known, also when it is given as undefined', () => {
     const body = turnEndBody({
       turn: 0,
       outcome: 'reply',
       stopReason: 'end',
       text: 'a',
-      kept: false,
-    });
+      parts: [{ kind: 'text', text: 'a', source: { ...BLOCK, model: undefined, block: 1 } }],
+      usage: undefined,
+      elapsedMs: undefined,
+    } as unknown as TurnEnd);
 
-    expect(Object.keys(body)).toEqual(['turn', 'outcome', 'stopReason', 'text', 'kept']);
+    expect(JSON.stringify(body)).toBe(
+      '{"turn":0,"outcome":"reply","stopReason":"end","text":"a","parts":[{"kind":"text","text":"a",' +
+        '"source":{"adapter":"anthropic","endpoint":"https://api.example","block":1}}]}',
+    );
   });
 
-  const reply = { turn: 0, outcome: 'reply', stopReason: 'end', text: 'a', kept: false };
-  const keptReply = { ...reply, kept: true, parts: [{ kind: 'text', text: 'a' }] };
-  const source = { adapter: 'a', endpoint: 'e', block: {} };
-  it.each<[string, Record<string, unknown>]>([
-    ['no number', { outcome: 'interrupted', why: 'stopped' }],
-    ['an outcome this format does not know', { ...reply, outcome: 'paused' }],
-    ['no outcome', { turn: 0, text: 'a' }],
-    ['an interruption that does not say why', { turn: 0, outcome: 'interrupted' }],
-    ['an interruption for an unknown reason', { turn: 0, outcome: 'interrupted', why: 'x' }],
-    ['a reply without its text', { turn: 0, outcome: 'reply', stopReason: 'end', kept: false }],
-    ['a reply that does not say how it stopped', { ...reply, stopReason: undefined }],
-    ['a reply that stopped in an unknown way', { ...reply, stopReason: 'tired' }],
-    ['a reply that does not say whether it was kept', { ...reply, kept: undefined }],
-    ['a kept reply without parts', { ...reply, kept: true }],
-    ['a reply that is not kept and holds parts', { ...keptReply, kept: false }],
-    ['parts that are not a list', { ...keptReply, parts: { kind: 'text', text: 'a' } }],
-    ['an empty list of parts', { ...keptReply, parts: [] }],
+  it('ignores a member it does not know', () => {
+    const body = { ...turnEndBody(FULL_REPLY), later: { anything: true } };
+
+    expect(readTurnEnd(body)).toStrictEqual(FULL_REPLY);
+  });
+
+  const reply = { turn: 0, outcome: 'reply', stopReason: 'end', text: 'a' };
+  const keptReply = { ...reply, parts: [{ kind: 'text', text: 'a' }] };
+  const source = { adapter: 'a', endpoint: 'https://e.example', block: {} };
+  const sourced = (from: unknown) => ({
+    ...keptReply,
+    parts: [{ kind: 'text', text: 'a', source: from }],
+  });
+  const NO_KIND = 'a part of a reply is of no known kind';
+  const NO_TEXT = 'a kept reply holds no text';
+  const NOT_COUNTS = 'the counts of a turn are not counts that fit together';
+  const NO_TIME = 'the time a turn took is not a time';
+  const NO_NOTE = 'a stretch of thinking has no summary or no time';
+  it.each<[string, Record<string, unknown>, string]>([
+    ['no number', { ...reply, turn: undefined }, 'a turn ends without its number'],
+    ['a number with a fraction', { ...reply, turn: 1.5 }, 'a turn ends without its number'],
+    [
+      'an outcome this format does not know',
+      { ...reply, outcome: 'paused' },
+      'a turn ends in a way this format does not know',
+    ],
+    ['no outcome', { turn: 0, text: 'a' }, 'a turn ends in a way this format does not know'],
+    [
+      'an interruption that does not say why',
+      { turn: 0, outcome: 'interrupted' },
+      'an interrupted turn does not say why',
+    ],
+    [
+      'an interruption for an unknown reason',
+      { turn: 0, outcome: 'interrupted', why: 'stopped' },
+      'an interrupted turn does not say why',
+    ],
+    [
+      'an interruption whose text is a number',
+      { turn: 0, outcome: 'interrupted', why: 'copied', text: 1 },
+      'the text of an interrupted turn is not text',
+    ],
+    [
+      'an interruption whose time is not a time',
+      { turn: 0, outcome: 'interrupted', why: 'copied', elapsedMs: -1 },
+      NO_TIME,
+    ],
+    [
+      'an outcome not saved that does not say why',
+      { turn: 0, outcome: 'not-saved' },
+      'a turn whose outcome was not saved does not say why',
+    ],
+    [
+      'an outcome not saved for an unknown reason',
+      { turn: 0, outcome: 'not-saved', why: 'write-failed' },
+      'a turn whose outcome was not saved does not say why',
+    ],
+    [
+      'a reply without its text',
+      { ...reply, text: undefined },
+      'a turn ends without the text that was written',
+    ],
+    [
+      'a reply that does not say how it stopped',
+      { ...reply, stopReason: undefined },
+      'a reply does not say how it stopped',
+    ],
+    [
+      'a reply that stopped in an unknown way',
+      { ...reply, stopReason: 'tired' },
+      'a reply does not say how it stopped',
+    ],
+    [
+      'parts that are not a list',
+      { ...reply, parts: { kind: 'text', text: 'a' } },
+      'the parts of a reply are not a list',
+    ],
+    ['an empty list of parts', { ...reply, parts: [] }, NO_TEXT],
     [
       'a kept reply whose parts hold no text',
-      { ...keptReply, parts: [{ kind: 'text', text: ' \n' }] },
+      { ...reply, parts: [{ kind: 'text', text: ' \n' }] },
+      NO_TEXT,
     ],
     [
       'a kept reply of provider blocks only',
-      { ...keptReply, parts: [{ kind: 'provider', source }] },
+      { ...reply, parts: [{ kind: 'provider', source }] },
+      NO_TEXT,
     ],
-    ['a part that is not an object', { ...keptReply, parts: ['a'] }],
-    ['a part that is nothing', { ...keptReply, parts: [null] }],
+    ['a part that is text', { ...reply, parts: ['a'] }, 'a part of a reply is not an object'],
+    ['a part that is nothing', { ...reply, parts: [null] }, 'a part of a reply is not an object'],
+    ['a part of no known kind', { ...reply, parts: [{ kind: 'image', text: 'a' }] }, NO_KIND],
     [
-      'a provider part without a source beside text',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a' }, { kind: 'provider' }] },
+      'a provider part without a source',
+      { ...reply, parts: [{ kind: 'text', text: 'a' }, { kind: 'provider' }] },
+      NO_KIND,
     ],
-    ['a text part whose text is a number', { ...keptReply, parts: [{ kind: 'text', text: 5 }] }],
+    [
+      'a text part whose text is a number',
+      { ...reply, parts: [{ kind: 'text', text: 5 }] },
+      NO_KIND,
+    ],
     [
       'a text part without text beside text',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a' }, { kind: 'text' }] },
+      { ...reply, parts: [{ kind: 'text', text: 'a' }, { kind: 'text' }] },
+      NO_KIND,
+    ],
+    [
+      'a source without an adapter',
+      sourced({ endpoint: 'https://e.example', block: {} }),
+      'a part of a reply does not say which adapter it came from',
+    ],
+    [
+      'a source with an empty adapter',
+      sourced({ ...source, adapter: '' }),
+      'a part of a reply does not say which adapter it came from',
+    ],
+    [
+      'a source that is text',
+      sourced('x'),
+      'a part of a reply does not say which adapter it came from',
     ],
     [
       'a source that is nothing',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a', source: null }] },
-    ],
-    ['a request that is nothing in a stretch of thinking', { ...reply, thinking: [null] }],
-    ['a part of no known kind', { ...keptReply, parts: [{ kind: 'image', text: 'a' }] }],
-    ['a text part without text', { ...keptReply, parts: [{ kind: 'text' }] }],
-    ['a provider part without a source', { ...keptReply, parts: [{ kind: 'provider' }] }],
-    [
-      'a source without an adapter',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a', source: { endpoint: 'e', block: {} } }] },
+      sourced(null),
+      'a part of a reply does not say which adapter it came from',
     ],
     [
       'a source without an address',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a', source: { adapter: 'a', block: {} } }] },
+      sourced({ adapter: 'a', block: {} }),
+      'the address of a part of a reply is not written as an address is written',
+    ],
+    [
+      'a source whose address is written another way',
+      sourced({ ...source, endpoint: 'https://e.example/' }),
+      'the address of a part of a reply is not written as an address is written',
     ],
     [
       'a source without a block',
+      sourced({ adapter: 'a', endpoint: 'https://e.example' }),
+      'a part of a reply came from a provider and holds no block',
+    ],
+    [
+      'a source whose model is a number',
+      sourced({ ...source, model: 1 }),
+      'the model of a part of a reply is not text',
+    ],
+    [
+      'a declined reply that is kept',
+      { ...keptReply, stopReason: 'refusal' },
+      'a reply that was declined is kept',
+    ],
+    [
+      'a stopped reply kept with a provider block',
       {
-        ...keptReply,
-        parts: [{ kind: 'text', text: 'a', source: { adapter: 'a', endpoint: 'e' } }],
+        ...reply,
+        stopReason: 'cancelled',
+        parts: [
+          { kind: 'provider', source },
+          { kind: 'text', text: 'a' },
+        ],
       },
+      'a reply that was stopped is kept as more than its text',
     ],
     [
-      'a source whose model is not text',
-      { ...keptReply, parts: [{ kind: 'text', text: 'a', source: { ...source, model: 1 } }] },
+      'a stopped reply kept with the block of its text',
+      { ...reply, stopReason: 'cancelled', parts: [{ kind: 'text', text: 'a', source }] },
+      'a reply that was stopped is kept as more than its text',
     ],
-    ['a source that is text', { ...keptReply, parts: [{ kind: 'text', text: 'a', source: 'x' }] }],
-    ['a model that is not text', { ...reply, model: 1 }],
-    ['a rerouting that is not true', { ...reply, rerouted: false }],
-    ['counts that are not an object', { ...reply, usage: 5 }],
-    ['counts without the output', { ...reply, usage: { inputTokens: 1 } }],
-    ['a count below zero', { ...reply, usage: { inputTokens: -1, outputTokens: 1 } }],
     [
-      'a cache read count that is not a count',
+      'a stopped reply kept as other text than was written',
+      { ...reply, stopReason: 'cancelled', parts: [{ kind: 'text', text: 'b' }] },
+      'a reply that was stopped is kept as more than its text',
+    ],
+    [
+      'a stopped reply kept as its text and an empty part',
+      {
+        ...reply,
+        stopReason: 'cancelled',
+        parts: [
+          { kind: 'text', text: 'a' },
+          { kind: 'text', text: '' },
+        ],
+      },
+      'a reply that was stopped is kept as more than its text',
+    ],
+    [
+      'a stopped reply kept in two parts',
+      {
+        ...reply,
+        stopReason: 'cancelled',
+        text: 'ab',
+        parts: [
+          { kind: 'text', text: 'a' },
+          { kind: 'text', text: 'b' },
+        ],
+      },
+      'a reply that was stopped is kept as more than its text',
+    ],
+    [
+      'a stopped reply with text that is not kept',
+      { ...reply, stopReason: 'cancelled' },
+      'a reply that was stopped after it wrote text is not kept',
+    ],
+    ['a model that is a number', { ...reply, model: 1 }, 'the model that answered is not text'],
+    [
+      'a rerouting that is not true',
+      { ...reply, rerouted: false },
+      'a reply says in an unknown way that another model answered',
+    ],
+    ['counts that are a number', { ...reply, usage: 5 }, 'the counts of a turn are not counts'],
+    ['counts without the output', { ...reply, usage: { inputTokens: 1 } }, NOT_COUNTS],
+    ['counts without the input', { ...reply, usage: { outputTokens: 1 } }, NOT_COUNTS],
+    ['a count below zero', { ...reply, usage: { inputTokens: -1, outputTokens: 1 } }, NOT_COUNTS],
+    [
+      'a cache read count that is text',
       { ...reply, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 'x' } },
+      NOT_COUNTS,
     ],
     [
-      'a cache write count that is not a count',
+      'a cache write count with a fraction',
       { ...reply, usage: { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 0.5 } },
+      NOT_COUNTS,
     ],
-    ['a context size that is not an object', { ...reply, context: 5 }],
-    ['a context size without what is used', { ...reply, context: { limitTokens: 5 } }],
     [
-      'a context limit that is not a count',
-      { ...reply, context: { usedTokens: 1, limitTokens: 'x' } },
+      'cache counts that are more than the input',
+      {
+        ...reply,
+        usage: { inputTokens: 5, outputTokens: 1, cacheReadTokens: 3, cacheWriteTokens: 3 },
+      },
+      NOT_COUNTS,
     ],
-    ['a time that is not a count', { ...reply, elapsedMs: -5 }],
-    ['thinking that is not a list', { ...reply, thinking: {} }],
-    ['a stretch of thinking without a summary', { ...reply, thinking: [{ elapsedMs: 1 }] }],
-    ['a stretch of thinking without a time', { ...reply, thinking: [{ summary: 'a' }] }],
-    ['a stretch of thinking that is text', { ...reply, thinking: ['a'] }],
+    [
+      'a cache read count of nothing',
+      { ...reply, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: null } },
+      'the counts of a turn are not counts',
+    ],
+    [
+      'a cache write count of nothing',
+      { ...reply, usage: { inputTokens: 1, outputTokens: 1, cacheWriteTokens: null } },
+      'the counts of a turn are not counts',
+    ],
+    [
+      'a context size that is a number',
+      { ...keptReply, context: 5 },
+      'the context size of a turn is not a count',
+    ],
+    [
+      'a context size without what is used',
+      { ...keptReply, context: { limitTokens: 5 } },
+      'the context size of a turn is not a count',
+    ],
+    [
+      'a context limit that is text',
+      { ...keptReply, context: { usedTokens: 1, limitTokens: 'x' } },
+      'the context limit of a turn is not a count',
+    ],
+    [
+      'a context size on a reply that is not kept',
+      { ...reply, text: '', context: { usedTokens: 1 } },
+      'a reply that is not kept has a context size',
+    ],
+    ['a time below zero', { ...reply, elapsedMs: -5 }, NO_TIME],
+    ['a time longer than a request can take', { ...reply, elapsedMs: MAX_ELAPSED_MS + 1 }, NO_TIME],
+    [
+      'thinking that is an object',
+      { ...reply, thinking: {} },
+      'the thinking of a turn is not a list',
+    ],
+    [
+      'a stretch of thinking without a summary',
+      { ...reply, thinking: [{ elapsedMs: 1 }] },
+      NO_NOTE,
+    ],
+    ['a stretch of thinking without a time', { ...reply, thinking: [{ summary: 'a' }] }, NO_NOTE],
+    [
+      'a stretch of thinking that took too long',
+      { ...reply, thinking: [{ summary: 'a', elapsedMs: MAX_ELAPSED_MS + 1 }] },
+      NO_NOTE,
+    ],
+    ['a stretch of thinking that is text', { ...reply, thinking: ['a'] }, NO_NOTE],
+    ['a stretch of thinking that is nothing', { ...reply, thinking: [null] }, NO_NOTE],
+    [
+      'a time on the clock that is text',
+      { ...reply, at: 'now' },
+      'the time of a line is not a count',
+    ],
     [
       'a failure that does not say what failed',
-      { turn: 0, outcome: 'failed', message: 'm', text: '' },
+      { turn: 0, outcome: 'failed', text: '' },
+      'a failed turn does not say what failed',
     ],
-    ['a failure without its words', { turn: 0, outcome: 'failed', kind: 'network', text: '' }],
+    [
+      'a failure of an empty kind',
+      { turn: 0, outcome: 'failed', kind: '', text: '' },
+      'a failed turn does not say what failed',
+    ],
     [
       'a failure without the text before it',
-      { turn: 0, outcome: 'failed', kind: 'k', message: 'm' },
+      { turn: 0, outcome: 'failed', kind: 'k' },
+      'a turn ends without the text that was written',
     ],
     [
-      'a failure with a time that is not a count',
-      { turn: 0, outcome: 'failed', kind: 'k', message: 'm', text: '', elapsedMs: 'x' },
+      'a failure with a time that is text',
+      { turn: 0, outcome: 'failed', kind: 'k', text: '', elapsedMs: 'x' },
+      NO_TIME,
     ],
-  ])('is refused with %s', (_name, body) => {
-    expect(readTurnEnd(body)).toBeTypeOf('string');
+  ])('is refused with %s, by the reader and by the writer', (_name, body, reason) => {
+    expect(readTurnEnd(body)).toBe(reason);
+    expect(() => turnEndBody(body as unknown as TurnEnd)).toThrow(SessionRecordError);
+  });
+
+  it('takes a time as long as a request can take', () => {
+    expect(readTurnEnd({ ...reply, text: '', elapsedMs: MAX_ELAPSED_MS })).toMatchObject({
+      elapsedMs: MAX_ELAPSED_MS,
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ['a block that is undefined', undefined],
+    ['a block that JSON does not keep', new Date(0)],
+    ['a block with a number that is not a number', { n: Number.NaN }],
+  ])('is not written with %s, so that no file is made unreadable by it', (_name, block) => {
+    const ended = {
+      ...keptReply,
+      parts: [{ kind: 'text', text: 'a', source: { ...BLOCK, block } }],
+    } as unknown as TurnEnd;
+
+    expect(() => turnEndBody(ended)).toThrow(SessionRecordError);
+  });
+
+  it('cannot be changed after it is made', () => {
+    const body = turnEndBody(FULL_REPLY);
+
+    expect(Object.isFrozen(body)).toBe(true);
+    expect(Object.isFrozen((body.parts as { source: { block: object } }[])[0]?.source.block)).toBe(
+      true,
+    );
   });
 });
 
@@ -353,63 +699,52 @@ describe('the conversation rebuilt from a journal', () => {
   it('is what a conversation holds after the same turns, for every way a turn can end', () => {
     const conversation = new Conversation();
     const lines: Line[] = [];
-    const ways: ((turn: number) => { parts?: MessagePart[]; ended: TurnEnd })[] = [
+    // What the core hands to the conversation for each way, and the line it
+    // would write. A declined reply and a failure hand it nothing.
+    const ways: ((turn: number) => { parts?: readonly MessagePart[]; ended: TurnEnd })[] = [
       (turn) => ({
         parts: [text('finished')],
-        ended: { turn, outcome: 'reply', stopReason: 'end', text: 'finished', kept: true },
+        ended: { turn, outcome: 'reply', stopReason: 'end', text: 'finished' },
       }),
       (turn) => ({
         parts: [text('cut at the limit')],
-        ended: {
-          turn,
-          outcome: 'reply',
-          stopReason: 'max_tokens',
-          text: 'cut at the limit',
-          kept: true,
-        },
+        ended: { turn, outcome: 'reply', stopReason: 'max_tokens', text: 'cut at the limit' },
       }),
+      (turn) => ({ ended: { turn, outcome: 'reply', stopReason: 'refusal', text: 'I cannot' } }),
       (turn) => ({
         parts: [text('  ')],
-        ended: { turn, outcome: 'reply', stopReason: 'refusal', text: '  ', kept: false },
+        ended: { turn, outcome: 'reply', stopReason: 'end', text: '  ' },
       }),
       (turn) => ({
         parts: [text('stopped half')],
-        ended: {
-          turn,
-          outcome: 'reply',
-          stopReason: 'cancelled',
-          text: 'stopped half',
-          kept: true,
-        },
+        ended: { turn, outcome: 'reply', stopReason: 'cancelled', text: 'stopped half' },
       }),
       (turn) => ({
-        ended: { turn, outcome: 'reply', stopReason: 'cancelled', text: '', kept: false },
+        parts: [text('')],
+        ended: { turn, outcome: 'reply', stopReason: 'cancelled', text: '' },
       }),
-      (turn) => ({
-        ended: { turn, outcome: 'failed', kind: 'network', message: 'Lost.', text: 'partly' },
-      }),
-      (turn) => ({ ended: { turn, outcome: 'interrupted', why: 'stopped' } }),
+      (turn) => ({ ended: { turn, outcome: 'failed', kind: 'connection', text: 'partly' } }),
+      (turn) => ({ ended: { turn, outcome: 'interrupted', why: 'core-stopped' } }),
       (turn) => ({ ended: { turn, outcome: 'interrupted', why: 'copied' } }),
-      (turn) => ({
-        parts: FULL_REPLY.parts as MessagePart[],
-        ended: { ...FULL_REPLY, turn, parts: undefined } as unknown as TurnEnd,
-      }),
+      (turn) => ({ ended: { turn, outcome: 'not-saved', why: 'too-large' } }),
+      (turn) => {
+        const { parts, context, ...rest } = FULL_REPLY;
+        return { parts: parts ?? [], ended: { ...rest, turn }, context };
+      },
     ];
     ways.forEach((way, turn) => {
       const user = `question ${String(turn)}`;
       const live = conversation.begin(user);
       const { parts, ended } = way(turn);
-      const wasKept = live.end(parts);
-      // The line is written from what the conversation did, as the core will write it.
-      expect(ended.outcome === 'reply' && ended.kept).toBe(wasKept);
-      const line = { ...ended, ...(wasKept ? { parts } : {}) } as TurnEnd;
+      // The line holds the parts exactly when the conversation kept the turn.
+      const line = live.end(parts) ? ({ ...ended, parts } as TurnEnd) : ended;
       lines.push(start(turn, user), end(line));
     });
 
     const read = reading(lines);
 
     expect(read.messages).toEqual(conversation.messages);
-    expect(read.keptTurns).toEqual([0, 1, 3, 8]);
+    expect(read.keptTurns).toEqual([0, 1, 4, 10]);
     expect([...read.messages, textMessage('user', 'next')]).toEqual(
       conversation.begin('next').messages,
     );
@@ -423,26 +758,21 @@ describe('the conversation rebuilt from a journal', () => {
       { kind: 'text', text: 'One. ', source: { ...BLOCK, block: { type: 'text', text: 'One. ' } } },
       {
         kind: 'provider',
-        source: { adapter: 'anthropic', endpoint: 'https://other.example', block: null },
+        source: { adapter: 'anthropic', endpoint: 'https://other.example/v1', block: null },
       },
       { kind: 'text', text: 'Two.' },
       { kind: 'provider', source: { ...BLOCK, model: 'model-b', block: ['a', { b: [1, 2] }] } },
     ];
     const read = reading([
       start(0),
-      end({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'One. Two.', kept: true, parts }),
+      end({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'One. Two.', parts }),
     ]);
 
-    expect(read.messages).toEqual([
+    expect(read.messages).toStrictEqual([
       textMessage('user', 'question 0'),
       { role: 'assistant', parts },
     ]);
-    const rebuilt = read.messages[1]?.parts ?? [];
-    expect(rebuilt[2]?.source).not.toHaveProperty('model');
-    expect(rebuilt[3]).not.toHaveProperty('source');
-    expect(JSON.stringify(rebuilt.map((part) => part.source?.block))).toBe(
-      JSON.stringify(parts.map((part) => part.source?.block)),
-    );
+    expect(JSON.stringify(read.messages[1]?.parts)).toBe(JSON.stringify(parts));
   });
 
   it('holds the text of the person exactly', () => {
@@ -452,28 +782,44 @@ describe('the conversation rebuilt from a journal', () => {
     expect(read.messages[0]).toEqual(textMessage('user', user));
   });
 
+  it('cannot be changed through what is read', () => {
+    const read = reading([start(0), end(FULL_REPLY)]);
+    const block = read.messages[1]?.parts[0]?.source?.block as { signature: string };
+
+    expect(() => {
+      block.signature = 'changed';
+    }).toThrow(TypeError);
+    expect(block.signature).toBe('sig');
+  });
+
   it('holds what the adapters remember, each key as last written', () => {
     const read = reading([
       ['note', { key: 'a', value: 'first' }],
       start(0),
       ['note', { key: 'b', value: 'while a turn is open' }],
-      end({ turn: 0, outcome: 'failed', kind: 'network', message: 'Lost.', text: '' }),
+      end({ turn: 0, outcome: 'failed', kind: 'connection', text: '' }),
       ['note', { key: 'a', value: 'second' }],
+      ['note', { key: 'c', value: 'to be taken away' }],
+      ['note', { key: 'c', value: null }],
+      ['note', { key: 'never there', value: null }],
+      ['note', { key: 'empty', value: '' }],
     ]);
 
     expect([...read.memory]).toEqual([
       ['a', 'second'],
       ['b', 'while a turn is open'],
+      ['empty', ''],
     ]);
   });
 
-  it.each<[string, Record<string, unknown>]>([
-    ['no key', { value: 'v' }],
-    ['no value', { key: 'k' }],
-    ['a value that is not text', { key: 'k', value: 1 }],
-    ['a key that is not text', { key: 1, value: 'v' }],
-  ])('refuses a note with %s', (_name, body) => {
-    expect(refusal([['note', body]])).toContain('note');
+  it.each<[string, Record<string, unknown>, string]>([
+    ['no key', { value: 'v' }, 'a note has no key'],
+    ['an empty key', { key: '', value: 'v' }, 'a note has no key'],
+    ['a key that is a number', { key: 1, value: 'v' }, 'a note has no key'],
+    ['no value', { key: 'k' }, 'a note has no value'],
+    ['a value that is a number', { key: 'k', value: 1 }, 'a note has no value'],
+  ])('stops at a note with %s', (_name, body, reason) => {
+    expect(damaged([['note', body]]).damage).toBe(reason);
   });
 });
 
@@ -494,14 +840,10 @@ describe('turns that go to the model as their text only', () => {
       outcome: 'reply',
       stopReason: 'end',
       text: `a${String(turn)} b${String(turn)}`,
-      kept: true,
       parts: [provider, sourced(`a${String(turn)} `), provider, sourced(`b${String(turn)}`)],
     }),
   ];
-  const failed = (turn: number): Line[] => [
-    start(turn),
-    end({ turn, outcome: 'failed', kind: 'network', message: 'Lost.', text: '' }),
-  ];
+  const NOT_THE_LAST = 'a line sends turns as text and does not name the last turn that ended';
 
   it('are the kept turns up to the line, and no turn after it', () => {
     const read = reading([
@@ -525,8 +867,8 @@ describe('turns that go to the model as their text only', () => {
     expect(read.messages[5]?.parts).toHaveLength(4);
   });
 
-  it('counts turns by their number when turns between were not kept', () => {
-    const read = reading([...rich(0), ...failed(1), ...rich(2), ['text-only', { through: 1 }]]);
+  it('count turns by their number when the last turn that ended was not kept', () => {
+    const read = reading([...rich(0), ...failed(1), ['text-only', { through: 1 }], ...rich(2)]);
 
     const sent = messagesForRequest(read);
     expect(sent[1]).toEqual(textMessage('assistant', 'a0 b0'));
@@ -550,18 +892,25 @@ describe('turns that go to the model as their text only', () => {
     expect(messagesForRequest(read)).toBe(read.messages);
   });
 
-  it('may be said while a turn is open, for the turns that have started', () => {
-    const read = reading([...rich(0), start(1), ['text-only', { through: 1 }]]);
+  it('may be said while a turn is open, for the turns that ended before it', () => {
+    const read = reading([
+      ...rich(0),
+      start(1),
+      ['text-only', { through: 0 }],
+      ...rich(1).slice(1),
+    ]);
 
-    expect(read.textOnlyThrough).toBe(1);
+    expect(read.textOnlyThrough).toBe(0);
+    // The reply of the turn that was open keeps its blocks.
+    expect(messagesForRequest(read)[3]).toBe(read.messages[3]);
   });
 
   it('may be said again further on, and the last line counts', () => {
     const read = reading([
       ...rich(0),
       ['text-only', { through: 0 }],
-      ...rich(1),
       ['text-only', { through: 0 }],
+      ...rich(1),
       ['text-only', { through: 1 }],
     ]);
 
@@ -571,51 +920,61 @@ describe('turns that go to the model as their text only', () => {
   it.each<[string, Line[]]>([
     ['a turn that has not started', [...rich(0), ['text-only', { through: 1 }]]],
     ['a turn when none has started', [['text-only', { through: 0 }]]],
+    ['the turn that is open', [...rich(0), start(1), ['text-only', { through: 1 }]]],
+    ['the only turn, which is open', [start(0), ['text-only', { through: 0 }]]],
     ['no turn', [...rich(0), ['text-only', {}]]],
-    ['a turn that is not a count', [...rich(0), ['text-only', { through: -1 }]]],
+    ['a turn below zero', [...rich(0), ['text-only', { through: -1 }]]],
+    ['the turn before the first, when none has started', [['text-only', { through: -1 }]]],
     [
-      'an earlier turn than before',
-      [...rich(0), ...rich(1), ['text-only', { through: 1 }], ['text-only', { through: 0 }]],
+      'the turn before the first, when the first is open',
+      [start(0), ['text-only', { through: -1 }]],
     ],
-  ])('are refused for %s', (_name, lines) => {
-    expect(refusal(lines)).toContain('as text');
+    ['an earlier turn than the last', [...rich(0), ...rich(1), ['text-only', { through: 0 }]]],
+  ])('stop the reading when they name %s', (_name, lines) => {
+    const read = damaged(lines);
+
+    expect(read.damage).toBe(NOT_THE_LAST);
+    expect(read).not.toHaveProperty('textOnlyThrough');
   });
 });
 
 describe('what a person is shown', () => {
   it('holds every turn, kept or not, in order', () => {
     const read = reading([
-      start(0),
+      start(0, 'question 0', 100),
       end({ ...FULL_REPLY, turn: 0 }),
       start(1),
       end({
         turn: 1,
         outcome: 'failed',
-        kind: 'network',
-        message: 'The connection was lost.',
+        kind: 'connection',
         text: 'Half a',
         elapsedMs: 3000,
         thinking: [{ summary: 'Began.', elapsedMs: 100 }],
       }),
       start(2),
-      end({ turn: 2, outcome: 'failed', kind: 'auth', message: 'The key was refused.', text: '' }),
+      end({ turn: 2, outcome: 'failed', kind: 'authentication', text: '' }),
       start(3),
-      end({
-        turn: 3,
-        outcome: 'reply',
-        stopReason: 'cancelled',
-        text: '',
-        kept: false,
-        elapsedMs: 40,
-      }),
+      end({ turn: 3, outcome: 'reply', stopReason: 'cancelled', text: '', elapsedMs: 40 }),
       start(4),
-      end({ turn: 4, outcome: 'interrupted', why: 'stopped' }),
+      end({ turn: 4, outcome: 'interrupted', why: 'core-stopped' }),
       start(5),
       end({ turn: 5, outcome: 'interrupted', why: 'copied' }),
+      start(6),
+      end({
+        turn: 6,
+        outcome: 'interrupted',
+        why: 'core-stopped',
+        text: 'It had written this',
+        elapsedMs: 70,
+        thinking: [{ summary: 'Began.', elapsedMs: 10 }],
+      }),
+      start(7),
+      end({ turn: 7, outcome: 'not-saved', why: 'too-large' }),
     ]);
 
-    expect(read.display).toEqual([
-      { kind: 'user', turn: 0, text: 'question 0' },
+    expect(read.display).toStrictEqual([
+      { kind: 'user', turn: 0, text: 'question 0', at: 100 },
       {
         kind: 'reply',
         turn: 0,
@@ -626,15 +985,25 @@ describe('what a person is shown', () => {
       },
       { kind: 'user', turn: 1, text: 'question 1' },
       { kind: 'reply', turn: 1, text: 'Half a', thinking: [{ summary: 'Began.', elapsedMs: 100 }] },
-      { kind: 'error', turn: 1, text: 'The connection was lost.', elapsedMs: 3000 },
+      { kind: 'error', turn: 1, failure: 'connection', elapsedMs: 3000 },
       { kind: 'user', turn: 2, text: 'question 2' },
-      { kind: 'error', turn: 2, text: 'The key was refused.' },
+      { kind: 'error', turn: 2, failure: 'authentication' },
       { kind: 'user', turn: 3, text: 'question 3' },
       { kind: 'reply', turn: 3, text: '', stopReason: 'cancelled', elapsedMs: 40 },
       { kind: 'user', turn: 4, text: 'question 4' },
       { kind: 'notice', turn: 4, notice: 'interrupted' },
       { kind: 'user', turn: 5, text: 'question 5' },
       { kind: 'notice', turn: 5, notice: 'outcome-unknown' },
+      { kind: 'user', turn: 6, text: 'question 6' },
+      {
+        kind: 'reply',
+        turn: 6,
+        text: 'It had written this',
+        thinking: [{ summary: 'Began.', elapsedMs: 10 }],
+      },
+      { kind: 'notice', turn: 6, notice: 'interrupted' },
+      { kind: 'user', turn: 7, text: 'question 7' },
+      { kind: 'notice', turn: 7, notice: 'not-saved', why: 'too-large' },
     ]);
     // Every turn is also there as it was recorded.
     expect(read.turns.map((turn) => [turn.start.turn, turn.end?.outcome])).toEqual([
@@ -644,8 +1013,10 @@ describe('what a person is shown', () => {
       [3, 'reply'],
       [4, 'interrupted'],
       [5, 'interrupted'],
+      [6, 'interrupted'],
+      [7, 'not-saved'],
     ]);
-    expect(read.turns[0]?.end).toEqual({ ...FULL_REPLY, turn: 0 });
+    expect(read.turns[0]?.end).toStrictEqual({ ...FULL_REPLY, turn: 0 });
     // Only the first turn goes to the model.
     expect(read.keptTurns).toEqual([0]);
   });
@@ -656,45 +1027,131 @@ describe('what a person is shown', () => {
       end({
         turn: 0,
         outcome: 'failed',
-        kind: 'network',
-        message: 'Lost.',
+        kind: 'connection',
         text: '',
         thinking: [{ summary: 'Began.', elapsedMs: 5 }],
       }),
     ]);
 
-    expect(read.display.slice(1)).toEqual([
+    expect(read.display.slice(1)).toStrictEqual([
       { kind: 'reply', turn: 0, text: '', thinking: [{ summary: 'Began.', elapsedMs: 5 }] },
-      { kind: 'error', turn: 0, text: 'Lost.' },
+      { kind: 'error', turn: 0, failure: 'connection' },
     ]);
   });
 
-  it('says only what is known of a reply', () => {
-    const read = reading(kept(0));
+  it('shows no empty reply before a failure that thought and wrote nothing', () => {
+    const read = reading([
+      start(0),
+      end({ turn: 0, outcome: 'failed', kind: 'connection', text: '', thinking: [] }),
+    ]);
 
-    expect(Object.keys(read.display[1] ?? {})).toEqual(['kind', 'turn', 'text', 'stopReason']);
+    expect(read.display.slice(1)).toStrictEqual([
+      { kind: 'error', turn: 0, failure: 'connection' },
+    ]);
+  });
+
+  it('holds no block of a provider, so that it may leave the core', () => {
+    const read = reading([start(0), end(FULL_REPLY)]);
+
+    expect(JSON.stringify(read.display)).not.toContain('sig');
+    expect(JSON.stringify(read.display)).not.toContain('source');
+  });
+});
+
+describe('the size of the conversation, as the session leaves it', () => {
+  const sized = (turn: number, usedTokens: number): Line[] => [
+    start(turn),
+    end({
+      turn,
+      outcome: 'reply',
+      stopReason: 'end',
+      text: 'a',
+      parts: [text('a')],
+      context: { usedTokens, limitTokens: 100 },
+    }),
+  ];
+
+  it('is the size the last turn gave', () => {
+    expect(reading([...sized(0, 10), ...sized(1, 20)]).context).toEqual({
+      usedTokens: 20,
+      limitTokens: 100,
+    });
+  });
+
+  it('is absent when no turn ever gave one and none was answered', () => {
+    expect(reading(failed(0))).not.toHaveProperty('context');
+    expect(reading([])).not.toHaveProperty('context');
+  });
+
+  it.each<[string, Line[]]>([
+    ['a reply that gave none', kept(1)],
+    ['a failure', failed(1)],
+    ['an interruption', [start(1), end({ turn: 1, outcome: 'interrupted', why: 'copied' })]],
+    [
+      'an outcome that was not saved',
+      [start(1), end({ turn: 1, outcome: 'not-saved', why: 'setting' })],
+    ],
+  ])('is unavailable after %s: an old size is not kept', (_name, lines) => {
+    expect(reading([...sized(0, 10), ...lines]).context).toBe('unavailable');
+  });
+
+  it('is unavailable after a first reply that gave none', () => {
+    expect(reading(kept(0)).context).toBe('unavailable');
+  });
+
+  it('is known again after a later turn gives one', () => {
+    expect(reading([...sized(0, 10), ...failed(1), ...sized(2, 30)]).context).toEqual({
+      usedTokens: 30,
+      limitTokens: 100,
+    });
+  });
+});
+
+describe('the time a session was last used', () => {
+  it('is the latest time a line states, of a start or of an end', () => {
+    const ended = (turn: number, at?: number): Line =>
+      end({
+        turn,
+        outcome: 'failed',
+        kind: 'connection',
+        text: '',
+        ...(at === undefined ? {} : { at }),
+      });
+
+    expect(reading([start(0, 'a', 100), ended(0, 250)]).lastAt).toBe(250);
+    expect(reading([start(0, 'a', 100), ended(0, 250), start(1, 'b', 300)]).lastAt).toBe(300);
+    expect(reading([start(0, 'a', 100), ended(0)]).lastAt).toBe(100);
+  });
+
+  it('is absent when no line states a time', () => {
+    expect(reading(kept(0))).not.toHaveProperty('lastAt');
   });
 });
 
 describe('a turn that has no end in the file', () => {
-  it('is shown as interrupted, is not sent to the model, and can be gone on from', () => {
+  it('is shown as open, which claims nothing, and is not sent to the model', () => {
     const read = reading([...kept(0), start(1, 'unanswered')]);
 
-    expect(read.open).toEqual({ turn: 1, user: 'unanswered', request: REQUEST });
-    expect(read.turns[1]).toEqual({ start: read.open });
+    expect(read.open).toStrictEqual({ turn: 1, user: 'unanswered', request: REQUEST });
+    expect(read.turns[1]).toStrictEqual({ start: read.open });
     expect(read.messages).toHaveLength(2);
-    expect(read.display.slice(2)).toEqual([
+    expect(read.display.slice(2)).toStrictEqual([
       { kind: 'user', turn: 1, text: 'unanswered' },
-      { kind: 'notice', turn: 1, notice: 'interrupted' },
+      { kind: 'notice', turn: 1, notice: 'open' },
     ]);
     expect(read).not.toHaveProperty('end');
-    expect(canContinue(read)).toBe(true);
   });
 
   it('keeps the notes written while it was open', () => {
     const read = reading([start(0), ['note', { key: 'k', value: 'v' }]]);
 
     expect(read.memory.get('k')).toBe('v');
+  });
+
+  it('is still shown as open after a cut', () => {
+    const read = reading([start(0), ['cut', { bytes: 3 }]]);
+
+    expect(read.display.at(-1)).toStrictEqual({ kind: 'notice', turn: 0, notice: 'open' });
   });
 });
 
@@ -704,90 +1161,189 @@ describe('how a file ends', () => {
 
     expect(read).not.toHaveProperty('end');
     expect(read).not.toHaveProperty('open');
-    expect(canContinue(read)).toBe(true);
   });
 
-  it('sealed: the file is closed and the chat can be gone on with', () => {
+  it('sealed: the file is closed, and nothing is said about the chat', () => {
     const read = reading([...kept(0), ['sealed', {}]]);
 
-    expect(read.end).toEqual({ kind: 'sealed' });
-    expect(canContinue(read)).toBe(true);
+    expect(read.end).toStrictEqual({ kind: 'sealed' });
     expect(read.display).toHaveLength(2);
   });
 
-  it('sealed with a turn open: the turn is shown as interrupted and the chat can be gone on with', () => {
+  it('sealed with a turn open: the turn is shown as open, since the file does not say more', () => {
     const read = reading([...kept(0), start(1), ['sealed', {}]]);
 
-    expect(read.end).toEqual({ kind: 'sealed' });
+    expect(read.end).toStrictEqual({ kind: 'sealed' });
     expect(read.open?.turn).toBe(1);
-    expect(read.display.at(-1)).toEqual({ kind: 'notice', turn: 1, notice: 'interrupted' });
-    expect(canContinue(read)).toBe(true);
+    expect(read.display.at(-1)).toStrictEqual({ kind: 'notice', turn: 1, notice: 'open' });
   });
 
-  it.each(['setting', 'write-failed', 'too-large'] as const)(
-    'saving stopped (%s): the chat is not known to its end and cannot be gone on with',
+  it.each(['setting', 'too-large'] as const)(
+    'saving stopped (%s): the turns before it are all there',
     (why) => {
       const read = reading([...kept(0), ['stopped', { why }]]);
 
-      expect(read.end).toEqual({ kind: 'stopped', why });
-      expect(canContinue(read)).toBe(false);
+      expect(read.end).toStrictEqual({ kind: 'stopped', why });
       expect(read.messages).toHaveLength(2);
       expect(read.display).toHaveLength(2);
     },
   );
 
-  it.each(['setting', 'write-failed', 'too-large'] as const)(
-    'saving stopped (%s) with a turn open: its outcome is shown as not saved, with the reason, never as interrupted',
+  it.each(['setting', 'too-large'] as const)(
+    'saving stopped (%s) with a turn open: its outcome is shown as not saved, with the reason',
     (why) => {
       const read = reading([...kept(0), start(1), ['stopped', { why }]]);
 
-      expect(read.display.at(-1)).toEqual({ kind: 'notice', turn: 1, notice: 'not-saved', why });
+      expect(read.display.at(-1)).toStrictEqual({
+        kind: 'notice',
+        turn: 1,
+        notice: 'not-saved',
+        why,
+      });
       expect(read.open?.turn).toBe(1);
-      expect(canContinue(read)).toBe(false);
     },
   );
 
+  it('shows the same for a turn whose outcome was not saved, where a file continues it', () => {
+    const source = reading([...kept(0), start(1), ['stopped', { why: 'too-large' }]]);
+    const copy = reading([
+      ...kept(0),
+      start(1),
+      end({ turn: 1, outcome: 'not-saved', why: 'too-large' }),
+    ]);
+
+    expect(copy.display).toStrictEqual(source.display);
+    expect(copy).not.toHaveProperty('open');
+    expect(copy).not.toHaveProperty('end');
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ['no reason', {}],
-    ['a reason this format does not know', { why: 'bored' }],
-    ['a reason that is not text', { why: 1 }],
-  ])('refuses a line that says saving stopped with %s', (_name, body) => {
-    expect(refusal([['stopped', body]])).toContain('saving stopped');
+    ['a reason this format does not know', { why: 'write-failed' }],
+    ['a reason that is a number', { why: 1 }],
+  ])('stops the reading at a line that says saving stopped with %s', (_name, body) => {
+    const read = damaged([...kept(0), ['stopped', body]]);
+
+    expect(read.damage).toBe('a line says saving stopped and not why');
+    expect(read).not.toHaveProperty('end');
   });
 });
 
-describe('a journal that does not hold a session', () => {
+describe('a line that does not hold what its kind must hold', () => {
+  it('ends the reading there, and what came before it is given', () => {
+    const read = damaged([
+      ...kept(0),
+      ['note', { key: 'k', value: 'v' }],
+      start(1),
+      ['turn-end', { turn: 1, outcome: 'reply' }],
+      ['note', { key: 'k', value: 'after the bad line' }],
+    ]);
+
+    expect(read.damage).toBe('a turn ends without the text that was written');
+    expect(read.messages).toHaveLength(2);
+    expect(read.memory.get('k')).toBe('v');
+    expect(read.open?.turn).toBe(1);
+    expect(read.display.at(-1)).toStrictEqual({ kind: 'notice', turn: 1, notice: 'open' });
+  });
+
+  it('ends the reading at a turn that starts badly, and the turn is not there', () => {
+    const read = damaged([...kept(0), ['turn-start', { turn: 1 }]]);
+
+    expect(read.damage).toBe('a turn starts without its text');
+    expect(read.turns).toHaveLength(1);
+    expect(read).not.toHaveProperty('open');
+  });
+
+  it('is no damage when every line is good', () => {
+    expect(reading(kept(0))).not.toHaveProperty('damage');
+  });
+});
+
+describe('lines that do not come from a journal', () => {
+  const header: JournalRecord = { seq: 0, t: 'header', body: { format: 1, file: 'f' } };
+  const starts = (seq: number, turn: number): JournalRecord => ({
+    seq,
+    t: 'turn-start',
+    body: turnStartBody({ turn, user: 'a', request: REQUEST }),
+  });
+  const ends = (seq: number, turn: number): JournalRecord => ({
+    seq,
+    t: 'turn-end',
+    body: turnEndBody({ turn, outcome: 'interrupted', why: 'copied' }),
+  });
+  const session = (records: JournalRecord[]): SessionReading =>
+    readSession(records) as SessionReading;
+
+  it.each<[string, JournalRecord[], string, number]>([
+    ['a turn that ends without a start', [header, ends(1, 0)], 'a turn ends that did not start', 0],
+    [
+      'an end for another turn',
+      [header, starts(1, 0), ends(2, 1)],
+      'a turn ends that is not the open one',
+      1,
+    ],
+    [
+      'a turn that starts while one is open',
+      [header, starts(1, 0), starts(2, 1)],
+      'a turn starts while another is open',
+      1,
+    ],
+    [
+      'a turn with a number that is not the next',
+      [header, starts(1, 7)],
+      'a turn starts without its number, which is the next',
+      0,
+    ],
+    [
+      'a line with a number that is not the next',
+      [header, starts(5, 0)],
+      'line 1 is numbered 5',
+      0,
+    ],
+    [
+      'a second header',
+      [header, starts(1, 0), { seq: 2, t: 'header', body: { format: 1, file: 'g' } }],
+      'a header is not the first line',
+      1,
+    ],
+    [
+      'a line after a seal',
+      [header, { seq: 1, t: 'sealed', body: {} }, starts(2, 0)],
+      'a line follows the last line a file may have',
+      0,
+    ],
+    [
+      'a line after saving stopped',
+      [header, { seq: 1, t: 'stopped', body: { why: 'setting' } }, starts(2, 0)],
+      'a line follows the last line a file may have',
+      0,
+    ],
+  ])('are read as far as they are in order: %s', (_name, records, reason, turns) => {
+    const read = session(records);
+
+    expect(read.damage).toBe(reason);
+    expect(read.file).toBe('f');
+    expect(read.turns).toHaveLength(turns);
+  });
+});
+
+describe('a journal that names no file', () => {
   it.each<[string, Record<string, unknown>]>([
     ['no name for its file', { format: 1 }],
     ['an empty name for its file', { format: 1, file: '' }],
-    ['a name that is not text', { format: 1, file: 7 }],
+    ['a name that is a number', { format: 1, file: 7 }],
   ])('is refused for a header with %s', (_name, header) => {
-    expect(readSession(written([['header', header]]))).toContain('header');
+    expect(readSession(written([['header', header]]))).toBe('the header does not name its file');
   });
 
   it('is refused when it has no line', () => {
-    expect(readSession([])).toContain('header');
+    expect(readSession([])).toBe('there is no header');
   });
 
-  it.each<[string, Line[]]>([
-    ['a turn that starts badly', [['turn-start', { turn: 0 }]]],
-    ['a turn that ends badly', [start(0), ['turn-end', { turn: 0, outcome: 'reply' }]]],
-  ])('is refused for %s, though every line is well written and chained', (_name, lines) => {
-    expect(refusal(lines)).toBeTypeOf('string');
-  });
-
-  it('is refused when a turn ends that is not the open one, whoever gives the lines', () => {
-    const header = { seq: 0, t: 'header' as const, body: { format: 1, file: 'f' } };
-    const ended = turnEndBody({ turn: 0, outcome: 'interrupted', why: 'stopped' });
-
-    expect(readSession([header, { seq: 1, t: 'turn-end', body: ended }])).toContain('not the open');
-    expect(
-      readSession([
-        header,
-        { seq: 1, t: 'turn-start', body: turnStartBody({ turn: 0, user: 'a', request: REQUEST }) },
-        { seq: 2, t: 'turn-end', body: { ...ended, turn: 1 } },
-      ]),
-    ).toContain('not the open');
+  it('is refused when its first line is not a header', () => {
+    expect(readSession([{ seq: 0, t: 'note', body: { key: 'k', value: 'v' } }])).toBe(
+      'the first line is not a header',
+    );
   });
 
   it('reads a cut as nothing of the session', () => {
@@ -813,6 +1369,7 @@ afterEach(async () => {
 
 /** The events of one streamed reply: a signed block of thinking, then text. */
 function streamed(answer: string, signature: string): Record<string, unknown>[] {
+  const thinking = { type: 'thinking', thinking: '', signature: '' };
   return [
     {
       type: 'message_start',
@@ -827,11 +1384,7 @@ function streamed(answer: string, signature: string): Record<string, unknown>[] 
         usage: { input_tokens: 5, output_tokens: 1 },
       },
     },
-    {
-      type: 'content_block_start',
-      index: 0,
-      content_block: { type: 'thinking', thinking: '', signature: '' },
-    },
+    { type: 'content_block_start', index: 0, content_block: thinking },
     {
       type: 'content_block_delta',
       index: 0,
@@ -891,12 +1444,9 @@ async function ask(
   messages: readonly ChatMessage[],
   memory: Map<string, string>,
 ): Promise<readonly MessagePart[] | ModelError> {
+  const signal = new AbortController().signal;
   try {
-    for await (const event of model.stream({
-      messages,
-      memory,
-      signal: new AbortController().signal,
-    })) {
+    for await (const event of model.stream({ messages, memory, signal })) {
       if (event.type === 'end') {
         return event.parts ?? [];
       }
@@ -950,21 +1500,11 @@ describe('a request built from a rebuilt conversation', () => {
       const outcome = await ask(live, running.messages, conversation.memory);
       if (outcome instanceof ModelError) {
         running.end();
-        lines.push(
-          end({ turn, outcome: 'failed', kind: outcome.kind, message: 'Failed.', text: '' }),
-        );
+        lines.push(end({ turn, outcome: 'failed', kind: outcome.kind, text: '' }));
       } else {
         expect(running.end(outcome)).toBe(true);
-        lines.push(
-          end({
-            turn,
-            outcome: 'reply',
-            stopReason: 'end',
-            text: 'shown',
-            kept: true,
-            parts: outcome,
-          }),
-        );
+        const shown = outcome.map((part) => (part.kind === 'text' ? part.text : '')).join('');
+        lines.push(end({ turn, outcome: 'reply', stopReason: 'end', text: shown, parts: outcome }));
       }
     }
     conversation.memory.set('a note', 'kept with the conversation');
@@ -982,6 +1522,14 @@ describe('a request built from a rebuilt conversation', () => {
     // After a restart: another adapter, and the conversation from the bytes.
     const read = reading(lines);
     expect(read.memory).toEqual(conversation.memory);
+    expect(read.display.map((entry) => ('text' in entry ? entry.text : entry.kind))).toEqual([
+      'question 0',
+      'answer 1',
+      'question 1',
+      'error',
+      'question 2',
+      'answer 3',
+    ]);
     await ask(live, conversation.begin('next').messages, conversation.memory);
     await ask(
       make(),
