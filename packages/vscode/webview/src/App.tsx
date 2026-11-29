@@ -456,12 +456,18 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {working ? (
+            // The two buttons are separate elements. Otherwise the Stop button
+            // that has the focus would become the Send button and keep it,
+            // and the next key press would send what is typed.
             <button
+              key="stop"
               type="button"
               aria-label="Stop"
               title="Stop"
               onClick={() => {
                 store.stop();
+                // The button goes away, so the cursor returns to the text.
+                input.current?.focus();
               }}
               className="round-button flex h-[26px] w-[26px] items-center justify-center rounded-full"
             >
@@ -469,6 +475,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             </button>
           ) : (
             <button
+              key="send"
               type="submit"
               aria-label="Send"
               title="Send"
