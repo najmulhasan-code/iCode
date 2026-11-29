@@ -1125,47 +1125,53 @@ describe('a reply kept as ordered parts', () => {
     ]);
   });
 
-  it('lets no secret from the address reach a kept block, a note, an error or the log', async () => {
-    const api = await standIn((response) => {
-      startStream(response);
-      writeEvents(
-        response,
-        blockEvents([
-          { type: 'thinking', thinking: '', signature: 'sig-1' },
-          { type: 'text', text: 'Because.' },
-        ]),
-      );
-      response.end();
-    });
-    const lines: string[] = [];
-    const memory = new Map<string, string>();
-    const model = createAnthropicModel({
-      apiKey: 'test-key',
-      baseURL: api.url.replace('http://', 'http://someone:PRIVATE_PASSWORD@'),
-      maxRetries: 0,
-      model: 'claude-opus-5-5',
-      log: (line) => lines.push(line),
-    });
-    // Whatever this address leads to, a reply or a refusal by the runtime,
-    // everything that comes out of the adapter is gathered and searched.
-    const seen: unknown[] = [];
-    try {
-      for await (const event of model.stream({
-        messages: [QUESTION],
-        signal: new AbortController().signal,
-        memory,
-      })) {
-        seen.push(event);
+  it.each<[string, (url: string) => string]>([
+    ['a password', (url) => url.replace('http://', 'http://someone:PRIVATE_PASSWORD@')],
+    ['a key in its query', (url) => `${url}/?key=PRIVATE_QUERY&user=someone`],
+  ])(
+    'lets no secret from an address with %s reach a kept block, a note, an error or the log',
+    async (_name, withSecret) => {
+      const api = await standIn((response) => {
+        startStream(response);
+        writeEvents(
+          response,
+          blockEvents([
+            { type: 'thinking', thinking: '', signature: 'sig-1' },
+            { type: 'text', text: 'Because.' },
+          ]),
+        );
+        response.end();
+      });
+      const lines: string[] = [];
+      const memory = new Map<string, string>();
+      const model = createAnthropicModel({
+        apiKey: 'test-key',
+        baseURL: withSecret(api.url),
+        maxRetries: 0,
+        model: 'claude-opus-5-5',
+        log: (line) => lines.push(line),
+      });
+      // Whatever this address leads to, a reply or a refusal by the runtime,
+      // everything that comes out of the adapter is gathered and searched.
+      const seen: unknown[] = [];
+      try {
+        for await (const event of model.stream({
+          messages: [QUESTION],
+          signal: new AbortController().signal,
+          memory,
+        })) {
+          seen.push(event);
+        }
+      } catch (error) {
+        seen.push(String(error), (error as Error).message);
       }
-    } catch (error) {
-      seen.push(String(error), (error as Error).message);
-    }
-    const everything = JSON.stringify([seen, lines, [...memory.entries()]]);
+      const everything = JSON.stringify([seen, lines, [...memory.entries()]]);
 
-    expect(seen.length).toBeGreaterThan(0);
-    expect(everything).not.toContain('PRIVATE_PASSWORD');
-    expect(everything).not.toContain('someone');
-  });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(everything).not.toContain('PRIVATE');
+      expect(everything).not.toContain('someone');
+    },
+  );
 
   it.each(['not an address', 'ftp://gateway.example/v1', 'gateway.example/v1'])(
     'refuses the address %s when it is created, in words that are safe to show',
