@@ -1020,6 +1020,16 @@ describe('what is written is what was checked', () => {
       'a nested computed member',
       () => ({ a: Object.defineProperty({}, 'b', { get: () => 1, enumerable: true }) }),
     ],
+    [
+      'a list that writes itself to JSON in its own way',
+      () => ({ list: Object.assign([1], { toJSON: () => 'x' }) }),
+    ],
+    ['a list with a member beside its items', () => ({ list: Object.assign([1], { more: 2 }) })],
+    [
+      'a list with a gap and a member beside its items',
+      () => ({ list: Object.assign(new Array<number>(1), { more: 2 }) }),
+    ],
+    ['a list of a class', () => ({ list: new (class extends Array<number> {})(1, 2) })],
   ])('refuses %s before anything is written', async (_name, make) => {
     const { file, journal } = await started();
     const before = file.bytes;
@@ -1027,6 +1037,78 @@ describe('what is written is what was checked', () => {
     await expect(journal.append('note', make())).rejects.toBeInstanceOf(JournalRefusal);
     expect(file.bytes).toEqual(before);
     expect(file.log).toEqual([]);
+  });
+
+  it.each<[string, (item: PropertyDescriptor) => Record<string, unknown>]>([
+    ['at the top of a list', (item) => ({ list: Object.defineProperty([], 0, item) })],
+    ['after other items', (item) => ({ list: Object.defineProperty([1, 2], 2, item) })],
+    ['in a list inside a list', (item) => ({ list: [[Object.defineProperty([], 0, item)]] })],
+  ])('refuses an item that is computed %s, and never reads it', async (_where, make) => {
+    const { file, journal } = await started();
+    let reads = 0;
+    const sibling = { text: 'as given' };
+    const body = {
+      ...make({
+        get: () => {
+          reads += 1;
+          sibling.text = 'changed by reading';
+          void journal.close();
+          return 1;
+        },
+        enumerable: true,
+        configurable: true,
+      }),
+      sibling,
+    };
+    const before = file.bytes;
+
+    await expect(journal.append('note', body)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(reads).toBe(0);
+    expect(sibling.text).toBe('as given');
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+    // The journal is still open: nothing closed it.
+    await expect(journal.append('note', { a: 1 })).resolves.toMatchObject({ seq: 1 });
+  });
+
+  it.each<[string, string]>([
+    ['at the top', '{"__proto__":{"a":1},"b":2}'],
+    ['inside an object', '{"deep":{"__proto__":{"a":1},"b":2}}'],
+    ['inside a list', '{"list":[{"__proto__":[1,{"__proto__":null}]}]}'],
+    ['holding text', '{"__proto__":"text"}'],
+  ])('keeps a member named __proto__ %s as the data it is', async (_where, json) => {
+    const { file, journal } = await started();
+    const record = await journal.append('note', JSON.parse(json) as Record<string, unknown>);
+
+    expect(JSON.stringify(record.body)).toBe(json);
+    expect(Object.getPrototypeOf(record.body)).toBe(Object.prototype);
+    const read = readJournal(file.bytes);
+    expect(read.end).toBe('clean');
+    expect(JSON.stringify(read.records.at(-1)?.body)).toBe(json);
+    expect(text(file.bytes)).toContain(`"body":${json},"sum"`);
+  });
+
+  it('refuses a turn whose number exists only inside a member named __proto__', async () => {
+    const { file, journal } = await started();
+    const body = JSON.parse('{"__proto__":{"turn":0},"user":"hello"}') as Record<string, unknown>;
+    const before = file.bytes;
+
+    await expect(journal.append('turn-start', body)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+
+    const ended = JSON.parse('{"__proto__":{"turn":0}}') as Record<string, unknown>;
+    await journal.append('turn-start', { turn: 0 });
+    await expect(journal.append('turn-end', ended)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(readJournal(file.bytes).end).toBe('clean');
+  });
+
+  it('reads a file whose line has a member named __proto__ without taking a number from it', () => {
+    const start = JSON.parse('{"__proto__":{"turn":0}}') as Record<string, unknown>;
+    const read = readJournal(fileOf([HEADER, ['turn-start', start]]));
+
+    expect(read.end).toBe('damaged');
+    expect(read.records).toHaveLength(1);
   });
 
   it('leaves out a member that is undefined, as JSON does, and gives back what it wrote', async () => {

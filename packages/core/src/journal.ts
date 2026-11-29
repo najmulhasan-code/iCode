@@ -93,10 +93,17 @@ function isCount(value: unknown): value is number {
  *
  * Kept: text, finite numbers, true, false, nothing, lists of such without
  * gaps, and plain objects of such. A member that is undefined is left out, as
- * JSON leaves it out. Refused: a date or any object of a class, a number that
- * is not finite, a gap or an undefined in a list, a member that is computed
- * when it is read, and a function, which is also how an object would write
- * itself to JSON in its own way.
+ * JSON leaves it out. Refused: a date or any object or list of a class, a
+ * number that is not finite, a gap or an undefined in a list, a list that
+ * holds anything besides its items, a member or an item that is computed when
+ * it is read, and a function, which is also how an object would write itself
+ * to JSON in its own way.
+ *
+ * Nothing of the value is run: members and items are taken from their
+ * descriptions, and a computed one is refused unread. Every member is copied
+ * as a member of the copy itself, whatever its name. A member named
+ * `__proto__` is data like any other, and assigning it would change what the
+ * copy inherits and lose the member.
  */
 export function jsonSnapshot(value: unknown): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -109,10 +116,24 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
     return undefined;
   }
   if (Array.isArray(value)) {
+    const items = Object.getOwnPropertyDescriptors(value) as unknown as Record<
+      string,
+      PropertyDescriptor | undefined
+    >;
+    // A plain list holds its items and its length, and nothing else: a member
+    // beside them could be the list's own way of writing itself to JSON.
+    if (
+      Object.getPrototypeOf(value) !== Array.prototype ||
+      Reflect.ownKeys(value).length !== value.length + 1
+    ) {
+      return undefined;
+    }
     const copy: unknown[] = [];
     for (let index = 0; index < value.length; index += 1) {
-      // A gap reads as undefined, and JSON would write nothing as null.
-      const item = Object.hasOwn(value, index) ? jsonSnapshot(value[index]) : undefined;
+      // A gap has no description, and an item that is computed has no value
+      // in its description and is not read. Both come out as undefined here,
+      // which a list may not hold: JSON would write it as null.
+      const item = jsonSnapshot(items[String(index)]?.value);
       if (item === undefined) {
         return undefined;
       }
@@ -142,7 +163,7 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
     if (kept === undefined) {
       return undefined;
     }
-    copy[key] = kept.value;
+    Object.defineProperty(copy, key, { value: kept.value, enumerable: true });
   }
   return { value: Object.freeze(copy) };
 }
