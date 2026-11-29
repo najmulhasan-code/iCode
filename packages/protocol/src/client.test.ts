@@ -170,4 +170,34 @@ describe('ClientConnection', () => {
 
     await expect(connection.request('ping')).rejects.toThrow('pipe closed');
   });
+
+  it('says whether a request still waits, and stops the moment its answer is read', () => {
+    const sent: string[] = [];
+    const seen: boolean[] = [];
+    const connection: ClientConnection = new ClientConnection({
+      write: (text) => {
+        sent.push(text);
+      },
+      onNotification: () => {
+        seen.push(connection.isWaiting(1));
+      },
+    });
+    const { id, response } = connection.send('work');
+    void response;
+    expect(connection.isWaiting(id)).toBe(true);
+
+    // A notification, the answer, and a late notification, all in one piece.
+    connection.receive(
+      [
+        { jsonrpc: '2.0', method: 'progress' },
+        { jsonrpc: '2.0', id, result: {} },
+        { jsonrpc: '2.0', method: 'progress' },
+      ]
+        .map((message) => `${JSON.stringify(message)}\n`)
+        .join(''),
+    );
+    expect(seen).toEqual([true, false]);
+    expect(connection.isWaiting(id)).toBe(false);
+    expect(connection.isWaiting(99)).toBe(false);
+  });
 });

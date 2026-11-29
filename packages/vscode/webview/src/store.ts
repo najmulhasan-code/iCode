@@ -76,6 +76,32 @@ const INITIAL: ChatState = {
   toReport: [],
 };
 
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether a message is a thinking step of the expected shape. Anything else changes nothing. */
+function isThinkingStep(data: {
+  readonly id?: unknown;
+  readonly block?: unknown;
+  readonly step?: unknown;
+  readonly text?: unknown;
+  readonly elapsedMs?: unknown;
+}): boolean {
+  if (typeof data.id !== 'number' || !isCount(data.block)) {
+    return false;
+  }
+  if (data.step === 'text') {
+    return typeof data.text === 'string';
+  }
+  if (data.step === 'end') {
+    return (
+      typeof data.elapsedMs === 'number' && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0
+    );
+  }
+  return data.step === 'start';
+}
+
 /** Text taken back from a request goes before what the composer already holds. */
 function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;
@@ -156,7 +182,9 @@ export class ChatStore {
         }
         return;
       case 'thinking':
-        this.#think(data);
+        if (isThinkingStep(data)) {
+          this.#think(data);
+        }
         return;
       case 'text':
       case 'end':

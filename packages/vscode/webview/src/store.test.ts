@@ -68,6 +68,24 @@ describe('the thinking of the model', () => {
     expect(page.state().pending?.thinking).toEqual([{ block: 0, summary: '', elapsedMs: 1_000 }]);
   });
 
+  it.each<[string, object]>([
+    ['a negative block', { block: -1, step: 'start' }],
+    ['a block that is not a number', { block: '0', step: 'start' }],
+    ['an unknown step', { block: 1, step: 'pause' }],
+    ['text that is not text', { block: 0, step: 'text', text: { a: 1 } }],
+    ['an end without a time', { block: 0, step: 'end' }],
+    ['an end with a negative time', { block: 0, step: 'end', elapsedMs: -5 }],
+    ['an end with a time that is not a number', { block: 0, step: 'end', elapsedMs: 'soon' }],
+  ])('ignores a step with %s', (_name, step) => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    page.store.receive({ type: 'thinking', id, ...step });
+
+    expect(page.state().pending?.thinking).toEqual([{ block: 0, summary: '' }]);
+  });
+
   it('is kept with the reply as the extension recorded it, never as part of its text', () => {
     const page = open();
     page.show(1);

@@ -11,7 +11,7 @@ import type { ChatEntry, ThinkingNote } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import type { ChatState, ChatStore } from './store';
+import type { ChatState, ChatStore, PendingThinking } from './store';
 import { endNote, failureNote, formatElapsed, headline, stopsReply, thoughtNote } from './timing';
 
 /** One of VS Code's own icons. */
@@ -132,6 +132,20 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
     }
   };
   const { pending } = state;
+  // The message being answered and its reply stand where their entries will.
+  const shown: readonly (ChatEntry | LiveReply)[] =
+    pending === null
+      ? state.entries
+      : [
+          ...state.entries,
+          { kind: 'user', text: pending.text },
+          {
+            kind: 'live',
+            text: pending.reply,
+            thinking: pending.thinking,
+            startedAt: pending.startedAt,
+          },
+        ];
   return (
     <div
       ref={scroller}
@@ -144,41 +158,19 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
         atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
       }}
     >
-      {state.entries.map((entry, index) => (
+      {shown.map((entry, index) => (
         <Entry key={index} entry={entry} store={store} shownRef={register(index)} />
       ))}
-      {pending !== null && (
-        <>
-          <UserMessage text={pending.text} />
-          {/* Thinking that has ended folds into one line each, in order. */}
-          {pending.thinking.map((block) =>
-            block.elapsedMs === undefined ? null : (
-              <Thought
-                key={block.block}
-                note={{ summary: block.summary, elapsedMs: block.elapsedMs }}
-              />
-            ),
-          )}
-          {pending.reply === '' ? (
-            <Working
-              key={pending.id}
-              startedAt={pending.startedAt}
-              thinking={pending.thinking.find((block) => block.elapsedMs === undefined)?.summary}
-            />
-          ) : (
-            <Markdown
-              text={pending.reply}
-              streaming
-              onOpenLink={(url) => {
-                store.openLink(url);
-              }}
-              onCopy={(text) => store.copy(text)}
-            />
-          )}
-        </>
-      )}
     </div>
   );
+}
+
+/** The reply that is being written, drawn in the place its entry will take. */
+interface LiveReply {
+  readonly kind: 'live';
+  readonly text: string;
+  readonly thinking: readonly PendingThinking[];
+  readonly startedAt: number;
 }
 
 function Entry({
@@ -186,7 +178,7 @@ function Entry({
   store,
   shownRef,
 }: {
-  entry: ChatEntry;
+  entry: ChatEntry | LiveReply;
   store: ChatStore;
   /** Receives the element that shows the entry's outcome. */
   shownRef: (element: HTMLElement | null) => void;
@@ -205,27 +197,79 @@ function Entry({
       </div>
     );
   }
-  const note = endNote(entry.stopReason, entry.elapsedMs);
+  // A reply is drawn by the same component while it is written and once it
+  // has ended, in the same place, so what the person opened stays open.
+  if (entry.kind === 'live') {
+    return (
+      <Reply
+        text={entry.text}
+        thinking={entry.thinking}
+        startedAt={entry.startedAt}
+        store={store}
+        shownRef={shownRef}
+      />
+    );
+  }
+  return (
+    <Reply
+      text={entry.text}
+      thinking={entry.thinking ?? []}
+      note={endNote(entry.stopReason, entry.elapsedMs)}
+      store={store}
+      shownRef={shownRef}
+    />
+  );
+}
+
+/**
+ * One reply: its thinking, folded, then its text, then what is going on now
+ * or how it ended. `startedAt` is set while the reply is being written.
+ */
+export function Reply({
+  text,
+  thinking,
+  startedAt,
+  note,
+  store,
+  shownRef,
+}: {
+  text: string;
+  /** A stretch without a time has not ended yet. */
+  thinking: readonly { readonly summary: string; readonly elapsedMs?: number }[];
+  startedAt?: number | undefined;
+  note?: string | undefined;
+  store: ChatStore;
+  shownRef: (element: HTMLElement | null) => void;
+}): ReactNode {
+  const live = startedAt !== undefined;
+  const active = live ? thinking.find((block) => block.elapsedMs === undefined) : undefined;
   return (
     <div className="group flex flex-col gap-1">
-      {entry.thinking?.map((thought, index) => (
-        <Thought key={index} note={thought} />
-      ))}
+      {/* Thinking that has ended folds into one line each, in the order it started. */}
+      {thinking.map((block, index) =>
+        block.elapsedMs === undefined ? null : (
+          <Thought key={index} note={{ summary: block.summary, elapsedMs: block.elapsedMs }} />
+        ),
+      )}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
       <div ref={shownRef}>
-        {entry.text !== '' && (
+        {text !== '' && (
           <Markdown
-            text={entry.text}
-            streaming={false}
-            onCopy={(text) => store.copy(text)}
+            text={text}
+            streaming={live}
+            onCopy={(copied) => store.copy(copied)}
             onOpenLink={(url) => {
               store.openLink(url);
             }}
           />
         )}
       </div>
+      {/* Shown until the text starts, and again whenever the model thinks once more. */}
+      {live && (text === '' || active !== undefined) && (
+        <Working startedAt={startedAt} thinking={active?.summary} />
+      )}
       {note !== undefined && <EndNote text={note} />}
-      {entry.text !== '' && <ReplyActions text={entry.text} store={store} />}
+      {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
   );
 }

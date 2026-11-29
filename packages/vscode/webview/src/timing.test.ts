@@ -61,7 +61,7 @@ describe('headline', () => {
     expect(headline('  \n ')).toBeUndefined();
     expect(headline('Hm')).toBeUndefined();
     expect(headline('The loop in')).toBeUndefined();
-    expect(headline('The loop in parser')).toBe('The loop in parser');
+    expect(headline('The loop in parser ')).toBe('The loop in parser');
   });
 
   it('is a short sentence whole, without its full stop', () => {
@@ -79,11 +79,25 @@ describe('headline', () => {
   it('follows the latest sentence, once that has got going', () => {
     const first = 'Reading the parser first.';
     expect(headline(`${first} Now`)).toBe('Reading the parser first');
-    expect(headline(`${first} Now checking the tokenizer`)).toBe('Now checking the tokenizer');
+    expect(headline(`${first} Now checking the tokenizer.`)).toBe('Now checking the tokenizer');
   });
 
   it('never exceeds its length, also for one long word', () => {
-    expect(headline('x'.repeat(200))?.length).toBeLessThanOrEqual(49);
+    expect(headline(`${'x'.repeat(200)} `)?.length).toBeLessThanOrEqual(49);
+  });
+
+  it('changes word by word, never letter by letter', () => {
+    const text = 'Reading the parser file now.';
+    const seen = new Set<string | undefined>();
+    for (let length = 1; length <= text.length; length += 1) {
+      seen.add(headline(text.slice(0, length)));
+    }
+    expect([...seen]).toEqual([
+      undefined,
+      'Reading the parser',
+      'Reading the parser file',
+      'Reading the parser file now',
+    ]);
   });
 
   it('treats line breaks like spaces', () => {

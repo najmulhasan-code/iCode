@@ -62,12 +62,16 @@ const HEADLINE_LENGTH = 48;
 
 /**
  * A few words of what the model is thinking about, from the summary so far:
- * the start of its latest sentence, cut at a word. A sentence that has only
- * just begun says nothing yet, so the one before it stays. Nothing is returned
- * while there is nothing worth showing.
+ * the start of its latest sentence, cut at a word. The words are the model's
+ * own prose and are shown as such, after "Thinking:", never as a title. A
+ * sentence that has only just begun says nothing yet, so the one before it
+ * stays. Nothing is returned while there is nothing worth showing.
  */
 export function headline(summary: string): string | undefined {
-  const sentences = summary
+  // A word that is still arriving is left out, so the line changes word by
+  // word and never letter by letter.
+  const whole = /[\s.!?:,;]$/.test(summary) ? summary : summary.replace(/\S+$/, '');
+  const sentences = whole
     .replace(/\s+/g, ' ')
     .trim()
     .split(/(?<=[.!?:])\s+/)

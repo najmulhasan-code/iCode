@@ -82,6 +82,8 @@ export type ThinkingStep =
 interface ReplyListener {
   readonly onText: (text: string) => void;
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
+  /** Whether the request still waits for its answer. Nothing is passed on after that. */
+  readonly waiting: () => boolean;
 }
 
 /** How a reply ended, and where the conversation's context stands if the core said. */
@@ -152,13 +154,11 @@ export class ChatSession {
     if (notification.method === CHAT_THINKING_METHOD) {
       const step = notification.params;
       if (isChatThinkingParams(step)) {
-        this.#listeners
-          .get(step.requestId)
-          ?.onThinking?.(
-            step.step === 'text'
-              ? { block: step.block, step: 'text', text: step.text }
-              : { block: step.block, step: step.step },
-          );
+        this.#listenerOf(step.requestId)?.onThinking?.(
+          step.step === 'text'
+            ? { block: step.block, step: 'text', text: step.text }
+            : { block: step.block, step: step.step },
+        );
       }
       return;
     }
@@ -167,8 +167,18 @@ export class ChatSession {
     }
     const params = notification.params as Partial<ChatDeltaParams> | undefined;
     if (params?.requestId !== undefined && typeof params.text === 'string') {
-      this.#listeners.get(params.requestId)?.onText(params.text);
+      this.#listenerOf(params.requestId)?.onText(params.text);
     }
+  }
+
+  /**
+   * The listener of a request that still waits for its answer. The listener
+   * is removed a moment after the answer is read, so a piece that arrives
+   * right behind the answer is refused here.
+   */
+  #listenerOf(id: RequestId): ReplyListener | undefined {
+    const listener = this.#listeners.get(id);
+    return listener?.waiting() === true ? listener : undefined;
   }
 
   /**
@@ -241,7 +251,11 @@ export class ChatSession {
 
       const chat: ChatSendParams = { conversationId: this.#conversation.id, text };
       const sent = session.connection.send(CHAT_SEND_METHOD, chat);
-      this.#listeners.set(sent.id, { onText, onThinking });
+      this.#listeners.set(sent.id, {
+        onText,
+        onThinking,
+        waiting: () => session.connection.isWaiting(sent.id),
+      });
       this.#active = { session, id: sent.id };
       try {
         const result = (await sent.response) as ChatSendResult;
