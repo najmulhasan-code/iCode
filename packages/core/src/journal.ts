@@ -49,9 +49,10 @@ export interface JournalState {
   readonly openTurn: number | undefined;
   /**
    * Set once a line allows nothing after it: one that says saving stopped, or
-   * one that seals the file.
+   * one that seals the file. It does not tell the two apart, and only the
+   * first says anything about the chat: the kind of the last line does.
    */
-  readonly stopped: boolean;
+  readonly final: boolean;
 }
 
 export const EMPTY_STATE: JournalState = {
@@ -59,7 +60,7 @@ export const EMPTY_STATE: JournalState = {
   sum: '',
   turns: 0,
   openTurn: undefined,
-  stopped: false,
+  final: false,
 };
 
 const LINE_FEED = 0x0a;
@@ -205,7 +206,7 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
   if (seq !== state.next) {
     return `line ${String(state.next)} is numbered ${String(seq)}`;
   }
-  if (state.stopped) {
+  if (state.final) {
     return 'a line follows the last line a file may have';
   }
   if ((seq === 0) !== (t === 'header')) {
@@ -245,7 +246,7 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
     sum: state.sum,
     turns,
     openTurn,
-    stopped: t === 'stopped' || t === 'sealed',
+    final: t === 'stopped' || t === 'sealed',
   };
 }
 
@@ -437,9 +438,10 @@ export class JournalRefusal extends Error {
 }
 
 /**
- * The journal can no longer be written to: it was closed, saving had stopped,
- * or a line could not be made to reach the disk. Every line added before this
- * is still good. The line that failed may or may not be in the file: its
+ * The journal can no longer be written to: it was closed, its last line
+ * allows nothing after it (it was sealed, or saving had stopped), or a line
+ * could not be made to reach the disk. Every line added before this is
+ * still good. The line that failed may or may not be in the file: its
  * saving could not be confirmed, which is not the same as not saved.
  */
 export class JournalStopped extends Error {
@@ -517,7 +519,9 @@ export class Journal {
    *
    * The whole file is checked before anything is changed. A half-written end
    * is cut off, the cut is forced to disk, and a line records it. A file that
-   * is damaged, newer, or holds no session is left exactly as it is.
+   * is damaged, newer, or holds no session is left exactly as it is. A file
+   * whose last line allows nothing after it opens, is not changed, and takes
+   * no line: `stopped` says so.
    *
    * @throws JournalUnusable with what could be read.
    * @throws JournalStopped when the half-written end could not be cut.
@@ -535,7 +539,7 @@ export class Journal {
       throw new JournalUnusable(reading);
     }
     const journal = new Journal(file, reading.state, reading.validBytes);
-    if (reading.end === 'partial' && !reading.state.stopped) {
+    if (reading.end === 'partial' && !reading.state.final) {
       const cut = bytes.length - reading.validBytes;
       try {
         await file.truncate(reading.validBytes);
@@ -545,7 +549,7 @@ export class Journal {
       }
       await journal.append('cut', { bytes: cut });
     } else if (reading.end === 'partial') {
-      // Nothing may follow the line that said saving stopped, so nothing is
+      // Nothing may follow the last line a file may have, so nothing is
       // written, and the journal stays closed to writing.
       journal.#stopped = 'its last line allows nothing after it';
     }
@@ -560,7 +564,7 @@ export class Journal {
   /** Why the journal can no longer be written to, if it cannot. */
   get stopped(): string | undefined {
     return (
-      this.#stopped ?? (this.#state.stopped ? 'its last line allows nothing after it' : undefined)
+      this.#stopped ?? (this.#state.final ? 'its last line allows nothing after it' : undefined)
     );
   }
 
