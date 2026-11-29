@@ -55,6 +55,9 @@ const DEFAULT_MAX_TOKENS = 64_000;
  */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
+/** The environment variable the SDK reads the address from when none is given. */
+const ADDRESS_VARIABLE = 'ANTHROPIC_BASE_URL';
+
 /** The name this adapter puts on the provider blocks it keeps. */
 const ADAPTER = 'anthropic';
 
@@ -142,19 +145,29 @@ function adaptiveSupport(info: unknown): boolean | undefined {
 
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
+  // The SDK decides the address: the one given here, else one set by the
+  // environment, else its own. It is read from a first client and put into
+  // its one written form. The client that makes the requests is then given
+  // that form, so what is compared and kept is exactly what is used.
+  const configured = new Anthropic({
+    apiKey: options.apiKey,
+    logLevel: 'off',
+    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+  });
+  const endpoint = endpointId(
+    configured.baseURL,
+    options.baseURL === undefined ? `the address in ${ADDRESS_VARIABLE}` : undefined,
+  );
   const client = new Anthropic({
     apiKey: options.apiKey,
     // The SDK's own logging would go to standard output, which carries the protocol.
     logLevel: 'off',
-    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+    baseURL: endpoint,
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
   });
   const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
-  // The address the client really uses, including any set by the environment,
-  // in its one written form: what is compared and kept never holds a secret.
-  const endpoint = endpointId(client.baseURL);
   const log = options.log ?? (() => undefined);
   const checked = HISTORY_CHECKED.has(model);
   // Noted in a conversation once the API has confirmed a mismatch in it. The

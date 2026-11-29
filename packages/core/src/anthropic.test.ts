@@ -3,7 +3,13 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_ANTHROPIC_MODEL, createAnthropicModel, echoAfterFallback } from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
-import type { ChatMessage, MessagePart, Model, ModelEvent } from './model.js';
+import {
+  type ChatMessage,
+  type MessagePart,
+  type Model,
+  ModelConfigError,
+  type ModelEvent,
+} from './model.js';
 import { serve } from './server.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
 
@@ -1126,61 +1132,82 @@ describe('a reply kept as ordered parts', () => {
   });
 
   it.each<[string, (url: string) => string]>([
-    ['a password', (url) => url.replace('http://', 'http://someone:PRIVATE_PASSWORD@')],
-    ['a key in its query', (url) => `${url}/?key=PRIVATE_QUERY&user=someone`],
+    ['a password', (url) => url.replace('http://', 'http://someone:PRIVATE@')],
+    ['a key in its query', (url) => `${url}/?key=PRIVATE`],
+    ['a fragment', (url) => `${url}/#PRIVATE`],
   ])(
-    'lets no secret from an address with %s reach a kept block, a note, an error or the log',
+    'refuses an address with %s when it is created, and sends nothing',
     async (_name, withSecret) => {
       const api = await standIn((response) => {
-        startStream(response);
-        writeEvents(
-          response,
-          blockEvents([
-            { type: 'thinking', thinking: '', signature: 'sig-1' },
-            { type: 'text', text: 'Because.' },
-          ]),
-        );
-        response.end();
+        sendReply(response, ['ok'], 'end_turn');
       });
-      const lines: string[] = [];
-      const memory = new Map<string, string>();
-      const model = createAnthropicModel({
-        apiKey: 'test-key',
-        baseURL: withSecret(api.url),
-        maxRetries: 0,
-        model: 'claude-opus-5-5',
-        log: (line) => lines.push(line),
-      });
-      // Whatever this address leads to, a reply or a refusal by the runtime,
-      // everything that comes out of the adapter is gathered and searched.
-      const seen: unknown[] = [];
+      let refusal: unknown;
       try {
-        for await (const event of model.stream({
-          messages: [QUESTION],
-          signal: new AbortController().signal,
-          memory,
-        })) {
-          seen.push(event);
-        }
+        createAnthropicModel({ apiKey: 'test-key', baseURL: withSecret(api.url) });
       } catch (error) {
-        seen.push(String(error), (error as Error).message);
+        refusal = error;
       }
-      const everything = JSON.stringify([seen, lines, [...memory.entries()]]);
 
-      expect(seen.length).toBeGreaterThan(0);
-      expect(everything).not.toContain('PRIVATE');
-      expect(everything).not.toContain('someone');
-    },
-  );
-
-  it.each(['not an address', 'ftp://gateway.example/v1', 'gateway.example/v1'])(
-    'refuses the address %s when it is created, in words that are safe to show',
-    (baseURL) => {
-      expect(() => createAnthropicModel({ apiKey: 'test-key', baseURL })).toThrow(
-        /the address of the API/,
+      expect(refusal).toBeInstanceOf(ModelConfigError);
+      expect((refusal as Error).message).toBe(
+        'the address of the API must not hold a user name, a password, a query or a fragment',
       );
+      expect(api.requests).toHaveLength(0);
+      expect(api.lookups).toHaveLength(0);
     },
   );
+
+  it.each([
+    ['not an address', 'the address of the API is not a valid URL'],
+    ['gateway.example/v1', 'the address of the API is not a valid URL'],
+    ['ftp://gateway.example/v1', 'the address of the API must begin with https:// or http://'],
+  ])(
+    'refuses the address %s when it is created, as a fault of the settings',
+    (baseURL, message) => {
+      let refusal: unknown;
+      try {
+        createAnthropicModel({ apiKey: 'test-key', baseURL });
+      } catch (error) {
+        refusal = error;
+      }
+
+      expect(refusal).toBeInstanceOf(ModelConfigError);
+      expect((refusal as Error).message).toBe(message);
+    },
+  );
+
+  it('names the environment variable when the address it holds is refused', () => {
+    const before = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1?key=PRIVATE';
+    let refusal: unknown;
+    try {
+      createAnthropicModel({ apiKey: 'test-key' });
+    } catch (error) {
+      refusal = error;
+    } finally {
+      if (before === undefined) {
+        delete process.env.ANTHROPIC_BASE_URL;
+      } else {
+        process.env.ANTHROPIC_BASE_URL = before;
+      }
+    }
+
+    expect(refusal).toBeInstanceOf(ModelConfigError);
+    expect((refusal as Error).message).toBe(
+      'the address in ANTHROPIC_BASE_URL must not hold a user name, a password, a query or a fragment',
+    );
+  });
+
+  it('sends its requests to the written form of the address, so the two cannot differ', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    // Spaces around the address and slashes at its end are not part of it.
+    await collect(modelFor(`  ${api.url}//  `));
+
+    expect(api.requests).toHaveLength(1);
+    expect(api.requests[0]?.url).toMatch(/^\/v1\/messages/);
+  });
 
   it('sends only the text of a reply that came from another address or adapter', async () => {
     const api = await standIn((response) => {
@@ -1397,6 +1424,22 @@ describe('a request whose replayed thinking no longer matches its conversation',
       'thinking-binding-controls-2026-08-01',
     );
     expect(api.requests[1]?.body.messages).toEqual(api.requests[0]?.body.messages);
+  });
+
+  it('notes the recovery under the written form of the address, however the address was typed', async () => {
+    const api = await standIn(mismatchThenReply());
+    const typed = `${api.url.replace('http://', 'HTTP://')}//`;
+    const memory = new Map<string, string>();
+    await collect(modelFor(typed, { model: 'claude-opus-5-5' }), undefined, memory);
+
+    expect([...memory.entries()]).toEqual([[`anthropic|${api.url}|drop-mismatched`, 'yes']]);
+
+    // A later adapter, given the address typed plainly, finds the note.
+    await collect(modelFor(api.url, { model: 'claude-opus-5-5' }), undefined, memory);
+    expect(api.requests).toHaveLength(3);
+    expect(api.requests[2]?.body.thinking).toMatchObject({
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    });
   });
 
   it('keeps asking for the drop in that conversation only, also with a new adapter', async () => {
