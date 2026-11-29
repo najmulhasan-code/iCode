@@ -477,16 +477,133 @@ describe('what the provider says about a model', () => {
     expect(api.requests[0]?.body).not.toHaveProperty('thinking');
   });
 
-  it.each<[string, object]>([
+  const unsaid: [string, object][] = [
     ['says nothing about thinking', {}],
+    ['has no capabilities', { capabilities: null }],
     ['answers in an unexpected shape', { capabilities: { thinking: 'yes' } }],
-  ])('sends no thinking setting to an unlisted model when the provider %s', async (_name, info) => {
+    ['leaves the thinking types out', { capabilities: { thinking: {} } }],
+    [
+      'says it with something that is not yes or no',
+      { capabilities: { thinking: { types: { adaptive: { supported: 'true' } } } } },
+    ],
+  ];
+
+  it.each(unsaid)(
+    'goes by the list when the provider %s: a listed model keeps its setting, an unlisted one gets none',
+    async (_name, info) => {
+      const api = await standIn(reply, (response) => {
+        answer(response, { max_input_tokens: 1000, ...info });
+      });
+      await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+      await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+      expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+      expect(api.requests[1]?.body).not.toHaveProperty('thinking');
+    },
+  );
+
+  it.each(unsaid)('keeps a valid limit when the provider %s', async (_name, info) => {
     const api = await standIn(reply, (response) => {
-      answer(response, info);
+      answer(response, { max_input_tokens: 1000, ...info });
     });
-    await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+    expect(await modelFor(api.url).limits?.()).toEqual({ contextTokens: 1000 });
+  });
+
+  it('honours an explicit no, also for a listed model', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, thinking(false));
+    });
+    await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
 
     expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+  });
+
+  it.each([
+    'claude-opus-4-8',
+    'claude-opus-4-7',
+    'claude-opus-4-6',
+    'claude-sonnet-4-6',
+    'claude-sonnet-4-6-20260115',
+  ])(
+    'leaves thinking at the default of %s, where it is off, though the model accepts it',
+    async (model) => {
+      const api = await standIn(reply, (response) => {
+        answer(response, thinking(true));
+      });
+      await collect(modelFor(api.url, { model }));
+
+      expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+    },
+  );
+
+  it('returns at once for a request that was already stopped, without waiting for the provider', async () => {
+    const api = await standIn(reply, () => undefined);
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url,
+      maxRetries: 0,
+      model: 'claude-opus-5-5',
+      describeWaitMs: 5_000,
+    });
+    const stopped = new AbortController();
+    stopped.abort();
+    const started = Date.now();
+
+    expect(await collect(model, stopped.signal)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(api.requests).toHaveLength(0);
+  });
+
+  it('stops waiting when the request is stopped, and leaves no listener on its signal', async () => {
+    const api = await standIn(reply, () => undefined);
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url,
+      maxRetries: 0,
+      model: 'claude-opus-5-5',
+      describeWaitMs: 5_000,
+    });
+    const controller = new AbortController();
+    let listening = 0;
+    const { signal } = controller;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = (...args: Parameters<typeof add>) => {
+      listening += 1;
+      add(...args);
+    };
+    signal.removeEventListener = (...args: Parameters<typeof remove>) => {
+      listening -= 1;
+      remove(...args);
+    };
+    const events = collect(model, signal);
+    setTimeout(() => {
+      controller.abort();
+    }, 20);
+
+    expect(await events).toEqual([]);
+    expect(listening).toBe(0);
+  });
+
+  it('adds no listener and no wait once the provider has answered', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, thinking(true));
+    });
+    const model = modelFor(api.url, { model: 'model-a' });
+    await collect(model);
+    const controller = new AbortController();
+    let added = 0;
+    const add = controller.signal.addEventListener.bind(controller.signal);
+    controller.signal.addEventListener = (...args: Parameters<typeof add>) => {
+      added += 1;
+      add(...args);
+    };
+    await collect(model, controller.signal);
+
+    // The SDK may listen for its own request; this code's wait must not.
+    expect(api.lookups).toHaveLength(1);
+    expect(added).toBeLessThanOrEqual(1);
   });
 
   it('goes by the list when the provider cannot be asked', async () => {

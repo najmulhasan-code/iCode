@@ -105,10 +105,39 @@ const PASSING_FAILURES: ReadonlySet<ModelErrorKind> = new Set([
   'connection',
 ]);
 
-/** What the provider says about a model, or why it could not say. */
+/**
+ * What the provider says about a model, or why it could not say. Whether the
+ * model accepts adaptive thinking is yes, no, or not said: an answer that
+ * leaves it out, or says it in an unexpected shape, is not a no.
+ */
 type Described =
-  | { readonly limits: ModelLimits; readonly adaptiveThinking: boolean }
+  | { readonly limits: ModelLimits; readonly adaptiveThinking: boolean | undefined }
   | { readonly error: ModelError };
+
+/**
+ * Models that accept adaptive thinking but have thinking off unless a request
+ * turns it on. Turning it on changes what a reply costs and how long it
+ * takes, so until the person can choose, these keep the provider's default.
+ * The list is closed: every later model has thinking on by default.
+ */
+const THINKING_OFF_BY_DEFAULT = [
+  'claude-opus-4-8',
+  'claude-opus-4-7',
+  'claude-opus-4-6',
+  'claude-sonnet-4-6',
+];
+
+/** Reads one yes or no from an answer whose shape is not trusted. */
+function adaptiveSupport(info: unknown): boolean | undefined {
+  let value: unknown = info;
+  for (const key of ['capabilities', 'thinking', 'types', 'adaptive', 'supported']) {
+    if (typeof value !== 'object' || value === null) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[key];
+  }
+  return typeof value === 'boolean' ? value : undefined;
+}
 
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
@@ -135,8 +164,11 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const now = options.now ?? Date.now;
   const describeWaitMs = options.describeWaitMs ?? DESCRIBE_WAIT_MS;
   let described: Promise<Described> | undefined;
+  /** The answer, once it has arrived. */
+  let settled: Described | undefined;
   /** When the provider may be asked again: never, or from a time on. */
   let askAgain = 0;
+  const offByDefault = THINKING_OFF_BY_DEFAULT.some((name) => isSameModel(name, model));
 
   /**
    * Asks the provider about the model: its limits and whether it accepts
@@ -149,12 +181,17 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       return described;
     }
     askAgain = Infinity;
-    described = client.models
+    settled = undefined;
+    const asking = client.models
       .retrieve(model, {}, { timeout: LIMITS_TIMEOUT_MS, maxRetries: 0 })
       .then(
+        // The limit and the thinking are read apart, so that a fault in one
+        // does not cost the other.
         (info): Described => ({
-          limits: checkedLimits({ contextTokens: info.max_input_tokens }),
-          adaptiveThinking: info.capabilities?.thinking.types.adaptive.supported === true,
+          limits: checkedLimits({
+            contextTokens: (info as { max_input_tokens?: unknown } | null)?.max_input_tokens,
+          }),
+          adaptiveThinking: adaptiveSupport(info),
         }),
         (failure: unknown): Described => {
           const error = toModelError(failure);
@@ -164,33 +201,55 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
           return { error };
         },
       )
-      // An answer of an unexpected shape is a failure like any other.
-      .catch((): Described => ({
-        error: new ModelError('unexpected', 'the reply could not be read'),
-      }));
+      .then((answer) => {
+        // Kept only if no later question has replaced this one.
+        if (described === asking) {
+          settled = answer;
+        }
+        return answer;
+      });
+    described = asking;
     return described;
   };
 
   /**
-   * Whether requests ask for adaptive thinking with a readable summary. The
-   * provider's own answer decides. A request waits a short while for it and
-   * otherwise goes ahead on the list, as it does when the provider cannot say.
-   * On a model whose thinking is off by default this turns it on, which is
-   * what a coding task wants: the model then decides how much to think.
+   * Whether requests ask for adaptive thinking with a readable summary.
+   *
+   * A model whose thinking is off by default keeps that default. For every
+   * other model the provider's own yes or no decides. A request waits a short
+   * while for it, and goes by the list when the provider is slow, cannot be
+   * asked, or does not say.
    */
   const thinksAdaptively = async (signal: AbortSignal): Promise<boolean> => {
+    if (offByDefault) {
+      return false;
+    }
+    const decide = (answer: Described | undefined): boolean =>
+      answer !== undefined && 'limits' in answer && answer.adaptiveThinking !== undefined
+        ? answer.adaptiveThinking
+        : checked;
+    // Nothing to wait for: the answer is here, or the request is already off.
+    const asking = describe();
+    if (settled !== undefined || signal.aborted) {
+      return decide(settled);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(undefined);
-      }, describeWaitMs);
-      signal.addEventListener('abort', () => {
-        resolve(undefined);
+    let onAbort: (() => void) | undefined;
+    try {
+      const waited = new Promise<undefined>((resolve) => {
+        onAbort = (): void => {
+          resolve(undefined);
+        };
+        timer = setTimeout(onAbort, describeWaitMs);
+        signal.addEventListener('abort', onAbort);
       });
-    });
-    const answer = await Promise.race([describe(), waited]);
-    clearTimeout(timer);
-    return answer !== undefined && 'adaptiveThinking' in answer ? answer.adaptiveThinking : checked;
+      return decide(await Promise.race([asking, waited]));
+    } finally {
+      clearTimeout(timer);
+      if (onAbort !== undefined) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
   };
 
   return {
