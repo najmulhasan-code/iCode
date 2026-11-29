@@ -353,11 +353,14 @@ describe('ChatSession.cancel', () => {
 
   it('tells the core how long the person had waited when the message left, rounded down', async () => {
     const clock = { at: 10_000 };
-    const context = setup({ holdCore: true, elapsed: () => clock.at });
+    const context = setup({ holdKey: true, holdCore: true, elapsed: () => clock.at });
     const reply = context.chat.send('hi', () => undefined);
     await settle();
-    // The core takes a while to start, and the person is waiting.
-    clock.at += 3_200.9;
+    // Reading the key takes a while, then starting the core. The person waits through both.
+    clock.at += 1_000;
+    context.key.resolve(KEY);
+    await settle();
+    clock.at += 2_200.9;
     context.core.resolve(undefined);
     const id = await prepare(context);
 
@@ -421,6 +424,21 @@ describe('ChatSession.cancel', () => {
     });
 
     expect(await reply.catch((error: unknown) => error)).toMatchObject({ timing: {} });
+  });
+
+  it('passes on what the core measured with a failure of its own, too', async () => {
+    const context = setup();
+    const reply = context.chat.send('hi', () => undefined);
+    context.fromCore({
+      id: await prepare(context),
+      error: { code: -32603, message: 'the model request failed', data: { elapsedMs: 2_500 } },
+    });
+
+    expect(await reply.catch((error: unknown) => error)).toMatchObject({
+      name: 'ChatError',
+      message: 'the model request failed',
+      timing: { elapsedMs: 2_500 },
+    });
   });
 
   it.each<[string, object]>([

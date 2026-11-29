@@ -348,6 +348,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     let parts: readonly MessagePart[] | undefined;
     let usage: ModelUsage | undefined;
     let rerouted = false;
+    let leftOut = false;
     askLimits(model);
     try {
       const stream = model.stream({
@@ -381,12 +382,24 @@ export async function serve(options: ServerOptions): Promise<void> {
             const block = blocks.get(event.block);
             const about = { requestId: request.id, block: event.block };
             let params: ChatThinkingParams | undefined;
+            // A step that fits no block is left out, and that is said once:
+            // it means the adapter broke the rule about blocks.
+            const leaveOut = (): void => {
+              if (!leftOut) {
+                leftOut = true;
+                log('a step of the thinking fitted no open block and was left out');
+              }
+            };
             if (event.step === 'start') {
               if (block === undefined) {
                 blocks.set(event.block, { summary: '', from: elapsed() });
                 params = { ...about, step: 'start' };
+              } else {
+                leaveOut();
               }
-            } else if (block !== undefined && block.elapsedMs === undefined) {
+            } else if (block === undefined || block.elapsedMs !== undefined) {
+              leaveOut();
+            } else {
               if (event.step === 'text') {
                 block.summary += event.text;
                 params = { ...about, step: 'text', text: event.text };
@@ -450,7 +463,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         });
       } else {
         log(`chat request failed: ${describe(error)}`);
-        await fail(request.id, ErrorCode.InternalError, 'the model request failed');
+        // The time and the thinking are told with this failure too.
+        const data: RequestTiming = timing();
+        await send({
+          jsonrpc: '2.0',
+          id: request.id,
+          error: { code: ErrorCode.InternalError, message: 'the model request failed', data },
+        });
       }
     } finally {
       // Has no effect when the turn has ended, even if the next one has begun.

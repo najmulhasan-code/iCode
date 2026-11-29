@@ -431,6 +431,10 @@ describe('the thinking of a model', () => {
           thinking(0, 'end'),
           summary(0, 'late'),
           thinking(0, 'end'),
+          // A block that has ended is not opened again.
+          thinking(0, 'start'),
+          summary(0, 'again'),
+          thinking(0, 'end'),
           ...say('Done.'),
           END,
         ],
@@ -441,7 +445,9 @@ describe('the thinking of a model', () => {
     const answer = await client.response(id);
 
     expect(told(client).map((step) => (step as { step: string }).step)).toEqual(['start', 'end']);
-    expect(answer).toMatchObject({ result: { thinking: [{ summary: '' }] } });
+    expect((answer as { result: { thinking: unknown } }).result.thinking).toEqual([
+      { summary: '', elapsedMs: expect.any(Number) as number },
+    ]);
     await client.end();
   });
 
@@ -550,6 +556,13 @@ describe('what the core measures about a request', () => {
         ],
       },
     });
+    // Each end step tells the time of its own block, which the answer repeats.
+    const ends = client.received
+      .filter((message) => 'method' in message && message.method === 'chat/thinking')
+      .map((message) => (message as { params: { step: string; elapsedMs?: number } }).params)
+      .filter((step) => step.step === 'end')
+      .map((step) => step.elapsedMs);
+    expect(ends).toEqual([9_400, 2_000]);
     await client.end();
   });
 
@@ -576,7 +589,18 @@ describe('what the core measures about a request', () => {
     await client.end();
   });
 
-  it.each([-1, 1.5, '2500', 600_001])('counts a wait of %s as nothing', async (waitedMs) => {
+  it('believes a wait of at most ten minutes', async () => {
+    const { clock, model } = timed([...say('ok'), 300, END]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(
+      await client.request('chat/send', { conversationId: 'c1', text: 'hi', waitedMs: 86_400_000 }),
+    ).toMatchObject({ result: { elapsedMs: 600_300 } });
+    await client.end();
+  });
+
+  it.each([-1, 1.5, '2500'])('counts a wait of %s as nothing', async (waitedMs) => {
     const { clock, model } = timed([...say('ok'), 300, END]);
     const client = connectModel(model, () => clock.at);
     await client.request('conversation/create');
@@ -592,12 +616,17 @@ describe('what the core measures about a request', () => {
     const client = connectModel(model, () => clock.at);
     await client.request('conversation/create');
     const id = client.start('c1', 'hi');
-    while (
-      !client.received.some((message) => 'method' in message && message.method === 'chat/thinking')
-    ) {
+    // Until the piece of the summary has been passed on, whatever the machine's speed.
+    const summarised = () =>
+      client.received.some(
+        (message) =>
+          'method' in message &&
+          message.method === 'chat/thinking' &&
+          (message.params as { step?: string }).step === 'text',
+      );
+    while (!summarised()) {
       await new Promise((resolve) => setTimeout(resolve, 1));
     }
-    await new Promise((resolve) => setTimeout(resolve, 5));
     clock.at += 6_000;
     client.send({ method: '$/cancel', params: { id } });
 
@@ -612,7 +641,7 @@ describe('what the core measures about a request', () => {
   });
 
   it('tells the same with a failure, so that what was thought before it stays readable', async () => {
-    const { clock, model } = timed([start(0), words(0, 'Reading.'), 2_000], {
+    const { clock, model } = timed([500, start(0), words(0, 'Reading.'), 2_000], {
       failure: new ModelError('overloaded', 'detail', 529),
     });
     const client = connectModel(model, () => clock.at);
@@ -623,9 +652,23 @@ describe('what the core measures about a request', () => {
         code: CoreErrorCode.ModelRequestFailed,
         data: {
           kind: 'overloaded',
-          elapsedMs: 2_000,
+          elapsedMs: 2_500,
           thinking: [{ summary: 'Reading.', elapsedMs: 2_000 }],
         },
+      },
+    });
+    await client.end();
+  });
+
+  it('tells the same with a failure of another kind, such as a reply without an end', async () => {
+    const { clock, model } = timed([500, start(0), words(0, 'Reading.'), 2_000]);
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+
+    expect(await client.request('chat/send', { conversationId: 'c1', text: 'hi' })).toMatchObject({
+      error: {
+        code: ErrorCode.InternalError,
+        data: { elapsedMs: 2_500, thinking: [{ summary: 'Reading.', elapsedMs: 2_000 }] },
       },
     });
     await client.end();

@@ -51,9 +51,10 @@ export interface ThinkingNote {
 }
 
 /**
- * What the core measured about a request, whatever its outcome: how long it
- * took, and the model's thinking in the order it started, with every stretch
- * ended.
+ * What the core measured about a request that reached a model, whatever its
+ * outcome: how long it took, and the model's thinking in the order it
+ * started, with every stretch ended. It comes with the answer, and in the
+ * `data` of the error when the request failed.
  */
 export interface RequestTiming {
   /** From the moment the core accepted the request to its end, plus `waitedMs`. */
@@ -175,7 +176,7 @@ export function isChatThinkingParams(value: unknown): value is ChatThinkingParam
     return typeof value.text === 'string';
   }
   if (value.step === 'end') {
-    return isCount(value.elapsedMs);
+    return isDuration(value.elapsedMs);
   }
   return value.step === 'start';
 }
@@ -184,13 +185,25 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** The longest wait a client may report before its request. Anything else counts as nothing. */
+/** Longer than any request can take. A time above it is a fault and is not shown. */
+export const MAX_ELAPSED_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether a value can be a time a request or a stretch of thinking took. */
+function isDuration(value: unknown): value is number {
+  return isCount(value) && value <= MAX_ELAPSED_MS;
+}
+
+/** The longest wait a client is believed to report before its request. */
 export const MAX_WAITED_MS = 600_000;
 
-/** The time a client says the person waited before a request, or nothing when it cannot be that. */
+/**
+ * The time a client says the person waited before a request. A longer wait
+ * than is believed counts as the longest one, so that a very slow start is
+ * still told as slow. A value that is not a count counts as nothing.
+ */
 export function readWaitedMs(params: unknown): number {
   const waited = isRecord(params) ? params.waitedMs : undefined;
-  return isCount(waited) && waited <= MAX_WAITED_MS ? waited : 0;
+  return isCount(waited) ? Math.min(waited, MAX_WAITED_MS) : 0;
 }
 
 /** Reads what the core measured about a request from an answer or from the data of a failure. */
@@ -198,17 +211,18 @@ export function readRequestTiming(value: unknown): Partial<RequestTiming> {
   if (!isRecord(value)) {
     return {};
   }
-  const thinking = Array.isArray(value.thinking)
-    ? (value.thinking as unknown[]).filter(
-        (note): note is ThinkingNote =>
-          isRecord(note) && typeof note.summary === 'string' && isCount(note.elapsedMs),
-      )
-    : [];
+  const isNote = (note: unknown): note is ThinkingNote =>
+    isRecord(note) && typeof note.summary === 'string' && isDuration(note.elapsedMs);
+  // The list is taken whole or not at all: with one bad entry the order and
+  // the number of stretches can no longer be trusted.
+  const listed: unknown = value.thinking;
+  const thinking =
+    Array.isArray(listed) && listed.length > 0 && listed.every(isNote)
+      ? listed.map(({ summary, elapsedMs }) => ({ summary, elapsedMs }))
+      : undefined;
   return {
-    ...(isCount(value.elapsedMs) ? { elapsedMs: value.elapsedMs } : {}),
-    ...(thinking.length === 0
-      ? {}
-      : { thinking: thinking.map(({ summary, elapsedMs }) => ({ summary, elapsedMs })) }),
+    ...(isDuration(value.elapsedMs) ? { elapsedMs: value.elapsedMs } : {}),
+    ...(thinking === undefined ? {} : { thinking }),
   };
 }
 

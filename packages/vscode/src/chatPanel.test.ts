@@ -52,7 +52,9 @@ function fakeChat() {
             resolve({ stopReason, ...timing, ...(context === undefined ? {} : { context }) });
           },
           fail: (message, timing) => {
-            reject(timing === undefined ? new Error(message) : new ChatError(message, timing));
+            // As the session fails: always with its own kind of error, which
+            // carries what the core measured, or nothing.
+            reject(new ChatError(message, timing));
           },
         });
       });
@@ -335,13 +337,23 @@ describe('what the core measured about a request', () => {
   });
 
   it('is used for a failure too', async () => {
-    const { port, sends, clock } = await setup();
+    const { controller, port, sends, clock } = await setup();
     port.send(1, 'hello');
     clock.elapsed += 99_000;
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Something else.' });
     sends[0]?.fail('The provider is having trouble right now.', told);
     await settle();
 
     expect(port.posted.at(-1)).toMatchObject({ type: 'error', ...told });
+    // The kept chat holds the same, apart from the answer text.
+    const chat = port.key;
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.slice(-2)).toMatchObject([
+      { kind: 'reply', text: '', thinking: told.thinking },
+      { kind: 'error', elapsedMs: told.elapsedMs },
+    ]);
   });
 
   it('means no thinking when the core measured the request and told none', async () => {

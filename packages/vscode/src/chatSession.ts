@@ -131,8 +131,9 @@ function toChatError(error: unknown): ChatError {
         readRequestTiming(error.data),
       );
     }
-    // Other error answers carry messages written in the core, which are safe to show.
-    return new ChatError(error.message);
+    // Other error answers carry messages written in the core, which are safe to
+    // show, and what the core measured when the request had reached a model.
+    return new ChatError(error.message, readRequestTiming(error.data));
   }
   return new ChatError(error instanceof Error ? error.message : 'The request failed.');
 }

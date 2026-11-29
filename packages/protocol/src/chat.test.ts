@@ -37,6 +37,9 @@ describe('readWaitedMs', () => {
     [{ conversationId: 'c', text: 'hi', waitedMs: 0 }, 0],
     [{ conversationId: 'c', text: 'hi', waitedMs: 2500 }, 2500],
     [{ conversationId: 'c', text: 'hi', waitedMs: 600_000 }, 600_000],
+    // A longer wait than is believed is still told as a long one.
+    [{ conversationId: 'c', text: 'hi', waitedMs: 600_001 }, 600_000],
+    [{ conversationId: 'c', text: 'hi', waitedMs: 86_400_000 }, 600_000],
   ])('reads a wait that can be one', (params, waited) => {
     expect(readWaitedMs(params)).toBe(waited);
   });
@@ -46,7 +49,6 @@ describe('readWaitedMs', () => {
     ['a negative one', { waitedMs: -1 }],
     ['a fraction', { waitedMs: 1.5 }],
     ['text', { waitedMs: '2500' }],
-    ['one longer than ten minutes', { waitedMs: 600_001 }],
     ['not a number at all', { waitedMs: Number.NaN }],
     ['params that are not an object', 'waitedMs'],
   ])('counts %s as nothing', (_name, params) => {
@@ -70,15 +72,26 @@ describe('readRequestTiming', () => {
     expect(readRequestTiming('text')).toEqual({});
     expect(readRequestTiming({ elapsedMs: -5, thinking: 'none' })).toEqual({});
     expect(readRequestTiming({ elapsedMs: 5, thinking: [] })).toEqual({ elapsedMs: 5 });
-    expect(
-      readRequestTiming({
-        thinking: [
-          { summary: 5, elapsedMs: 1 },
-          { summary: 'ok', elapsedMs: -1 },
-          { summary: 'kept', elapsedMs: 3 },
-          null,
-        ],
-      }),
-    ).toEqual({ thinking: [{ summary: 'kept', elapsedMs: 3 }] });
+  });
+
+  it.each([
+    ['a summary that is not text', { summary: 5, elapsedMs: 1 }],
+    ['a time below zero', { summary: 'ok', elapsedMs: -1 }],
+    ['a time longer than a week', { summary: 'ok', elapsedMs: 604_800_001 }],
+    ['an entry that is nothing', null],
+  ])('takes the thinking whole or not at all: none of it with %s', (_name, bad) => {
+    const good = { summary: 'kept', elapsedMs: 3 };
+    expect(readRequestTiming({ elapsedMs: 9, thinking: [good, bad, good] })).toEqual({
+      elapsedMs: 9,
+    });
+  });
+
+  it('reads no time longer than a week, for the request or for the end of a block', () => {
+    expect(readRequestTiming({ elapsedMs: 604_800_000 })).toEqual({ elapsedMs: 604_800_000 });
+    expect(readRequestTiming({ elapsedMs: 604_800_001 })).toEqual({});
+    expect(readRequestTiming({ elapsedMs: 9e15 })).toEqual({});
+    const end = { requestId: 1, block: 0, step: 'end' };
+    expect(isChatThinkingParams({ ...end, elapsedMs: 604_800_000 })).toBe(true);
+    expect(isChatThinkingParams({ ...end, elapsedMs: 604_800_001 })).toBe(false);
   });
 });
