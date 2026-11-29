@@ -95,7 +95,8 @@ function isCount(value: unknown): value is number {
  * gaps, and plain objects of such. A member that is undefined is left out, as
  * JSON leaves it out. Refused: a date or any object of a class, a number that
  * is not finite, a gap or an undefined in a list, a member that is computed
- * when it is read, and an object that writes itself to JSON in its own way.
+ * when it is read, and a function, which is also how an object would write
+ * itself to JSON in its own way.
  */
 export function jsonSnapshot(value: unknown): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -136,9 +137,6 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
     const member: unknown = described.value;
     if (member === undefined) {
       continue;
-    }
-    if (key === 'toJSON' && typeof member === 'function') {
-      return undefined;
     }
     const kept = jsonSnapshot(member);
     if (kept === undefined) {
