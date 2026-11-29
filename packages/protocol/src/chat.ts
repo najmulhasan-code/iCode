@@ -12,6 +12,12 @@ export const CHAT_SEND_METHOD = 'chat/send';
 /** Notification from the core: the next piece of the reply to a chat request. */
 export const CHAT_DELTA_METHOD = 'chat/delta';
 
+/**
+ * Notification from the core: the model started or stopped thinking, or the
+ * next piece of the readable summary of its thinking.
+ */
+export const CHAT_THINKING_METHOD = 'chat/thinking';
+
 /** Notification from a client: stop the request with the given id. */
 export const CANCEL_METHOD = '$/cancel';
 
@@ -83,6 +89,22 @@ export interface ChatDeltaParams {
   readonly text: string;
 }
 
+/**
+ * One step of the model's thinking during a reply. A reply can have several
+ * thinking blocks; `block` tells them apart. A block starts, may get summary
+ * text, and ends. A reply that fails or is stopped can leave a block without
+ * its end, so a client ends every open block when the request is answered.
+ */
+export type ChatThinkingParams =
+  | { readonly requestId: RequestId; readonly block: number; readonly step: 'start' | 'end' }
+  | {
+      readonly requestId: RequestId;
+      readonly block: number;
+      readonly step: 'text';
+      /** Readable text written for a person. Never a provider's private data. */
+      readonly text: string;
+    };
+
 export interface CancelParams {
   readonly id: RequestId;
 }
@@ -98,6 +120,23 @@ export function isChatSendParams(value: unknown): value is ChatSendParams {
     typeof value.text === 'string' &&
     value.text.trim() !== ''
   );
+}
+
+export function isChatThinkingParams(value: unknown): value is ChatThinkingParams {
+  if (!isRecord(value) || !('requestId' in value)) {
+    return false;
+  }
+  const id = value.requestId;
+  if (id !== null && typeof id !== 'string' && typeof id !== 'number') {
+    return false;
+  }
+  if (typeof value.block !== 'number' || !Number.isSafeInteger(value.block) || value.block < 0) {
+    return false;
+  }
+  if (value.step === 'text') {
+    return typeof value.text === 'string';
+  }
+  return value.step === 'start' || value.step === 'end';
 }
 
 export function isConversationCreateResult(value: unknown): value is ConversationCreateResult {

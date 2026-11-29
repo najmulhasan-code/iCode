@@ -54,6 +54,9 @@ const ADAPTER = 'anthropic';
  * Models that check that the history before each replayed thinking block is
  * unchanged, and that accept the controls for what happens when it is not.
  * Each has thinking on by default, so naming it adaptive changes nothing.
+ * Each is also asked for a readable summary of its thinking, which changes
+ * what the reply shows and not how the model thinks. A model that is not
+ * listed gets no thinking setting at all, because an older model rejects it.
  */
 const HISTORY_CHECKED = new Set([
   'claude-fable-5-2',
@@ -127,6 +130,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       let stopReason: Anthropic.Beta.BetaStopReason | null = null;
       /** The model that wrote each block, by its index in the reply. */
       const writer = new Map<number, string>();
+      /** The thinking blocks that have started and not ended. */
+      const thinking = new Set<number>();
       let reply: Anthropic.Beta.BetaMessage | undefined;
       let yielded = false;
       // After the API confirms that a replayed thinking block no longer matches
@@ -148,11 +153,14 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               // one. A request only ever grows, so each one reads what the one
               // before it stored.
               ...(options.cache === false ? {} : { cache_control: { type: 'ephemeral' } }),
-              ...(recover
+              ...(checked
                 ? {
                     thinking: {
                       type: 'adaptive',
-                      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+                      display: 'summarized',
+                      ...(recover
+                        ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } }
+                        : {}),
                     },
                   }
                 : {}),
@@ -179,10 +187,37 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               if (servedBy !== undefined) {
                 writer.set(event.index, servedBy);
               }
+              // Thinking the provider keeps unreadable is told too: it is
+              // time the model spent thinking, with no summary to show.
+              if (
+                event.content_block.type === 'thinking' ||
+                event.content_block.type === 'redacted_thinking'
+              ) {
+                thinking.add(event.index);
+                yielded = true;
+                yield { type: 'thinking', block: event.index, step: 'start' };
+              }
             } else if (event.type === 'content_block_delta') {
               if (event.delta.type === 'text_delta') {
                 yielded = true;
                 yield { type: 'text', text: event.delta.text };
+              } else if (
+                event.delta.type === 'thinking_delta' &&
+                thinking.has(event.index) &&
+                event.delta.thinking !== ''
+              ) {
+                // Only the readable summary. The signature arrives in its own
+                // delta and is never passed on.
+                yield {
+                  type: 'thinking',
+                  block: event.index,
+                  step: 'text',
+                  text: event.delta.thinking,
+                };
+              }
+            } else if (event.type === 'content_block_stop') {
+              if (thinking.delete(event.index)) {
+                yield { type: 'thinking', block: event.index, step: 'end' };
               }
             } else if (event.type === 'message_delta') {
               stopReason = event.delta.stop_reason;
