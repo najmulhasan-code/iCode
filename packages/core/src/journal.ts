@@ -85,46 +85,57 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** How deep the content of a line may be nested: lists and objects inside one another. */
+export const MAX_NESTING = 64;
+
+/** The member of an object itself, never one it inherits. */
+function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
+  return Object.hasOwn(body, key) ? body[key] : undefined;
+}
+
 /**
- * A copy of a value that JSON keeps exactly, or nothing when JSON would not
- * keep it. The copy shares nothing with the value and cannot be changed, so
- * what is checked, what is written and what is given back are the same thing,
+ * A copy of a value as JSON keeps it, or nothing when JSON would not keep
+ * it. The copy shares nothing with the value and cannot be changed, so what
+ * is checked, what is written and what is given back are the same thing,
  * whatever the caller does with its own object meanwhile.
  *
  * Kept: text, finite numbers, true, false, nothing, lists of such without
- * gaps, and plain objects of such. A member that is undefined is left out, as
- * JSON leaves it out. Refused: a date or any object or list of a class, a
- * number that is not finite, a gap or an undefined in a list, a list that
- * holds anything besides its items, a member or an item that is computed when
- * it is read, and a function, which is also how an object would write itself
- * to JSON in its own way.
+ * gaps, and plain objects of such, nested no deeper than `MAX_NESTING`.
+ * Minus zero is kept as zero, which is how JSON writes it.
  *
- * Nothing of the value is run: members and items are taken from their
- * descriptions, and a computed one is refused unread. Every member is copied
+ * Left out, as JSON leaves it out: a member that is undefined, a member that
+ * is not enumerable or is named by a symbol, and whatever a list holds
+ * beside its items.
+ *
+ * Refused: a date or any object or list of a class, also a plain one made in
+ * another realm; a number that is not finite; a gap or an undefined in a
+ * list; a member or an item that is computed when it is read; a function,
+ * which is also how an object would write itself to JSON in its own way; a
+ * list with a member named `toJSON`; and anything nested deeper than the
+ * limit, which a value that holds itself always is.
+ *
+ * Nothing of an ordinary value is run: members and items are taken from
+ * their descriptions, and a computed one is refused unread. A proxy is
+ * described by its handler, which no copy can avoid. Every member is copied
  * as a member of the copy itself, whatever its name. A member named
  * `__proto__` is data like any other, and assigning it would change what the
  * copy inherits and lose the member.
  */
-export function jsonSnapshot(value: unknown): { readonly value: unknown } | undefined {
+export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return { value };
   }
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? { value } : undefined;
+    // Adding zero turns minus zero into zero and changes no other number.
+    return Number.isFinite(value) ? { value: value + 0 } : undefined;
   }
-  if (typeof value !== 'object') {
+  if (typeof value !== 'object' || depth > MAX_NESTING) {
     return undefined;
   }
   if (Array.isArray(value)) {
-    const items = Object.getOwnPropertyDescriptors(value) as unknown as Record<
-      string,
-      PropertyDescriptor | undefined
-    >;
-    // A plain list holds its items and its length, and nothing else: a member
-    // beside them could be the list's own way of writing itself to JSON.
     if (
       Object.getPrototypeOf(value) !== Array.prototype ||
-      Reflect.ownKeys(value).length !== value.length + 1
+      Object.getOwnPropertyDescriptor(value, 'toJSON') !== undefined
     ) {
       return undefined;
     }
@@ -133,7 +144,7 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
       // A gap has no description, and an item that is computed has no value
       // in its description and is not read. Both come out as undefined here,
       // which a list may not hold: JSON would write it as null.
-      const item = jsonSnapshot(items[String(index)]?.value);
+      const item = jsonSnapshot(Object.getOwnPropertyDescriptor(value, index)?.value, depth + 1);
       if (item === undefined) {
         return undefined;
       }
@@ -159,7 +170,7 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
     if (member === undefined) {
       continue;
     }
-    const kept = jsonSnapshot(member);
+    const kept = jsonSnapshot(member, depth + 1);
     if (kept === undefined) {
       return undefined;
     }
@@ -198,14 +209,15 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
   let openTurn = state.openTurn;
   let turns = state.turns;
   if (t === 'header') {
-    if (!isCount(body.format) || body.format < 1) {
+    const format = own(body, 'format');
+    if (!isCount(format) || format < 1) {
       return 'the header states no format';
     }
   } else if (t === 'turn-start') {
     if (openTurn !== undefined) {
       return 'a turn starts while another is open';
     }
-    if (body.turn !== turns) {
+    if (own(body, 'turn') !== turns) {
       return 'a turn starts without its number, which is the next';
     }
     openTurn = turns;
@@ -214,12 +226,12 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
     if (openTurn === undefined) {
       return 'a turn ends that did not start';
     }
-    if (body.turn !== openTurn) {
+    if (own(body, 'turn') !== openTurn) {
       return 'a turn ends that is not the open one';
     }
     openTurn = undefined;
   } else if (t === 'cut') {
-    if (!isCount(body.bytes)) {
+    if (!isCount(own(body, 'bytes'))) {
       return 'a cut does not say how many bytes';
     }
   }
@@ -297,10 +309,18 @@ function decodeLine(
   if (typeof value.t !== 'string' || !(JOURNAL_KINDS as readonly string[]).includes(value.t)) {
     return 'a line is of an unknown kind';
   }
+  // The same copy the writer takes: what the writer would refuse, such as
+  // content nested too deep, is no line of a journal, and what is given
+  // back cannot be changed.
+  const kept = jsonSnapshot(value.body);
+  if (kept === undefined) {
+    return 'a line holds what a line may not hold';
+  }
+  const body = kept.value as Readonly<Record<string, unknown>>;
   // The bytes must be the ones this code would write, or the check value
   // would cover something other than what is read.
-  const record: JournalRecord = { seq: value.seq, t: value.t as JournalKind, body: value.body };
-  if (JSON.stringify({ seq: record.seq, t: record.t, body: record.body }) !== base) {
+  const record: JournalRecord = { seq: value.seq, t: value.t as JournalKind, body };
+  if (JSON.stringify({ seq: record.seq, t: record.t, body }) !== base) {
     return 'a line is not written as a record is written';
   }
   return { record, sum };
@@ -369,7 +389,10 @@ export function readJournal(bytes: Uint8Array): JournalReading {
     if (typeof after === 'string') {
       return done('damaged', after);
     }
-    if (decoded.record.t === 'header' && (decoded.record.body.format as number) > JOURNAL_FORMAT) {
+    if (
+      decoded.record.t === 'header' &&
+      (own(decoded.record.body, 'format') as number) > JOURNAL_FORMAT
+    ) {
       return done('newer');
     }
     records.push(decoded.record);
@@ -432,6 +455,8 @@ export class JournalUnusable extends Error {
   }
 }
 
+const NOT_A_BODY = 'a line holds something that is not an object JSON keeps';
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
@@ -465,8 +490,14 @@ export class Journal {
     if ((await file.size()) !== 0) {
       throw new JournalRefusal('a journal is started only in an empty file');
     }
+    // Copied before the format is added: spreading the caller's object would
+    // read it, and would make an object of whatever it is.
+    const kept = jsonSnapshot(body)?.value;
+    if (!isRecordObject(kept)) {
+      throw new JournalRefusal(NOT_A_BODY);
+    }
     const journal = new Journal(file, EMPTY_STATE, 0);
-    await journal.append('header', { ...body, format: JOURNAL_FORMAT });
+    await journal.append('header', { ...kept, format: JOURNAL_FORMAT });
     return journal;
   }
 
@@ -533,11 +564,10 @@ export class Journal {
     }
     // Taken now, before the line waits its turn: what the caller does with
     // its object afterwards changes nothing.
-    const snapshot = jsonSnapshot(body);
-    if (snapshot === undefined) {
-      return Promise.reject(new JournalRefusal('a line holds something that JSON does not keep'));
+    const kept = jsonSnapshot(body)?.value;
+    if (!isRecordObject(kept)) {
+      return Promise.reject(new JournalRefusal(NOT_A_BODY));
     }
-    const kept = snapshot.value as Readonly<Record<string, unknown>>;
     const added = this.#last.then(
       () => this.#append(t, kept),
       () => this.#append(t, kept),
@@ -569,6 +599,12 @@ export class Journal {
     const line = encodeLine(record, this.#state.sum);
     if (line.bytes.length > MAX_LINE_BYTES) {
       throw new JournalRefusal('a line is longer than a line may be');
+    }
+    // Nothing is written that the reader would not take: the bytes are read
+    // as a reader will read them, before they reach the file.
+    const back = decodeLine(line.bytes.subarray(0, -1), this.#state.sum);
+    if (typeof back === 'string') {
+      throw new JournalRefusal(`a line would not read back: ${back}`);
     }
     const at = this.#offset;
     try {
