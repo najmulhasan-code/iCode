@@ -32,6 +32,13 @@ export interface AnthropicModelOptions {
    * which is for a gateway that does not accept the field.
    */
   readonly cache?: boolean;
+  /** The time in milliseconds. By default the system clock. */
+  readonly now?: () => number;
+  /**
+   * How long a request waits for the provider's answer about the model
+   * before it goes ahead on what this code knows by itself.
+   */
+  readonly describeWaitMs?: number;
   /** Writes a line to the core's log. Never given content from a reply. */
   readonly log?: (text: string) => void;
 }
@@ -53,10 +60,12 @@ const ADAPTER = 'anthropic';
 /**
  * Models that check that the history before each replayed thinking block is
  * unchanged, and that accept the controls for what happens when it is not.
- * Each has thinking on by default, so naming it adaptive changes nothing.
- * Each is also asked for a readable summary of its thinking, which changes
- * what the reply shows and not how the model thinks. A model that is not
- * listed gets no thinking setting at all, because an older model rejects it.
+ * The API has no way to ask a model for this, so it is a list.
+ *
+ * The list has a second use, as a fallback. Whether a model accepts adaptive
+ * thinking is asked from the provider. When the provider cannot be asked,
+ * the models listed here are known to accept it, and every other model gets
+ * no thinking setting, because an older model rejects it.
  */
 const HISTORY_CHECKED = new Set([
   'claude-fable-5-2',
@@ -83,6 +92,24 @@ const TOO_LONG = /prompt is too long/i;
 /** A provider that does not answer a question about a model must not hold anything up. */
 const LIMITS_TIMEOUT_MS = 10_000;
 
+/** How long a request waits for that answer before it goes ahead without it. */
+const DESCRIBE_WAIT_MS = 2_000;
+
+/** How long the question waits after a failure that can pass. */
+const DESCRIBE_RETRY_MS = 60_000;
+
+/** Failures of the provider that can be gone a little later. */
+const PASSING_FAILURES: ReadonlySet<ModelErrorKind> = new Set([
+  'rate_limit',
+  'overloaded',
+  'connection',
+]);
+
+/** What the provider says about a model, or why it could not say. */
+type Described =
+  | { readonly limits: ModelLimits; readonly adaptiveThinking: boolean }
+  | { readonly error: ModelError };
+
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const client = new Anthropic({
@@ -105,20 +132,83 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   // Without the note, each later message would fail once and be sent twice.
   const dropNote = `${ADAPTER}|${endpoint}|drop-mismatched`;
 
+  const now = options.now ?? Date.now;
+  const describeWaitMs = options.describeWaitMs ?? DESCRIBE_WAIT_MS;
+  let described: Promise<Described> | undefined;
+  /** When the provider may be asked again: never, or from a time on. */
+  let askAgain = 0;
+
+  /**
+   * Asks the provider about the model: its limits and whether it accepts
+   * adaptive thinking. An answer is kept for good. So is a failure that
+   * asking again cannot change, such as an address without this question.
+   * After a failure that can pass, the question waits a minute.
+   */
+  const describe = (): Promise<Described> => {
+    if (described !== undefined && now() < askAgain) {
+      return described;
+    }
+    askAgain = Infinity;
+    described = client.models
+      .retrieve(model, {}, { timeout: LIMITS_TIMEOUT_MS, maxRetries: 0 })
+      .then(
+        (info): Described => ({
+          limits: checkedLimits({ contextTokens: info.max_input_tokens }),
+          adaptiveThinking: info.capabilities?.thinking.types.adaptive.supported === true,
+        }),
+        (failure: unknown): Described => {
+          const error = toModelError(failure);
+          if (PASSING_FAILURES.has(error.kind)) {
+            askAgain = now() + DESCRIBE_RETRY_MS;
+          }
+          return { error };
+        },
+      )
+      // An answer of an unexpected shape is a failure like any other.
+      .catch((): Described => ({
+        error: new ModelError('unexpected', 'the reply could not be read'),
+      }));
+    return described;
+  };
+
+  /**
+   * Whether requests ask for adaptive thinking with a readable summary. The
+   * provider's own answer decides. A request waits a short while for it and
+   * otherwise goes ahead on the list, as it does when the provider cannot say.
+   * On a model whose thinking is off by default this turns it on, which is
+   * what a coding task wants: the model then decides how much to think.
+   */
+  const thinksAdaptively = async (signal: AbortSignal): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+      }, describeWaitMs);
+      signal.addEventListener('abort', () => {
+        resolve(undefined);
+      });
+    });
+    const answer = await Promise.race([describe(), waited]);
+    clearTimeout(timer);
+    return answer !== undefined && 'adaptiveThinking' in answer ? answer.adaptiveThinking : checked;
+  };
+
   return {
     async limits(): Promise<ModelLimits> {
-      try {
-        const info = await client.models.retrieve(
-          model,
-          {},
-          { timeout: LIMITS_TIMEOUT_MS, maxRetries: 0 },
-        );
-        return checkedLimits({ contextTokens: info.max_input_tokens });
-      } catch (error) {
-        throw toModelError(error);
+      const answer = await describe();
+      if ('error' in answer) {
+        throw answer.error;
       }
+      return answer.limits;
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+      const adaptive = await thinksAdaptively(request.signal);
+      // Read through a function: the signal can change at any time, and a
+      // plain check here would tell the compiler that it never does.
+      const stopped = (): boolean => request.signal.aborted;
+      if (stopped()) {
+        return;
+      }
       const messages = toAnthropicMessages(request.messages, endpoint);
       let servedBy: string | undefined;
       let rerouted = false;
@@ -153,7 +243,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               // one. A request only ever grows, so each one reads what the one
               // before it stored.
               ...(options.cache === false ? {} : { cache_control: { type: 'ephemeral' } }),
-              ...(checked
+              ...(adaptive || recover
                 ? {
                     thinking: {
                       type: 'adaptive',

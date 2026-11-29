@@ -37,6 +37,15 @@ export async function standIn(handler: Handler): Promise<StandIn> {
         headers: request.headers,
         body: (text === '' ? {} : JSON.parse(text)) as Record<string, unknown>,
       };
+      // A question about a model is not a message. This server does not know
+      // any model, as a plain gateway would not, and does not count the question.
+      if (request.method === 'GET') {
+        response.writeHead(404, { 'content-type': 'application/json' });
+        response.end(
+          JSON.stringify({ type: 'error', error: { type: 'not_found_error', message: 'unknown' } }),
+        );
+        return;
+      }
       requests.push(seen);
       handler(response, seen, requests.length);
     });

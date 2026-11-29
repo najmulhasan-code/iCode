@@ -23,9 +23,14 @@ afterEach(async () => {
   }
 });
 
-/** A local server that stands in for the Anthropic API. */
-async function standIn(handler: Handler) {
+/**
+ * A local server that stands in for the Anthropic API. Questions about a
+ * model go to `describe` and are recorded in `lookups`. Without `describe`
+ * the server does not know the model, as a plain gateway would not.
+ */
+async function standIn(handler: Handler, describe?: (response: ServerResponse) => void) {
   const requests: SeenRequest[] = [];
+  const lookups: SeenRequest[] = [];
   const server = createServer((request, response) => {
     let text = '';
     request.setEncoding('utf8');
@@ -39,6 +44,15 @@ async function standIn(handler: Handler) {
         headers: request.headers,
         body: (text === '' ? {} : JSON.parse(text)) as Record<string, unknown>,
       };
+      if (request.method === 'GET') {
+        lookups.push(seen);
+        if (describe === undefined) {
+          sendError(response, 404, 'not_found_error');
+        } else {
+          describe(response);
+        }
+        return;
+      }
       requests.push(seen);
       handler(response, seen, requests.length);
     });
@@ -54,7 +68,7 @@ async function standIn(handler: Handler) {
       }),
   );
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${String(port)}`, requests };
+  return { url: `http://127.0.0.1:${String(port)}`, requests, lookups };
 }
 
 function writeEvents(response: ServerResponse, events: readonly Record<string, unknown>[]): void {
@@ -398,22 +412,28 @@ describe('a reply', () => {
   });
 });
 
-describe('the limits of a model', () => {
+describe('what the provider says about a model', () => {
   const answer = (response: ServerResponse, info: object): void => {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ id: 'model-a', type: 'model', ...info }));
   };
+  const thinking = (adaptive: boolean) => ({
+    capabilities: { thinking: { supported: true, types: { adaptive: { supported: adaptive } } } },
+  });
+  const reply: Handler = (response) => {
+    sendReply(response, ['ok'], 'end_turn');
+  };
 
-  it('are asked from the provider by the model name', async () => {
-    const api = await standIn((response) => {
+  it('is asked by the model name, and gives its limits', async () => {
+    const api = await standIn(reply, (response) => {
       answer(response, { max_input_tokens: 1_000_000, max_tokens: 128_000 });
     });
 
     expect(await modelFor(api.url, { model: 'model-a' }).limits?.()).toEqual({
       contextTokens: 1_000_000,
     });
-    expect(api.requests[0]?.method).toBe('GET');
-    expect(api.requests[0]?.url).toMatch(/^\/v1\/models\/model-a/);
+    expect(api.lookups[0]?.method).toBe('GET');
+    expect(api.lookups[0]?.url).toMatch(/^\/v1\/models\/model-a/);
   });
 
   it.each<[string, unknown]>([
@@ -421,24 +441,126 @@ describe('the limits of a model', () => {
     ['is zero', 0],
     ['is negative', -5],
     ['is text', '1000000'],
-  ])('leave out an input limit that %s', async (_name, value) => {
-    const api = await standIn((response) => {
+  ])('leaves out an input limit that %s', async (_name, value) => {
+    const api = await standIn(reply, (response) => {
       answer(response, { max_input_tokens: value });
     });
 
     expect(await modelFor(api.url).limits?.()).toEqual({});
   });
 
-  it('are reported as a failure, without provider text, when the provider cannot say', async () => {
-    const api = await standIn((response) => {
-      sendError(response, 404, 'not_found_error');
-    });
+  it('is reported as a failure, without provider text, when the provider cannot say', async () => {
+    const api = await standIn(reply);
 
     const failure = await modelFor(api.url)
       .limits?.()
       .catch((error: unknown) => error);
     expect(failure).toMatchObject({ name: 'ModelError', kind: 'not_found', status: 404 });
     expect((failure as Error).message).not.toContain('stand-in');
+  });
+
+  it('decides the thinking setting: a model the list does not know gets it when the provider says so', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, thinking(true));
+    });
+    await collect(modelFor(api.url, { model: 'a-model-of-next-year' }));
+
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+  });
+
+  it('decides the thinking setting: no setting when the provider says the model does not accept it', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, thinking(false));
+    });
+    await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+  });
+
+  it.each<[string, object]>([
+    ['says nothing about thinking', {}],
+    ['answers in an unexpected shape', { capabilities: { thinking: 'yes' } }],
+  ])('sends no thinking setting to an unlisted model when the provider %s', async (_name, info) => {
+    const api = await standIn(reply, (response) => {
+      answer(response, info);
+    });
+    await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+  });
+
+  it('goes by the list when the provider cannot be asked', async () => {
+    const api = await standIn(reply);
+    await collect(modelFor(api.url, { model: 'claude-opus-5-5' }));
+    await collect(modelFor(api.url, { model: 'an-older-model' }));
+
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(api.requests[1]?.body).not.toHaveProperty('thinking');
+  });
+
+  it('asks once for all its requests and for its limits', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, { max_input_tokens: 1000, ...thinking(true) });
+    });
+    const model = modelFor(api.url, { model: 'model-a' });
+    await collect(model);
+    await collect(model);
+    await model.limits?.();
+
+    expect(api.lookups).toHaveLength(1);
+    expect(api.requests).toHaveLength(2);
+  });
+
+  it('does not ask again after a failure that asking cannot change', async () => {
+    const api = await standIn(reply);
+    const model = modelFor(api.url, { model: 'claude-opus-5-5' });
+    await collect(model);
+    await collect(model);
+
+    expect(api.lookups).toHaveLength(1);
+  });
+
+  it('asks again a minute after a failure that can pass, and then uses the answer', async () => {
+    let asked = 0;
+    let time = 1_000_000;
+    const api = await standIn(reply, (response) => {
+      asked += 1;
+      if (asked === 1) {
+        sendError(response, 529, 'overloaded_error');
+      } else {
+        answer(response, thinking(true));
+      }
+    });
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url,
+      maxRetries: 0,
+      model: 'a-model-of-next-year',
+      now: () => time,
+    });
+    await collect(model);
+    time += 59_000;
+    await collect(model);
+    expect(api.lookups).toHaveLength(1);
+    time += 1_000;
+    await collect(model);
+
+    expect(api.lookups).toHaveLength(2);
+    expect(api.requests.map((request) => 'thinking' in request.body)).toEqual([false, false, true]);
+  });
+
+  it('does not hold a request up for a provider that is slow to answer', async () => {
+    const api = await standIn(reply, () => undefined);
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url,
+      maxRetries: 0,
+      model: 'claude-opus-5-5',
+      describeWaitMs: 20,
+    });
+
+    expect((await collect(model)).at(-1)).toMatchObject({ type: 'end' });
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
   });
 });
 
