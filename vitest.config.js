@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 /** Tests that need a real browser: real keys, real focus, real layout. */
 const BROWSER_TESTS = 'packages/vscode/webview/src/**/*.browser.test.tsx';
@@ -19,7 +19,7 @@ export default defineConfig({
             'packages/*/src/**/*.test.ts',
             'packages/vscode/webview/src/**/*.test.{ts,tsx}',
           ],
-          exclude: [BROWSER_TESTS],
+          exclude: [...configDefaults.exclude, BROWSER_TESTS],
         },
       },
       {
