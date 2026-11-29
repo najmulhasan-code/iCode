@@ -1090,6 +1090,92 @@ describe('a reply kept as ordered parts', () => {
     ]);
   });
 
+  it('sends a kept reply back whole when the same address is written another way, as after a restart', async () => {
+    const api = await standIn((response, _request, count) => {
+      startStream(response);
+      writeEvents(
+        response,
+        count === 1
+          ? blockEvents([
+              { type: 'thinking', thinking: '', signature: 'sig-1' },
+              { type: 'text', text: 'Because.' },
+            ])
+          : blockEvents([{ type: 'text', text: 'Then this.' }]),
+      );
+      response.end();
+    });
+    // The first adapter is given the address with a slash at its end and in
+    // capitals; a later one, plainly. Both mean the same address.
+    const first = modelFor(`${api.url.replace('http://', 'HTTP://')}/`);
+    const parts = await replyParts(first, [QUESTION]);
+    const later = modelFor(api.url);
+    await replyParts(later, [QUESTION, { role: 'assistant', parts }, FOLLOW_UP]);
+
+    expect(parts[0]).toMatchObject({ kind: 'provider', source: { endpoint: api.url } });
+    expect(api.requests[1]?.body.messages).toMatchObject([
+      { role: 'user' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig-1' },
+          { type: 'text', text: 'Because.' },
+        ],
+      },
+      { role: 'user' },
+    ]);
+  });
+
+  it('lets no secret from the address reach a kept block, a note, an error or the log', async () => {
+    const api = await standIn((response) => {
+      startStream(response);
+      writeEvents(
+        response,
+        blockEvents([
+          { type: 'thinking', thinking: '', signature: 'sig-1' },
+          { type: 'text', text: 'Because.' },
+        ]),
+      );
+      response.end();
+    });
+    const lines: string[] = [];
+    const memory = new Map<string, string>();
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url.replace('http://', 'http://someone:PRIVATE_PASSWORD@'),
+      maxRetries: 0,
+      model: 'claude-opus-5-5',
+      log: (line) => lines.push(line),
+    });
+    // Whatever this address leads to, a reply or a refusal by the runtime,
+    // everything that comes out of the adapter is gathered and searched.
+    const seen: unknown[] = [];
+    try {
+      for await (const event of model.stream({
+        messages: [QUESTION],
+        signal: new AbortController().signal,
+        memory,
+      })) {
+        seen.push(event);
+      }
+    } catch (error) {
+      seen.push(String(error), (error as Error).message);
+    }
+    const everything = JSON.stringify([seen, lines, [...memory.entries()]]);
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(everything).not.toContain('PRIVATE_PASSWORD');
+    expect(everything).not.toContain('someone');
+  });
+
+  it.each(['not an address', 'ftp://gateway.example/v1', 'gateway.example/v1'])(
+    'refuses the address %s when it is created, in words that are safe to show',
+    (baseURL) => {
+      expect(() => createAnthropicModel({ apiKey: 'test-key', baseURL })).toThrow(
+        /the address of the API/,
+      );
+    },
+  );
+
   it('sends only the text of a reply that came from another address or adapter', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'end_turn');

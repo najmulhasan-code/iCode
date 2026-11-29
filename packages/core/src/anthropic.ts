@@ -15,6 +15,7 @@ import {
   isCount,
   messageText,
 } from './model.js';
+import { endpointId } from './endpoint.js';
 import { kindForStatus } from './modelErrors.js';
 
 export interface AnthropicModelOptions {
@@ -151,8 +152,9 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
-  // The address the client really uses, including any set by the environment.
-  const endpoint = client.baseURL;
+  // The address the client really uses, including any set by the environment,
+  // in its one written form: what is compared and kept never holds a secret.
+  const endpoint = endpointId(client.baseURL);
   const log = options.log ?? (() => undefined);
   const checked = HISTORY_CHECKED.has(model);
   // Noted in a conversation once the API has confirmed a mismatch in it. The
