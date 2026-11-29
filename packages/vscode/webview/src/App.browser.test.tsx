@@ -283,7 +283,10 @@ describe('the context meter', () => {
 
     // A point just under the lower edge of the details: in the space between
     // them and the disc, which is neither of the two boxes.
-    const details = numbers().element().parentElement as HTMLElement;
+    const details = numbers().element().closest('.context-details');
+    if (details === null) {
+      throw new Error('the numbers are not inside the details');
+    }
     const rim = details.getBoundingClientRect();
     const disc = meter().element().getBoundingClientRect();
     expect(disc.top - rim.bottom).toBeGreaterThan(2);
