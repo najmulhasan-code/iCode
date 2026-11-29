@@ -13,8 +13,10 @@ import {
   JournalStopped,
   JournalUnusable,
   MAX_LINE_BYTES,
+  MAX_NESTING,
   advance,
   encodeLine,
+  jsonSnapshot,
   readJournal,
 } from './journal.js';
 import { openJournalFile } from './journalFile.js';
@@ -116,6 +118,15 @@ class MemoryFile implements JournalFile {
     this.log.push('close');
     return Promise.resolve();
   }
+}
+
+/** Objects or lists inside one another, `depth` of them below the top. */
+function nested(depth: number, kind: 'object' | 'list'): Record<string, unknown> {
+  let value: unknown = 1;
+  for (let level = 0; level < depth; level += 1) {
+    value = kind === 'object' ? { a: value } : [value];
+  }
+  return { a: value };
 }
 
 async function started(file = new MemoryFile()): Promise<{ file: MemoryFile; journal: Journal }> {
@@ -1025,11 +1036,39 @@ describe('what is written is what was checked', () => {
       'a list that writes itself to JSON in its own way',
       () => ({ list: Object.assign([1], { toJSON: () => 'x' }) }),
     ],
-    ['a list with a member beside its items', () => ({ list: Object.assign([1], { more: 2 }) })],
     [
       'a list with a gap and a member beside its items',
       () => ({ list: Object.assign(new Array<number>(1), { more: 2 }) }),
     ],
+    [
+      'a list whose length was raised',
+      () => {
+        const list = [1];
+        list.length = 2;
+        return { list };
+      },
+    ],
+    ['a list of numbers kept as bytes', () => ({ list: new Uint8Array([1]) })],
+    ['a text of a class', () => ({ a: new String('x') })],
+    [
+      'an object that holds itself',
+      () => {
+        const a: Record<string, unknown> = {};
+        a.a = a;
+        return a;
+      },
+    ],
+    [
+      'a list that holds itself',
+      () => {
+        const list: unknown[] = [];
+        list.push(list);
+        return { list };
+      },
+    ],
+    ['objects nested one deeper than may be', () => nested(MAX_NESTING + 1, 'object')],
+    ['lists nested one deeper than may be', () => nested(MAX_NESTING + 1, 'list')],
+    ['objects nested far too deep to walk', () => nested(100_000, 'object')],
     ['a list of a class', () => ({ list: new (class extends Array<number> {})(1, 2) })],
   ])('refuses %s before anything is written', async (_name, make) => {
     const { file, journal } = await started();
@@ -1083,10 +1122,199 @@ describe('what is written is what was checked', () => {
 
     expect(JSON.stringify(record.body)).toBe(json);
     expect(Object.getPrototypeOf(record.body)).toBe(Object.prototype);
+    // What a reader gives is the same, and cannot be changed either.
+    const reread = readJournal(file.bytes).records.at(-1)?.body ?? {};
+    expect(Object.getPrototypeOf(reread)).toBe(Object.prototype);
+    expect(Object.isFrozen(reread)).toBe(true);
     const read = readJournal(file.bytes);
     expect(read.end).toBe('clean');
     expect(JSON.stringify(read.records.at(-1)?.body)).toBe(json);
     expect(text(file.bytes)).toContain(`"body":${json},"sum"`);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['a list', () => [1, 2]],
+    ['an empty list', () => []],
+    ['text', () => 'x'],
+    ['a number', () => 1],
+    ['nothing', () => null],
+    ['a date', () => new Date(0)],
+  ])('refuses a line whose content is %s, which no reader would take', async (_name, make) => {
+    const { file, journal } = await started();
+    const before = file.bytes;
+    const body = make() as Record<string, unknown>;
+
+    await expect(journal.append('note', body)).rejects.toThrow('not an object JSON keeps');
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+
+    const empty = new MemoryFile();
+    await expect(Journal.create(empty, body)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(empty.bytes).toHaveLength(0);
+    expect(empty.log).toEqual([]);
+  });
+
+  it('starts a journal without reading a computed member of what it is given', async () => {
+    const file = new MemoryFile();
+    let reads = 0;
+    const body = {
+      get sessionId() {
+        reads += 1;
+        return 's1';
+      },
+    };
+
+    await expect(Journal.create(file, body)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(reads).toBe(0);
+    expect(file.bytes).toHaveLength(0);
+  });
+
+  it.each(['object', 'list'] as const)(
+    'takes %ss nested as deep as may be, and the reader takes them too',
+    async (kind) => {
+      const { file, journal } = await started();
+      const body = nested(MAX_NESTING, kind);
+
+      const record = await journal.append('note', body);
+
+      const read = readJournal(file.bytes);
+      expect(read.end).toBe('clean');
+      expect(read.records.at(-1)).toEqual(record);
+    },
+  );
+
+  it.each(['object', 'list'] as const)(
+    'reads a line with %ss nested deeper than may be as damage, as the writer would refuse it',
+    (kind) => {
+      const read = readJournal(fileOf([HEADER, ['note', nested(MAX_NESTING + 1, kind)]]));
+
+      expect(read.end).toBe('damaged');
+      expect(read.reason).toBe('a line holds what a line may not hold');
+      expect(read.records).toHaveLength(1);
+    },
+  );
+
+  it('reads a line nested far too deep to walk as damage, without failing', () => {
+    const deep = `${'{"a":'.repeat(200_000)}1${'}'.repeat(200_000)}`;
+    const base = `{"seq":1,"t":"note","body":${deep}}`;
+    const header = fileOf([HEADER]);
+    const sum = createHash('sha256')
+      .update(/"sum":"([0-9a-f]{16})"/.exec(text(header))?.[1] ?? '', 'utf8')
+      .update(base, 'utf8')
+      .digest('hex')
+      .slice(0, 16);
+    const bytes = utf8(`${text(header)}${base.slice(0, -1)},"sum":"${sum}"}\n`);
+
+    const read = readJournal(bytes);
+
+    expect(read.end).toBe('damaged');
+    expect(read.records).toHaveLength(1);
+  });
+
+  it('keeps minus zero as zero, so that what is given back is what is read', async () => {
+    const { file, journal } = await started();
+    const record = await journal.append('note', { n: -0, list: [-0], deep: { n: -0 } });
+
+    expect(Object.is(record.body.n, 0)).toBe(true);
+    expect(Object.is((record.body.list as number[])[0], 0)).toBe(true);
+    expect(Object.is((record.body.deep as { n: number }).n, 0)).toBe(true);
+    expect(readJournal(file.bytes).records.at(-1)).toStrictEqual(record);
+  });
+
+  it('leaves out what a list holds beside its items, as JSON does', async () => {
+    const { file, journal } = await started();
+    const found = /b/.exec('abc') ?? [];
+    const record = await journal.append('note', {
+      found,
+      more: Object.assign([1], { more: 2, [Symbol('s')]: 3 }),
+    });
+
+    expect(JSON.stringify(record.body)).toBe('{"found":["b"],"more":[1]}');
+    expect(Object.keys(record.body.more as object)).toEqual(['0']);
+    expect(readJournal(file.bytes).records.at(-1)).toEqual(record);
+  });
+
+  it('leaves out a member that is not enumerable or is named by a symbol, and runs neither', async () => {
+    const { journal } = await started();
+    let runs = 0;
+    const body = Object.defineProperty({ a: 1, [Symbol('s')]: () => 1 }, 'toJSON', {
+      value: () => {
+        runs += 1;
+        return 'x';
+      },
+      enumerable: false,
+    });
+
+    const record = await journal.append('note', body);
+
+    expect(JSON.stringify(record.body)).toBe('{"a":1}');
+    expect(runs).toBe(0);
+  });
+
+  it('writes members named like numbers in the order a reader reads them', async () => {
+    const { file, journal } = await started();
+    const record = await journal.append('note', { b: 1, '2': 1, '1': 1, '01': 1, '': 1 });
+
+    expect(readJournal(file.bytes).end).toBe('clean');
+    expect(JSON.stringify(readJournal(file.bytes).records.at(-1)?.body)).toBe(
+      JSON.stringify(record.body),
+    );
+  });
+
+  it('takes a large flat list in little time', () => {
+    const list = new Array<number>(200_000).fill(1);
+    const begun = performance.now();
+
+    expect(jsonSnapshot({ list })).toBeDefined();
+    expect(performance.now() - begun).toBeLessThan(2000);
+  });
+
+  describe('when something else changed what every object inherits', () => {
+    const base = Object.prototype as unknown as Record<string, unknown>;
+    afterEach(() => {
+      delete base.turn;
+      delete base.format;
+      delete base.toJSON;
+    });
+
+    it('does not take the number of a turn from there', async () => {
+      const { file, journal } = await started();
+      const before = file.bytes;
+      base.turn = 0;
+
+      await expect(journal.append('turn-start', { user: 'x' })).rejects.toThrow(
+        'a turn starts without its number',
+      );
+      expect(file.bytes).toEqual(before);
+    });
+
+    it('does not take the turn that ends, or the format of a file, from there', async () => {
+      const { file, journal } = await started();
+      await journal.append('turn-start', { turn: 0 });
+      const before = file.bytes;
+      base.turn = 0;
+      base.format = 1;
+
+      await expect(journal.append('turn-end', {})).rejects.toThrow('not the open one');
+      expect(file.bytes).toEqual(before);
+      const read = readJournal(fileOf([['header', { sessionId: 's1' }]]));
+      expect(read.end).toBe('damaged');
+      expect(read.reason).toBe('the header states no format');
+      expect(read.records).toHaveLength(0);
+    });
+
+    it('writes no line that would not read back', async () => {
+      const { file, journal } = await started();
+      const before = file.bytes;
+      base.toJSON = () => 'taken over';
+
+      const adding = journal.append('note', { a: { b: 1 } });
+      await expect(adding).rejects.toThrow('would not read back');
+      delete base.toJSON;
+      expect(file.bytes).toEqual(before);
+      expect(file.log).toEqual([]);
+      await expect(journal.append('note', { a: 1 })).resolves.toMatchObject({ seq: 1 });
+    });
   });
 
   it('refuses a turn whose number exists only inside a member named __proto__', async () => {
@@ -1094,13 +1322,15 @@ describe('what is written is what was checked', () => {
     const body = JSON.parse('{"__proto__":{"turn":0},"user":"hello"}') as Record<string, unknown>;
     const before = file.bytes;
 
-    await expect(journal.append('turn-start', body)).rejects.toBeInstanceOf(JournalRefusal);
+    await expect(journal.append('turn-start', body)).rejects.toThrow(
+      'a turn starts without its number',
+    );
     expect(file.bytes).toEqual(before);
     expect(file.log).toEqual([]);
 
     const ended = JSON.parse('{"__proto__":{"turn":0}}') as Record<string, unknown>;
     await journal.append('turn-start', { turn: 0 });
-    await expect(journal.append('turn-end', ended)).rejects.toBeInstanceOf(JournalRefusal);
+    await expect(journal.append('turn-end', ended)).rejects.toThrow('not the open one');
     expect(readJournal(file.bytes).end).toBe('clean');
   });
 
@@ -1109,6 +1339,7 @@ describe('what is written is what was checked', () => {
     const read = readJournal(fileOf([HEADER, ['turn-start', start]]));
 
     expect(read.end).toBe('damaged');
+    expect(read.reason).toBe('a turn starts without its number, which is the next');
     expect(read.records).toHaveLength(1);
   });
 
