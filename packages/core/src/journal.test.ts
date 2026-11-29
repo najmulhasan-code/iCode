@@ -306,6 +306,7 @@ describe('reading a journal', () => {
     ['a turn whose number is text', [HEADER, ['turn-start', { turn: '0' }]]],
     ['a cut that does not say how many bytes', [HEADER, ['cut', {}]]],
     ['a line after the one that said saving stopped', [HEADER, ['stopped', {}], ['note', {}]]],
+    ['a line after the one that sealed the file', [HEADER, ['sealed', {}], ['note', {}]]],
   ])('refuses %s, though every line is well written and chained', (_name, written) => {
     const reading = readJournal(fileOf(written));
 
@@ -533,7 +534,7 @@ describe('adding a line', () => {
     await journal.append('stopped', { why: 'the setting' });
 
     await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
-    expect(journal.stopped).toBe('saving had stopped');
+    expect(journal.stopped).toBe('its last line allows nothing after it');
   });
 });
 

@@ -24,6 +24,7 @@ export const JOURNAL_KINDS = [
   'text-only',
   'cut',
   'stopped',
+  'sealed',
 ] as const;
 
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
@@ -46,7 +47,10 @@ export interface JournalState {
   readonly turns: number;
   /** The number of the turn that has started and not ended. */
   readonly openTurn: number | undefined;
-  /** Set once a line said that nothing more is saved. */
+  /**
+   * Set once a line allows nothing after it: one that says saving stopped, or
+   * one that seals the file.
+   */
   readonly stopped: boolean;
 }
 
@@ -181,8 +185,9 @@ export function jsonSnapshot(value: unknown): { readonly value: unknown } | unde
  *   it is the open one, so it ends once.
  * - A note, a line that says turns go as text, and a cut may stand anywhere
  *   after the header, also while a turn is open.
- * - A line that says saving stopped may stand anywhere after the header.
- *   Nothing follows it. A turn that was open then stays open for good.
+ * - A line that says saving stopped, and a line that seals the file, may
+ *   stand anywhere after the header. Nothing follows either. A turn that was
+ *   open then stays open in this file for good.
  */
 export function advance(state: JournalState, record: JournalRecord): JournalState | string {
   const { seq, t, body } = record;
@@ -190,7 +195,7 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
     return `line ${String(state.next)} is numbered ${String(seq)}`;
   }
   if (state.stopped) {
-    return 'a line follows the one that said saving stopped';
+    return 'a line follows the last line a file may have';
   }
   if ((seq === 0) !== (t === 'header')) {
     return seq === 0 ? 'the first line is not a header' : 'a header is not the first line';
@@ -223,7 +228,13 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
       return 'a cut does not say how many bytes';
     }
   }
-  return { next: seq + 1, sum: state.sum, turns, openTurn, stopped: t === 'stopped' };
+  return {
+    next: seq + 1,
+    sum: state.sum,
+    turns,
+    openTurn,
+    stopped: t === 'stopped' || t === 'sealed',
+  };
 }
 
 /**
@@ -505,7 +516,7 @@ export class Journal {
     } else if (reading.end === 'partial') {
       // Nothing may follow the line that said saving stopped, so nothing is
       // written, and the journal stays closed to writing.
-      journal.#stopped = 'saving had stopped';
+      journal.#stopped = 'its last line allows nothing after it';
     }
     return journal;
   }
@@ -517,7 +528,9 @@ export class Journal {
 
   /** Why the journal can no longer be written to, if it cannot. */
   get stopped(): string | undefined {
-    return this.#stopped ?? (this.#state.stopped ? 'saving had stopped' : undefined);
+    return (
+      this.#stopped ?? (this.#state.stopped ? 'its last line allows nothing after it' : undefined)
+    );
   }
 
   /**
