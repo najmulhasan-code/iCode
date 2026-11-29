@@ -37,6 +37,33 @@ function open() {
   };
 }
 
+describe('the cursor after a request', () => {
+  it('is offered to the composer when a reply ends or fails, without being forced there', () => {
+    const page = open();
+    page.show(1);
+    const forced = page.state().focusComposer;
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end' });
+    expect(page.state().replyEnded).toBe(1);
+
+    const second = page.send('again');
+    page.store.receive({ type: 'error', id: second.id, message: 'Failed.' });
+    expect(page.state().replyEnded).toBe(2);
+    expect(page.state().focusComposer).toBe(forced);
+  });
+
+  it('is put into the composer when a message comes back to it unsent', () => {
+    const page = open();
+    page.show(1);
+    const forced = page.state().focusComposer;
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'error', id, message: 'Not now.', withdraw: true });
+
+    expect(page.state().focusComposer).toBe(forced + 1);
+    expect(page.state().replyEnded).toBe(0);
+  });
+});
+
 describe('the thinking of the model', () => {
   it('is gathered while the reply is written: started, summarised, ended with its time', () => {
     const page = open();

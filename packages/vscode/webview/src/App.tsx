@@ -12,7 +12,15 @@ import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
 import type { ChatState, ChatStore, PendingThinking } from './store';
-import { endNote, failureNote, formatElapsed, headline, stopsReply, thoughtNote } from './timing';
+import {
+  composerTakesFocus,
+  endNote,
+  failureNote,
+  formatElapsed,
+  headline,
+  stopsReply,
+  thoughtNote,
+} from './timing';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -408,6 +416,13 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   useEffect(() => {
     input.current?.focus();
   }, [state.focusComposer]);
+  // After a reply the cursor comes back here, unless the person has put it
+  // somewhere else, such as on a line of the reply they opened.
+  useEffect(() => {
+    if (composerTakesFocus(document.activeElement, document.body, input.current)) {
+      input.current?.focus();
+    }
+  }, [state.replyEnded]);
   const placeholder =
     state.entries.length === 0 ? 'Describe a task' : 'Ask a follow-up or describe a task';
   return (

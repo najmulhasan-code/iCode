@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { endNote, failureNote, formatElapsed, headline, stopsReply, thoughtNote } from './timing';
+import {
+  composerTakesFocus,
+  endNote,
+  failureNote,
+  formatElapsed,
+  headline,
+  stopsReply,
+  thoughtNote,
+} from './timing';
 
 describe('formatElapsed', () => {
   it.each([
@@ -143,5 +151,21 @@ describe('stopsReply', () => {
 
   it('leaves alone a key something else on the page has taken', () => {
     expect(stopsReply(press({ defaultPrevented: true }), true)).toBe(false);
+  });
+});
+
+describe('composerTakesFocus', () => {
+  const page = { name: 'page' };
+  const composer = { name: 'composer' };
+  const thoughtLine = { name: 'a line of the reply' };
+
+  it('takes the cursor after a reply when nothing else holds it', () => {
+    expect(composerTakesFocus(null, page, composer)).toBe(true);
+    expect(composerTakesFocus(page, page, composer)).toBe(true);
+    expect(composerTakesFocus(composer, page, composer)).toBe(true);
+  });
+
+  it('leaves the cursor where the person put it', () => {
+    expect(composerTakesFocus(thoughtLine, page, composer)).toBe(false);
   });
 });

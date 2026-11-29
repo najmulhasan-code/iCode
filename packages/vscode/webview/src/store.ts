@@ -48,6 +48,12 @@ export interface ChatState {
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
+   * Grows each time a request ends with its message kept in the chat. The
+   * composer then takes the cursor only if the person has not put it
+   * somewhere else, such as on a line of the reply they are reading.
+   */
+  readonly replyEnded: number;
+  /**
    * Requests that have ended and whose outcome the view has yet to report, each
    * with the entry that shows it. The view reports what each entry displays once
    * it has drawn it. Each is settled once: with the text read from the page, or
@@ -73,6 +79,7 @@ const INITIAL: ChatState = {
   context: null,
   history: null,
   focusComposer: 0,
+  replyEnded: 0,
   toReport: [],
 };
 
@@ -362,7 +369,7 @@ export class ChatStore {
         pending: null,
         entries,
         context: data.context ?? null,
-        focusComposer: this.#state.focusComposer + 1,
+        replyEnded: this.#state.replyEnded + 1,
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
       return;
@@ -397,7 +404,7 @@ export class ChatStore {
       pending: null,
       context,
       entries,
-      focusComposer: this.#state.focusComposer + 1,
+      replyEnded: this.#state.replyEnded + 1,
       toReport: this.#expectOutcome(data.id, entries.length - 1),
     });
   }

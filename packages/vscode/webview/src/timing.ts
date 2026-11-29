@@ -123,3 +123,12 @@ export function stopsReply(
     !event.defaultPrevented
   );
 }
+
+/**
+ * Whether the composer takes the cursor when a reply has ended: only when
+ * nothing else holds it. `active` is the element with the focus, `page` the
+ * element that has it when nothing does, `composer` the text box itself.
+ */
+export function composerTakesFocus(active: unknown, page: unknown, composer: unknown): boolean {
+  return active === null || active === page || active === composer;
+}
