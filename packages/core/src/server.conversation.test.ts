@@ -674,6 +674,53 @@ describe('what the core measures about a request', () => {
     await client.end();
   });
 
+  it('tells the same with a stop that the model resists, when stopping it throws', async () => {
+    const clock = { at: 50_000 };
+    let asked = 0;
+    // A model that starts to think, then never goes on, and throws when told to stop.
+    const model: Model = {
+      stream: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => {
+            asked += 1;
+            return asked === 1
+              ? Promise.resolve({
+                  done: false as const,
+                  value: { type: 'thinking', block: 0, step: 'start' },
+                })
+              : new Promise<never>(() => undefined);
+          },
+          return: () => {
+            throw new Error('this model cannot be stopped');
+          },
+        }),
+      }),
+    };
+    const client = connectModel(model, () => clock.at);
+    await client.request('conversation/create');
+    const id = client.start('c1', 'hi');
+    const started = () =>
+      client.received.some((message) => 'method' in message && message.method === 'chat/thinking');
+    while (!started()) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    clock.at += 3_000;
+    client.send({ method: '$/cancel', params: { id } });
+
+    expect(await client.response(id)).toMatchObject({
+      result: {
+        stopReason: 'cancelled',
+        elapsedMs: 3_000,
+        thinking: [{ summary: '', elapsedMs: 3_000 }],
+      },
+    });
+    // One answer only, however the stop went.
+    expect(client.received.filter((message) => 'id' in message && message.id === id)).toHaveLength(
+      1,
+    );
+    await client.end();
+  });
+
   it('never tells a time below zero, whatever the clock does', async () => {
     const { clock, model } = timed([start(0), -5_000, stop(0), ...say('ok'), END]);
     const client = connectModel(model, () => clock.at);
