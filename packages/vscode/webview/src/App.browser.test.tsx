@@ -366,4 +366,25 @@ describe('showing another chat', () => {
     await expect.element(numbers()).not.toBeInTheDocument();
     await expect.element(meter()).not.toBeInTheDocument();
   });
+
+  it('closes details that were open, also when the other chat has a meter of its own', async () => {
+    const { exchange, store } = await open();
+    await exchange('first', { context: known });
+    // Opened with the pointer, which stays where it is while the chat changes.
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+    store.receive({
+      type: 'show',
+      seq: 2,
+      key: 2,
+      entries: [],
+      draft: '',
+      carry: false,
+      context: { kind: 'known', usedTokens: 500_000, limitTokens: 1_000_000 },
+    });
+
+    await expect.element(meter()).toBeVisible();
+    await expect.element(page.getByText('of 1,000,000 tokens')).not.toBeInTheDocument();
+    await userEvent.unhover(meter());
+  });
 });
