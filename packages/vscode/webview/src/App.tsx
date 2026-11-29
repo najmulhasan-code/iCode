@@ -432,6 +432,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       onSubmit={(event) => {
         event.preventDefault();
         store.send();
+        // Sent with the pointer on the Send button, which now goes away. The
+        // cursor returns to the text, so the person can keep typing.
+        input.current?.focus();
       }}
     >
       <div className="composer flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">

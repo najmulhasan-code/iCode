@@ -1,0 +1,392 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
+import { App } from './App';
+import { ChatStore, type PageMessage } from './store';
+import './styles.css';
+
+// These tests run in a real browser. They press real keys, move a real
+// pointer and read the real focus, which a simulated page can only imitate.
+
+beforeAll(() => {
+  // What VS Code gives the page: its size and the few variables that decide sizes.
+  const style = document.createElement('style');
+  style.textContent = `
+    :root {
+      --vscode-font-family: "Segoe UI", system-ui, sans-serif;
+      --vscode-font-size: 13px;
+      --vscode-foreground: #cccccc;
+      --vscode-input-background: #313131;
+      --vscode-editorHoverWidget-background: #202020;
+      --vscode-editorHoverWidget-border: #454545;
+      --vscode-focusBorder: #0078d4;
+    }
+    body { background: #181818; }
+  `;
+  document.head.append(style);
+});
+
+type Post = (message: PageMessage, store: ChatStore) => void;
+
+/** The chat page at the size of a side bar, with a chat shown, and everything it posts. */
+async function open(onPost?: Post) {
+  const posted: PageMessage[] = [];
+  const store: ChatStore = new ChatStore((message) => {
+    posted.push(message);
+    onPost?.(message, store);
+  });
+  await render(
+    <div style={{ width: 320, height: '100vh' }}>
+      <App store={store} />
+    </div>,
+  );
+  store.receive({ type: 'show', seq: 1, key: 1, entries: [], draft: '', carry: false });
+  const sends = () => posted.filter((message) => message.type === 'send');
+  const cancels = () => posted.filter((message) => message.type === 'cancel');
+  const lastId = () => (sends().at(-1) as unknown as { id: number }).id;
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await expect.element(box).toHaveFocus();
+  /** Types a message and sends it with one press of Enter. Returns its number. */
+  const ask = async (text: string): Promise<number> => {
+    await box.fill(text);
+    await userEvent.keyboard('{Enter}');
+    return lastId();
+  };
+  /** Sends a message and lets its reply end, with what the extension would say. */
+  const exchange = async (text: string, end: object = {}): Promise<void> => {
+    const id = await ask(text);
+    store.receive({ type: 'text', id, text: `Reply to ${text}.` });
+    store.receive({ type: 'end', id, stopReason: 'end', ...end });
+    await expect.element(page.getByText(`Reply to ${text}.`)).toBeVisible();
+  };
+  return { store, posted, sends, cancels, box, ask, exchange };
+}
+
+/** Gives an element the keyboard focus directly, once it is on the page. */
+async function focus(locator: ReturnType<typeof page.getByRole>): Promise<void> {
+  await expect.element(locator).toBeVisible();
+  (locator.element() as HTMLElement).focus();
+  await expect.element(locator).toHaveFocus();
+}
+
+const known = { kind: 'known', usedTokens: 860_000, limitTokens: 1_000_000 } as const;
+const numbers = () => page.getByText('860,000 of 1,000,000 tokens');
+const meter = () => page.getByRole('meter', { name: 'Context' });
+
+describe('the Enter key in the text box', () => {
+  it('sends the message and adds no line, however long the key is held', async () => {
+    const { box, sends } = await open();
+    await box.fill('hello');
+    await userEvent.keyboard('{Enter>5/}');
+
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveValue('');
+  });
+
+  it('sends once when held, also when the message comes straight back unsent', async () => {
+    // The extension refuses at once, so the text is back in the box while the
+    // key is still down. Only the rule about a held key stops it going again.
+    const { box, sends } = await open((message, store) => {
+      if (message.type === 'send') {
+        const { id } = message as unknown as { id: number };
+        void Promise.resolve().then(() => {
+          store.receive({ type: 'error', id, message: 'Not now.', withdraw: true });
+        });
+      }
+    });
+    await box.fill('hello');
+    await userEvent.keyboard('{Enter>6/}');
+
+    await expect.element(page.getByText('Not now.')).toBeVisible();
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveValue('hello');
+  });
+
+  it('starts a new line with Shift', async () => {
+    const { box, sends } = await open();
+    await box.fill('one');
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}two');
+
+    expect(sends()).toHaveLength(0);
+    await expect.element(box).toHaveValue('one\ntwo');
+  });
+
+  it('sends nothing from an empty box', async () => {
+    const { box, sends } = await open();
+    await userEvent.keyboard('{Enter}');
+
+    expect(sends()).toHaveLength(0);
+    await expect.element(box).toHaveValue('');
+  });
+});
+
+describe('the Escape key', () => {
+  it('stops the reply that is being written, once, however long it is held', async () => {
+    const { ask, cancels } = await open();
+    await ask('hello');
+    await userEvent.keyboard('{Escape>4/}');
+
+    expect(cancels()).toHaveLength(1);
+  });
+
+  it('does nothing when no reply is being written', async () => {
+    const { cancels } = await open();
+    await userEvent.keyboard('{Escape}');
+
+    expect(cancels()).toHaveLength(0);
+  });
+
+  it('stops the reply wherever the focus is', async () => {
+    const { ask, store, cancels } = await open();
+    const id = await ask('hello');
+    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading.' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 2_000 });
+    store.receive({ type: 'text', id, text: 'So far.' });
+    await focus(page.getByRole('button', { name: 'Thought for 2s' }));
+    await userEvent.keyboard('{Escape}');
+
+    expect(cancels()).toHaveLength(1);
+  });
+
+  it('closes the chat list and does not go on to stop the reply, however long it is held', async () => {
+    const { ask, store, cancels, box } = await open();
+    await ask('hello');
+    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    const search = page.getByRole('combobox', { name: 'Search chats' });
+    await expect.element(search).toHaveFocus();
+    await userEvent.keyboard('{Escape>5/}');
+
+    await expect.element(box).toHaveFocus();
+    expect(cancels()).toHaveLength(0);
+
+    // A fresh press, now that the chat is back, stops the reply.
+    await userEvent.keyboard('{Escape}');
+    expect(cancels()).toHaveLength(1);
+  });
+
+  it('closes the open details of the meter and does not go on to stop the reply', async () => {
+    const { ask, exchange, cancels } = await open();
+    await exchange('first', { context: known });
+    await ask('second');
+    await focus(meter());
+    await expect.element(numbers()).toBeVisible();
+    await userEvent.keyboard('{Escape>5/}');
+
+    await expect.element(numbers()).not.toBeInTheDocument();
+    expect(cancels()).toHaveLength(0);
+
+    await userEvent.keyboard('{Escape}');
+    expect(cancels()).toHaveLength(1);
+  });
+
+  it('closes details opened by the pointer while the cursor stays in the text box', async () => {
+    const { ask, exchange, cancels, box } = await open();
+    await exchange('first', { context: known });
+    await ask('second');
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+    await expect.element(box).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+
+    await expect.element(numbers()).not.toBeInTheDocument();
+    expect(cancels()).toHaveLength(0);
+    await expect.element(box).toHaveFocus();
+    await userEvent.unhover(meter());
+  });
+});
+
+describe('the Stop button', () => {
+  it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {
+    const { ask, box, store, sends, cancels } = await open();
+    const id = await ask('hello');
+    await box.fill('a follow-up, not ready yet');
+    const stop = page.getByRole('button', { name: 'Stop' });
+    await focus(stop);
+    await userEvent.keyboard('{Enter>8/}');
+
+    // The reply has not ended yet: Stop is still there, and was pressed once.
+    await expect.element(stop).toBeVisible();
+    expect(cancels()).toHaveLength(1);
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveFocus();
+
+    store.receive({ type: 'end', id, stopReason: 'cancelled' });
+    await expect.element(page.getByText('Stopped.')).toBeVisible();
+    await expect.element(box).toHaveFocus();
+    await expect.element(box).toHaveValue('a follow-up, not ready yet');
+  });
+
+  it('pressed with a held Enter sends nothing when the reply ends while the key is down', async () => {
+    let running = 0;
+    const { ask, box, sends, cancels } = await open((message, store) => {
+      if (message.type === 'cancel') {
+        void Promise.resolve().then(() => {
+          store.receive({ type: 'end', id: running, stopReason: 'cancelled' });
+        });
+      }
+    });
+    running = await ask('hello');
+    await box.fill('a follow-up, not ready yet');
+    await focus(page.getByRole('button', { name: 'Stop' }));
+    await userEvent.keyboard('{Enter>8/}');
+
+    await expect.element(page.getByText('Stopped.')).toBeVisible();
+    expect(cancels()).toHaveLength(1);
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveFocus();
+    await expect.element(box).toHaveValue('a follow-up, not ready yet');
+  });
+
+  it('pressed with the pointer stops once and gives the cursor to the text box', async () => {
+    const { ask, box, cancels } = await open();
+    await ask('hello');
+    await page.getByRole('button', { name: 'Stop' }).click();
+
+    expect(cancels()).toHaveLength(1);
+    await expect.element(box).toHaveFocus();
+  });
+});
+
+describe('the Send button', () => {
+  it('pressed with the pointer sends and leaves the cursor in the text box', async () => {
+    const { box, sends } = await open();
+    await box.fill('hello');
+    await page.getByRole('button', { name: 'Send' }).click();
+
+    expect(sends()).toHaveLength(1);
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await expect.element(box).toHaveFocus();
+  });
+});
+
+describe('the context meter', () => {
+  it('is reached with Tab, shows its numbers while it has the focus, and hides them when the focus moves on', async () => {
+    const { exchange, box } = await open();
+    await exchange('first', { context: known });
+    await box.fill('a draft, so that Send can be reached');
+    await userEvent.tab();
+
+    await expect.element(meter()).toHaveFocus();
+    await expect.element(numbers()).toBeVisible();
+
+    await userEvent.tab();
+    await expect.element(page.getByRole('button', { name: 'Send' })).toHaveFocus();
+    await expect.element(numbers()).not.toBeInTheDocument();
+  });
+
+  it('keeps its numbers open while the pointer crosses the space between the disc and them, and closes them when it leaves', async () => {
+    const { exchange } = await open();
+    await exchange('first', { context: known });
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+
+    // A point just under the lower edge of the details: in the space between
+    // them and the disc, which is neither of the two boxes.
+    const details = numbers().element().closest('.context-details');
+    if (details === null) {
+      throw new Error('the numbers are not inside the details');
+    }
+    const rim = details.getBoundingClientRect();
+    const disc = meter().element().getBoundingClientRect();
+    expect(disc.top - rim.bottom).toBeGreaterThan(2);
+    await userEvent.hover(numbers(), {
+      position: { x: 20, y: rim.bottom - numbers().element().getBoundingClientRect().top + 3 },
+      force: true,
+    });
+    await expect.element(numbers()).toBeVisible();
+
+    // Away from both: onto the reply above.
+    await userEvent.hover(page.getByText('Reply to first.'));
+    await expect.element(numbers()).not.toBeInTheDocument();
+  });
+});
+
+describe('the cursor when a reply ends', () => {
+  it('stays on an opened line of thinking, which stays open', async () => {
+    const { ask, store } = await open();
+    const id = await ask('hello');
+    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading the parser.' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 9_000 });
+    store.receive({ type: 'text', id, text: 'The loop stops early.' });
+    const line = page.getByRole('button', { name: 'Thought for 9s' });
+    await focus(line);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
+
+    store.receive({
+      type: 'end',
+      id,
+      stopReason: 'end',
+      elapsedMs: 14_000,
+      thinking: [{ summary: 'Reading the parser.', elapsedMs: 9_000 }],
+    });
+
+    await expect.element(page.getByText('Worked for 14s')).toBeVisible();
+    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
+    await expect.element(line).toHaveFocus();
+  });
+
+  it('stays on a button of an earlier reply', async () => {
+    const { ask, exchange, store } = await open();
+    await exchange('first');
+    const id = await ask('second');
+    const copy = page.getByRole('button', { name: 'Copy reply' });
+    await focus(copy);
+    store.receive({ type: 'text', id, text: 'Second reply.' });
+    store.receive({ type: 'end', id, stopReason: 'end', elapsedMs: 3_000 });
+
+    await expect.element(page.getByText('Worked for 3s')).toBeVisible();
+    await expect.element(copy.first()).toHaveFocus();
+  });
+
+  it('comes back to the text box when nothing else holds it', async () => {
+    const { ask, store, box } = await open();
+    const id = await ask('hello');
+    (box.element() as HTMLElement).blur();
+    await expect.element(box).not.toHaveFocus();
+    store.receive({ type: 'text', id, text: 'Done.' });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+
+    await expect.element(page.getByText('Done.')).toBeVisible();
+    await expect.element(box).toHaveFocus();
+  });
+});
+
+describe('showing another chat', () => {
+  it('puts the cursor in the text box and shows nothing of the chat before', async () => {
+    const { exchange, store, box } = await open();
+    await exchange('first', { context: known });
+    await focus(meter());
+    await expect.element(numbers()).toBeVisible();
+    store.receive({ type: 'show', seq: 2, key: 2, entries: [], draft: '', carry: false });
+
+    await expect.element(box).toHaveFocus();
+    await expect.element(numbers()).not.toBeInTheDocument();
+    await expect.element(meter()).not.toBeInTheDocument();
+  });
+
+  it('closes details that were open, also when the other chat has a meter of its own', async () => {
+    const { exchange, store } = await open();
+    await exchange('first', { context: known });
+    // Opened with the pointer, which stays where it is while the chat changes.
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+    store.receive({
+      type: 'show',
+      seq: 2,
+      key: 2,
+      entries: [],
+      draft: '',
+      carry: false,
+      context: { kind: 'known', usedTokens: 500_000, limitTokens: 1_000_000 },
+    });
+
+    await expect.element(meter()).toBeVisible();
+    // Neither the old numbers nor the new chat's: its details start closed.
+    await expect.element(numbers()).not.toBeInTheDocument();
+    await expect.element(page.getByText('500,000 of 1,000,000 tokens')).not.toBeInTheDocument();
+    await userEvent.unhover(meter());
+  });
+});

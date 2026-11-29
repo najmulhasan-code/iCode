@@ -30,6 +30,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
+      # The tests of the chat page that need real keys and focus run in Chromium.
+      - run: npx playwright install --with-deps chromium
       - run: npm test
 
   e2e:
