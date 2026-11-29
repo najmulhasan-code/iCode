@@ -61,7 +61,8 @@ export const EMPTY_STATE: JournalState = {
 const LINE_FEED = 0x0a;
 const SUM_LENGTH = 16;
 const encoder = new TextEncoder();
-const strictDecoder = new TextDecoder('utf-8', { fatal: true });
+// Strict, and keeping a byte order mark as a character: nothing is dropped unseen.
+const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
  * The check value of a line: the first sixteen hexadecimal digits of the
@@ -85,30 +86,67 @@ function isCount(value: unknown): value is number {
 }
 
 /**
- * Whether a value is kept exactly by JSON: text, whole and fractional numbers
- * that are finite, true, false, nothing, lists of such, and plain objects of
- * such. A member that is undefined is left out by JSON, in a file as in a
- * request, and is allowed. A date, a number that is not finite, or an object
- * of a class would come back as something else, and is refused.
+ * A copy of a value that JSON keeps exactly, or nothing when JSON would not
+ * keep it. The copy shares nothing with the value and cannot be changed, so
+ * what is checked, what is written and what is given back are the same thing,
+ * whatever the caller does with its own object meanwhile.
+ *
+ * Kept: text, finite numbers, true, false, nothing, lists of such without
+ * gaps, and plain objects of such. A member that is undefined is left out, as
+ * JSON leaves it out. Refused: a date or any object of a class, a number that
+ * is not finite, a gap or an undefined in a list, a member that is computed
+ * when it is read, and an object that writes itself to JSON in its own way.
  */
-export function isJsonData(value: unknown): boolean {
+export function jsonSnapshot(value: unknown): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return true;
+    return { value };
   }
   if (typeof value === 'number') {
-    return Number.isFinite(value);
-  }
-  if (Array.isArray(value)) {
-    return value.every((item) => item !== undefined && isJsonData(item));
+    return Number.isFinite(value) ? { value } : undefined;
   }
   if (typeof value !== 'object') {
-    return false;
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      // A gap reads as undefined, and JSON would write nothing as null.
+      const item = Object.hasOwn(value, index) ? jsonSnapshot(value[index]) : undefined;
+      if (item === undefined) {
+        return undefined;
+      }
+      copy.push(item.value);
+    }
+    return { value: Object.freeze(copy) };
   }
   const kind: unknown = Object.getPrototypeOf(value);
   if (kind !== Object.prototype && kind !== null) {
-    return false;
+    return undefined;
   }
-  return Object.values(value).every((member) => member === undefined || isJsonData(member));
+  const copy: Record<string, unknown> = {};
+  for (const [key, described] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+    if (described.enumerable !== true) {
+      continue;
+    }
+    // Read once, here, from the description: a member that is computed could
+    // give one answer to the check and another to the writer.
+    if (!('value' in described)) {
+      return undefined;
+    }
+    const member: unknown = described.value;
+    if (member === undefined) {
+      continue;
+    }
+    if (key === 'toJSON' && typeof member === 'function') {
+      return undefined;
+    }
+    const kept = jsonSnapshot(member);
+    if (kept === undefined) {
+      return undefined;
+    }
+    copy[key] = kept.value;
+  }
+  return { value: Object.freeze(copy) };
 }
 
 /**
@@ -208,6 +246,11 @@ function decodeLine(
   line: Uint8Array,
   previousSum: string,
 ): { record: JournalRecord; sum: string } | string {
+  // The writer never writes one, and a decoder would drop it without a word,
+  // so bytes would be in the file that no check value covers.
+  if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) {
+    return 'a line begins with a byte order mark';
+  }
   let text: string;
   try {
     text = strictDecoder.decode(line);
@@ -340,7 +383,12 @@ export class JournalRefusal extends Error {
   }
 }
 
-/** The journal can no longer be written to. Everything added before this is still good. */
+/**
+ * The journal can no longer be written to: it was closed, saving had stopped,
+ * or a line could not be made to reach the disk. Every line added before this
+ * is still good. The line that failed may or may not be in the file: its
+ * saving could not be confirmed, which is not the same as not saved.
+ */
 export class JournalStopped extends Error {
   constructor(message: string) {
     super(message);
@@ -381,6 +429,8 @@ export class Journal {
   #stopped: string | undefined;
   /** The line being added, and every one waiting behind it. */
   #last: Promise<unknown> = Promise.resolve();
+  /** Set once the journal is asked to close. */
+  #closing: Promise<void> | undefined;
 
   private constructor(file: JournalFile, state: JournalState, offset: number) {
     this.#file = file;
@@ -412,8 +462,13 @@ export class Journal {
    * @throws JournalStopped when the half-written end could not be cut.
    */
   static async open(file: JournalFile): Promise<Journal> {
+    // The whole file is read into memory. A line is bounded; a file is not,
+    // and whoever opens journals must keep an eye on their size.
     const size = await file.size();
     const bytes = await readAll(file, size);
+    if (bytes.length !== size) {
+      throw new JournalStopped('the journal could not be read to its end');
+    }
     const reading = readJournal(bytes);
     if (reading.end === 'damaged' || reading.end === 'newer' || reading.end === 'empty') {
       throw new JournalUnusable(reading);
@@ -454,18 +509,32 @@ export class Journal {
    * @throws JournalStopped when the journal can no longer be written to.
    */
   append(t: JournalKind, body: Readonly<Record<string, unknown>>): Promise<JournalRecord> {
+    if (this.#closing !== undefined) {
+      return Promise.reject(new JournalStopped('the journal is closed'));
+    }
+    // Taken now, before the line waits its turn: what the caller does with
+    // its object afterwards changes nothing.
+    const snapshot = jsonSnapshot(body);
+    if (snapshot === undefined) {
+      return Promise.reject(new JournalRefusal('a line holds something that JSON does not keep'));
+    }
+    const kept = snapshot.value as Readonly<Record<string, unknown>>;
     const added = this.#last.then(
-      () => this.#append(t, body),
-      () => this.#append(t, body),
+      () => this.#append(t, kept),
+      () => this.#append(t, kept),
     );
     this.#last = added.catch(() => undefined);
     return added;
   }
 
-  /** Waits for the lines being added, then closes the file. */
-  async close(): Promise<void> {
-    await this.#last;
-    await this.#file.close();
+  /**
+   * Closes the journal. From this call on no line is accepted. The lines
+   * accepted before it are added first, then the file is closed. Calling it
+   * again gives the same result, also when closing the file failed.
+   */
+  close(): Promise<void> {
+    this.#closing ??= this.#last.then(() => this.#file.close());
+    return this.#closing;
   }
 
   async #append(t: JournalKind, body: Readonly<Record<string, unknown>>): Promise<JournalRecord> {
@@ -477,11 +546,6 @@ export class Journal {
     const after = advance(this.#state, record);
     if (typeof after === 'string') {
       throw new JournalRefusal(after);
-    }
-    // What is read back must be what was meant. A value that JSON would
-    // change on the way, such as a date, is refused before anything is written.
-    if (!isJsonData(body)) {
-      throw new JournalRefusal('a line holds something that JSON does not keep');
     }
     const line = encodeLine(record, this.#state.sum);
     if (line.bytes.length > MAX_LINE_BYTES) {

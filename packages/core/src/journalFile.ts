@@ -10,6 +10,11 @@ import type { JournalFile } from './journal.js';
  *
  * Every write names its place in the file, so the file is not opened in the
  * system's append mode, where the place would be ignored.
+ *
+ * This is for a file on a local disk. On a network file system, creating a
+ * file that must not exist yet may not be one step, and two processes could
+ * both succeed. Whoever calls this keeps the file it returns and closes it,
+ * also when what it does next fails.
  */
 export async function openJournalFile(
   path: string,

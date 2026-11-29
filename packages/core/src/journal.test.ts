@@ -48,6 +48,8 @@ class MemoryFile implements JournalFile {
   log: string[] = [];
   /** How many bytes one write takes at most. */
   chunk = Number.POSITIVE_INFINITY;
+  /** How many bytes one read gives at most. */
+  readChunk = Number.POSITIVE_INFINITY;
   faults: {
     write?: ({ take: number; thenFail: boolean } | undefined)[];
     sync?: boolean[];
@@ -74,7 +76,7 @@ class MemoryFile implements JournalFile {
     if (this.faults.read?.shift() === true) {
       return Promise.reject(new Error('read failed'));
     }
-    return Promise.resolve(this.bytes.slice(position, position + length));
+    return Promise.resolve(this.bytes.slice(position, position + Math.min(length, this.readChunk)));
   }
 
   write(bytes: Uint8Array, position: number): Promise<number> {
@@ -943,5 +945,341 @@ describe('a journal file on the disk', () => {
     const reading = readJournal(await readFile(path));
     expect(reading.end).toBe('clean');
     expect(reading.records.at(-1)).toMatchObject({ t: 'cut', body: { bytes: 13 } });
+  });
+});
+
+describe('a byte order mark', () => {
+  const MARK = [0xef, 0xbb, 0xbf];
+
+  it('is refused before the header and before any later line, though a reader could skip it unseen', () => {
+    const header = fileOf([HEADER]);
+    const second = fileOf([HEADER, START]).subarray(header.length);
+
+    expect(readJournal(Uint8Array.from([...MARK, ...header]))).toMatchObject({
+      end: 'damaged',
+      validBytes: 0,
+      reason: 'a line begins with a byte order mark',
+    });
+    expect(readJournal(Uint8Array.from([...header, ...MARK, ...second]))).toMatchObject({
+      end: 'damaged',
+      validBytes: header.length,
+      reason: 'a line begins with a byte order mark',
+    });
+  });
+
+  it('is refused inside a line too, where it is a character that no check value covered', () => {
+    const header = fileOf([HEADER]);
+    const second = fileOf([HEADER, START]).subarray(header.length);
+    const inside = Uint8Array.from([...second.subarray(0, 1), ...MARK, ...second.subarray(1)]);
+
+    expect(readJournal(Uint8Array.from([...header, ...inside])).end).toBe('damaged');
+  });
+
+  it('leaves a file that begins with one exactly as it is', async () => {
+    const bytes = Uint8Array.from([...MARK, ...fileOf([HEADER, START])]);
+    const file = new MemoryFile(bytes);
+
+    await expect(Journal.open(file)).rejects.toBeInstanceOf(JournalUnusable);
+    expect(file.bytes).toEqual(bytes);
+    expect(file.log).toEqual([]);
+  });
+});
+
+describe('what is written is what was checked', () => {
+  it('refuses a member that is computed when it is read, which could answer the check one way and the writer another', async () => {
+    const { file, journal } = await started();
+    let reads = 0;
+    const body = {
+      get turn() {
+        reads += 1;
+        return reads === 1 ? 0 : 1;
+      },
+    };
+    const before = file.bytes;
+
+    await expect(journal.append('turn-start', body)).rejects.toBeInstanceOf(JournalRefusal);
+    expect(reads).toBe(0);
+    expect(file.bytes).toEqual(before);
+    expect(readJournal(file.bytes).end).toBe('clean');
+  });
+
+  it.each<[string, () => Record<string, unknown>]>([
+    ['a list with a gap', () => ({ list: Object.assign([], { 0: 1, 2: 3 }) })],
+    ['a list of only a gap', () => ({ list: Array.from({ length: 1 }) })],
+    ['a list made with a length and nothing in it', () => ({ list: new Array<number>(1) })],
+    ['an undefined in a list', () => ({ list: [1, undefined] })],
+    ['an object that writes itself to JSON in its own way', () => ({ a: { toJSON: () => 'x' } })],
+    ['an object of a class', () => ({ a: new URL('https://example.com') })],
+    ['a map', () => ({ a: new Map() })],
+    ['a function', () => ({ a: () => 1 })],
+    ['a symbol', () => ({ a: Symbol('s') })],
+    ['a nested number that is not a number', () => ({ a: { b: Number.NaN } })],
+    ['an infinite number', () => ({ a: Number.POSITIVE_INFINITY })],
+    ['a big integer', () => ({ a: 10n })],
+    [
+      'a nested computed member',
+      () => ({ a: Object.defineProperty({}, 'b', { get: () => 1, enumerable: true }) }),
+    ],
+  ])('refuses %s before anything is written', async (_name, make) => {
+    const { file, journal } = await started();
+    const before = file.bytes;
+
+    await expect(journal.append('note', make())).rejects.toBeInstanceOf(JournalRefusal);
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+  });
+
+  it('leaves out a member that is undefined, as JSON does, and gives back what it wrote', async () => {
+    const { file, journal } = await started();
+    const record = await journal.append('note', {
+      a: 1,
+      gone: undefined,
+      deep: { gone: undefined },
+    });
+
+    expect(record.body).toEqual({ a: 1, deep: {} });
+    expect(Object.keys(record.body)).toEqual(['a', 'deep']);
+    expect(readJournal(file.bytes).records.at(-1)).toEqual(record);
+  });
+
+  it('writes what was given at the call, whatever the caller changes while the line is forced to disk', async () => {
+    const { file, journal } = await started();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sync = file.sync.bind(file);
+    file.sync = async () => {
+      await held;
+      return sync();
+    };
+    const body = { turn: 0, nested: { text: 'as given' }, list: ['a'] };
+    const adding = journal.append('turn-start', body);
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    body.nested.text = 'changed later';
+    body.list.push('b');
+    body.turn = 7;
+    release();
+    const record = await adding;
+
+    const written = { turn: 0, nested: { text: 'as given' }, list: ['a'] };
+    expect(record.body).toEqual(written);
+    expect(record.body).not.toBe(body);
+    expect(readJournal(file.bytes).records.at(-1)?.body).toEqual(written);
+  });
+
+  it('writes what was given at the call, whatever the caller changes while the line waits its turn', async () => {
+    const { file, journal } = await started();
+    const waiting = { key: 'as given' };
+    const first = journal.append('turn-start', { turn: 0 });
+    const second = journal.append('note', waiting);
+    waiting.key = 'changed while waiting';
+    await first;
+
+    expect((await second).body).toEqual({ key: 'as given' });
+    expect(readJournal(file.bytes).records.at(-1)?.body).toEqual({ key: 'as given' });
+  });
+
+  it('gives back a record that cannot be changed', async () => {
+    const { journal } = await started();
+    const record = await journal.append('note', { a: { b: [1] } });
+
+    expect(Object.isFrozen(record.body)).toBe(true);
+    expect(Object.isFrozen(record.body.a)).toBe(true);
+  });
+});
+
+describe('closing a journal for good', () => {
+  it('adds the lines accepted before it, closes, and accepts none after it', async () => {
+    const { file, journal } = await started();
+    const before = journal.append('turn-start', { turn: 0 });
+    const closing = journal.close();
+    const after = journal.append('note', { late: true });
+
+    await expect(after).rejects.toBeInstanceOf(JournalStopped);
+    await expect(before).resolves.toMatchObject({ seq: 1 });
+    await closing;
+    // The last thing that happened to the file is its closing.
+    expect(file.log.at(-1)).toBe('close');
+    expect(file.log.filter((entry) => entry === 'close')).toHaveLength(1);
+    expect(readJournal(file.bytes).records).toHaveLength(2);
+  });
+
+  it('does nothing to the file for a line asked after it', async () => {
+    const { file, journal } = await started();
+    await journal.close();
+    file.log = [];
+
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+    await expect(journal.append('turn-start', { turn: 0 })).rejects.toBeInstanceOf(JournalStopped);
+    expect(file.log).toEqual([]);
+  });
+
+  it('closes the file once, however often it is asked', async () => {
+    const { file, journal } = await started();
+    const first = journal.close();
+    const second = journal.close();
+    await Promise.all([first, second, journal.close()]);
+
+    expect(second).toBe(first);
+    expect(file.log.filter((entry) => entry === 'close')).toHaveLength(1);
+  });
+
+  it('closes the file of a journal that could not go on being written', async () => {
+    const { file, journal } = await started();
+    file.faults.sync = [true, true];
+    await journal.append('turn-start', { turn: 0 }).catch(() => undefined);
+    await journal.close();
+
+    expect(file.log.at(-1)).toBe('close');
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+  });
+
+  it('stays closed when closing the file fails, and tells the same failure each time', async () => {
+    const { file, journal } = await started();
+    file.close = () => Promise.reject(new Error('close failed'));
+
+    await expect(journal.close()).rejects.toThrow('close failed');
+    await expect(journal.close()).rejects.toThrow('close failed');
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+  });
+});
+
+describe('a file that gives fewer bytes than it is asked for', () => {
+  it('is read whole when it is opened', async () => {
+    const file = new MemoryFile(fileOf([HEADER, START]));
+    file.readChunk = 3;
+    const journal = await Journal.open(file);
+    await journal.append('turn-end', { turn: 0 });
+
+    expect(readJournal(file.bytes)).toMatchObject({ end: 'clean', state: { next: 3 } });
+  });
+
+  it('is read whole when a failed write is settled', async () => {
+    const { file, journal } = await started();
+    file.readChunk = 2;
+    file.faults.sync = [true];
+
+    await expect(journal.append('turn-start', { turn: 0 })).resolves.toMatchObject({ seq: 1 });
+    expect(file.log.filter((entry) => entry.startsWith('write'))).toHaveLength(1);
+    expect(readJournal(file.bytes)).toMatchObject({ end: 'clean', state: { next: 2 } });
+  });
+
+  it('is not opened when it cannot be read to its end', async () => {
+    const bytes = fileOf([HEADER, START]);
+    const file = new MemoryFile(bytes);
+    // The file says how long it is and then gives only its first half.
+    file.read = (position, length) =>
+      Promise.resolve(bytes.slice(position, Math.min(position + length, 30)));
+
+    await expect(Journal.open(file)).rejects.toBeInstanceOf(JournalStopped);
+    expect(file.log).toEqual([]);
+  });
+});
+
+describe('a failure at each kind of line', () => {
+  it('settles a failed write and a failed force to disk of the header', async () => {
+    for (const arrange of [
+      (file: MemoryFile) => (file.faults.write = [{ take: 4, thenFail: true }]),
+      (file: MemoryFile) => (file.faults.write = [{ take: 0, thenFail: true }]),
+      (file: MemoryFile) => (file.faults.sync = [true]),
+    ]) {
+      const file = new MemoryFile();
+      arrange(file);
+      const journal = await Journal.create(file, { sessionId: 's1' });
+
+      expect(readJournal(file.bytes)).toMatchObject({ end: 'clean', state: { next: 1 } });
+      expect(file.synced).toEqual(file.bytes);
+      await expect(journal.append('turn-start', { turn: 0 })).resolves.toMatchObject({ seq: 1 });
+    }
+  });
+
+  it('starts no journal when the header cannot be made to reach the disk', async () => {
+    const file = new MemoryFile();
+    file.faults.sync = [true, true];
+
+    await expect(Journal.create(file, { sessionId: 's1' })).rejects.toBeInstanceOf(JournalStopped);
+    // Whatever is in the file, nothing was written after the failure.
+    const left = file.bytes;
+    expect(file.log.filter((entry) => entry.startsWith('write'))).toHaveLength(1);
+    expect(file.bytes).toEqual(left);
+  });
+
+  it('settles a failure at the end of a turn, and the turn is ended once', async () => {
+    for (const arrange of [
+      (file: MemoryFile) => (file.faults.write = [{ take: 9, thenFail: true }]),
+      (file: MemoryFile) => (file.faults.sync = [true]),
+      (file: MemoryFile) =>
+        (file.faults.write = [{ take: Number.POSITIVE_INFINITY, thenFail: true }]),
+    ]) {
+      const { file, journal } = await started();
+      await journal.append('turn-start', { turn: 0 });
+      arrange(file);
+      await journal.append('turn-end', { turn: 0, kept: true });
+
+      const reading = readJournal(file.bytes);
+      expect(reading).toMatchObject({ end: 'clean', state: { next: 3, openTurn: undefined } });
+      expect(reading.records.filter((record) => record.t === 'turn-end')).toHaveLength(1);
+      await expect(journal.append('turn-start', { turn: 1 })).resolves.toMatchObject({ seq: 3 });
+    }
+  });
+
+  it('settles a failure while the cut of a half-written end is recorded', async () => {
+    const good = fileOf([HEADER, START]);
+    for (const arrange of [
+      (file: MemoryFile) => (file.faults.write = [{ take: 6, thenFail: true }]),
+      // The first force to disk is that of the cut itself; the second is the record's.
+      (file: MemoryFile) => (file.faults.sync = [false, true]),
+    ]) {
+      const file = new MemoryFile(Uint8Array.from([...good, ...utf8('{"seq":2,"t"')]));
+      arrange(file);
+      const journal = await Journal.open(file);
+
+      const reading = readJournal(file.bytes);
+      expect(reading.end).toBe('clean');
+      expect(reading.records.filter((record) => record.t === 'cut')).toHaveLength(1);
+      await expect(journal.append('turn-end', { turn: 0 })).resolves.toMatchObject({ seq: 3 });
+    }
+  });
+
+  it('does not open a journal when the record of the cut cannot be made to reach the disk', async () => {
+    const good = fileOf([HEADER, START]);
+    const file = new MemoryFile(Uint8Array.from([...good, ...utf8('{"seq":2,"t"')]));
+    file.faults.sync = [false, true, true];
+
+    await expect(Journal.open(file)).rejects.toBeInstanceOf(JournalStopped);
+    // The cut itself was made and forced: the valid part is what it was.
+    expect(
+      readJournal(file.bytes)
+        .records.slice(0, 2)
+        .map((record) => record.t),
+    ).toEqual(['header', 'turn-start']);
+  });
+});
+
+describe('the lines waiting behind one that failed for good', () => {
+  it('are refused without touching the file, which keeps exactly what was told as added', async () => {
+    const { file, journal } = await started();
+    await journal.append('turn-start', { turn: 0 });
+    const told = file.bytes;
+    file.faults.write = [{ take: 5, thenFail: true }];
+    file.faults.truncate = [true];
+    const failing = journal.append('turn-end', { turn: 0, kept: true });
+    const waiting = [journal.append('turn-start', { turn: 1 }), journal.append('note', { a: 1 })];
+
+    await expect(failing).rejects.toBeInstanceOf(JournalStopped);
+    const after = file.bytes;
+    file.log = [];
+    for (const line of waiting) {
+      await expect(line).rejects.toBeInstanceOf(JournalStopped);
+    }
+    // No read, write, cut or force to disk was done for them.
+    expect(file.log).toEqual([]);
+    expect(file.bytes).toEqual(after);
+    // Every byte that was told as added is still there, unchanged, at the start.
+    expect(file.bytes.subarray(0, told.length)).toEqual(told);
+    expect(readJournal(file.bytes)).toMatchObject({ validBytes: told.length, end: 'partial' });
   });
 });
