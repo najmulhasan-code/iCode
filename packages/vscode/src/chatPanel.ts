@@ -2,6 +2,7 @@ import type { StopReason } from '@icode/protocol';
 import { chatListItems } from './chatList';
 import type { ChatEntry, ContextState, PanelMessage, ThinkingNote } from './panelProtocol';
 import {
+  ChatError,
   ConversationLostError,
   type ConversationRef,
   type ReplyEnd,
@@ -644,6 +645,9 @@ export class ChatPanelController {
     };
     // The model's thinking, block by block in the order it started. Each block
     // starts once and ends once; anything late or out of order is ignored.
+    // The core measures and reports all of this with its answer. What is
+    // gathered here is used only when no answer of the core arrives, as when
+    // it stops in the middle of a reply.
     const blocks = new Map<number, { summary: string; from: number; elapsedMs?: number }>();
     const onThinking = (step: ThinkingStep): void => {
       const block = blocks.get(step.block);
@@ -658,7 +662,8 @@ export class ChatPanelController {
         block.summary += step.text;
         post({ type: 'thinking', id, block: step.block, step: 'text', text: step.text });
       } else {
-        block.elapsedMs = since(block.from);
+        // The time of a stretch of thinking is the core's.
+        block.elapsedMs = step.elapsedMs;
         post({
           type: 'thinking',
           id,
@@ -677,8 +682,15 @@ export class ChatPanelController {
       return notes.length === 0 ? {} : { thinking: notes };
     };
     let notes: { thinking?: ThinkingNote[] };
+    /** What the core measured replaces what was measured here. */
+    const useTiming = (told: { elapsedMs?: number; thinking?: readonly ThinkingNote[] }): void => {
+      if (told.elapsedMs !== undefined) {
+        elapsedMs = told.elapsedMs;
+        notes = told.thinking === undefined ? {} : { thinking: [...told.thinking] };
+      }
+    };
     try {
-      const { stopReason, context } = await this.#chat.send(
+      const end = await this.#chat.send(
         text,
         (piece) => {
           reply += piece;
@@ -686,8 +698,10 @@ export class ChatPanelController {
         },
         onThinking,
       );
+      const { stopReason, context } = end;
       measure();
       notes = thought();
+      useTiming(end);
       outcome = { text: reply, stopReason };
       record.entries.push({ kind: 'reply', text: reply, stopReason, elapsedMs, ...notes });
       // An old size is never kept: the model or its limit may have changed
@@ -698,6 +712,9 @@ export class ChatPanelController {
       const message = error instanceof Error ? error.message : 'The request failed.';
       measure();
       notes = thought();
+      if (error instanceof ChatError) {
+        useTiming(error.timing);
+      }
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,
       // for the same reason. A chat that had none still has none.

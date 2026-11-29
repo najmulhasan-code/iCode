@@ -146,7 +146,11 @@ describe('the core process', () => {
       .map((message) => (message.params as { text: string }).text)
       .join('');
     expect(reply).toBe('Hello worldHello world');
-    expect(run.messages.at(-1)).toEqual({ jsonrpc: '2.0', id: 4, result: { stopReason: 'end' } });
+    expect(run.messages.at(-1)).toMatchObject({
+      jsonrpc: '2.0',
+      id: 4,
+      result: { stopReason: 'end' },
+    });
     // The second request carries the first turn, so the model can refer to it.
     expect(api.requests[1]?.body.messages).toEqual([
       { role: 'user', content: 'hello' },

@@ -22,7 +22,14 @@ const KEY = 'the-test-credential';
  * A chat session connected to a core that the test plays. By default the key
  * and the core are available at once.
  */
-function setup(options: { holdKey?: boolean; holdCore?: boolean; key?: string | undefined } = {}) {
+function setup(
+  options: {
+    holdKey?: boolean;
+    holdCore?: boolean;
+    key?: string | undefined;
+    elapsed?: () => number;
+  } = {},
+) {
   const sent: Message[] = [];
   const state: { settings: ModelSettings; generation: number } = {
     settings: { provider: 'anthropic' },
@@ -52,6 +59,7 @@ function setup(options: { holdKey?: boolean; holdCore?: boolean; key?: string | 
     },
     readSettings: () => state.settings,
     readKey: () => key.promise,
+    ...(options.elapsed === undefined ? {} : { elapsed: options.elapsed }),
   });
   holder.chat = chat;
   const fromCore = (message: object): void => {
@@ -332,14 +340,87 @@ describe('ChatSession.cancel', () => {
     tell({ requestId: id, block: -1, step: 'start' });
     tell({ requestId: id, block: 0, step: 'text' });
     tell({ requestId: id, block: 0, step: 'end' });
+    tell({ requestId: id, block: 0, step: 'end', elapsedMs: 9_000 });
     context.fromCore({ id, result: { stopReason: 'end' } });
     await reply;
 
     expect(steps).toEqual([
       { block: 0, step: 'start' },
       { block: 0, step: 'text', text: 'Reading.' },
-      { block: 0, step: 'end' },
+      { block: 0, step: 'end', elapsedMs: 9_000 },
     ]);
+  });
+
+  it('tells the core how long the person had waited when the message left, rounded down', async () => {
+    const clock = { at: 10_000 };
+    const context = setup({ holdCore: true, elapsed: () => clock.at });
+    const reply = context.chat.send('hi', () => undefined);
+    await settle();
+    // The core takes a while to start, and the person is waiting.
+    clock.at += 3_200.9;
+    context.core.resolve(undefined);
+    const id = await prepare(context);
+
+    expect(context.sent.at(-1)).toMatchObject({
+      method: 'chat/send',
+      params: { conversationId: 'c1', text: 'hi', waitedMs: 3_200 },
+    });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+  });
+
+  it('tells a wait of nothing when the message left at once, and never one below zero', async () => {
+    const clock = { at: 10_000 };
+    const context = setup({ holdCore: true, elapsed: () => clock.at });
+    const reply = context.chat.send('hi', () => undefined);
+    await settle();
+    clock.at -= 5_000;
+    context.core.resolve(undefined);
+    const id = await prepare(context);
+
+    expect(context.sent.at(-1)).toMatchObject({ params: { waitedMs: 0 } });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+  });
+
+  it('passes on what the core measured, with a reply and with a failure', async () => {
+    const context = setup();
+    const thinking = [{ summary: 'Reading.', elapsedMs: 9_000 }];
+    const first = context.chat.send('hi', () => undefined);
+    context.fromCore({
+      id: await prepare(context),
+      result: { stopReason: 'end', elapsedMs: 14_000, thinking },
+    });
+    await expect(first).resolves.toEqual({ stopReason: 'end', elapsedMs: 14_000, thinking });
+
+    const second = context.chat.send('again', () => undefined);
+    await settle();
+    const id = (context.sent.at(-1) as { id: number }).id;
+    context.fromCore({
+      id,
+      error: {
+        code: -32004,
+        message: 'the model request failed',
+        data: { kind: 'overloaded', elapsedMs: 2_000, thinking },
+      },
+    });
+    const failure = await second.catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      name: 'ChatError',
+      message: 'The provider is having trouble right now. Try again in a moment.',
+      timing: { elapsedMs: 2_000, thinking },
+    });
+  });
+
+  it('carries no timing with a failure the core did not measure', async () => {
+    const context = setup();
+    const reply = context.chat.send('hi', () => undefined);
+    context.fromCore({
+      id: await prepare(context),
+      error: { code: -32004, message: 'failed', data: { kind: 'overloaded', elapsedMs: -1 } },
+    });
+
+    expect(await reply.catch((error: unknown) => error)).toMatchObject({ timing: {} });
   });
 
   it.each<[string, object]>([

@@ -1,7 +1,12 @@
-import type { ContextSize, StopReason } from '@icode/protocol';
+import type { ContextSize, RequestTiming, StopReason } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type ChatBackend, ChatPanelController, type PanelMessage } from './chatPanel';
-import { ConversationLostError, type ConversationRef, type ThinkingStep } from './chatSession';
+import {
+  ChatError,
+  ConversationLostError,
+  type ConversationRef,
+  type ThinkingStep,
+} from './chatSession';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -16,8 +21,8 @@ function fakeChat() {
     conversation: string;
     piece: (text: string) => void;
     think: (step: ThinkingStep) => void;
-    end: (stopReason: StopReason, context?: ContextSize) => void;
-    fail: (message: string) => void;
+    end: (stopReason: StopReason, context?: ContextSize, timing?: Partial<RequestTiming>) => void;
+    fail: (message: string, timing?: Partial<RequestTiming>) => void;
   }[] = [];
   let cancels = 0;
   let created = 0;
@@ -43,11 +48,11 @@ function fakeChat() {
           conversation: state.current.id,
           piece: onText,
           think: (step) => onThinking?.(step),
-          end: (stopReason, context) => {
-            resolve({ stopReason, ...(context === undefined ? {} : { context }) });
+          end: (stopReason, context, timing) => {
+            resolve({ stopReason, ...timing, ...(context === undefined ? {} : { context }) });
           },
-          fail: (message) => {
-            reject(new Error(message));
+          fail: (message, timing) => {
+            reject(timing === undefined ? new Error(message) : new ChatError(message, timing));
           },
         });
       });
@@ -189,14 +194,15 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
 }
 
 describe('the thinking of the model', () => {
-  it('goes to the page step by step, with the time the extension measured', async () => {
+  it('goes to the page step by step, with the time the core measured', async () => {
     const { port, sends, clock } = await setup();
     port.send(1, 'hello');
     sends[0]?.think({ block: 0, step: 'start' });
     sends[0]?.think({ block: 0, step: 'text', text: 'Reading ' });
     sends[0]?.think({ block: 0, step: 'text', text: 'the parser.' });
-    clock.elapsed += 9_400;
-    sends[0]?.think({ block: 0, step: 'end' });
+    // The clock of the extension says something else, and is not used.
+    clock.elapsed += 60_000;
+    sends[0]?.think({ block: 0, step: 'end', elapsedMs: 9_400 });
 
     expect(port.posted).toEqual([
       { type: 'thinking', id: 1, block: 0, step: 'start' },
@@ -212,8 +218,8 @@ describe('the thinking of the model', () => {
     port.send(1, 'hello');
     sends[0]?.think({ block: 0, step: 'start' });
     sends[0]?.think({ block: 0, step: 'text', text: 'Reading the parser.' });
-    clock.elapsed += 9_000;
-    sends[0]?.think({ block: 0, step: 'end' });
+    clock.elapsed += 60_000;
+    sends[0]?.think({ block: 0, step: 'end', elapsedMs: 9_000 });
     sends[0]?.piece('Done.');
     sends[0]?.end('end');
     await settle();
@@ -272,7 +278,7 @@ describe('the thinking of the model', () => {
     for (const block of [0, 2]) {
       sends[0]?.think({ block, step: 'start' });
       sends[0]?.think({ block, step: 'text', text: `Block ${String(block)}.` });
-      sends[0]?.think({ block, step: 'end' });
+      sends[0]?.think({ block, step: 'end', elapsedMs: 100 });
     }
     sends[0]?.end('end');
     await settle();
@@ -286,12 +292,12 @@ describe('the thinking of the model', () => {
     const { port, sends } = await setup();
     port.send(1, 'hello');
     sends[0]?.think({ block: 5, step: 'text', text: 'no start' });
-    sends[0]?.think({ block: 5, step: 'end' });
+    sends[0]?.think({ block: 5, step: 'end', elapsedMs: 1 });
     sends[0]?.think({ block: 0, step: 'start' });
     sends[0]?.think({ block: 0, step: 'start' });
-    sends[0]?.think({ block: 0, step: 'end' });
+    sends[0]?.think({ block: 0, step: 'end', elapsedMs: 1 });
     sends[0]?.think({ block: 0, step: 'text', text: 'late' });
-    sends[0]?.think({ block: 0, step: 'end' });
+    sends[0]?.think({ block: 0, step: 'end', elapsedMs: 1 });
 
     expect(port.posted.map((message) => (message.type === 'thinking' ? message.step : ''))).toEqual(
       ['start', 'end'],
@@ -305,6 +311,64 @@ describe('the thinking of the model', () => {
     await settle();
 
     expect(port.posted.at(-1)).not.toHaveProperty('thinking');
+  });
+});
+
+describe('what the core measured about a request', () => {
+  const told = { elapsedMs: 14_000, thinking: [{ summary: 'Reading.', elapsedMs: 9_000 }] };
+
+  it('is what the chat keeps and shows, whatever the clock of the extension says', async () => {
+    const { controller, port, sends, clock } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Something else.' });
+    clock.elapsed += 99_000;
+    sends[0]?.piece('Done.');
+    sends[0]?.end('end', undefined, told);
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', ...told });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', ...told });
+  });
+
+  it('is used for a failure too', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    clock.elapsed += 99_000;
+    sends[0]?.fail('The provider is having trouble right now.', told);
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', ...told });
+  });
+
+  it('means no thinking when the core measured the request and told none', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.end('end', undefined, { elapsedMs: 3_000 });
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', elapsedMs: 3_000 });
+    expect(port.posted.at(-1)).not.toHaveProperty('thinking');
+  });
+
+  it('is replaced by what the extension measured when the core told nothing, as when it stops mid-reply', async () => {
+    const { port, sends, clock } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'text', text: 'Reading.' });
+    clock.elapsed += 4_000;
+    sends[0]?.fail('The engine stopped.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      elapsedMs: 4_000,
+      thinking: [{ summary: 'Reading.', elapsedMs: 4_000 }],
+    });
   });
 });
 

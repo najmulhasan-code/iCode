@@ -162,7 +162,11 @@ describe('chat/send', () => {
     });
     const response = await client.response(2);
 
-    expect(response).toEqual({ jsonrpc: '2.0', id: 2, result: { stopReason: 'end' } });
+    expect(response).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { stopReason: 'end', elapsedMs: expect.any(Number) as number },
+    });
     expect(deltas(client.received)).toEqual(['Hello', ', ', 'world']);
     expect(client.received.filter(isNotification)).toEqual(
       ['Hello', ', ', 'world'].map((text) => ({
