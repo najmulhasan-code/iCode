@@ -384,7 +384,9 @@ describe('showing another chat', () => {
     });
 
     await expect.element(meter()).toBeVisible();
-    await expect.element(page.getByText('of 1,000,000 tokens')).not.toBeInTheDocument();
+    // Neither the old numbers nor the new chat's: its details start closed.
+    await expect.element(numbers()).not.toBeInTheDocument();
+    await expect.element(page.getByText('500,000 of 1,000,000 tokens')).not.toBeInTheDocument();
     await userEvent.unhover(meter());
   });
 });
