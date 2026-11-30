@@ -339,6 +339,29 @@ describe('the record of a deletion', () => {
 });
 
 describe('what a reading of a journal folder finds', () => {
+  it('a sound journal, with what a list needs of it and none of its turns', () => {
+    const journal = seen(A, [
+      [
+        'turn-start',
+        turnStartBody({ turn: 0, user: 'The first message', request: REQUEST, at: 100 }),
+      ],
+      reply(0),
+      ['turn-start', turnStartBody({ turn: 1, user: 'second', request: REQUEST, at: 300 })],
+    ]);
+
+    expect(journal).toMatchObject({ first: 'The first message', turns: 2, lastAt: 300, open: 1 });
+    expect(journal).not.toHaveProperty('session');
+    expect(Object.keys(seen(A, []))).toEqual([
+      'id',
+      'state',
+      'header',
+      'last',
+      'sealed',
+      'stopped',
+      'turns',
+    ]);
+  });
+
   it('a sound journal, and whether it is sealed or stopped', () => {
     expect(seen(A, [...turn(0), start(1)])).toMatchObject({
       state: 'sound',
@@ -1375,7 +1398,7 @@ describe('the file that continues a chat', () => {
 
     expect(d.seen.header.lineage.map((entry) => entry.file)).toEqual([A, B, C]);
     expect(d.seen.header.lineage[1]).toEqual({ file: B, ...b.seen.last });
-    expect(d.seen.session.turns).toHaveLength(3);
+    expect(d.seen.turns).toBe(3);
   });
 
   it('judges the source from the reading it copies, by the name of its folder', () => {
@@ -1474,13 +1497,13 @@ describe('a continuation started as a real journal', () => {
 
     expect(reading.end).toBe('clean');
     expect(child.header).toStrictEqual(made.header);
-    expect(child.session.open).toBeUndefined();
-    expect(child.session.turns).toHaveLength(sound(seeJournal(A, source)).session.turns.length);
+    expect(child).not.toHaveProperty('open');
+    expect(child.turns).toBe(sound(seeJournal(A, source)).turns);
     // The source is out of the list exactly when the new file holds a turn.
     const rows = ids(decide([seeJournal(A, source), child], []).rows);
-    expect(rows).toEqual(child.session.turns.length > 0 ? [B] : []);
+    expect(rows).toEqual(child.turns > 0 ? [B] : []);
     // And the new file goes on as any journal does.
-    const next = child.session.turns.length;
+    const next = child.turns;
     await expect(journal.append('turn-start', start(next)[1])).resolves.toMatchObject({
       t: 'turn-start',
     });
