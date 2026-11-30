@@ -156,6 +156,21 @@ describe('a line of a journal', () => {
     );
   });
 
+  it('gives the check value of every line it read, in order', () => {
+    const lines = [HEADER, START, END];
+    let sum = '';
+    const expected = lines.map(([t, body], seq) => {
+      sum = encodeLine({ seq, t, body }, sum).sum;
+      return sum;
+    });
+
+    const read = readJournal(fileOf(lines));
+
+    expect(read.sums).toEqual(expected);
+    expect(read.sums.at(-1)).toBe(read.state.sum);
+    expect(readJournal(utf8('not a journal' + String.fromCharCode(10))).sums).toEqual([]);
+  });
+
   it('has exactly these bytes and check values, computed apart from this code', () => {
     // Three lines in a chain. The second holds a letter with an accent, an
     // emoji, a line feed, a line separator, quotes and a backslash.
