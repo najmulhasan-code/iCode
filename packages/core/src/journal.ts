@@ -388,6 +388,8 @@ export type JournalEnd =
 export interface JournalReading {
   /** The valid part: the unbroken run of good lines from the first on. */
   readonly records: readonly JournalRecord[];
+  /** The check value of each of those lines, in the same order. */
+  readonly sums: readonly string[];
   /** How many bytes the valid part has. */
   readonly validBytes: number;
   readonly state: JournalState;
@@ -406,10 +408,12 @@ export interface JournalReading {
  */
 export function readJournal(bytes: Uint8Array): JournalReading {
   const records: JournalRecord[] = [];
+  const sums: string[] = [];
   let state = EMPTY_STATE;
   let offset = 0;
   const done = (end: JournalEnd, reason?: string): JournalReading => ({
     records,
+    sums,
     validBytes: offset,
     state,
     end,
@@ -442,6 +446,7 @@ export function readJournal(bytes: Uint8Array): JournalReading {
       return done('newer');
     }
     records.push(decoded.record);
+    sums.push(decoded.sum);
     state = { ...after, sum: decoded.sum };
     offset = feed + 1;
   }
