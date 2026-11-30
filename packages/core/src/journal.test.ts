@@ -210,7 +210,7 @@ describe('reading a journal', () => {
     expect(reading.end).toBe('clean');
     expect(reading.validBytes).toBe(bytes.length);
     expect(reading.records.map((record) => record.t)).toEqual(['header', 'turn-start', 'turn-end']);
-    expect(reading.state).toMatchObject({ next: 3, openTurn: undefined, stopped: false });
+    expect(reading.state).toMatchObject({ next: 3, openTurn: undefined, final: false });
   });
 
   it.each([
@@ -317,6 +317,8 @@ describe('reading a journal', () => {
     ['a turn whose number is text', [HEADER, ['turn-start', { turn: '0' }]]],
     ['a cut that does not say how many bytes', [HEADER, ['cut', {}]]],
     ['a line after the one that said saving stopped', [HEADER, ['stopped', {}], ['note', {}]]],
+    ['a line after the one that sealed the file', [HEADER, ['sealed', {}], ['note', {}]]],
+    ['a line of a kind that is none', [HEADER, ['later-kind' as JournalKind, {}]]],
   ])('refuses %s, though every line is well written and chained', (_name, written) => {
     const reading = readJournal(fileOf(written));
 
@@ -421,7 +423,7 @@ describe('the order of lines', () => {
       state = after as typeof state;
     });
 
-    expect(state).toMatchObject({ next: 8, openTurn: undefined, stopped: true });
+    expect(state).toMatchObject({ next: 8, openTurn: undefined, final: true });
   });
 });
 
@@ -544,7 +546,7 @@ describe('adding a line', () => {
     await journal.append('stopped', { why: 'the setting' });
 
     await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
-    expect(journal.stopped).toBe('saving had stopped');
+    expect(journal.stopped).toBe('its last line allows nothing after it');
   });
 });
 
@@ -848,6 +850,47 @@ describe('opening a journal to go on writing', () => {
 
     await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
     expect(file.log).toEqual([]);
+  });
+});
+
+describe('a journal that was sealed', () => {
+  it('takes no line after the seal, and the file stays as it is', async () => {
+    const { file, journal } = await started();
+    await journal.append('turn-start', { turn: 0 });
+    await journal.append('sealed', {});
+    const sealed = file.bytes;
+
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+    await expect(journal.append('turn-end', { turn: 0 })).rejects.toBeInstanceOf(JournalStopped);
+    expect(journal.stopped).toBe('its last line allows nothing after it');
+    expect(journal.state).toMatchObject({ final: true, openTurn: 0 });
+    expect(file.bytes).toEqual(sealed);
+    expect(readJournal(file.bytes).end).toBe('clean');
+  });
+
+  it('opens without a change and takes no line', async () => {
+    const file = new MemoryFile(fileOf([HEADER, START, END, ['sealed', {}]]));
+    const before = file.bytes;
+
+    const journal = await Journal.open(file);
+
+    expect(journal.stopped).toBe('its last line allows nothing after it');
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+  });
+
+  it('is not cut when half a line follows the seal, and no cut is recorded', async () => {
+    const whole = fileOf([HEADER, ['sealed', {}]]);
+    const file = new MemoryFile(utf8(`${text(whole)}{"seq":2,"t":"no`));
+    const before = file.bytes;
+
+    const journal = await Journal.open(file);
+
+    expect(file.bytes).toEqual(before);
+    expect(file.log).toEqual([]);
+    await expect(journal.append('note', {})).rejects.toBeInstanceOf(JournalStopped);
+    expect(readJournal(file.bytes).end).toBe('partial');
   });
 });
 

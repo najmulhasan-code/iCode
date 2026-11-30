@@ -25,6 +25,7 @@ export const JOURNAL_KINDS = [
   'text-only',
   'cut',
   'stopped',
+  'sealed',
 ] as const;
 
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
@@ -47,8 +48,12 @@ export interface JournalState {
   readonly turns: number;
   /** The number of the turn that has started and not ended. */
   readonly openTurn: number | undefined;
-  /** Set once a line said that nothing more is saved. */
-  readonly stopped: boolean;
+  /**
+   * Set once a line allows nothing after it: one that says saving stopped, or
+   * one that seals the file. It does not tell the two apart, and only the
+   * first says anything about the chat: the kind of the last line does.
+   */
+  readonly final: boolean;
 }
 
 export const EMPTY_STATE: JournalState = {
@@ -56,7 +61,7 @@ export const EMPTY_STATE: JournalState = {
   sum: '',
   turns: 0,
   openTurn: undefined,
-  stopped: false,
+  final: false,
 };
 
 const LINE_FEED = 0x0a;
@@ -219,16 +224,21 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
  *   it is the open one, so it ends once.
  * - A note, a line that says turns go as text, and a cut may stand anywhere
  *   after the header, also while a turn is open.
- * - A line that says saving stopped may stand anywhere after the header.
- *   Nothing follows it. A turn that was open then stays open for good.
+ * - A line that says saving stopped, and a line that seals the file, may
+ *   stand anywhere after the header. Nothing follows either. A turn that was
+ *   open then stays open in this file for good.
  */
 export function advance(state: JournalState, record: JournalRecord): JournalState | string {
   const { seq, t, body } = record;
   if (seq !== state.next) {
     return `line ${String(state.next)} is numbered ${String(seq)}`;
   }
-  if (state.stopped) {
-    return 'a line follows the one that said saving stopped';
+  // A record may be handed over by anything, not only by the reader of a file.
+  if (!(JOURNAL_KINDS as readonly unknown[]).includes(t)) {
+    return 'a line is of an unknown kind';
+  }
+  if (state.final) {
+    return 'a line follows the last line a file may have';
   }
   if ((seq === 0) !== (t === 'header')) {
     return seq === 0 ? 'the first line is not a header' : 'a header is not the first line';
@@ -262,7 +272,13 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
       return 'a cut does not say how many bytes';
     }
   }
-  return { next: seq + 1, sum: state.sum, turns, openTurn, stopped: t === 'stopped' };
+  return {
+    next: seq + 1,
+    sum: state.sum,
+    turns,
+    openTurn,
+    final: t === 'stopped' || t === 'sealed',
+  };
 }
 
 /**
@@ -453,9 +469,10 @@ export class JournalRefusal extends Error {
 }
 
 /**
- * The journal can no longer be written to: it was closed, saving had stopped,
- * or a line could not be made to reach the disk. Every line added before this
- * is still good. The line that failed may or may not be in the file: its
+ * The journal can no longer be written to: it was closed, its last line
+ * allows nothing after it (it was sealed, or saving had stopped), or a line
+ * could not be made to reach the disk. Every line added before this is
+ * still good. The line that failed may or may not be in the file: its
  * saving could not be confirmed, which is not the same as not saved.
  */
 export class JournalStopped extends Error {
@@ -540,7 +557,9 @@ export class Journal {
    *
    * The whole file is checked before anything is changed. A half-written end
    * is cut off, the cut is forced to disk, and a line records it. A file that
-   * is damaged, newer, or holds no session is left exactly as it is.
+   * is damaged, newer, or holds no session is left exactly as it is. A file
+   * whose last line allows nothing after it opens, is not changed, and takes
+   * no line: `stopped` says so.
    *
    * @throws JournalUnusable with what could be read.
    * @throws JournalStopped when the half-written end could not be cut.
@@ -558,7 +577,7 @@ export class Journal {
       throw new JournalUnusable(reading);
     }
     const journal = new Journal(file, reading.state, reading.validBytes);
-    if (reading.end === 'partial' && !reading.state.stopped) {
+    if (reading.end === 'partial' && !reading.state.final) {
       const cut = bytes.length - reading.validBytes;
       try {
         await file.truncate(reading.validBytes);
@@ -568,9 +587,9 @@ export class Journal {
       }
       await journal.append('cut', { bytes: cut });
     } else if (reading.end === 'partial') {
-      // Nothing may follow the line that said saving stopped, so nothing is
+      // Nothing may follow the last line a file may have, so nothing is
       // written, and the journal stays closed to writing.
-      journal.#stopped = 'saving had stopped';
+      journal.#stopped = 'its last line allows nothing after it';
     }
     return journal;
   }
@@ -582,7 +601,9 @@ export class Journal {
 
   /** Why the journal can no longer be written to, if it cannot. */
   get stopped(): string | undefined {
-    return this.#stopped ?? (this.#state.stopped ? 'saving had stopped' : undefined);
+    return (
+      this.#stopped ?? (this.#state.final ? 'its last line allows nothing after it' : undefined)
+    );
   }
 
   /**

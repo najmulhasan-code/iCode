@@ -131,10 +131,30 @@ describe('endpointId', () => {
       `https://api.example.com/${'a'.repeat(2100)}`,
       'the address of the API is too long',
     ],
+    [
+      'an address whose written form is too long, though what was given is not',
+      `https://api.example.com/${'é'.repeat(400)}`,
+      'the address of the API is too long',
+    ],
   ])('refuses %s in fixed words', (_name, address, message) => {
     const error = refusal(address);
     expect(error).toBeInstanceOf(ModelConfigError);
     expect((error as Error).message).toBe(message);
+  });
+
+  it('gives a written form that it takes again unchanged, up to the longest it gives', () => {
+    for (const letters of [1, 100, 336, 337, 338, 400]) {
+      let written: string | undefined;
+      try {
+        written = endpointId(`https://api.example.com/${'é'.repeat(letters)}`);
+      } catch {
+        written = undefined;
+      }
+      if (written !== undefined) {
+        expect(endpointId(written)).toBe(written);
+      }
+    }
+    expect(endpointId(`https://api.example.com/${'é'.repeat(100)}`)).toHaveLength(624);
   });
 
   it('names where the address came from when it is told', () => {
