@@ -815,7 +815,8 @@ describe('deleting a chat', () => {
     );
     const decided = decide([bGrown, cLater, d.seen], [deletion]);
 
-    expect(deletion.keeps).toEqual([C, D]);
+    // C is named, and D is kept through it: D descends from C.
+    expect(deletion.keeps).toEqual([C]);
     expect(decided.deleted).toEqual(new Set([B]));
     expect(ids(decided.rows)).toEqual([C, D]);
     expect(decided.removable.size).toBe(0);
@@ -1101,7 +1102,9 @@ describe('deleting a chat', () => {
     const late = continued(D, C, chosen);
     const lateDamaged = seeJournal(D, { ...late.reading, end: 'damaged', reason: 'x' });
 
-    expect(deleting(A, journals)).toStrictEqual(plain(A));
+    // A file whose descent cannot be read is kept by every deletion of another chat.
+    expect(deleting(A, journals)).toStrictEqual({ file: A, lineage: [], keeps: [B] });
+    expect(deleting(B, journals)).toStrictEqual({ file: B, lineage: [], keeps: [A] });
     const decided = decide(
       [...journals, lateDamaged],
       [deleting(A, journals), deleting(B, journals), plain(C)],
@@ -1110,6 +1113,39 @@ describe('deleting a chat', () => {
     expect(decided.rows).toEqual([]);
     expect(decided.deleted).toEqual(new Set([A, B, D]));
     expect(decided.removable.size).toBe(0);
+  });
+
+  it('keeps a file of a newer format and one without a readable header, whose descent is not known', () => {
+    const chosen = seen(A, turn(0));
+    const newer: SeenJournal = { id: B, state: 'newer' };
+    const headless = seeJournal(C, readJournal(Buffer.from('not a journal')));
+    const damagedWithHeader = seeJournal(D, { ...file(D, turn(0)), end: 'damaged', reason: 'x' });
+    const journals = [chosen, newer, headless, damagedWithHeader];
+
+    const deletion = deleting(A, journals);
+
+    // The damaged file with a good header says what it descends from, and that is not A.
+    expect(deletion.keeps).toEqual([B, C]);
+    expect(decide(journals, [deletion]).rows).toStrictEqual([
+      { id: B, kind: 'unusable', why: 'newer' },
+      { id: C, kind: 'unusable', why: 'damaged' },
+      { id: D, kind: 'unusable', why: 'damaged' },
+    ]);
+  });
+
+  it('relies on the record for the older files when the deleted chat is there and damaged', () => {
+    // P was continued by Y. The person deleted Y, and then Y was damaged.
+    const p = file(A, [...turn(0), SEAL]);
+    const y = continued(B, A, p, turn(1));
+    const deletion = deleting(B, [seeJournal(A, p), y.seen]);
+    const yDamaged = seeJournal(B, { ...y.reading, end: 'damaged', reason: 'a bad line' });
+
+    const decided = decide([seeJournal(A, p), yDamaged], [deletion]);
+
+    expect(deletion.lineage).toHaveLength(1);
+    expect(decided.rows).toEqual([]);
+    expect(decided.continued).toEqual(new Set([A]));
+    expect(decided.removable).toEqual(new Set([A]));
   });
 
   it('of a chat that is not there deletes nothing else', () => {
@@ -1195,6 +1231,22 @@ describe('whether a chat can be continued', () => {
 
     expect(continuable(A, journals, [])).toStrictEqual({ why: 'continued', by: [B] });
     // B is deleted: no chat is left that holds all of A.
+    expect(continuable(A, journals, [deleting(B, journals)])).toStrictEqual({ why: 'deleted' });
+  });
+
+  it('one that was continued elsewhere is not offered a file that cannot be used', () => {
+    const p = file(A, [...turn(0), SEAL]);
+    const y = continued(B, A, p, turn(1));
+    const j = continued(C, A, p, turn(1));
+    const jDamaged = seeJournal(C, { ...j.reading, end: 'damaged', reason: 'a bad line' });
+    const s2 = continued(D, A, p, turn(1));
+    const journals = [seeJournal(A, p), y.seen, jDamaged];
+
+    expect(continuable(A, journals, [])).toStrictEqual({ why: 'continued', by: [B] });
+    expect(continuable(A, [...journals, s2.seen], [])).toStrictEqual({
+      why: 'continued',
+      by: [B, D],
+    });
     expect(continuable(A, journals, [deleting(B, journals)])).toStrictEqual({ why: 'deleted' });
   });
 
