@@ -56,5 +56,12 @@ export function endpointId(address: string, what = 'the address of the API'): st
     .replace(/\/+$/, '')
     .replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase());
   // `host` is the lower-case host with the port, unless the port is the default.
-  return `${url.protocol}//${url.host}${path}`;
+  const written = `${url.protocol}//${url.host}${path}`;
+  // The written form can be longer than what was given, where letters are
+  // escaped. It must itself be an address this function takes, or what is
+  // written once could not be read again.
+  if (written.length > MAX_ADDRESS_LENGTH) {
+    throw new ModelConfigError(`${what} is too long`);
+  }
+  return written;
 }
