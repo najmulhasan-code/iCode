@@ -30,10 +30,10 @@ export const JOURNAL_KINDS = [
 
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
 
-/** One line of a journal: its place, its kind, and what it holds. */
 /** A line to be added: its kind and what it holds. */
 export type JournalLine = readonly [kind: JournalKind, body: Readonly<Record<string, unknown>>];
 
+/** One line of a journal: its place, its kind, and what it holds. */
 export interface JournalRecord {
   /** The place of the line in the file, counted from zero without gaps. */
   readonly seq: number;
@@ -582,8 +582,9 @@ export class Journal {
    * if they were added one by one, and nothing is written when one is
    * refused. Then the header and the lines are written together and forced
    * to disk once. That is not settled when it fails: the file is new, and
-   * nothing has been told of it yet, so whoever started it gives it up.
-   * Everything written this way is held in memory at once.
+   * nothing has been told of it yet, so whoever started it closes it and
+   * gives it up, also when every byte was written. Every line given is held
+   * in memory, as it was given and as it is written, until the start ends.
    *
    * @throws JournalRefusal when the file is not empty or a line is refused. Nothing was written.
    * @throws JournalStopped when the start could not be written or forced to disk.
@@ -623,15 +624,15 @@ export class Journal {
       length += line.bytes.length;
       state = line.after;
     }
-    const bytes = new Uint8Array(length);
-    let at = 0;
-    for (const piece of pieces) {
-      bytes.set(piece, at);
-      at += piece.length;
-    }
     const journal = new Journal(file, state, length);
     try {
-      await journal.#writeAll(bytes, 0);
+      // One line after another, each at its place, so that the lines are
+      // not held a second time as one piece.
+      let at = 0;
+      for (const piece of pieces) {
+        await journal.#writeAll(piece, at);
+        at += piece.length;
+      }
       await file.sync();
     } catch {
       throw new JournalStopped('the journal could not be started');

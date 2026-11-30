@@ -1887,6 +1887,11 @@ describe('starting a journal with lines', () => {
 
     expect(file.log.filter((entry) => entry === 'sync')).toHaveLength(1);
     expect(file.log.at(-1)).toBe('sync');
+    // Each write begins where the one before ended: nothing is written twice or skipped.
+    const taken = file.log
+      .filter((entry) => entry.startsWith('write'))
+      .reduce((sum, entry) => sum + Number(entry.slice(6)), 0);
+    expect(taken).toBe(file.bytes.length);
     expect(file.log.filter((entry) => entry.startsWith('write')).length).toBeGreaterThan(5);
     expect(file.synced).toEqual(file.bytes);
   });
@@ -1975,6 +1980,12 @@ describe('starting a journal with lines', () => {
       'a later write fails',
       (file) => ((file.chunk = 20), (file.faults.write = [undefined, { take: 3, thenFail: true }])),
       2,
+    ],
+    [
+      'the write of a later line fails',
+      (file) =>
+        (file.faults.write = [undefined, undefined, undefined, { take: 3, thenFail: true }]),
+      4,
     ],
     [
       'a write fails though every byte was taken',
