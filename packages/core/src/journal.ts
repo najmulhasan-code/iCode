@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 
 // A journal is a file that only grows by whole lines. Each line records one
 // thing that happened in a session. This module knows how a line is written
@@ -121,25 +122,28 @@ function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
  * gaps, and plain objects of such, nested no deeper than `MAX_NESTING`.
  * Minus zero is kept as zero, which is how JSON writes it.
  *
- * Left out, as JSON leaves it out: a member that is undefined, a member that
- * is not enumerable or is named by a symbol, and whatever a list holds
- * beside its items.
+ * Left out, as JSON leaves it out: a member of an object that is undefined,
+ * is not enumerable, or is named by a symbol.
  *
- * Refused: a date or any object or list of a class, also a plain one made in
- * another realm; a number that is not finite; a gap or an undefined in a
- * list; a member or an item that is computed when it is read; a function,
- * which is also how an object would write itself to JSON in its own way; a
- * list with a member named `toJSON`; and anything nested deeper than the
- * limit, which a value that holds itself always is.
+ * Refused: a proxy; a date or any object or list of a class, also a plain
+ * one made in another realm; a number that is not finite; a gap or an
+ * undefined in a list; a list that holds anything beside its items, as the
+ * result of a search with a regular expression does; a member or an item
+ * that is computed when it is read; a function, which is also how an object
+ * would write itself to JSON in its own way; and anything nested deeper
+ * than the limit, which a value that holds itself always is.
  *
- * Nothing of an ordinary value is run: members and items are taken from
- * their descriptions, and a computed one is refused unread. A proxy is
- * described by its handler, which no copy can avoid, and a handler may
- * throw: `safeSnapshot` turns that into a refusal. Every member and item is
- * defined as the copy's own, whatever its name, so nothing that objects or
- * lists inherit decides what the copy holds. A member named `__proto__` is
- * data like any other, and assigning it would change what the copy inherits
- * and lose the member.
+ * So this is a narrow kind of data, and narrower than what JavaScript calls
+ * an object or a list. Whoever has more picks out what is to be kept.
+ *
+ * Nothing of the value is run. A proxy is refused before anything is asked
+ * of it, since asking runs its handler, which could do anything, also to
+ * the journal that is taking the copy. Members and items are taken from
+ * their descriptions, and a computed one is refused unread. Every member
+ * and item is defined as the copy's own, whatever its name, so nothing that
+ * objects or lists inherit decides what the copy holds. A member named
+ * `__proto__` is data like any other, and assigning it would change what
+ * the copy inherits and lose the member.
  */
 export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -149,13 +153,17 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
     // Adding zero turns minus zero into zero and changes no other number.
     return Number.isFinite(value) ? { value: value + 0 } : undefined;
   }
-  if (typeof value !== 'object' || depth > MAX_NESTING) {
+  if (typeof value !== 'object' || depth > MAX_NESTING || types.isProxy(value)) {
     return undefined;
   }
   if (Array.isArray(value)) {
+    // A plain list holds its items and its length, and nothing else. A
+    // member beside them would be left out without a word, and could be the
+    // list's own way of writing itself to JSON. Counting the keys takes time
+    // on a list of millions of items, which a line does not hold.
     if (
       Object.getPrototypeOf(value) !== Array.prototype ||
-      Object.getOwnPropertyDescriptor(value, 'toJSON') !== undefined
+      Reflect.ownKeys(value).length !== value.length + 1
     ) {
       return undefined;
     }
@@ -490,14 +498,10 @@ export class JournalUnusable extends Error {
 const TOO_LONG = 'a line is longer than a line may be';
 const NOT_A_BODY = 'a line holds something that is not an object JSON keeps';
 
-/** The copy of what a line is to hold, or nothing: also when describing it fails. */
+/** The copy of what a line is to hold, or nothing when it is not a plain object of such data. */
 function bodyCopy(body: unknown): Readonly<Record<string, unknown>> | undefined {
-  try {
-    const kept = jsonSnapshot(body)?.value;
-    return isRecordObject(kept) ? kept : undefined;
-  } catch {
-    return undefined;
-  }
+  const kept = jsonSnapshot(body)?.value;
+  return isRecordObject(kept) ? kept : undefined;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {

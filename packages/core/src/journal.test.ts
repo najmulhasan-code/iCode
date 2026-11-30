@@ -1102,6 +1102,19 @@ describe('what is written is what was checked', () => {
       'a list that writes itself to JSON in its own way',
       () => ({ list: Object.assign([1], { toJSON: () => 'x' }) }),
     ],
+    ['a list with a member beside its items', () => ({ list: Object.assign([1], { more: 2 }) })],
+    [
+      'a list with a member named by a symbol',
+      () => ({ list: Object.assign([1], { [Symbol('s')]: 2 }) }),
+    ],
+    [
+      'a list with a member that is not enumerable',
+      () => ({ list: Object.defineProperty([1], 'more', { value: 2, enumerable: false }) }),
+    ],
+    [
+      'what a search with a regular expression found, which holds more than its items',
+      () => ({ found: /b/.exec('abc') }),
+    ],
     [
       'a list with a gap and a member beside its items',
       () => ({ list: Object.assign(new Array<number>(1), { more: 2 }) }),
@@ -1277,50 +1290,77 @@ describe('what is written is what was checked', () => {
     expect(read.records).toHaveLength(1);
   });
 
-  it.each<[string, () => unknown]>([
-    [
-      'a proxy that was revoked',
-      () => {
-        const made = Proxy.revocable({}, {});
-        made.revoke();
-        return made.proxy;
-      },
-    ],
-    [
-      'a revoked proxy inside the content',
-      () => {
-        const made = Proxy.revocable({}, {});
-        made.revoke();
-        return { a: [made.proxy] };
-      },
-    ],
-    [
-      'a proxy whose handler fails',
-      () =>
-        new Proxy(
-          {},
-          {
-            ownKeys() {
-              throw new Error('the handler failed');
-            },
-          },
-        ),
-    ],
-  ])('refuses %s as it refuses anything else, without failing itself', async (_name, make) => {
-    const { file, journal } = await started();
-    const before = file.bytes;
-    let adding: Promise<unknown> | undefined;
+  describe('a proxy', () => {
+    /** A proxy that counts every question asked of it, and closes the journal when asked. */
+    function watched(target: object, journal: Journal): { proxy: object; asked: string[] } {
+      const asked: string[] = [];
+      const handler: ProxyHandler<object> = {};
+      for (const trap of [
+        'get',
+        'has',
+        'ownKeys',
+        'getPrototypeOf',
+        'getOwnPropertyDescriptor',
+        'isExtensible',
+      ] as const) {
+        handler[trap] = (...given: unknown[]) => {
+          asked.push(trap);
+          void journal.close();
+          return (Reflect[trap] as (...all: unknown[]) => never)(...given);
+        };
+      }
+      return { proxy: new Proxy(target, handler), asked };
+    }
 
-    expect(() => {
-      adding = journal.append('note', make() as Record<string, unknown>);
-    }).not.toThrow();
-    await expect(adding).rejects.toBeInstanceOf(JournalRefusal);
-    expect(file.bytes).toEqual(before);
-    const empty = new MemoryFile();
-    await expect(Journal.create(empty, make() as Record<string, unknown>)).rejects.toBeInstanceOf(
-      JournalRefusal,
-    );
-    expect(empty.bytes).toHaveLength(0);
+    it.each<[string, (proxy: object) => unknown]>([
+      ['as the content of a line', (proxy) => proxy],
+      ['inside an object', (proxy) => ({ a: { b: proxy } })],
+      ['inside a list', (proxy) => ({ list: [1, proxy] })],
+    ])('is refused %s, and nothing is asked of it', async (_where, place) => {
+      for (const target of [{ x: 1 }, [1]]) {
+        const { file, journal } = await started();
+        const before = file.bytes;
+        const { proxy, asked } = watched(target, journal);
+
+        const adding = journal.append('note', place(proxy) as Record<string, unknown>);
+        await expect(adding).rejects.toBeInstanceOf(JournalRefusal);
+
+        expect(asked).toEqual([]);
+        expect(file.bytes).toEqual(before);
+        expect(file.log).toEqual([]);
+        // Nothing closed the journal: it still takes a line.
+        await expect(journal.append('note', { a: 1 })).resolves.toMatchObject({ seq: 1 });
+      }
+    });
+
+    it('is refused when it was revoked, as a refusal and not as a failure', async () => {
+      const { file, journal } = await started();
+      const made = Proxy.revocable({}, {});
+      made.revoke();
+      let adding: Promise<unknown> | undefined;
+
+      expect(() => {
+        adding = journal.append('note', { a: [made.proxy] });
+      }).not.toThrow();
+      await expect(adding).rejects.toBeInstanceOf(JournalRefusal);
+      await expect(
+        journal.append('note', made.proxy as Record<string, unknown>),
+      ).rejects.toBeInstanceOf(JournalRefusal);
+      expect(file.log).toEqual([]);
+    });
+
+    it('does not start a journal, and nothing is asked of it', async () => {
+      const { journal } = await started();
+      const { proxy, asked } = watched({ sessionId: 's1' }, journal);
+      const empty = new MemoryFile();
+
+      await expect(Journal.create(empty, proxy as Record<string, unknown>)).rejects.toBeInstanceOf(
+        JournalRefusal,
+      );
+      expect(asked).toEqual([]);
+      expect(empty.bytes).toHaveLength(0);
+      expect(empty.log).toEqual([]);
+    });
   });
 
   it('refuses a line that cannot be put into one text, as one that is too long', async () => {
@@ -1361,19 +1401,6 @@ describe('what is written is what was checked', () => {
     await expect(journal.append('note', { a: `${body.a}a` })).rejects.toThrow(
       'longer than a line may be',
     );
-  });
-
-  it('leaves out what a list holds beside its items, as JSON does', async () => {
-    const { file, journal } = await started();
-    const found = /b/.exec('abc') ?? [];
-    const record = await journal.append('note', {
-      found,
-      more: Object.assign([1], { more: 2, [Symbol('s')]: 3 }),
-    });
-
-    expect(JSON.stringify(record.body)).toBe('{"found":["b"],"more":[1]}');
-    expect(Object.keys(record.body.more as object)).toEqual(['0']);
-    expect(readJournal(file.bytes).records.at(-1)).toEqual(record);
   });
 
   it('leaves out a member that is not enumerable or is named by a symbol, and runs neither', async () => {
