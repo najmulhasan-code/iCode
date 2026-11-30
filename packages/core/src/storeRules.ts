@@ -1,5 +1,5 @@
 import { JOURNAL_FORMAT, type JournalLine, type JournalReading } from './journal.js';
-import { type SessionReading, readSession, turnEndBody } from './sessionRecords.js';
+import { readSession, turnEndBody } from './sessionRecords.js';
 
 // The rules of the store that decide something: what counts as a journal,
 // which chats are deleted, continued, in the list, and which files may be
@@ -238,11 +238,13 @@ export function deletionRecord(deletion: Deletion): Record<string, unknown> {
 /**
  * What one reading of a journal folder found.
  *
- * `sound`: a journal of this format with no damage anywhere, with all it
- * says of itself. `damaged`: a journal that is there and cannot be relied
- * on for anything; its header is given when that much of it is good, since
- * a deletion of a chat it descends from still reaches it. `newer`: a journal
- * of a later format, of which nothing was read.
+ * `sound`: a journal of this format with no damage anywhere, with what a
+ * list and a decision need of it. The turns themselves are not kept, so
+ * that many journals can be seen with one of them in memory at a time.
+ * `damaged`: a journal that is there and cannot be relied on for anything;
+ * its header is given when that much of it is good, since a deletion of a
+ * chat it descends from still reaches it. `newer`: a journal of a later
+ * format, of which nothing was read.
  */
 export type SeenJournal =
   | {
@@ -255,7 +257,14 @@ export type SeenJournal =
       readonly sealed: boolean;
       /** Whether its last line says that saving stopped. */
       readonly stopped: boolean;
-      readonly session: SessionReading;
+      /** The first message of the person, when there is a turn. */
+      readonly first?: string;
+      /** How many turns it holds. */
+      readonly turns: number;
+      /** The latest time a line of it states. */
+      readonly lastAt?: number;
+      /** The number of the turn that is open at its end, when one is. */
+      readonly open?: number;
     }
   | {
       readonly id: string;
@@ -318,7 +327,10 @@ export function seeJournal(id: string, reading: JournalReading): SeenJournal {
     last: lastCarried(reading),
     sealed: session.end?.kind === 'sealed',
     stopped: session.end?.kind === 'stopped',
-    session,
+    ...(session.turns[0] === undefined ? {} : { first: session.turns[0].start.user }),
+    turns: session.turns.length,
+    ...(session.lastAt === undefined ? {} : { lastAt: session.lastAt }),
+    ...(session.open === undefined ? {} : { open: session.open.turn }),
   };
 }
 
@@ -463,7 +475,7 @@ export function decide(journals: readonly SeenJournal[], deletions: readonly Del
     // A journal that is deleted only because it descends from a deleted
     // chat continues nothing: it is a late copy, and what it names is
     // already in the record of that deletion.
-    if (journal.session.turns.length === 0 || (deleted.has(journal.id) && !named)) {
+    if (journal.turns === 0 || (deleted.has(journal.id) && !named)) {
       continue;
     }
     for (const entry of journal.header.lineage) {
@@ -496,17 +508,17 @@ export function decide(journals: readonly SeenJournal[], deletions: readonly Del
       rows.push({ id: journal.id, kind: 'unusable', why: journal.state });
       continue;
     }
-    const first = journal.session.turns[0];
-    if (first === undefined) {
+    if (journal.first === undefined) {
       continue;
     }
     rows.push({
       id: journal.id,
       kind: 'chat',
-      first: first.start.user,
-      turns: journal.session.turns.length,
-      ...(journal.session.lastAt === undefined ? {} : { lastAt: journal.session.lastAt }),
-      ...(journal.session.end === undefined ? {} : { end: journal.session.end.kind }),
+      first: journal.first,
+      turns: journal.turns,
+      ...(journal.lastAt === undefined ? {} : { lastAt: journal.lastAt }),
+      ...(journal.sealed ? { end: 'sealed' as const } : {}),
+      ...(journal.stopped ? { end: 'stopped' as const } : {}),
       continuation: journal.header.lineage.length > 0,
     });
   }
@@ -658,12 +670,11 @@ export function continuation(
       lines.push([record.t, record.body]);
     }
   });
-  const open = seen.session.open;
-  if (open !== undefined) {
+  if (seen.open !== undefined) {
     lines.push([
       'turn-end',
       turnEndBody({
-        turn: open.turn,
+        turn: seen.open,
         outcome: 'interrupted',
         why: seen.sealed ? 'core-stopped' : 'copied',
       }),
