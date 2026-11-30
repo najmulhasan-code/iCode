@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { encodeLine, readJournal } from './journal.js';
 import { turnEndBody, turnStartBody } from './sessionRecords.js';
-import { type ChatRef, Store, StoreRefusal, StoreRemoved } from './store.js';
+import { type ChatRef, Store, StoreDamaged, StoreRefusal, StoreRemoved } from './store.js';
 import { diskFiles, hasCode } from './storeFiles.js';
 import { deletionRecord, readStoreHeader, storeHeaderBody } from './storeRules.js';
 import { MemoryFiles, type Step } from './testing/memoryFiles.js';
@@ -112,11 +112,11 @@ describe('a store', () => {
 });
 
 describe('the generation', () => {
-  it('is 1, and its folder is made, when there is none', async () => {
+  it('is 1 when there is none, and asking makes nothing', async () => {
     const { files, store } = memory();
 
     expect(await store.generation()).toBe(1);
-    expect(files.paths()).toEqual([`${ROOT}/`, `${ROOT}/1/`]);
+    expect(files.paths()).toEqual([`${ROOT}/`]);
   });
 
   it('is the highest folder whose name is a whole number, by its value', async () => {
@@ -150,9 +150,12 @@ describe('the generation', () => {
     files.entries.set(`${ROOT}/0`, { kind: 'folder' });
     files.entries.set(`${ROOT}/-1`, { kind: 'folder' });
 
-    // Neither counts, so the first generation is made.
-    expect(await memory([], files).store.generation()).toBe(1);
-    expect(files.entries.has(`${ROOT}/1`)).toBe(true);
+    // Neither counts, so there is no generation yet.
+    const { store } = memory([A], files);
+    expect(await store.generation()).toBe(1);
+    expect((await store.create()).ref.generation).toBe(1);
+    expect(files.entries.has(`${ROOT}/1/${WORKSPACE}/journals/${A}/ready`)).toBe(true);
+    expect(files.paths().filter((path) => path.startsWith(`${ROOT}/0/`))).toEqual([`${ROOT}/0/`]);
   });
 
   it('is the highest number that can be counted with, and no higher', async () => {
@@ -169,22 +172,46 @@ describe('the generation', () => {
     expect(await memory([], files).store.generation()).toBe(2);
   });
 
-  it('is the same for two processes that make the first one at the same moment', async () => {
+  it('is the same for two processes that start the first chats at the same moment', async () => {
     const files = new MemoryFiles(ROOT);
-    const first = memory([], files).store;
-    const second = memory([], files).store;
+    const first = memory([A], files).store;
+    const second = memory([B], files).store;
     let played = false;
-    // The second process makes the folder between the first one's look and its making.
+    // The second process starts its chat between the first one's look at
+    // the root and its making of the first generation.
     files.before = async (step) => {
       if (step === `makeFolder ${ROOT}/1` && !played) {
         played = true;
-        expect(await second.generation()).toBe(1);
+        expect((await second.create()).ref).toMatchObject({ generation: 1, id: B });
       }
     };
 
-    expect(await first.generation()).toBe(1);
+    expect((await first.create()).ref).toMatchObject({ generation: 1, id: A });
     expect(played).toBe(true);
+    expect((await first.read()).journals.map((journal) => journal.id)).toEqual([A, B]);
   });
+
+  it.each<[string, (files: MemoryFiles) => void]>([
+    [
+      'a file',
+      (files) => {
+        files.put(`${ROOT}/1`, new Uint8Array());
+      },
+    ],
+    ['a link', (files) => files.entries.set(`${ROOT}/1`, { kind: 'link' })],
+  ])(
+    'is not made where %s has the name of the first one, and nothing is written there',
+    async (_name, arrange) => {
+      const { files, store } = memory();
+      arrange(files);
+      const before = files.paths();
+
+      await expect(store.create()).rejects.toBeInstanceOf(StoreDamaged);
+      expect(files.paths()).toEqual(before);
+      // To a reader there is no generation: nothing was saved.
+      expect(await store.read()).toStrictEqual({ generation: 1, journals: [], deletions: [] });
+    },
+  );
 
   it('fails when the root is not there, and makes nothing', async () => {
     const files = new MemoryFiles();
@@ -243,6 +270,25 @@ describe('starting a chat', () => {
       `writeNew ${folder}/ready`,
       `forceFolder ${folder}`,
       `forceFolder ${HOME}/journals`,
+      // A last look: whether all saved chats were removed meanwhile.
+      `list ${ROOT}`,
+      `kind ${ROOT}/1`,
+    ]);
+  });
+
+  it('makes the header before the file, so that a header that cannot be made leaves no file', async () => {
+    const files = new MemoryFiles(ROOT);
+    const store = new Store({
+      files,
+      root: ROOT,
+      workspace: WORKSPACE,
+      now: () => Number.NaN,
+      newId: () => A,
+    });
+
+    await expect(store.create()).rejects.toThrow('a time is not a count');
+    expect(files.paths().filter((path) => path.includes(`/journals/${A}`))).toEqual([
+      `${HOME}/journals/${A}/`,
     ]);
   });
 
@@ -350,59 +396,165 @@ describe('starting a chat', () => {
     expect(files.paths()).toEqual([`${ROOT}/`]);
   });
 
-  it('leaves no chat behind when any one step fails, and the next chat gets another id', async () => {
+  it.each<[string, string]>([
+    ['the workspace', HOME],
+    ['its journals', `${HOME}/journals`],
+    ['its deletions', `${HOME}/deleted`],
+  ])('does not go through a file or a link where the folder of %s must be', async (_name, path) => {
+    for (const entry of [
+      { kind: 'link' } as const,
+      { kind: 'file', bytes: new Uint8Array(), forced: new Uint8Array() } as const,
+    ]) {
+      const { files, store } = memory();
+      files.entries.set(`${ROOT}/1`, { kind: 'folder' });
+      if (path !== HOME) {
+        files.entries.set(HOME, { kind: 'folder' });
+      }
+      files.entries.set(path, entry);
+      await expect(store.create()).rejects.toBeInstanceOf(StoreDamaged);
+      // No chat was started, and nothing was made in what is no folder.
+      expect(files.paths().filter((made) => made.includes(`/journals/${A}`))).toEqual([]);
+      expect(files.paths().filter((made) => made.startsWith(`${path}/`))).toEqual([]);
+    }
+  });
+
+  it.each<[string, (files: MemoryFiles) => string]>([
+    ['its journal is made', () => `openNew ${HOME}/journals/${A}/journal.jsonl`],
+    ['its marker is made', () => `writeNew ${HOME}/journals/${A}/ready`],
+  ])('fails as removed when the generation is gone just before %s', async (_name, at) => {
+    const { files, store } = memory();
+    const step = at(files);
+    files.before = (now) => {
+      if (now === step) {
+        files.removeTree(`${ROOT}/1`);
+      }
+    };
+
+    await expect(store.create()).rejects.toBeInstanceOf(StoreRemoved);
+  });
+
+  it('fails as removed when a higher generation is there before the start ends', async () => {
+    const { files, store } = memory();
+    // All saved chats are removed while the chat is being started.
+    files.before = (step) => {
+      if (step === `forceFolder ${HOME}/journals`) {
+        files.entries.set(`${ROOT}/2`, { kind: 'folder' });
+      }
+    };
+
+    await expect(store.create()).rejects.toBeInstanceOf(StoreRemoved);
+    expect(files.log).toContain(`close ${HOME}/journals/${A}/journal.jsonl`);
+    expect(await store.list()).toEqual([]);
+  });
+
+  it('leaves no chat in the list when any one step fails, and the next chat gets another id', async () => {
     const clean = memory();
     await clean.store.create();
-    const steps = clean.files.log.slice(
-      clean.files.log.indexOf(`makeFolder ${HOME}/journals/${A}`),
-    );
-    expect(steps.length).toBe(8);
+    const from = clean.files.log.indexOf(`makeFolder ${HOME}/journals/${A}`);
+    const steps = clean.files.log.slice(from);
+    expect(steps.length).toBe(10);
+    const marker = steps.indexOf(`writeNew ${HOME}/journals/${A}/ready`);
 
-    for (const failing of steps) {
+    // Each step by its place, since some steps are done twice.
+    for (const [place, failing] of steps.entries()) {
       const { files, store } = memory();
-      let failed = false;
-      files.before = (step) => {
-        if (step === failing && !failed) {
-          failed = true;
-          throw new Error(`failed at ${failing}`);
+      files.before = () => {
+        if (files.log.length - 1 === from + place) {
+          throw new Error(`failed at step ${String(place)}: ${failing}`);
         }
       };
+      const label = `${String(place)} ${failing}`;
 
       if (failing.startsWith('write ')) {
         // A write of the header that fails is settled by the journal: the
         // line is written again, and the chat is started.
-        await expect(store.create(), failing).resolves.toMatchObject({ ref: { id: A } });
-        expect(files.entries.has(`${HOME}/journals/${A}/ready`), failing).toBe(true);
-        expect((await store.read()).journals, failing).toMatchObject([{ id: A, state: 'sound' }]);
+        await expect(store.create(), label).resolves.toMatchObject({ ref: { id: A } });
+        expect((await store.read()).journals, label).toMatchObject([{ id: A, state: 'sound' }]);
         continue;
       }
-      await expect(store.create(), failing).rejects.toThrow();
+      await expect(store.create(), label).rejects.toThrow();
 
-      const marker = files.entries.has(`${HOME}/journals/${A}/ready`);
-      // The marker is the last thing made. Only a failure after it, in
-      // forcing the folders, can leave a chat that counts though its
-      // maker was told that it failed: nobody writes to it, and it holds
-      // no turn, so it is in no list.
-      const made = steps.indexOf(`writeNew ${HOME}/journals/${A}/ready`);
-      expect(marker, failing).toBe(steps.indexOf(failing) > made);
-      expect(await store.list(), failing).toEqual([]);
+      // The marker is the last thing made. A failure after it leaves a chat
+      // that counts though its maker was told that the start failed: it
+      // holds no turn and nobody writes to it, so it is in no list.
+      expect(files.entries.has(`${HOME}/journals/${A}/ready`), label).toBe(place > marker);
+      expect((await store.read()).journals.length, label).toBe(place > marker ? 1 : 0);
+      expect(await store.list(), label).toEqual([]);
       // The journal file was closed, when it had been opened.
-      if (steps.indexOf(failing) > 1) {
-        expect(files.log, failing).toContain(`close ${HOME}/journals/${A}/journal.jsonl`);
+      if (place > 1) {
+        expect(files.log, label).toContain(`close ${HOME}/journals/${A}/journal.jsonl`);
       }
-      expect((await store.create()).ref.id, failing).toBe(B);
+      expect((await store.create()).ref.id, label).toBe(B);
     }
   });
 });
 
 describe('reading a workspace', () => {
-  it('finds nothing, and makes nothing but the generation, where nothing was saved', async () => {
+  it('finds nothing, and makes nothing, where nothing was saved', async () => {
     const { files, store } = memory();
 
     expect(await store.read()).toStrictEqual({ generation: 1, journals: [], deletions: [] });
     expect(await store.list()).toEqual([]);
-    expect(files.paths()).toEqual([`${ROOT}/`, `${ROOT}/1/`]);
+    expect(files.paths()).toEqual([`${ROOT}/`]);
   });
+
+  it('lists a chat whose journal cannot be read just now as one that cannot be used, and the others still', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    put(files, B, { journal: journalBytes(B) });
+    put(files, C, { journal: journalBytes(C) });
+    // Another program holds one journal open and lets nobody else read it.
+    files.before = (step) => {
+      if (step === `read ${HOME}/journals/${B}/journal.jsonl`) {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      }
+    };
+
+    expect((await store.list()).map((row) => [row.id, row.kind])).toEqual([
+      [A, 'chat'],
+      [B, 'unusable'],
+      [C, 'chat'],
+    ]);
+    expect((await store.read()).journals[1]).toStrictEqual({
+      id: B,
+      state: 'damaged',
+      reason: 'the journal could not be read',
+    });
+  });
+
+  it('fails the reading when the record of a deletion cannot be read, so that no deleted chat comes back', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    putDeletion(
+      files,
+      C,
+      utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+    );
+    files.before = (step) => {
+      if (step === `read ${HOME}/deleted/${C}/record.json`) {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      }
+    };
+
+    await expect(store.list()).rejects.toThrow('EBUSY');
+  });
+
+  it.each(['journals', 'deleted'])(
+    'fails as damaged when a file or a link stands where the folder of the %s must be',
+    async (name) => {
+      for (const entry of [
+        { kind: 'link' } as const,
+        { kind: 'file', bytes: new Uint8Array(), forced: new Uint8Array() } as const,
+      ]) {
+        const { files, store } = memory();
+        put(files, A, { journal: journalBytes(A) });
+        files.removeTree(`${HOME}/${name}`);
+        files.entries.set(`${HOME}/${name}`, entry);
+
+        await expect(store.read()).rejects.toBeInstanceOf(StoreDamaged);
+      }
+    },
+  );
 
   it('lists a chat with the name it is known by', async () => {
     const { store } = memory();
@@ -759,6 +911,69 @@ describe('reading one chat', () => {
     expect(await store.session(ref(A, 2))).toMatchObject({ file: A });
   });
 
+  it('does not go through a link that has the name of a chat', async () => {
+    const { files, store } = memory();
+    put(files, B, { journal: journalBytes(B) });
+    // Behind the link is a folder with a marker and a journal that names A.
+    files.entries.set(`${HOME}/journals/${A}`, { kind: 'link' });
+    for (const [name, bytes] of [
+      ['journal.jsonl', journalBytes(A)],
+      ['ready', new Uint8Array()],
+    ] as const) {
+      files.entries.set(`${HOME}/journals/${A}/${name}`, { kind: 'file', bytes, forced: bytes });
+    }
+
+    expect(await store.session(ref(A))).toStrictEqual({ why: 'not-found' });
+    expect((await store.list()).map((row) => row.id)).toEqual([B]);
+  });
+
+  it('takes a name once: what it checked is what it uses', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    let asked = 0;
+    // A name that answers well once and badly ever after.
+    const shifting = {
+      workspace: WORKSPACE,
+      get generation() {
+        asked += 1;
+        return asked > 3 ? Number.NaN : 1;
+      },
+      get id() {
+        asked += 1;
+        return asked > 3 ? '../../../outside' : A;
+      },
+    };
+    files.log.length = 0;
+
+    expect(await store.session(shifting)).toMatchObject({ file: A });
+    expect(asked).toBe(2);
+    expect(files.log.filter((step) => step.includes('..'))).toEqual([]);
+  });
+
+  it('gives a reason when its journal cannot be read just now', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    files.before = (step) => {
+      if (step.startsWith('read ')) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+    };
+
+    expect(await store.session(ref(A))).toStrictEqual({ why: 'damaged' });
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 1.5, 0, -1, 2 ** 53, '1' as unknown as number])(
+    'refuses a name with the generation %s',
+    async (generation) => {
+      const { files, store } = memory();
+      put(files, A, { journal: journalBytes(A) });
+      files.log.length = 0;
+
+      await expect(store.session(ref(A, generation))).rejects.toBeInstanceOf(StoreRefusal);
+      expect(files.log).toEqual([]);
+    },
+  );
+
   it.each<[string, ChatRef]>([
     ['of another workspace', { generation: 1, workspace: 'b'.repeat(64), id: A }],
     [
@@ -832,8 +1047,66 @@ describe('the store on a real disk', () => {
     expect(await diskFiles.kind(at)).toBe('folder');
     expect(await diskFiles.kind(`${at}/nothing`)).toBeUndefined();
     expect([...(await diskFiles.list(at))]).toEqual(['file']);
+    // Forcing a folder works, or does nothing where the system cannot do it.
     await expect(diskFiles.forceFolder(at)).resolves.toBeUndefined();
-    await expect(diskFiles.forceFolder(`${at}/nothing`)).resolves.toBeUndefined();
+    // A folder that is not there is a failure everywhere.
+    await expect(diskFiles.forceFolder(`${at}/nothing`)).rejects.toSatisfy((error) =>
+      hasCode(error, 'ENOENT'),
+    );
+  });
+
+  it('still lists and reads a chat whose writer is in the middle of a line', async () => {
+    const at = await root();
+    const store = new Store({ files: diskFiles, root: at, workspace: WORKSPACE });
+    const { ref, journal } = await store.create();
+    await journal.append('turn-start', start(0));
+    await journal.append('turn-end', reply(0));
+    await journal.close();
+    const path = `${at}/1/${WORKSPACE}/journals/${ref.id}/journal.jsonl`;
+    await writeFile(path, '{"seq":3,"t":"turn-st', { flag: 'a' });
+
+    expect((await store.list()).map((row) => row.kind)).toEqual(['chat']);
+    expect(await store.session(ref)).toMatchObject({ file: ref.id });
+  });
+
+  it('does not go through a link to a folder, as a chat or as a generation', async (context) => {
+    const at = await root();
+    const outside = await root();
+    const inside = new Store({ files: diskFiles, root: at, workspace: WORKSPACE });
+    const { ref, journal } = await inside.create();
+    await journal.append('turn-start', start(0, 'inside'));
+    await journal.close();
+    // A whole store elsewhere, with a chat of the same id.
+    const elsewhere = new Store({
+      files: diskFiles,
+      root: outside,
+      workspace: WORKSPACE,
+      newId: () => 'e'.repeat(32),
+    });
+    const other = await elsewhere.create();
+    await other.journal.append('turn-start', start(0, 'outside'));
+    await other.journal.close();
+    const linked = `${at}/1/${WORKSPACE}/journals/${'e'.repeat(32)}`;
+    try {
+      // A junction on Windows, where it needs no special right; a link elsewhere.
+      await symlink(`${outside}/1/${WORKSPACE}/journals/${'e'.repeat(32)}`, linked, 'junction');
+    } catch (error) {
+      if (hasCode(error, 'EPERM')) {
+        context.skip();
+      }
+      throw error;
+    }
+
+    expect(await diskFiles.kind(linked)).toBe('link');
+    expect((await inside.list()).map((row) => row.id)).toEqual([ref.id]);
+    expect(await inside.session({ ...ref, id: 'e'.repeat(32) })).toStrictEqual({
+      why: 'not-found',
+    });
+
+    // And a generation that is a link to that other store is no generation.
+    await symlink(`${outside}/1`, `${at}/2`, 'junction');
+    expect(await inside.generation()).toBe(1);
+    expect((await inside.list()).map((row) => row.id)).toEqual([ref.id]);
   });
 
   it('tells a link as a link and does not follow it', async (context) => {

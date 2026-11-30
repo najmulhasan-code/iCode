@@ -240,10 +240,11 @@ export function deletionRecord(deletion: Deletion): Record<string, unknown> {
  *
  * `sound`: a journal of this format with no damage anywhere, with what a
  * list and a decision need of it. The turns themselves are not kept, so
- * that many journals can be seen with one of them in memory at a time. `damaged`: a journal that is there and cannot be relied
- * on for anything; its header is given when that much of it is good, since
- * a deletion of a chat it descends from still reaches it. `newer`: a journal
- * of a later format, of which nothing was read.
+ * that many journals can be seen with one of them in memory at a time.
+ * `damaged`: a journal that is there and cannot be relied on for anything;
+ * its header is given when that much of it is good, since a deletion of a
+ * chat it descends from still reaches it. `newer`: a journal of a later
+ * format, of which nothing was read.
  */
 export type SeenJournal =
   | {

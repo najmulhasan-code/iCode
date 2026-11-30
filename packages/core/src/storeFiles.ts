@@ -16,8 +16,10 @@ export type PathKind = 'file' | 'folder' | 'link' | 'other';
  */
 export interface StoreFiles {
   /**
-   * Makes one folder, for its user only. It fails when the folder exists,
-   * and when the folder it would be in does not: no parent is ever made.
+   * Makes one folder. It fails when something with its name exists, and
+   * when the folder it would be in does not: no parent is ever made. Where
+   * the system has such modes, the folder is for its user only; on Windows
+   * it takes the permissions of the folder it is in.
    */
   makeFolder(path: string): Promise<void>;
   /** The names in a folder, in no order. */
@@ -31,9 +33,9 @@ export interface StoreFiles {
   /** Makes a journal file that must not exist, and keeps it open. */
   openNew(path: string): Promise<JournalFile>;
   /**
-   * Forces a folder to disk where the system can do that. Where it cannot,
-   * as with the file operations Node offers on Windows, nothing happens and
-   * nothing fails.
+   * Forces a folder to disk where the system can do that. On Windows, with
+   * the file operations Node offers, it cannot: there nothing happens and
+   * nothing fails. Everywhere else a failure is a failure.
    */
   forceFolder(path: string): Promise<void>;
 }
@@ -42,6 +44,9 @@ export interface StoreFiles {
 export function hasCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
+
+/** How Windows refuses to open or to force a folder. */
+const UNFORCEABLE = ['EPERM', 'EISDIR', 'EINVAL', 'EACCES'];
 
 /** The store's files on a local disk. */
 export const diskFiles: StoreFiles = {
@@ -90,9 +95,12 @@ export const diskFiles: StoreFiles = {
     try {
       handle = await open(path, 'r');
       await handle.sync();
-    } catch {
-      // A folder cannot be opened or forced on every system. What that
+    } catch (error) {
+      // On Windows a folder can be opened and cannot be forced. What that
       // leaves open is stated where the store says what a power cut can undo.
+      if (process.platform !== 'win32' || !UNFORCEABLE.some((code) => hasCode(error, code))) {
+        throw error;
+      }
     } finally {
       await handle?.close().catch(() => undefined);
     }
