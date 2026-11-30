@@ -100,7 +100,9 @@ const chat =
     return { jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId, text } };
   };
 
-describe('the core process', () => {
+// These tests start a real core process, which takes about a second by
+// itself and several when every other test runs beside it.
+describe('the core process', { timeout: 30_000 }, () => {
   it('reaches a model server chosen with model/set and streams its reply', async () => {
     const chunk = (delta: object, finish: string | null) => ({
       id: 'c',

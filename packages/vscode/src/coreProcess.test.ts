@@ -22,7 +22,9 @@ function createCore(): { core: CoreProcess; logged: string[] } {
   return { core, logged };
 }
 
-describe('CoreProcess', () => {
+// These tests start a real core process, which takes about a second by
+// itself and several when every other test runs beside it.
+describe('CoreProcess', { timeout: 30_000 }, () => {
   it('starts the core and completes the handshake', async () => {
     const { core } = createCore();
     const session = await core.session();
