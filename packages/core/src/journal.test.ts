@@ -1852,3 +1852,203 @@ describe('the lines waiting behind one that failed for good', () => {
     expect(readJournal(file.bytes)).toMatchObject({ validBytes: told.length, end: 'partial' });
   });
 });
+
+describe('starting a journal with lines', () => {
+  const LINES: [JournalKind, Record<string, unknown>][] = [
+    ['turn-start', { turn: 0, user: 'hi' }],
+    ['note', { key: 'k', value: 'v' }],
+    ['turn-end', { turn: 0, kept: true }],
+    ['turn-start', { turn: 1, user: 'again' }],
+  ];
+
+  it('gives the bytes that adding the same lines one by one gives', async () => {
+    const one = new MemoryFile();
+    const byOne = await Journal.create(one, { sessionId: 's1' });
+    for (const [t, body] of LINES) {
+      await byOne.append(t, body);
+    }
+    const file = new MemoryFile();
+
+    const journal = await Journal.create(file, { sessionId: 's1' }, LINES);
+
+    expect(text(file.bytes)).toBe(text(one.bytes));
+    expect(journal.state).toEqual(byOne.state);
+    expect(readJournal(file.bytes)).toMatchObject({
+      end: 'clean',
+      state: { next: 5, openTurn: 1 },
+    });
+  });
+
+  it('writes everything and then forces to disk once', async () => {
+    const file = new MemoryFile();
+    file.chunk = 7;
+
+    await Journal.create(file, { sessionId: 's1' }, LINES);
+
+    expect(file.log.filter((entry) => entry === 'sync')).toHaveLength(1);
+    expect(file.log.at(-1)).toBe('sync');
+    expect(file.log.filter((entry) => entry.startsWith('write')).length).toBeGreaterThan(5);
+    expect(file.synced).toEqual(file.bytes);
+  });
+
+  it('goes on with the chain unbroken', async () => {
+    const file = new MemoryFile();
+    const journal = await Journal.create(file, { sessionId: 's1' }, LINES);
+
+    await expect(journal.append('turn-end', { turn: 1 })).resolves.toMatchObject({ seq: 5 });
+
+    expect(readJournal(file.bytes)).toMatchObject({ end: 'clean', state: { next: 6 } });
+  });
+
+  it('takes its own copy of the header and of every line when it is called', async () => {
+    const file = new MemoryFile();
+    const header = { sessionId: 's1', nested: { text: 'as given' } };
+    const body = { turn: 0, nested: { text: 'as given' } };
+    const starting = Journal.create(file, header, [['turn-start', body]]);
+    header.nested.text = 'changed later';
+    body.nested.text = 'changed later';
+    await starting;
+    const alone = new MemoryFile();
+    const startingAlone = Journal.create(alone, header);
+    header.nested.text = 'changed again';
+    await startingAlone;
+
+    expect(readJournal(file.bytes).records[0]?.body.nested).toEqual({ text: 'as given' });
+    expect(readJournal(alone.bytes).records[0]?.body.nested).toEqual({ text: 'changed later' });
+
+    expect(readJournal(file.bytes).records[1]?.body).toEqual({
+      turn: 0,
+      nested: { text: 'as given' },
+    });
+  });
+
+  it.each<[string, [JournalKind, Record<string, unknown>][], string]>([
+    [
+      'a line that may not stand where it would',
+      [...LINES, ['turn-start', { turn: 2 }]],
+      'another is open',
+    ],
+    ['a second header', [['header', { format: 1 }]], 'a header is not the first line'],
+    [
+      'a line after a seal',
+      [
+        ['sealed', {}],
+        ['note', {}],
+      ],
+      'the last line a file may have',
+    ],
+    ['a line that is not plain data', [['note', { a: new Date(0) }]], 'not an object JSON keeps'],
+    [
+      'a line that is too long',
+      [['note', { a: 'a'.repeat(MAX_LINE_BYTES) }]],
+      'longer than a line may be',
+    ],
+    ['a last line that is refused after good ones', [...LINES, ['cut', {}]], 'how many bytes'],
+  ])('writes nothing when it is given %s', async (_name, lines, reason) => {
+    const file = new MemoryFile();
+
+    const starting = Journal.create(file, { sessionId: 's1' }, lines);
+    await expect(starting).rejects.toBeInstanceOf(JournalRefusal);
+    await expect(starting).rejects.toThrow(reason);
+
+    expect(file.bytes).toHaveLength(0);
+    expect(file.log).toEqual([]);
+  });
+
+  it('is started only in an empty file', async () => {
+    const file = new MemoryFile(utf8('x'));
+
+    await expect(Journal.create(file, { sessionId: 's1' }, LINES)).rejects.toBeInstanceOf(
+      JournalRefusal,
+    );
+    expect(text(file.bytes)).toBe('x');
+  });
+
+  it.each<[string, (file: MemoryFile) => void, number]>([
+    ['the first write fails', (file) => (file.faults.write = [{ take: 0, thenFail: true }]), 1],
+    [
+      'a write fails after part of it',
+      (file) => (file.faults.write = [{ take: 9, thenFail: true }]),
+      1,
+    ],
+    [
+      'a later write fails',
+      (file) => ((file.chunk = 20), (file.faults.write = [undefined, { take: 3, thenFail: true }])),
+      2,
+    ],
+    [
+      'a write fails though every byte was taken',
+      (file) => (file.faults.write = [{ take: Number.POSITIVE_INFINITY, thenFail: true }]),
+      1,
+    ],
+  ])(
+    'is not started when %s, and does not write or force again',
+    async (_name, arrange, writes) => {
+      const file = new MemoryFile();
+      arrange(file);
+
+      await expect(Journal.create(file, { sessionId: 's1' }, LINES)).rejects.toBeInstanceOf(
+        JournalStopped,
+      );
+
+      // Nothing was forced to disk, nothing was cut, and no write followed the failed one.
+      expect(file.log.filter((entry) => !entry.startsWith('write'))).toEqual([]);
+      expect(file.synced).toHaveLength(0);
+      expect(file.log).toHaveLength(writes);
+    },
+  );
+
+  it('is not started when the force to disk fails, and does not force again', async () => {
+    const file = new MemoryFile();
+    file.faults.sync = [true];
+
+    await expect(Journal.create(file, { sessionId: 's1' }, LINES)).rejects.toThrow(
+      'the journal could not be started',
+    );
+
+    expect(file.log.filter((entry) => entry.startsWith('sync'))).toEqual(['sync failed']);
+    expect(file.synced).toHaveLength(0);
+  });
+
+  it('is not started when the file takes no bytes', async () => {
+    const file = new MemoryFile();
+    file.write = () => Promise.resolve(0);
+
+    await expect(Journal.create(file, { sessionId: 's1' }, LINES)).rejects.toBeInstanceOf(
+      JournalStopped,
+    );
+    expect(file.log).toEqual([]);
+  });
+
+  it('starts with a header alone as before when it is given no lines', async () => {
+    const file = new MemoryFile();
+    const plain = new MemoryFile();
+
+    await Journal.create(file, { sessionId: 's1' }, []);
+    await Journal.create(plain, { sessionId: 's1' });
+
+    expect(file.bytes).toEqual(plain.bytes);
+    expect(file.log).toEqual(plain.log);
+  });
+
+  it('starts a real file on the disk with its lines', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'icode-journal-'));
+    const path = join(folder, 'journal.jsonl');
+    const file = await openJournalFile(path, 'create');
+    const journal = await Journal.create(file, { sessionId: 's1' }, LINES);
+    await journal.append('turn-end', { turn: 1 });
+    await journal.close();
+
+    const read = readJournal(await readFile(path));
+    await rm(folder, { recursive: true, force: true });
+    expect(read).toMatchObject({ end: 'clean', state: { next: 6, openTurn: undefined } });
+    expect(read.records.map((record) => record.t)).toEqual([
+      'header',
+      'turn-start',
+      'note',
+      'turn-end',
+      'turn-start',
+      'turn-end',
+    ]);
+  });
+});
