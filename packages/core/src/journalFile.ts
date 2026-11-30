@@ -13,7 +13,14 @@ import type { JournalFile } from './journal.js';
  *
  * This is for a file on a local disk. On a network file system, creating a
  * file that must not exist yet may not be one step, and two processes could
- * both succeed. Whoever calls this keeps the file it returns and closes it,
+ * both succeed.
+ *
+ * Forcing a file to disk makes its bytes safe, and on some systems not yet
+ * its name in the folder: after a power cut a new file can be gone whole.
+ * Whoever creates the folder and the file forces the folder to disk as well
+ * where the system has that. A file left with only half a header is not a
+ * journal and cannot be started again under its name; it is for its maker to
+ * remove. Whoever calls this keeps the file it returns and closes it,
  * also when what it does next fails.
  */
 export async function openJournalFile(
