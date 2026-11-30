@@ -30,6 +30,9 @@ export const JOURNAL_KINDS = [
 
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
 
+/** A line to be added: its kind and what it holds. */
+export type JournalLine = readonly [kind: JournalKind, body: Readonly<Record<string, unknown>>];
+
 /** One line of a journal: its place, its kind, and what it holds. */
 export interface JournalRecord {
   /** The place of the line in the file, counted from zero without gaps. */
@@ -508,6 +511,43 @@ function bodyCopy(body: unknown): Readonly<Record<string, unknown>> | undefined 
   return isRecordObject(kept) ? kept : undefined;
 }
 
+/**
+ * A line as it will be written after `state`, with the state after it.
+ *
+ * @throws JournalRefusal when the line may not stand there, is too long, or would not be read back.
+ */
+function checkedLine(
+  state: JournalState,
+  t: JournalKind,
+  body: Readonly<Record<string, unknown>>,
+): { record: JournalRecord; bytes: Uint8Array; after: JournalState } {
+  const record: JournalRecord = { seq: state.next, t, body };
+  const after = advance(state, record);
+  if (typeof after === 'string') {
+    throw new JournalRefusal(after);
+  }
+  let line: { bytes: Uint8Array; sum: string };
+  try {
+    line = encodeLine(record, state.sum);
+  } catch {
+    // A text can be longer than the engine can hold in one piece.
+    throw new JournalRefusal(TOO_LONG);
+  }
+  if (line.bytes.length > MAX_LINE_BYTES) {
+    throw new JournalRefusal(TOO_LONG);
+  }
+  // The bytes are read as a reader will read them, before they reach the
+  // file, and a line this reader would not take is not written. It is a
+  // guard against a mistake in this code or around it. It is no proof:
+  // code that changes how every object is written to JSON, and does so
+  // the same way for the reader, is not seen by it.
+  const back = decodeLine(line.bytes.subarray(0, -1), state.sum);
+  if (typeof back === 'string') {
+    throw new JournalRefusal(`a line would not read back: ${back}`);
+  }
+  return { record, bytes: line.bytes, after: { ...after, sum: line.sum } };
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
@@ -533,22 +573,70 @@ export class Journal {
     this.#offset = offset;
   }
 
-  /** Starts a journal in an empty file, with a header that holds `body` and the format. */
+  /**
+   * Starts a journal in an empty file, with a header that holds `body` and
+   * the format.
+   *
+   * With `lines`, the journal starts with those lines after the header, as a
+   * journal that continues another does. All of them are checked first, as
+   * if they were added one by one, and nothing is written when one is
+   * refused. Then the header and the lines are written together and forced
+   * to disk once. That is not settled when it fails: the file is new, and
+   * nothing has been told of it yet, so whoever started it closes it and
+   * gives it up, also when every byte was written. Every line given is held
+   * in memory, as it was given and as it is written, until the start ends.
+   *
+   * @throws JournalRefusal when the file is not empty or a line is refused. Nothing was written.
+   * @throws JournalStopped when the start could not be written or forced to disk.
+   */
   static async create(
     file: JournalFile,
     body: Readonly<Record<string, unknown>>,
+    lines: readonly JournalLine[] = [],
   ): Promise<Journal> {
+    // Copied here, before anything is waited for: what the caller does with
+    // its objects after the call changes nothing. And copied before the
+    // format is added: spreading the caller's object would read it, and
+    // would make an object of whatever it is.
+    const kept = bodyCopy(body);
+    const copies = lines.map(([t, given]) => [t, bodyCopy(given)] as const);
     if ((await file.size()) !== 0) {
       throw new JournalRefusal('a journal is started only in an empty file');
     }
-    // Copied before the format is added: spreading the caller's object would
-    // read it, and would make an object of whatever it is.
-    const kept = bodyCopy(body);
     if (kept === undefined) {
       throw new JournalRefusal(NOT_A_BODY);
     }
-    const journal = new Journal(file, EMPTY_STATE, 0);
-    await journal.append('header', { ...kept, format: JOURNAL_FORMAT });
+    const header = { ...kept, format: JOURNAL_FORMAT };
+    if (copies.length === 0) {
+      const journal = new Journal(file, EMPTY_STATE, 0);
+      await journal.append('header', header);
+      return journal;
+    }
+    let state = EMPTY_STATE;
+    const pieces: Uint8Array[] = [];
+    let length = 0;
+    for (const [t, copy] of [['header', header] as const, ...copies]) {
+      if (copy === undefined) {
+        throw new JournalRefusal(NOT_A_BODY);
+      }
+      const line = checkedLine(state, t, copy);
+      pieces.push(line.bytes);
+      length += line.bytes.length;
+      state = line.after;
+    }
+    const journal = new Journal(file, state, length);
+    try {
+      // One line after another, each at its place, so that the lines are
+      // not held a second time as one piece.
+      let at = 0;
+      for (const piece of pieces) {
+        await journal.#writeAll(piece, at);
+        at += piece.length;
+      }
+      await file.sync();
+    } catch {
+      throw new JournalStopped('the journal could not be started');
+    }
     return journal;
   }
 
@@ -646,30 +734,7 @@ export class Journal {
     if (why !== undefined) {
       throw new JournalStopped(`the journal is no longer written to: ${why}`);
     }
-    const record: JournalRecord = { seq: this.#state.next, t, body };
-    const after = advance(this.#state, record);
-    if (typeof after === 'string') {
-      throw new JournalRefusal(after);
-    }
-    let line: { bytes: Uint8Array; sum: string };
-    try {
-      line = encodeLine(record, this.#state.sum);
-    } catch {
-      // A text can be longer than the engine can hold in one piece.
-      throw new JournalRefusal(TOO_LONG);
-    }
-    if (line.bytes.length > MAX_LINE_BYTES) {
-      throw new JournalRefusal(TOO_LONG);
-    }
-    // The bytes are read as a reader will read them, before they reach the
-    // file, and a line this reader would not take is not written. It is a
-    // guard against a mistake in this code or around it. It is no proof:
-    // code that changes how every object is written to JSON, and does so
-    // the same way for the reader, is not seen by it.
-    const back = decodeLine(line.bytes.subarray(0, -1), this.#state.sum);
-    if (typeof back === 'string') {
-      throw new JournalRefusal(`a line would not read back: ${back}`);
-    }
+    const line = checkedLine(this.#state, t, body);
     const at = this.#offset;
     try {
       await this.#writeAll(line.bytes, at);
@@ -686,8 +751,8 @@ export class Journal {
       throw new JournalStopped(`the journal is no longer written to: ${this.#stopped}`);
     }
     this.#offset = at + line.bytes.length;
-    this.#state = { ...after, sum: line.sum };
-    return record;
+    this.#state = line.after;
+    return line.record;
   }
 
   /** Writes every byte, however few the file takes at a time. */
