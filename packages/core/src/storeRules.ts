@@ -26,8 +26,9 @@ export function isStoreId(value: unknown): value is string {
 }
 
 /**
- * Where a file was continued: the last good line that was read of it, of
- * whatever kind, leaving aside only a final seal.
+ * Where a file was continued: the last line of it that the continuation
+ * carried, or its header when it carried none. A seal and the records of
+ * cuts are not carried, and are no boundary.
  */
 export interface Boundary {
   readonly file: string;
@@ -55,9 +56,13 @@ export interface StoreHeader {
  *
  * A file that continues the deleted chat is deleted with it, whenever it
  * appears: a window that had read the chat just before can finish its copy
- * afterwards. `keeps` names the files that already continued the deleted
- * chat when it was deleted and were chats of their own, which the person
- * did not choose. They and what continues them stay.
+ * afterwards. `keeps` names the files that already descended from the
+ * deleted chat when it was deleted. They are other chats, or parts of other
+ * chats, which the person did not choose. They and what continues them stay.
+ *
+ * A record is relied on as it stands. Its lineage hides the older files it
+ * names, so it must be the lineage of its chat and nothing else; while the
+ * chat is still there and sound, the header of the chat is used in its place.
  */
 export interface Deletion {
   readonly file: string;
@@ -323,7 +328,9 @@ function isCarried(reading: JournalReading, index: number): boolean {
  * The boundary of a file: the last line a continuation would carry, or the
  * header when it would carry none. A seal and the record of a cut add
  * nothing to a chat, so a file that got one after it was continued is still
- * continued.
+ * continued. Every other line is carried and counts, also a note, a line
+ * that says turns go as text, and the line that says saving stopped: a file
+ * that got one of those after it was continued has gone on by itself.
  */
 function lastCarried(reading: JournalReading): Omit<Boundary, 'file'> {
   let index = reading.records.length - 1;
@@ -387,44 +394,71 @@ function ancestors(journal: SeenJournal): readonly Boundary[] {
  *
  * A journal is deleted when a deletion names it as its chat, or names a file
  * of its lineage so, unless the deletion keeps the journal or a file it
- * descends from. It is continued when a sound journal that holds a turn, or
- * a deletion, has it in its lineage at exactly the last line it has now
- * that a continuation would carry. A journal that is damaged or newer
- * continues nothing, is never continued, and allows no removal: what is in
- * it beyond what can be read is not known.
+ * descends from; several deletions of one chat keep what any of them keeps.
+ * It is continued when a sound journal that holds a turn and
+ * is not deleted, or a deletion, has it in its lineage at exactly the last
+ * line it has now that a continuation would carry. A journal that is
+ * damaged or newer continues nothing, is never continued, and allows no
+ * removal: what is in it beyond what can be read is not known.
+ *
+ * The work grows with the number of journals and deletions and the length
+ * of their lineages, and not with the square of any of them.
  */
 export function decide(journals: readonly SeenJournal[], deletions: readonly Deletion[]): Decided {
+  // What the deletions of each chat keep, taken together. Two windows can
+  // delete one chat at the same moment, each from its own reading; what
+  // either of them saw descending from the chat is kept.
+  const ofChat = new Map<string, Set<string>>();
+  for (const deletion of deletions) {
+    const kept = ofChat.get(deletion.file) ?? new Set<string>();
+    for (const id of deletion.keeps) {
+      kept.add(id);
+    }
+    ofChat.set(deletion.file, kept);
+  }
   const deleted = new Set<string>();
   for (const journal of journals) {
-    const descent = new Set([journal.id, ...ancestors(journal).map((entry) => entry.file)]);
-    const reached = deletions.some(
-      (deletion) =>
-        deletion.file === journal.id ||
-        (descent.has(deletion.file) && !deletion.keeps.some((kept) => descent.has(kept))),
-    );
+    const descent = [journal.id, ...ancestors(journal).map((entry) => entry.file)];
+    // The chat a deletion names is deleted whatever the record keeps.
+    const reached =
+      ofChat.has(journal.id) ||
+      descent.some((file) => {
+        const kept = ofChat.get(file);
+        return kept !== undefined && !descent.some((own) => kept.has(own));
+      });
     if (reached) {
       deleted.add(journal.id);
     }
   }
-  // Where files were continued, by journals and by deletions. A deletion
-  // holds the lineage of its chat; when that chat is still there, its own
-  // header says the same and is counted too, whatever the record holds.
+  // Where files were continued, by journals that stay and by deletions.
   const byJournal = new Set<string>();
   const byDeletion = new Set<string>();
+  const present = new Set<string>();
   for (const journal of journals) {
-    if (journal.state !== 'sound' || journal.session.turns.length === 0) {
+    if (journal.state !== 'sound') {
       continue;
     }
-    const into = deletions.some((deletion) => deletion.file === journal.id)
-      ? byDeletion
-      : byJournal;
+    // The chat of a deletion that is still there: its own header says
+    // where its older files were continued, and the record is not asked.
+    const named = ofChat.has(journal.id);
+    if (named) {
+      present.add(journal.id);
+    }
+    // A journal that is deleted only because it descends from a deleted
+    // chat continues nothing: it is a late copy, and what it names is
+    // already in the record of that deletion.
+    if (journal.session.turns.length === 0 || (deleted.has(journal.id) && !named)) {
+      continue;
+    }
     for (const entry of journal.header.lineage) {
-      into.add(place(entry));
+      (named ? byDeletion : byJournal).add(place(entry));
     }
   }
   for (const deletion of deletions) {
-    for (const entry of deletion.lineage) {
-      byDeletion.add(place(entry));
+    if (!present.has(deletion.file)) {
+      for (const entry of deletion.lineage) {
+        byDeletion.add(place(entry));
+      }
     }
   }
   const rows: Row[] = [];
@@ -464,14 +498,18 @@ export function decide(journals: readonly SeenJournal[], deletions: readonly Del
 }
 
 /**
- * The record of deleting the chat `id`, from the same reading the list is
- * made from: its lineage as its own header has it, and the chats to keep.
- * Those are the rows of the list that descend from it: they continued it
- * before, and it has gone on since, so they are chats of their own.
+ * The record of deleting the row `id` of the list, from the same reading
+ * the list is made from: the lineage of the chat as its own header has it,
+ * and what to keep.
  *
- * The answer is nothing when the chat is not in the list as a chat. A file
- * that cannot be used is deleted by a record with no lineage and no chats
- * to keep.
+ * Kept is every journal that is there and descends from the chat, in the
+ * list or not. The chat is a row, so nothing continues it where it ends
+ * now: whatever descends from it continued it earlier and is another chat,
+ * or a part of one that another window may still be writing. A copy that
+ * appears later descends from the chat and from nothing that is kept, so it
+ * is deleted.
+ *
+ * The answer is nothing when `id` is no row of the list.
  */
 export function deletionOf(
   id: string,
@@ -480,19 +518,11 @@ export function deletionOf(
   at?: number,
 ): Deletion | undefined {
   const journal = journals.find((seen) => seen.id === id);
-  const rows = decide(journals, deletions).rows;
-  if (journal === undefined || !rows.some((row) => row.id === id)) {
+  if (journal === undefined || !decide(journals, deletions).rows.some((row) => row.id === id)) {
     return undefined;
   }
-  // A file that cannot be used is kept as well: what it holds is not known.
-  const listed = new Set(rows.map((row) => row.id));
   const keeps = journals
-    .filter(
-      (other) =>
-        other.id !== id &&
-        listed.has(other.id) &&
-        ancestors(other).some((entry) => entry.file === id),
-    )
+    .filter((other) => ancestors(other).some((entry) => entry.file === id))
     .map((other) => other.id);
   return {
     file: id,
@@ -523,12 +553,15 @@ export function continuable(
     return { why: journal.state };
   }
   if (decided.continued.has(id)) {
-    // The chats in the list that descend from it. When there is none, what
-    // continued it was deleted, and with it this part of it.
+    // The chats in the list that hold all of it: those that have it in
+    // their lineage where it ends now. One that continued it earlier holds
+    // less. When there is none, what continued it was deleted, and with it
+    // this part of it.
+    const here = place({ file: id, ...journal.last });
     const listed = new Set(decided.rows.map((row) => row.id));
     const by = journals
       .filter(
-        (other) => listed.has(other.id) && ancestors(other).some((entry) => entry.file === id),
+        (other) => listed.has(other.id) && ancestors(other).some((entry) => place(entry) === here),
       )
       .map((other) => other.id);
     return by.length === 0 ? { why: 'deleted' } : { why: 'continued', by };

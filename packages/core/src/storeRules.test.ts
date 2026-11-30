@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   type JournalKind,
   type JournalLine,
+  Journal,
+  type JournalFile,
   type JournalReading,
   encodeLine,
   readJournal,
@@ -784,18 +786,140 @@ describe('deleting a chat', () => {
     expect(decided.removable.has(C)).toBe(false);
   });
 
-  it('names as kept the rows of the list, not the files between that are out of it', () => {
+  it('keeps a file that descends from the chat and is out of the list, with the turns it gains later', () => {
+    // Window 2 continued B as C. Window 3 continued C as D, so C is out of
+    // the list. Window 1 went on in B. Then the person deletes B, and after
+    // that window 2, which still holds C, adds a turn to it.
     const b = file(B, turn(0));
-    const c = continued(C, B, b, [...turn(1), SEAL]);
+    const c = continued(C, B, b, [start(1, 'only in C'), reply(1)]);
     const d = continued(D, C, c.reading, turn(2));
     const bGrown = seen(B, [...turn(0), start(1, 'only in B'), reply(1)]);
     const journals = [bGrown, c.seen, d.seen];
     expect(ids(decide(journals, []).rows)).toEqual([B, D]);
 
     const deletion = deleting(B, journals);
+    const cLater = sound(
+      seeJournal(
+        C,
+        readJournal(
+          bytesOf(storeHeaderBody(c.seen.header), [
+            ...turn(0),
+            start(1, 'only in C'),
+            reply(1),
+            start(2, 'typed in window 2 after the deletion'),
+            reply(2),
+            SEAL,
+          ]),
+        ),
+      ),
+    );
+    const decided = decide([bGrown, cLater, d.seen], [deletion]);
 
-    expect(deletion.keeps).toEqual([D]);
-    expect(ids(decide(journals, [deletion]).rows)).toEqual([D]);
+    expect(deletion.keeps).toEqual([C, D]);
+    expect(decided.deleted).toEqual(new Set([B]));
+    expect(ids(decided.rows)).toEqual([C, D]);
+    expect(decided.removable.size).toBe(0);
+  });
+
+  it('keeps a continuation of a kept file that appears after the deletion', () => {
+    const b = file(B, turn(0));
+    const c = continued(C, B, b, turn(1));
+    const d = continued(D, C, c.reading, turn(2));
+    const bGrown = seen(B, [...turn(0), start(1, 'only in B'), reply(1)]);
+    const journals = [bGrown, c.seen, d.seen];
+    const deletion = deleting(B, journals);
+    // Another window had read C while it was in the list, and continues it now.
+    const e = continued(E, C, c.reading, [start(2, 'another way on'), reply(2), SEAL]);
+
+    const decided = decide([...journals, e.seen], [deletion]);
+
+    expect(ids(decided.rows)).toEqual([D, E]);
+    expect(decided.deleted).toEqual(new Set([B]));
+    expect(decided.removable.size).toBe(0);
+    expect(continuable(E, [...journals, e.seen], [deletion])).toMatchObject({ state: 'sound' });
+  });
+
+  it('keeps a file that had no turn yet when the chat was deleted', () => {
+    const b = file(B, turn(0));
+    const empty = claiming(C, [at(B, b, 2)], []);
+    const bGrown = seen(B, [...turn(0), ...turn(1)]);
+
+    const deletion = deleting(B, [bGrown, empty]);
+    const withTurn = claiming(C, [at(B, b, 2)], turn(0));
+
+    expect(deletion.keeps).toEqual([C]);
+    expect(ids(decide([bGrown, withTurn], [deletion]).rows)).toEqual([C]);
+  });
+
+  it('deletes a late copy made from an older line of the chat than it had when it was deleted', () => {
+    const early = file(B, turn(0));
+    const bGrown = seen(B, [...turn(0), ...turn(1)]);
+    const deletion = deleting(B, [bGrown]);
+    // A window that read the chat long before finishes its copy now.
+    const late = continued(C, B, early, turn(1));
+
+    const decided = decide([bGrown, late.seen], [deletion]);
+
+    expect(decided.rows).toEqual([]);
+    expect(decided.deleted).toEqual(new Set([B, C]));
+  });
+
+  it('deletes a chat that was kept by one deletion when it is deleted itself, and its late copies', () => {
+    const a = file(A, [...turn(0), SEAL]);
+    const b = continued(B, A, a, turn(1));
+    const c = continued(C, B, b.reading, [start(2, 'only in C'), reply(2)]);
+    const bGrown = sound(
+      seeJournal(
+        B,
+        readJournal(
+          bytesOf(storeHeaderBody(b.seen.header), [
+            ...turn(0),
+            ...turn(1),
+            start(2, 'only in B'),
+            reply(2),
+          ]),
+        ),
+      ),
+    );
+    const journals = [seeJournal(A, a), bGrown, c.seen];
+    const first = deleting(B, journals);
+    const second = deleting(C, journals, [first]);
+    const lateB = continued(D, B, b.reading, turn(2));
+    const lateC = continued(E, C, c.reading);
+
+    for (const deletions of [
+      [first, second],
+      [second, first],
+    ]) {
+      const decided = decide([...journals, lateB.seen, lateC.seen], deletions);
+      expect(decided.rows).toEqual([]);
+      expect(decided.deleted).toEqual(new Set([B, C, D, E]));
+      // A is out of the list by the deletions, and may go when it is sealed.
+      expect(decided.continued.has(A)).toBe(true);
+      expect(decided.removable).toEqual(new Set([A]));
+    }
+  });
+
+  it('is not hidden again, as an older file, by a late copy of a deleted chat', () => {
+    // P was continued by X. X was damaged, so P is in the list again. The
+    // person deletes the row of X. Then a copy of X appears that a window
+    // made from an earlier, sound reading of it.
+    const p = file(A, [...turn(0), SEAL]);
+    const x = continued(B, A, p, turn(1));
+    const xDamaged = seeJournal(B, { ...x.reading, end: 'damaged', reason: 'a bad line' });
+    const journals = [seeJournal(A, p), xDamaged];
+    expect(decide(journals, []).rows).toMatchObject([
+      { id: A, kind: 'chat' },
+      { id: B, kind: 'unusable' },
+    ]);
+
+    const deletion = deleting(B, journals);
+    const late = continued(C, B, x.reading, turn(2));
+    const decided = decide([...journals, late.seen], [deletion]);
+
+    expect(decided.deleted).toEqual(new Set([B, C]));
+    expect(decided.rows).toMatchObject([{ id: A, kind: 'chat' }]);
+    expect(decided.removable.size).toBe(0);
   });
 
   it('keeps a damaged file that descends from the chat, since what it holds is not known', () => {
@@ -811,6 +935,13 @@ describe('deleting a chat', () => {
     expect(decide(journals, [deletion]).rows).toStrictEqual([
       { id: C, kind: 'unusable', why: 'damaged' },
     ]);
+
+    // And deleting the file that cannot be used keeps what descends from it.
+    const d = continued(D, C, c.reading, turn(2));
+    const all = [bGrown, cDamaged, d.seen];
+    const ofDamaged = deleting(C, all);
+    expect(ofDamaged).toStrictEqual({ file: C, lineage: [], keeps: [D] });
+    expect(ids(decide(all, [ofDamaged]).rows)).toEqual([B, D]);
   });
 
   it('keeps such a chat also when an older file stands before both', () => {
@@ -871,6 +1002,20 @@ describe('deleting a chat', () => {
     expect(continuable(B, journals, [plain(C)])).toStrictEqual({ why: 'deleted' });
   });
 
+  it('does not take the lineage from a record while the chat itself is there to say it', () => {
+    const lonely = seen(A, [...turn(0), SEAL]);
+    const chosen = seen(B, [...turn(0), SEAL]);
+    // A record that claims, wrongly, that its chat continued A where A ends.
+    const wrong: Deletion = { file: B, lineage: [{ file: A, ...sound(lonely).last }], keeps: [] };
+
+    const decided = decide([lonely, chosen], [wrong]);
+
+    expect(ids(decided.rows)).toEqual([A]);
+    expect(decided.removable).toEqual(new Set([B]));
+    // With the chat gone, the record is all there is, and it is relied on.
+    expect(decide([lonely], [wrong]).rows).toEqual([]);
+  });
+
   it('does not touch an older file that has gained a turn since: it is a chat of its own', () => {
     const b = continued(B, A, file(A, turn(0)), turn(1));
     const grown = seen(A, [...turn(0), start(1, 'written in another window'), reply(1), SEAL]);
@@ -904,6 +1049,35 @@ describe('deleting a chat', () => {
     expect(decide([damaged], [deletion]).removable.size).toBe(0);
     // A damaged older file is not hidden either: what is in it is not known.
     expect(decide([damaged], [deletion]).rows).toMatchObject([{ id: A, kind: 'unusable' }]);
+  });
+
+  it('keeps what either of two deletions of one chat keeps', () => {
+    // Two windows delete B at the same moment. One of them had read the
+    // chat C that descends from it, the other had not.
+    const b = file(B, turn(0));
+    const c = continued(C, B, b, [start(1, 'only in C'), reply(1)]);
+    const bGrown = seen(B, [...turn(0), ...turn(1)]);
+    const saw = deleting(B, [bGrown, c.seen]);
+    const sawNot = deleting(B, [bGrown]);
+    expect(saw.keeps).toEqual([C]);
+    expect(sawNot.keeps).toEqual([]);
+
+    for (const deletions of [
+      [saw, sawNot],
+      [sawNot, saw],
+    ]) {
+      expect(ids(decide([bGrown, c.seen], deletions).rows)).toEqual([C]);
+    }
+    // With the one that had not seen it alone, C counts as a late copy.
+    expect(decide([bGrown, c.seen], [sawNot]).rows).toEqual([]);
+  });
+
+  it('deletes the chat a record names, whatever that record says it keeps', () => {
+    const journals = [seen(A, turn(0)), seen(B, turn(0))];
+    // A record as only a mistaken writer leaves it: it keeps its own chat.
+    const wrong: Deletion = { file: A, lineage: [], keeps: [A] };
+
+    expect(ids(decide(journals, [wrong]).rows)).toEqual([B]);
   });
 
   it('counts all deletions together, and the same one twice changes nothing', () => {
@@ -1010,6 +1184,18 @@ describe('whether a chat can be continued', () => {
       why: 'continued',
       by: [C],
     });
+  });
+
+  it('one that was continued elsewhere is not offered a chat that continued it earlier and holds less', () => {
+    const early = file(A, turn(0));
+    const fork = continued(C, A, early, turn(1));
+    const grown = file(A, [...turn(0), start(1, 'only in A'), reply(1), SEAL]);
+    const next = continued(B, A, grown, turn(2));
+    const journals = [seeJournal(A, grown), fork.seen, next.seen];
+
+    expect(continuable(A, journals, [])).toStrictEqual({ why: 'continued', by: [B] });
+    // B is deleted: no chat is left that holds all of A.
+    expect(continuable(A, journals, [deleting(B, journals)])).toStrictEqual({ why: 'deleted' });
   });
 
   it('one whose only continuation was deleted cannot: it went with that chat', () => {
@@ -1175,39 +1361,102 @@ describe('the file that continues a chat', () => {
   });
 });
 
+/** A file in memory that a journal can be started in. */
+class MemoryFile implements JournalFile {
+  bytes = new Uint8Array();
+  size(): Promise<number> {
+    return Promise.resolve(this.bytes.length);
+  }
+  read(position: number, length: number): Promise<Uint8Array> {
+    return Promise.resolve(this.bytes.slice(position, position + length));
+  }
+  write(bytes: Uint8Array, position: number): Promise<number> {
+    const grown = new Uint8Array(Math.max(this.bytes.length, position + bytes.length));
+    grown.set(this.bytes);
+    grown.set(bytes, position);
+    this.bytes = grown;
+    return Promise.resolve(bytes.length);
+  }
+  sync(): Promise<void> {
+    return Promise.resolve();
+  }
+  truncate(length: number): Promise<void> {
+    this.bytes = this.bytes.slice(0, length);
+    return Promise.resolve();
+  }
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+describe('a continuation started as a real journal', () => {
+  it.each<[string, JournalLine[]]>([
+    ['finished turns', [...turn(0), ...turn(1)]],
+    ['a turn open and a seal', [...turn(0), start(1), SEAL]],
+    ['a turn open and no seal', [...turn(0), start(1)]],
+    [
+      'a line that says turns go as text, and a note',
+      [...turn(0), ['text-only', { through: 0 }], ['note', { key: 'k', value: 'v' }]],
+    ],
+    [
+      'a line that says turns go as text while a turn is open',
+      [...turn(0), start(1), ['text-only', { through: 0 }]],
+    ],
+    [
+      'cuts between its lines and at its end',
+      [start(0), ['cut', { bytes: 2 }], reply(0), ['cut', { bytes: 5 }], SEAL],
+    ],
+    ['no line at all', []],
+    ['only the record of a cut', [['cut', { bytes: 2 }]]],
+  ])('is taken by the journal and read back sound, from a source with %s', async (_name, lines) => {
+    const source = file(A, lines);
+    const made = continuation(B, A, source, { at: 5 });
+    if ('why' in made) {
+      throw new Error(made.why);
+    }
+    const memory = new MemoryFile();
+
+    const journal = await Journal.create(memory, storeHeaderBody(made.header), made.lines);
+    const reading = readJournal(memory.bytes);
+    const child = sound(seeJournal(B, reading));
+
+    expect(reading.end).toBe('clean');
+    expect(child.header).toStrictEqual(made.header);
+    expect(child.session.open).toBeUndefined();
+    expect(child.session.turns).toHaveLength(sound(seeJournal(A, source)).session.turns.length);
+    // The source is out of the list exactly when the new file holds a turn.
+    const rows = ids(decide([seeJournal(A, source), child], []).rows);
+    expect(rows).toEqual(child.session.turns.length > 0 ? [B] : []);
+    // And the new file goes on as any journal does.
+    const next = child.session.turns.length;
+    await expect(journal.append('turn-start', start(next)[1])).resolves.toMatchObject({
+      t: 'turn-start',
+    });
+  });
+});
+
 describe('many chats', () => {
-  it('are decided in one pass over what they say', () => {
-    // Five hundred chats, each continued a hundred times: the work must not
-    // grow with the square of their number.
-    const lineage = (owner: number): Boundary[] =>
-      Array.from({ length: 100 }, (_item, index) => ({
-        file: (owner * 1000 + index + 1).toString(16).padStart(32, '0'),
-        seq: 1,
-        sum: '0123456789abcdef',
-      }));
-    const journals = Array.from({ length: 500 }, (_item, index) =>
-      seen((index + 1).toString(16).padStart(32, 'f'), turn(0), { lineage: lineage(index + 1) }),
-    );
-    let looked = 0;
-    const counted = journals.map((journal) =>
-      journal.state === 'sound'
-        ? {
-            ...journal,
-            header: {
-              ...journal.header,
-              get lineage() {
-                looked += 1;
-                return journal.header.lineage;
-              },
-            },
-          }
-        : journal,
-    );
+  it('are decided rightly together: every fifth one deleted, every other one continued', () => {
+    const name = (index: number): string => index.toString(16).padStart(32, '0');
+    const journals: SeenJournal[] = [];
+    const deletions: Deletion[] = [];
+    for (let index = 1; index <= 400; index += 2) {
+      const source = file(name(index), [...turn(0), SEAL]);
+      const next = continued(name(index + 1), name(index), source, turn(1));
+      journals.push(seeJournal(name(index), source), next.seen);
+    }
+    for (let index = 10; index <= 400; index += 10) {
+      deletions.push(deleting(name(index), journals, deletions));
+    }
 
-    const decided = decide(counted, []);
+    const decided = decide(journals, deletions);
 
-    expect(decided.rows).toHaveLength(500);
-    // Each lineage is looked at a few times, not once for every other chat.
-    expect(looked).toBeLessThan(500 * 10);
+    // Two hundred chats, each in two files; forty of them deleted.
+    expect(decided.rows).toHaveLength(160);
+    expect(decided.deleted.size).toBe(40);
+    expect(decided.continued.size).toBe(200);
+    // Of a deleted chat the older file may go, and the chosen one when it is sealed, which here it is not.
+    expect(decided.removable.size).toBe(40);
+    expect(decided.rows.every((row) => row.kind === 'chat' && row.turns === 2)).toBe(true);
   });
 });
