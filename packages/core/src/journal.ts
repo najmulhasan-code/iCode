@@ -93,6 +93,19 @@ function isCount(value: unknown): value is number {
 /** How deep the content of a line may be nested: lists and objects inside one another. */
 export const MAX_NESTING = 64;
 
+/**
+ * The description of a member that holds a value. It inherits nothing, so
+ * nothing that was added to every object can turn it into something else.
+ */
+function ownData(value: unknown): PropertyDescriptor {
+  return Object.assign(Object.create(null) as PropertyDescriptor, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /** The member of an object itself, never one it inherits. */
 function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
   return Object.hasOwn(body, key) ? body[key] : undefined;
@@ -121,10 +134,12 @@ function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
  *
  * Nothing of an ordinary value is run: members and items are taken from
  * their descriptions, and a computed one is refused unread. A proxy is
- * described by its handler, which no copy can avoid. Every member is copied
- * as a member of the copy itself, whatever its name. A member named
- * `__proto__` is data like any other, and assigning it would change what the
- * copy inherits and lose the member.
+ * described by its handler, which no copy can avoid, and a handler may
+ * throw: `safeSnapshot` turns that into a refusal. Every member and item is
+ * defined as the copy's own, whatever its name, so nothing that objects or
+ * lists inherit decides what the copy holds. A member named `__proto__` is
+ * data like any other, and assigning it would change what the copy inherits
+ * and lose the member.
  */
 export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -149,11 +164,15 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
       // A gap has no description, and an item that is computed has no value
       // in its description and is not read. Both come out as undefined here,
       // which a list may not hold: JSON would write it as null.
-      const item = jsonSnapshot(Object.getOwnPropertyDescriptor(value, index)?.value, depth + 1);
+      const described = Object.getOwnPropertyDescriptor(value, index);
+      const item = jsonSnapshot(
+        described !== undefined && Object.hasOwn(described, 'value') ? described.value : undefined,
+        depth + 1,
+      );
       if (item === undefined) {
         return undefined;
       }
-      copy.push(item.value);
+      Object.defineProperty(copy, index, ownData(item.value));
     }
     return { value: Object.freeze(copy) };
   }
@@ -168,7 +187,7 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
     }
     // Read once, here, from the description: a member that is computed could
     // give one answer to the check and another to the writer.
-    if (!('value' in described)) {
+    if (!Object.hasOwn(described, 'value')) {
       return undefined;
     }
     const member: unknown = described.value;
@@ -179,7 +198,7 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
     if (kept === undefined) {
       return undefined;
     }
-    Object.defineProperty(copy, key, { value: kept.value, enumerable: true });
+    Object.defineProperty(copy, key, ownData(kept.value));
   }
   return { value: Object.freeze(copy) };
 }
@@ -468,7 +487,18 @@ export class JournalUnusable extends Error {
   }
 }
 
+const TOO_LONG = 'a line is longer than a line may be';
 const NOT_A_BODY = 'a line holds something that is not an object JSON keeps';
+
+/** The copy of what a line is to hold, or nothing: also when describing it fails. */
+function bodyCopy(body: unknown): Readonly<Record<string, unknown>> | undefined {
+  try {
+    const kept = jsonSnapshot(body)?.value;
+    return isRecordObject(kept) ? kept : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
@@ -505,8 +535,8 @@ export class Journal {
     }
     // Copied before the format is added: spreading the caller's object would
     // read it, and would make an object of whatever it is.
-    const kept = jsonSnapshot(body)?.value;
-    if (!isRecordObject(kept)) {
+    const kept = bodyCopy(body);
+    if (kept === undefined) {
       throw new JournalRefusal(NOT_A_BODY);
     }
     const journal = new Journal(file, EMPTY_STATE, 0);
@@ -581,8 +611,8 @@ export class Journal {
     }
     // Taken now, before the line waits its turn: what the caller does with
     // its object afterwards changes nothing.
-    const kept = jsonSnapshot(body)?.value;
-    if (!isRecordObject(kept)) {
+    const kept = bodyCopy(body);
+    if (kept === undefined) {
       return Promise.reject(new JournalRefusal(NOT_A_BODY));
     }
     const added = this.#last.then(
@@ -613,12 +643,21 @@ export class Journal {
     if (typeof after === 'string') {
       throw new JournalRefusal(after);
     }
-    const line = encodeLine(record, this.#state.sum);
-    if (line.bytes.length > MAX_LINE_BYTES) {
-      throw new JournalRefusal('a line is longer than a line may be');
+    let line: { bytes: Uint8Array; sum: string };
+    try {
+      line = encodeLine(record, this.#state.sum);
+    } catch {
+      // A text can be longer than the engine can hold in one piece.
+      throw new JournalRefusal(TOO_LONG);
     }
-    // Nothing is written that the reader would not take: the bytes are read
-    // as a reader will read them, before they reach the file.
+    if (line.bytes.length > MAX_LINE_BYTES) {
+      throw new JournalRefusal(TOO_LONG);
+    }
+    // The bytes are read as a reader will read them, before they reach the
+    // file, and a line this reader would not take is not written. It is a
+    // guard against a mistake in this code or around it. It is no proof:
+    // code that changes how every object is written to JSON, and does so
+    // the same way for the reader, is not seen by it.
     const back = decodeLine(line.bytes.subarray(0, -1), this.#state.sum);
     if (typeof back === 'string') {
       throw new JournalRefusal(`a line would not read back: ${back}`);
@@ -626,9 +665,17 @@ export class Journal {
     const at = this.#offset;
     try {
       await this.#writeAll(line.bytes, at);
-      await this.#file.sync();
     } catch {
       await this.#settle(line.bytes, at);
+    }
+    try {
+      await this.#file.sync();
+    } catch {
+      // Not tried again. After a force to disk fails, a system may drop the
+      // bytes it could not write and report the next force as done, so a
+      // second one that succeeds would prove nothing.
+      this.#stopped = 'a line could not be forced to disk';
+      throw new JournalStopped(`the journal is no longer written to: ${this.#stopped}`);
     }
     this.#offset = at + line.bytes.length;
     this.#state = { ...after, sum: line.sum };
@@ -648,15 +695,14 @@ export class Journal {
   }
 
   /**
-   * Settles a line whose write or force to disk failed, by looking at the
-   * place where it belongs.
+   * Settles a line whose write failed, by looking at the place where it
+   * belongs. When it returns, the whole line is there, and has still to be
+   * forced to disk: bytes that can be read back are not yet safe.
    *
-   * If the whole line is there, exactly, the file is forced to disk again,
-   * and the line counts only when that succeeds: bytes that can be read back
-   * are not yet safe. If a first part of it is there, or nothing, the file is
-   * cut back to the end of the line before, the cut is forced to disk, and
-   * the line is written once more. Anything else, or a failure on the way,
-   * ends all writing to this file.
+   * If the whole line is there, exactly, nothing is done. If a first part of
+   * it is there, or nothing, the file is cut back to the end of the line
+   * before, the cut is forced to disk, and the line is written once more.
+   * Anything else, or a failure on the way, ends all writing to this file.
    */
   async #settle(line: Uint8Array, at: number): Promise<void> {
     const stop = (reason: string): never => {
@@ -677,25 +723,28 @@ export class Journal {
     if (!sameBytes(found, line.subarray(0, found.length))) {
       return stop('the file holds other bytes than were written');
     }
+    if (found.length === line.length) {
+      return;
+    }
     try {
-      if (found.length < line.length) {
-        await this.#file.truncate(at);
-        await this.#file.sync();
-        await this.#writeAll(line, at);
-      }
+      await this.#file.truncate(at);
       await this.#file.sync();
+      await this.#writeAll(line, at);
     } catch {
-      return stop('a line could not be made to reach the disk');
+      return stop('a line could not be written again');
     }
   }
 }
+
+/** The most bytes asked of a file at once, so that no single read needs a second copy of a large file. */
+const READ_PIECE = 1024 * 1024;
 
 /** Reads the bytes from `from` up to `end`, however few the file gives at a time. */
 async function readAll(file: JournalFile, end: number, from = 0): Promise<Uint8Array> {
   const bytes = new Uint8Array(Math.max(0, end - from));
   let read = 0;
   while (read < bytes.length) {
-    const piece = await file.read(from + read, bytes.length - read);
+    const piece = await file.read(from + read, Math.min(bytes.length - read, READ_PIECE));
     if (piece.length === 0) {
       return bytes.subarray(0, read);
     }
