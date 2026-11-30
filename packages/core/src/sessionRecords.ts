@@ -6,7 +6,13 @@ import {
   type TokenUsage,
 } from '@icode/protocol';
 import { endpointId } from './endpoint.js';
-import { EMPTY_STATE, type JournalRecord, advance, jsonSnapshot } from './journal.js';
+import {
+  EMPTY_STATE,
+  JOURNAL_FORMAT,
+  type JournalRecord,
+  advance,
+  jsonSnapshot,
+} from './journal.js';
 import {
   type ChatMessage,
   type MessagePart,
@@ -172,13 +178,34 @@ function isDuration(value: unknown): value is number {
   return isCount(value) && value <= MAX_ELAPSED_MS;
 }
 
-/** Whether a text is the one written form of an address. */
+/** Longer than any written address. */
+const MAX_ENDPOINT_LENGTH = 2048;
+/** The latest time a clock can state, in milliseconds since 1970. */
+const MAX_TIME = 8_640_000_000_000_000;
+
+/**
+ * Whether a text can stand for an address in a line. A reader asks no more
+ * than this: what it takes must not change when the way addresses are
+ * written does, or files written before would no longer be read. An address
+ * that is not in the one written form only fails to match its adapter, and
+ * the block then goes as text.
+ */
 function isEndpoint(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_ENDPOINT_LENGTH;
+}
+
+/** Whether a text is the one written form of an address, which is what a writer writes. */
+function isWrittenEndpoint(value: string): boolean {
   try {
-    return typeof value === 'string' && endpointId(value) === value;
+    return endpointId(value) === value;
   } catch {
     return false;
   }
+}
+
+/** Whether a text names a model, where one is named. */
+function isName(value: unknown): value is string {
+  return typeof value === 'string' && value !== '';
 }
 
 /** An object type with every member that may be undefined made one that may be absent. */
@@ -195,15 +222,25 @@ function known<T extends Record<string, unknown>>(value: T): Known<T> {
   ) as Known<T>;
 }
 
+const NOT_THE_WRITTEN_FORM = 'an address is not written as an address is written';
+
 /**
- * The body as a journal will hold it, checked by the reader that will read
- * it. So nothing is written that would make its file unreadable later.
+ * The body as a journal will hold it: what the reader makes of what was
+ * given, and nothing else. So a body holds exactly the members this format
+ * knows, whatever else the given object carried, and nothing is written
+ * that would make its file unreadable later.
  */
-function checkedBody(
-  body: Record<string, unknown>,
-  read: (body: Readonly<Record<string, unknown>>) => unknown,
+function checkedBody<T extends object>(
+  given: unknown,
+  read: (body: Readonly<Record<string, unknown>>) => T | string,
+  endpoints: (read: T) => readonly (string | undefined)[],
 ): Readonly<Record<string, unknown>> {
-  const kept = jsonSnapshot(body)?.value;
+  let kept: unknown;
+  try {
+    kept = jsonSnapshot(given)?.value;
+  } catch {
+    kept = undefined;
+  }
   if (!isObject(kept)) {
     throw new SessionRecordError('a line holds something that JSON does not keep');
   }
@@ -211,32 +248,41 @@ function checkedBody(
   if (typeof back === 'string') {
     throw new SessionRecordError(back);
   }
-  return kept;
+  if (endpoints(back).some((endpoint) => endpoint !== undefined && !isWrittenEndpoint(endpoint))) {
+    throw new SessionRecordError(NOT_THE_WRITTEN_FORM);
+  }
+  return jsonSnapshot(back)?.value as Readonly<Record<string, unknown>>;
 }
 
 /**
  * The body of the line that starts a turn.
  *
- * @throws SessionRecordError when it would not be read back.
+ * @throws SessionRecordError when it would not be read back, or holds an
+ *   address that is not in its one written form.
  */
 export function turnStartBody(start: TurnStart): Readonly<Record<string, unknown>> {
-  return checkedBody(known({ ...start, request: known({ ...start.request }) }), readTurnStart);
+  return checkedBody(start, readTurnStart, (read) => [read.request.endpoint]);
 }
 
 /**
  * The body of the line that ends a turn.
  *
- * @throws SessionRecordError when it would not be read back.
+ * @throws SessionRecordError when it would not be read back, or holds an
+ *   address that is not in its one written form.
  */
 export function turnEndBody(end: TurnEnd): Readonly<Record<string, unknown>> {
-  return checkedBody(known({ ...end }), readTurnEnd);
+  return checkedBody(end, readTurnEnd, (read) =>
+    read.outcome === 'reply' ? (read.parts ?? []).map((part) => part.source?.endpoint) : [],
+  );
 }
 
 function readAt(body: Readonly<Record<string, unknown>>): Timed | string {
   if (body.at === undefined) {
     return {};
   }
-  return isCount(body.at) ? { at: body.at } : 'the time of a line is not a count';
+  return isCount(body.at) && body.at <= MAX_TIME
+    ? { at: body.at }
+    : 'the time of a line is not a time';
 }
 
 function readRequest(value: unknown): RequestDescription | string {
@@ -247,10 +293,10 @@ function readRequest(value: unknown): RequestDescription | string {
     return 'a request names no version of building';
   }
   if (value.endpoint !== undefined && !isEndpoint(value.endpoint)) {
-    return 'the address of a request is not written as an address is written';
+    return 'the address of a request is not an address';
   }
-  if (value.model !== undefined && typeof value.model !== 'string') {
-    return 'the model of a request is not text';
+  if (value.model !== undefined && !isName(value.model)) {
+    return 'the model of a request is not a name';
   }
   return known({
     adapter: value.adapter,
@@ -291,10 +337,10 @@ function readPart(value: unknown): MessagePart | string {
       return 'a part of a reply does not say which adapter it came from';
     }
     if (!isEndpoint(from.endpoint)) {
-      return 'the address of a part of a reply is not written as an address is written';
+      return 'the address of a part of a reply is not an address';
     }
-    if (from.model !== undefined && typeof from.model !== 'string') {
-      return 'the model of a part of a reply is not text';
+    if (from.model !== undefined && !isName(from.model)) {
+      return 'the model of a part of a reply is not a name';
     }
     if (!('block' in from)) {
       return 'a part of a reply came from a provider and holds no block';
@@ -371,8 +417,9 @@ function readCounts(
     if (!isObject(size) || !isCount(size.usedTokens)) {
       return 'the context size of a turn is not a count';
     }
-    if (size.limitTokens !== undefined && !isCount(size.limitTokens)) {
-      return 'the context limit of a turn is not a count';
+    // A limit is a count above zero, as where limits are taken from a provider.
+    if (size.limitTokens !== undefined && (!isCount(size.limitTokens) || size.limitTokens === 0)) {
+      return 'the context limit of a turn is not a limit';
     }
     context = known({ usedTokens: size.usedTokens, limitTokens: size.limitTokens });
   }
@@ -468,8 +515,8 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   } else if (stopReason === 'cancelled' && body.text.trim() !== '') {
     return 'a reply that was stopped after it wrote text is not kept';
   }
-  if (body.model !== undefined && typeof body.model !== 'string') {
-    return 'the model that answered is not text';
+  if (body.model !== undefined && !isName(body.model)) {
+    return 'the model that answered is not a name';
   }
   if (body.rerouted !== undefined && body.rerouted !== true) {
     return 'a reply says in an unknown way that another model answered';
@@ -478,8 +525,14 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   if (typeof counts === 'string') {
     return counts;
   }
-  if (counts.context !== undefined && parts === undefined) {
-    return 'a reply that is not kept has a context size';
+  // The size is told only where the counts are those of the whole
+  // conversation with the model that was asked: after a kept reply that
+  // ended by itself or at its limit, written by that model alone.
+  if (
+    counts.context !== undefined &&
+    (parts === undefined || stopReason === 'cancelled' || body.rerouted === true)
+  ) {
+    return 'a reply has a context size that its counts cannot give';
   }
   return known({
     turn,
@@ -492,6 +545,11 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
     ...counts,
     ...measured,
   });
+}
+
+/** The later of two times, either of which may not be known. */
+function later(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined || b === undefined ? (a ?? b) : Math.max(a, b);
 }
 
 /** One thing a session shows, in order. Every turn is shown, kept or not. */
@@ -557,12 +615,13 @@ export interface SessionReading {
   /** A turn that started and has no end in the file. */
   readonly open?: TurnStart;
   /**
-   * The size of the conversation as the last turn left it known, or
-   * `unavailable` when a turn since then ended without one. Absent when no
-   * turn ever had one.
+   * The size of the conversation after the last turn, when that turn gave
+   * one. `unavailable` when a reply gave none, and when a turn after a known
+   * size failed, broke off or has not ended: an old size is not kept.
+   * Absent when no reply was recorded and no size was ever known.
    */
   readonly context?: ContextSize | 'unavailable';
-  /** The latest time any line states. */
+  /** The latest of the times the lines state. */
   readonly lastAt?: number;
   readonly end?: SessionEnd;
   /**
@@ -601,6 +660,10 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   /** Takes one line in, or says why it cannot be one of a session. */
   const take = ({ t, body }: JournalRecord): string | undefined => {
     if (t === 'header') {
+      // The lines may come from anywhere, so the format is asked for here too.
+      if (body.format !== JOURNAL_FORMAT) {
+        return 'the header states another format than this code reads';
+      }
       // What else a header holds, such as what the file continues, belongs
       // to the store that creates and lists files.
       if (typeof body.file !== 'string' || body.file === '') {
@@ -617,7 +680,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       display.push(
         known({ kind: 'user' as const, turn: start.turn, text: start.user, at: start.at }),
       );
-      lastAt = start.at ?? lastAt;
+      lastAt = later(lastAt, start.at);
     } else if (t === 'turn-end') {
       const ended = readTurnEnd(body);
       if (typeof ended === 'string') {
@@ -633,7 +696,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       if (ended.outcome === 'not-saved') {
         display.push({ kind: 'notice', turn: ended.turn, notice: 'not-saved', why: ended.why });
       } else {
-        lastAt = ended.at ?? lastAt;
+        lastAt = later(lastAt, ended.at);
         const { elapsedMs, thinking } = ended;
         if (ended.outcome === 'reply') {
           if (ended.parts !== undefined) {
@@ -729,6 +792,9 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   }
   const unended = open;
   const ending = end;
+  if (unended !== undefined && context !== undefined) {
+    context = 'unavailable';
+  }
   if (unended !== undefined) {
     // A turn with no end. After a line that said saving stopped, its outcome
     // was not saved. Otherwise the file does not say what became of it.

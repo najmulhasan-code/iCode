@@ -155,40 +155,93 @@ describe('the body of a line that starts a turn', () => {
     [
       'an address that is a number',
       { ...good, request: { ...REQUEST, endpoint: 1 } },
-      'the address of a request is not written as an address is written',
-    ],
-    [
-      'an address written another way than the one way',
-      { ...good, request: { ...REQUEST, endpoint: 'https://API.example/' } },
-      'the address of a request is not written as an address is written',
-    ],
-    [
-      'an address with a query, where a key could be',
-      { ...good, request: { ...REQUEST, endpoint: 'https://api.example/v1?api-key=secret' } },
-      'the address of a request is not written as an address is written',
-    ],
-    [
-      'an address with a user name',
-      { ...good, request: { ...REQUEST, endpoint: ['https://user', 'api.example'].join('@') } },
-      'the address of a request is not written as an address is written',
+      'the address of a request is not an address',
     ],
     [
       'a model that is a number',
       { ...good, request: { ...REQUEST, model: 1 } },
-      'the model of a request is not text',
+      'the model of a request is not a name',
     ],
-    ['a time that is text', { ...good, at: 'now' }, 'the time of a line is not a count'],
-    ['a time below zero', { ...good, at: -1 }, 'the time of a line is not a count'],
+    ['a time that is text', { ...good, at: 'now' }, 'the time of a line is not a time'],
+    ['a time below zero', { ...good, at: -1 }, 'the time of a line is not a time'],
+    [
+      'a time later than a clock can state',
+      { ...good, at: 8_640_000_000_000_001 },
+      'the time of a line is not a time',
+    ],
+    [
+      'an empty address',
+      { ...good, request: { ...REQUEST, endpoint: '' } },
+      'the address of a request is not an address',
+    ],
+    [
+      'an address longer than any address',
+      { ...good, request: { ...REQUEST, endpoint: `https://a.example/${'a'.repeat(2048)}` } },
+      'the address of a request is not an address',
+    ],
+    [
+      'an empty model',
+      { ...good, request: { ...REQUEST, model: '' } },
+      'the model of a request is not a name',
+    ],
   ])('is refused with %s, by the reader and by the writer', (_name, body, reason) => {
     expect(readTurnStart(body)).toBe(reason);
     expect(() => turnStartBody(body as unknown as TurnStart)).toThrow(SessionRecordError);
+    expect(() => turnStartBody(body as unknown as TurnStart)).toThrow(reason);
   });
 
-  it('does not hold settings, where a key could end up', () => {
-    const withSettings = { ...REQUEST, settings: { apiKey: 'secret' } };
-    const read = readTurnStart({ turn: 0, user: 'hi', request: withSettings });
+  it('holds nothing but what this format knows, whatever it is given', () => {
+    const given = {
+      turn: 0,
+      user: 'hi',
+      request: { ...REQUEST, settings: { apiKey: 'secret' }, headers: { 'x-api-key': 'secret' } },
+      apiKey: 'secret',
+    };
 
-    expect(JSON.stringify(read)).not.toContain('secret');
+    expect(JSON.stringify(readTurnStart(given))).not.toContain('secret');
+    expect(JSON.stringify(turnStartBody(given as TurnStart))).toBe(
+      '{"turn":0,"user":"hi","request":{"adapter":"anthropic","builder":1,' +
+        '"endpoint":"https://api.example","model":"model-a"}}',
+    );
+  });
+
+  it.each([
+    ['written another way than the one way', 'https://API.example/'],
+    ['with a query, where a key could be', 'https://api.example/v1?api-key=secret'],
+    ['with a user name', ['https://user', 'api.example'].join('@')],
+    ['that is no address', 'not an address'],
+  ])('is not written with an address %s, and is still read with one', (_name, endpoint) => {
+    const given = { turn: 0, user: 'hi', request: { ...REQUEST, endpoint } };
+
+    expect(() => turnStartBody(given)).toThrow(
+      'an address is not written as an address is written',
+    );
+    // A reader asks less: what it takes must not change when the one way of
+    // writing an address does.
+    expect(readTurnStart(given)).toStrictEqual(given);
+  });
+
+  it('refuses what cannot even be looked at, with its own kind of refusal', () => {
+    const made = Proxy.revocable({}, {});
+    made.revoke();
+
+    expect(() => turnStartBody(made.proxy as TurnStart)).toThrow(SessionRecordError);
+    expect(() => turnEndBody(made.proxy as TurnEnd)).toThrow(SessionRecordError);
+  });
+
+  it('does not read a computed member of what it is given', () => {
+    let reads = 0;
+    const given = {
+      turn: 0,
+      request: REQUEST,
+      get user() {
+        reads += 1;
+        return 'hi';
+      },
+    };
+
+    expect(() => turnStartBody(given)).toThrow(SessionRecordError);
+    expect(reads).toBe(0);
   });
 });
 
@@ -205,7 +258,6 @@ const FULL_REPLY: TurnEnd = {
   usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 6, cacheWriteTokens: 0 },
   context: { usedTokens: 14, limitTokens: 1000 },
   model: 'model-a',
-  rerouted: true,
   elapsedMs: 1200,
   thinking: [{ summary: 'Thought about it.', elapsedMs: 800 }],
   at: 1_700_000_000_000,
@@ -214,6 +266,19 @@ const FULL_REPLY: TurnEnd = {
 describe('the body of a line that ends a turn', () => {
   it.each<[string, TurnEnd]>([
     ['a reply with everything known', FULL_REPLY],
+    [
+      'a reply that another model wrote part of',
+      {
+        turn: 0,
+        outcome: 'reply',
+        stopReason: 'end',
+        text: 'a',
+        parts: [text('a')],
+        usage: { inputTokens: 3, outputTokens: 1 },
+        model: 'model-b',
+        rerouted: true,
+      },
+    ],
     [
       'a reply with nothing but what must be there',
       { turn: 2, outcome: 'reply', stopReason: 'refusal', text: '' },
@@ -361,6 +426,59 @@ describe('the body of a line that ends a turn', () => {
     expect(readTurnEnd(body)).toStrictEqual(FULL_REPLY);
   });
 
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      'a failure given with wording and headers',
+      {
+        turn: 0,
+        outcome: 'failed',
+        kind: 'connection',
+        text: '',
+        message: 'the wording of a provider',
+        headers: { 'x-api-key': 'secret' },
+      },
+      '{"turn":0,"outcome":"failed","kind":"connection","text":""}',
+    ],
+    [
+      'an outcome not saved, given with members of other outcomes',
+      { turn: 0, outcome: 'not-saved', why: 'setting', text: 'x', parts: [{ junk: 1 }], at: 'bad' },
+      '{"turn":0,"outcome":"not-saved","why":"setting"}',
+    ],
+    [
+      'a reply given with members inside a part and its source that no format knows',
+      {
+        turn: 0,
+        outcome: 'reply',
+        stopReason: 'end',
+        text: 'a',
+        parts: [
+          {
+            kind: 'text',
+            text: 'a',
+            extra: 1,
+            source: { ...BLOCK, secret: 'secret', block: { kept: 'as it is' } },
+          },
+        ],
+        result: { apiKey: 'secret' },
+      },
+      '{"turn":0,"outcome":"reply","stopReason":"end","text":"a","parts":[{"kind":"text","text":"a",' +
+        '"source":{"adapter":"anthropic","endpoint":"https://api.example","model":"model-a",' +
+        '"block":{"kept":"as it is"}}}]}',
+    ],
+  ])('holds nothing but what this format knows: %s', (_name, given, body) => {
+    expect(JSON.stringify(turnEndBody(given as unknown as TurnEnd))).toBe(body);
+  });
+
+  it('is not written with a part whose address is not in its one written form', () => {
+    const from = { adapter: 'a', endpoint: 'https://E.example/', block: {} };
+    const ended = { ...keptReply, parts: [{ kind: 'text', text: 'a', source: from }] };
+
+    expect(() => turnEndBody(ended as unknown as TurnEnd)).toThrow(
+      'an address is not written as an address is written',
+    );
+    expect(readTurnEnd(ended)).toMatchObject({ parts: [{ source: from }] });
+  });
+
   const reply = { turn: 0, outcome: 'reply', stopReason: 'end', text: 'a' };
   const keptReply = { ...reply, parts: [{ kind: 'text', text: 'a' }] };
   const source = { adapter: 'a', endpoint: 'https://e.example', block: {} };
@@ -484,12 +602,7 @@ describe('the body of a line that ends a turn', () => {
     [
       'a source without an address',
       sourced({ adapter: 'a', block: {} }),
-      'the address of a part of a reply is not written as an address is written',
-    ],
-    [
-      'a source whose address is written another way',
-      sourced({ ...source, endpoint: 'https://e.example/' }),
-      'the address of a part of a reply is not written as an address is written',
+      'the address of a part of a reply is not an address',
     ],
     [
       'a source without a block',
@@ -499,7 +612,7 @@ describe('the body of a line that ends a turn', () => {
     [
       'a source whose model is a number',
       sourced({ ...source, model: 1 }),
-      'the model of a part of a reply is not text',
+      'the model of a part of a reply is not a name',
     ],
     [
       'a declined reply that is kept',
@@ -558,7 +671,38 @@ describe('the body of a line that ends a turn', () => {
       { ...reply, stopReason: 'cancelled' },
       'a reply that was stopped after it wrote text is not kept',
     ],
-    ['a model that is a number', { ...reply, model: 1 }, 'the model that answered is not text'],
+    ['a model that is a number', { ...reply, model: 1 }, 'the model that answered is not a name'],
+    ['an empty model', { ...reply, model: '' }, 'the model that answered is not a name'],
+    [
+      'a source with an empty model',
+      sourced({ ...source, model: '' }),
+      'the model of a part of a reply is not a name',
+    ],
+    [
+      'a source with an empty address',
+      sourced({ ...source, endpoint: '' }),
+      'the address of a part of a reply is not an address',
+    ],
+    [
+      'a context limit of zero',
+      { ...keptReply, context: { usedTokens: 1, limitTokens: 0 } },
+      'the context limit of a turn is not a limit',
+    ],
+    [
+      'a context size on a reply that was stopped',
+      { ...keptReply, stopReason: 'cancelled', context: { usedTokens: 1 } },
+      'a reply has a context size that its counts cannot give',
+    ],
+    [
+      'a context size on a reply another model wrote part of',
+      { ...keptReply, rerouted: true, context: { usedTokens: 1 } },
+      'a reply has a context size that its counts cannot give',
+    ],
+    [
+      'a time on the clock later than a clock can state',
+      { ...reply, at: 8_640_000_000_000_001 },
+      'the time of a line is not a time',
+    ],
     [
       'a rerouting that is not true',
       { ...reply, rerouted: false },
@@ -609,12 +753,12 @@ describe('the body of a line that ends a turn', () => {
     [
       'a context limit that is text',
       { ...keptReply, context: { usedTokens: 1, limitTokens: 'x' } },
-      'the context limit of a turn is not a count',
+      'the context limit of a turn is not a limit',
     ],
     [
       'a context size on a reply that is not kept',
       { ...reply, text: '', context: { usedTokens: 1 } },
-      'a reply that is not kept has a context size',
+      'a reply has a context size that its counts cannot give',
     ],
     ['a time below zero', { ...reply, elapsedMs: -5 }, NO_TIME],
     ['a time longer than a request can take', { ...reply, elapsedMs: MAX_ELAPSED_MS + 1 }, NO_TIME],
@@ -639,7 +783,7 @@ describe('the body of a line that ends a turn', () => {
     [
       'a time on the clock that is text',
       { ...reply, at: 'now' },
-      'the time of a line is not a count',
+      'the time of a line is not a time',
     ],
     [
       'a failure that does not say what failed',
@@ -664,6 +808,7 @@ describe('the body of a line that ends a turn', () => {
   ])('is refused with %s, by the reader and by the writer', (_name, body, reason) => {
     expect(readTurnEnd(body)).toBe(reason);
     expect(() => turnEndBody(body as unknown as TurnEnd)).toThrow(SessionRecordError);
+    expect(() => turnEndBody(body as unknown as TurnEnd)).toThrow(reason);
   });
 
   it('takes a time as long as a request can take', () => {
@@ -776,7 +921,7 @@ describe('the conversation rebuilt from a journal', () => {
   });
 
   it('holds the text of the person exactly', () => {
-    const user = '  two  spaces\r\n\ttab \u{1F600}   "quoted" \\ \u0000';
+    const user = '  two  spaces\r\n\ttab \u{1F600} \u2028 "quoted" \\ \u0000';
     const read = reading([start(0, user), ...kept(0).slice(1)]);
 
     expect(read.messages[0]).toEqual(textMessage('user', user));
@@ -1099,6 +1244,17 @@ describe('the size of the conversation, as the session leaves it', () => {
     expect(reading(kept(0)).context).toBe('unavailable');
   });
 
+  it.each<[string, Line[]]>([
+    ['has no end in the file', [start(1)]],
+    ['stayed open when saving stopped', [start(1), ['stopped', { why: 'setting' }]]],
+  ])('is unavailable while a turn after it %s, as after the same turn ended', (_name, lines) => {
+    expect(reading([...sized(0, 10), ...lines]).context).toBe('unavailable');
+  });
+
+  it('stays absent while a first turn has no end', () => {
+    expect(reading([start(0)])).not.toHaveProperty('context');
+  });
+
   it('is known again after a later turn gives one', () => {
     expect(reading([...sized(0, 10), ...failed(1), ...sized(2, 30)]).context).toEqual({
       usedTokens: 30,
@@ -1121,6 +1277,13 @@ describe('the time a session was last used', () => {
     expect(reading([start(0, 'a', 100), ended(0, 250)]).lastAt).toBe(250);
     expect(reading([start(0, 'a', 100), ended(0, 250), start(1, 'b', 300)]).lastAt).toBe(300);
     expect(reading([start(0, 'a', 100), ended(0)]).lastAt).toBe(100);
+  });
+
+  it('is the latest, also when a later line states an earlier time', () => {
+    const ended = end({ turn: 0, outcome: 'failed', kind: 'connection', text: '', at: 250 });
+
+    expect(reading([start(0, 'a', 300), ended]).lastAt).toBe(300);
+    expect(reading([start(0, 'a', 300), ended, start(1, 'b', 100)]).lastAt).toBe(300);
   });
 
   it('is absent when no line states a time', () => {
@@ -1336,6 +1499,15 @@ describe('a journal that names no file', () => {
     expect(readSession(written([['header', header]]))).toBe('the header does not name its file');
   });
 
+  it.each([2, 0, '1'])('is refused for a header that states the format %j', (format) => {
+    const header: JournalRecord = { seq: 0, t: 'header', body: { format, file: 'f' } };
+
+    expect(readSession([header])).toEqual(expect.any(String));
+    expect(readSession([{ ...header, body: { format: 1, file: 'f' } }])).toMatchObject({
+      file: 'f',
+    });
+  });
+
   it('is refused when it has no line', () => {
     expect(readSession([])).toBe('there is no header');
   });
@@ -1355,6 +1527,115 @@ describe('a journal that names no file', () => {
 
   it('names the file', () => {
     expect(reading([]).file).toBe('file-1');
+  });
+});
+
+describe('lines as format 1 wrote them', () => {
+  // Fixed text, not made by the writers of today. A change that makes any of
+  // these unreadable makes files that exist unreadable.
+  const lines = [
+    '{"format":1,"file":"file-1"}',
+    '{"turn":0,"user":"Hello","request":{"adapter":"anthropic","builder":1,"endpoint":"https://api.example","model":"model-a"},"at":1700000000000}',
+    '{"key":"anthropic:https://api.example:drop","value":"yes"}',
+    '{"turn":0,"outcome":"reply","stopReason":"end","text":"Hi.","parts":[{"kind":"provider","source":{"adapter":"anthropic","endpoint":"https://api.example","model":"model-a","block":{"type":"thinking","thinking":"","signature":"sig"}}},{"kind":"text","text":"Hi.","source":{"adapter":"anthropic","endpoint":"https://api.example","model":"model-a","block":{"type":"text","text":"Hi."}}}],"model":"model-a","usage":{"inputTokens":10,"outputTokens":4,"cacheReadTokens":6,"cacheWriteTokens":0},"context":{"usedTokens":14,"limitTokens":1000000},"elapsedMs":1200,"thinking":[{"summary":"Thought.","elapsedMs":800}],"at":1700000001200}',
+    '{"turn":1,"user":"Again","request":{"adapter":"openai-compatible","builder":1}}',
+    '{"turn":1,"outcome":"failed","kind":"rate_limit","text":"Par","elapsedMs":604800000}',
+    '{"turn":2,"user":"Third","request":{"adapter":"anthropic","builder":1,"endpoint":"http://127.0.0.1:8080/v1","model":"model-a"}}',
+    '{"turn":2,"outcome":"reply","stopReason":"cancelled","text":"Half","parts":[{"kind":"text","text":"Half"}]}',
+    '{"through":2}',
+    '{"turn":3,"user":"Fourth","request":{"adapter":"anthropic","builder":2}}',
+    '{"turn":3,"outcome":"reply","stopReason":"refusal","text":"","usage":{"inputTokens":3,"outputTokens":0}}',
+    '{"turn":4,"user":"Fifth","request":{"adapter":"anthropic","builder":2}}',
+    '{"turn":4,"outcome":"interrupted","why":"core-stopped","text":"It had","elapsedMs":5}',
+    '{"turn":5,"user":"Sixth","request":{"adapter":"anthropic","builder":2}}',
+    '{"turn":5,"outcome":"interrupted","why":"copied"}',
+    '{"turn":6,"user":"Seventh","request":{"adapter":"anthropic","builder":2}}',
+    '{"turn":6,"outcome":"not-saved","why":"too-large"}',
+    '{"key":"anthropic:https://api.example:drop","value":null}',
+    '{"turn":7,"user":"Eighth","request":{"adapter":"anthropic","builder":2}}',
+    '{"why":"setting"}',
+  ];
+  const kinds: JournalKind[] = [
+    'header',
+    'turn-start',
+    'note',
+    'turn-end',
+    'turn-start',
+    'turn-end',
+    'turn-start',
+    'turn-end',
+    'text-only',
+    'turn-start',
+    'turn-end',
+    'turn-start',
+    'turn-end',
+    'turn-start',
+    'turn-end',
+    'turn-start',
+    'turn-end',
+    'note',
+    'turn-start',
+    'stopped',
+  ];
+
+  it('are all read, and give this session', () => {
+    const read = readSession(
+      written(lines.map((line, index) => [kinds[index] ?? 'note', JSON.parse(line) as Body])),
+    ) as SessionReading;
+
+    expect(read.damage).toBeUndefined();
+    expect(read.file).toBe('file-1');
+    expect(read.keptTurns).toEqual([0, 2]);
+    expect(read.textOnlyThrough).toBe(2);
+    expect(messagesForRequest(read)).toEqual([
+      textMessage('user', 'Hello'),
+      textMessage('assistant', 'Hi.'),
+      textMessage('user', 'Third'),
+      textMessage('assistant', 'Half'),
+    ]);
+    expect(read.messages[1]?.parts).toHaveLength(2);
+    expect([...read.memory]).toEqual([]);
+    expect(read.context).toBe('unavailable');
+    expect(read.lastAt).toBe(1_700_000_001_200);
+    expect(read.end).toStrictEqual({ kind: 'stopped', why: 'setting' });
+    expect(read.open?.turn).toBe(7);
+    expect(read.display.map((entry) => `${String(entry.turn)} ${entry.kind}`)).toEqual([
+      '0 user',
+      '0 reply',
+      '1 user',
+      '1 reply',
+      '1 error',
+      '2 user',
+      '2 reply',
+      '3 user',
+      '3 reply',
+      '4 user',
+      '4 reply',
+      '4 notice',
+      '5 user',
+      '5 notice',
+      '6 user',
+      '6 notice',
+      '7 user',
+      '7 notice',
+    ]);
+    expect(read.display.at(-1)).toStrictEqual({
+      kind: 'notice',
+      turn: 7,
+      notice: 'not-saved',
+      why: 'setting',
+    });
+  });
+
+  it('are written again as the same text by the writers of today', () => {
+    lines.forEach((line, index) => {
+      const body = JSON.parse(line) as Body;
+      if (kinds[index] === 'turn-start') {
+        expect(JSON.stringify(turnStartBody(body as unknown as TurnStart))).toBe(line);
+      } else if (kinds[index] === 'turn-end') {
+        expect(JSON.parse(JSON.stringify(turnEndBody(body as unknown as TurnEnd)))).toEqual(body);
+      }
+    });
   });
 });
 
