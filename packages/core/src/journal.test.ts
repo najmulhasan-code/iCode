@@ -318,6 +318,7 @@ describe('reading a journal', () => {
     ['a cut that does not say how many bytes', [HEADER, ['cut', {}]]],
     ['a line after the one that said saving stopped', [HEADER, ['stopped', {}], ['note', {}]]],
     ['a line after the one that sealed the file', [HEADER, ['sealed', {}], ['note', {}]]],
+    ['a line of a kind that is none', [HEADER, ['later-kind' as JournalKind, {}]]],
   ])('refuses %s, though every line is well written and chained', (_name, written) => {
     const reading = readJournal(fileOf(written));
 

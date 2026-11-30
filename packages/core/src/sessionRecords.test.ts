@@ -1146,7 +1146,7 @@ describe('what a person is shown', () => {
         text: 'It had written this',
         thinking: [{ summary: 'Began.', elapsedMs: 10 }],
       },
-      { kind: 'notice', turn: 6, notice: 'interrupted' },
+      { kind: 'notice', turn: 6, notice: 'interrupted', elapsedMs: 70 },
       { kind: 'user', turn: 7, text: 'question 7' },
       { kind: 'notice', turn: 7, notice: 'not-saved', why: 'too-large' },
     ]);
@@ -1194,6 +1194,27 @@ describe('what a person is shown', () => {
       { kind: 'error', turn: 0, failure: 'connection' },
     ]);
   });
+
+  it.each(['core-stopped', 'copied'] as const)(
+    'tells how long a turn had run when it broke off (%s), and a time of zero is a time',
+    (why) => {
+      const notice = why === 'copied' ? 'outcome-unknown' : 'interrupted';
+      const shown = (elapsedMs?: number) =>
+        reading([
+          start(0),
+          end({
+            turn: 0,
+            outcome: 'interrupted',
+            why,
+            ...(elapsedMs === undefined ? {} : { elapsedMs }),
+          }),
+        ]).display.at(-1);
+
+      expect(shown(123)).toStrictEqual({ kind: 'notice', turn: 0, notice, elapsedMs: 123 });
+      expect(shown(0)).toStrictEqual({ kind: 'notice', turn: 0, notice, elapsedMs: 0 });
+      expect(shown()).toStrictEqual({ kind: 'notice', turn: 0, notice });
+    },
+  );
 
   it('holds no block of a provider, so that it may leave the core', () => {
     const read = reading([start(0), end(FULL_REPLY)]);
@@ -1470,6 +1491,12 @@ describe('lines that do not come from a journal', () => {
       1,
     ],
     [
+      'a line of a kind that is none',
+      [header, starts(1, 0), { seq: 2, t: 'later-kind' as JournalKind, body: {} }, ends(3, 0)],
+      'a line is of an unknown kind',
+      1,
+    ],
+    [
       'a line after a seal',
       [header, { seq: 1, t: 'sealed', body: {} }, starts(2, 0)],
       'a line follows the last line a file may have',
@@ -1688,6 +1715,8 @@ function streamed(answer: string, signature: string): Record<string, unknown>[] 
 /** A local server in place of the provider. It keeps the body of every request. */
 async function provider(answer: (count: number, response: ServerResponse) => void) {
   const bodies: Record<string, unknown>[] = [];
+  /** Set to make the provider say that the model can think. */
+  const says = { thinks: false };
   const server = createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8');
@@ -1695,6 +1724,20 @@ async function provider(answer: (count: number, response: ServerResponse) => voi
       body += chunk;
     });
     request.on('end', () => {
+      if (request.method === 'GET' && says.thinks) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            type: 'model',
+            id: 'model-a',
+            display_name: 'Model A',
+            created_at: '2026-01-01T00:00:00Z',
+            max_input_tokens: 1_000_000,
+            capabilities: { thinking: { types: { adaptive: { supported: true } } } },
+          }),
+        );
+        return;
+      }
       if (request.method === 'GET') {
         // It does not describe the model, as a plain gateway would not.
         response.writeHead(404, { 'content-type': 'application/json' });
@@ -1716,7 +1759,7 @@ async function provider(answer: (count: number, response: ServerResponse) => voi
       }),
   );
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${String(port)}`, bodies };
+  return { url: `http://127.0.0.1:${String(port)}`, bodies, says };
 }
 
 /** Sends the messages and gives the parts of the reply, or the failure. */
@@ -1742,7 +1785,7 @@ async function ask(
 }
 
 describe('a request built from a rebuilt conversation', () => {
-  it('is the request the live conversation would send, signed thinking included', async () => {
+  it('is the request the live conversation would send under the same setup, signed thinking included', async () => {
     const api = await provider((count, response) => {
       if (count === 2) {
         response.writeHead(500, { 'content-type': 'application/json' });
@@ -1826,5 +1869,67 @@ describe('a request built from a rebuilt conversation', () => {
     expect(sent).toContain('"signature":"signature-1"');
     expect(sent).toContain('"signature":"signature-3"');
     expect((fromRebuilt?.messages as unknown[]).length).toBe(5);
+  });
+
+  it('has the same messages under another setup, and is then another request', async () => {
+    const api = await provider((_count, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const event of streamed('answer', 'signature')) {
+        response.write(`event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`);
+      }
+      response.end();
+    });
+    const make = (setup: { maxTokens?: number; cache?: boolean } = {}): Model =>
+      createAnthropicModel({
+        apiKey: 'test-key',
+        baseURL: api.url,
+        model: 'model-a',
+        maxRetries: 0,
+        ...setup,
+      });
+    const request: RequestDescription = {
+      adapter: 'anthropic',
+      builder: 1,
+      endpoint: api.url,
+      model: 'model-a',
+    };
+    const conversation = new Conversation();
+    const running = conversation.begin('question');
+    const parts = (await ask(make(), running.messages, conversation.memory)) as MessagePart[];
+    expect(running.end(parts)).toBe(true);
+    const read = reading([
+      ['turn-start', turnStartBody({ turn: 0, user: 'question', request })],
+      end({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'answer', parts }),
+    ]);
+    const next = [...messagesForRequest(read), textMessage('user', 'next')];
+    const sent = async (model: Model): Promise<Record<string, unknown>> => {
+      await ask(model, next, new Map(read.memory));
+      return api.bodies.at(-1) ?? {};
+    };
+
+    const same = await sent(make());
+    const smaller = await sent(make({ maxTokens: 1000, cache: false }));
+    api.says.thinks = true;
+    const thinking = await sent(make());
+
+    // The messages are what the session gives, and they are the same each time.
+    const messages = JSON.stringify(same.messages);
+    expect(messages).toContain('"signature":"signature"');
+    expect(JSON.stringify(smaller.messages)).toBe(messages);
+    expect(JSON.stringify(thinking.messages)).toBe(messages);
+    // The rest of a request is the setup's and the provider's, and no line holds it.
+    expect(smaller.max_tokens).toBe(1000);
+    expect(same.max_tokens).not.toBe(1000);
+    expect(same).toHaveProperty('cache_control');
+    expect(smaller).not.toHaveProperty('cache_control');
+    expect(same).not.toHaveProperty('thinking');
+    expect(thinking).toHaveProperty('thinking');
+    // The line that names whom the turn was asked of is the same in all three.
+    expect(Object.keys(read.turns[0]?.start.request ?? {})).toEqual([
+      'adapter',
+      'builder',
+      'endpoint',
+      'model',
+    ]);
   });
 });

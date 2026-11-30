@@ -55,10 +55,17 @@ export class SessionRecordError extends Error {
 }
 
 /**
- * What was asked of whom, for one turn. `builder` is the version of the
- * adapter's way of building a request from a conversation. A request is
- * always built the current way; the recorded number tells when that way has
- * changed since.
+ * Whom a turn was asked of: the adapter, its address and the model. `builder`
+ * is the version of the adapter's way of turning a conversation into the
+ * messages of a request, so that a later version can tell which lines were
+ * written under an earlier one.
+ *
+ * It does not hold all that shapes a request. How much a reply may hold,
+ * whether the request is cached, and whether the model thinks come from how
+ * the adapter is set up and from what the provider says the model can do,
+ * and both are asked anew when a session is rebuilt. So a rebuilt
+ * conversation gives the same messages, and the same request only under the
+ * same setup. None of it is saved here, where a key could come along with it.
  */
 export interface RequestDescription {
   readonly adapter: string;
@@ -235,12 +242,7 @@ function checkedBody<T extends object>(
   read: (body: Readonly<Record<string, unknown>>) => T | string,
   endpoints: (read: T) => readonly (string | undefined)[],
 ): Readonly<Record<string, unknown>> {
-  let kept: unknown;
-  try {
-    kept = jsonSnapshot(given)?.value;
-  } catch {
-    kept = undefined;
-  }
+  const kept = jsonSnapshot(given)?.value;
   if (!isObject(kept)) {
     throw new SessionRecordError('a line holds something that JSON does not keep');
   }
@@ -581,6 +583,8 @@ export type DisplayEntry =
       readonly kind: 'notice';
       readonly turn: number;
       readonly notice: 'interrupted' | 'outcome-unknown' | 'open';
+      /** How long the turn had run, when the line that ended it says. */
+      readonly elapsedMs?: number;
     }
   /** The outcome of the turn was not saved, because saving had stopped for this reason. */
   | {
@@ -730,11 +734,15 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
           display.push(
             ended.outcome === 'failed'
               ? known({ kind: 'error' as const, turn: ended.turn, failure: ended.kind, elapsedMs })
-              : {
-                  kind: 'notice',
+              : known({
+                  kind: 'notice' as const,
                   turn: ended.turn,
-                  notice: ended.why === 'copied' ? 'outcome-unknown' : 'interrupted',
-                },
+                  notice:
+                    ended.why === 'copied'
+                      ? ('outcome-unknown' as const)
+                      : ('interrupted' as const),
+                  elapsedMs,
+                }),
           );
         }
       }

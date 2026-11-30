@@ -233,6 +233,10 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
   if (seq !== state.next) {
     return `line ${String(state.next)} is numbered ${String(seq)}`;
   }
+  // A record may be handed over by anything, not only by the reader of a file.
+  if (!(JOURNAL_KINDS as readonly unknown[]).includes(t)) {
+    return 'a line is of an unknown kind';
+  }
   if (state.final) {
     return 'a line follows the last line a file may have';
   }
