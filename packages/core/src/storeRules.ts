@@ -49,10 +49,20 @@ export interface StoreHeader {
   readonly at?: number;
 }
 
-/** One deletion: the chat that is deleted, and where its older files were continued. */
+/**
+ * One deletion: the chat that is deleted, where its older files were
+ * continued, and the chats that are kept.
+ *
+ * A file that continues the deleted chat is deleted with it, whenever it
+ * appears: a window that had read the chat just before can finish its copy
+ * afterwards. `keeps` names the files that already continued the deleted
+ * chat when it was deleted and were chats of their own, which the person
+ * did not choose. They and what continues them stay.
+ */
 export interface Deletion {
   readonly file: string;
   readonly lineage: readonly Boundary[];
+  readonly keeps: readonly string[];
   readonly at?: number;
 }
 
@@ -89,7 +99,8 @@ function readLineage(value: unknown, own: string): readonly Boundary[] | string 
       return 'a lineage names a file twice, or the file itself';
     }
     seen.add(entry.file);
-    lineage.push({ file: entry.file, seq: entry.seq, sum: entry.sum });
+    // Adding zero turns minus zero into zero, which is what is written.
+    lineage.push({ file: entry.file, seq: entry.seq + 0, sum: entry.sum });
   }
   return lineage;
 }
@@ -173,6 +184,17 @@ export function readDeletion(value: unknown): Deletion | string {
   if (typeof lineage === 'string') {
     return lineage;
   }
+  if (!Array.isArray(value.keeps) || !value.keeps.every(isStoreId)) {
+    return 'a deletion does not say by ids which chats it keeps';
+  }
+  const keeps = value.keeps as readonly string[];
+  const older = new Set(lineage.map((entry) => entry.file));
+  if (
+    new Set(keeps).size !== keeps.length ||
+    keeps.some((kept) => kept === value.file || older.has(kept))
+  ) {
+    return 'a deletion keeps a chat twice, or one it deletes or descends from';
+  }
   const at = readAt(value.at);
   if (typeof at === 'string') {
     return at;
@@ -180,7 +202,7 @@ export function readDeletion(value: unknown): Deletion | string {
   if (bytesOf(value) > MAX_HEADER_BYTES) {
     return 'a deletion is longer than a deletion may be';
   }
-  return { file: value.file, lineage, ...at };
+  return { file: value.file, lineage, keeps: [...keeps], ...at };
 }
 
 /**
@@ -193,6 +215,7 @@ export function deletionRecord(deletion: Deletion): Record<string, unknown> {
     format: DELETION_FORMAT,
     file: deletion.file,
     lineage: deletion.lineage.map(({ file, seq, sum }) => ({ file, seq, sum })),
+    keeps: [...deletion.keeps],
     ...(deletion.at === undefined ? {} : { at: deletion.at }),
   };
   const back = readDeletion(record);
@@ -207,15 +230,16 @@ export function deletionRecord(deletion: Deletion): Record<string, unknown> {
  *
  * `sound`: a journal of this format with no damage anywhere, with all it
  * says of itself. `damaged`: a journal that is there and cannot be relied
- * on, read as far as it can be; it may have a header or none. `newer`: a
- * journal of a later format, of which nothing was read.
+ * on for anything; its header is given when that much of it is good, since
+ * a deletion of a chat it descends from still reaches it. `newer`: a journal
+ * of a later format, of which nothing was read.
  */
 export type SeenJournal =
   | {
       readonly id: string;
       readonly state: 'sound';
       readonly header: StoreHeader;
-      /** Its last good line, a final seal aside. */
+      /** Its last line that a continuation would carry, or its header. */
       readonly last: Omit<Boundary, 'file'>;
       /** Whether its last line seals it. */
       readonly sealed: boolean;
@@ -228,9 +252,11 @@ export type SeenJournal =
       readonly state: 'damaged';
       readonly reason: string;
       readonly header?: StoreHeader;
-      readonly last?: Omit<Boundary, 'file'>;
     }
   | { readonly id: string; readonly state: 'newer' };
+
+/** A journal that is sound. */
+export type SoundJournal = Extract<SeenJournal, { state: 'sound' }>;
 
 /**
  * What a journal folder holds, from the reading of its file. Only a folder
@@ -243,16 +269,12 @@ export function seeJournal(id: string, reading: JournalReading): SeenJournal {
   if (reading.end === 'newer') {
     return { id, state: 'newer' };
   }
-  const damaged = (reason: string, header?: StoreHeader): SeenJournal => {
-    const last = lastLine(reading);
-    return {
-      id,
-      state: 'damaged',
-      reason,
-      ...(header === undefined ? {} : { header }),
-      ...(header === undefined || last === undefined ? {} : { last }),
-    };
-  };
+  const damaged = (reason: string, header?: StoreHeader): SeenJournal => ({
+    id,
+    state: 'damaged',
+    reason,
+    ...(header === undefined ? {} : { header }),
+  });
   const first = reading.records[0];
   if (first === undefined) {
     return damaged(reading.reason ?? 'the file holds no journal');
@@ -279,36 +301,42 @@ export function seeJournal(id: string, reading: JournalReading): SeenJournal {
   if (session.damage !== undefined) {
     return damaged(session.damage, header);
   }
-  const last = lastLine(reading);
-  if (last === undefined) {
-    return damaged('the file holds no journal', header);
-  }
   return {
     id,
     state: 'sound',
     header,
-    last,
+    last: lastCarried(reading),
     sealed: session.end?.kind === 'sealed',
     stopped: session.end?.kind === 'stopped',
     session,
   };
 }
 
-/** The last good line of a reading, a final seal aside. */
-function lastLine(reading: JournalReading): Omit<Boundary, 'file'> | undefined {
+/** Whether a continuation carries the line at `index`: not the header, a cut, or the seal. */
+function isCarried(reading: JournalReading, index: number): boolean {
+  const kind = reading.records[index]?.t;
+  // A seal is always the last line: nothing may follow one.
+  return index > 0 && kind !== 'cut' && kind !== 'sealed';
+}
+
+/**
+ * The boundary of a file: the last line a continuation would carry, or the
+ * header when it would carry none. A seal and the record of a cut add
+ * nothing to a chat, so a file that got one after it was continued is still
+ * continued.
+ */
+function lastCarried(reading: JournalReading): Omit<Boundary, 'file'> {
   let index = reading.records.length - 1;
-  if (reading.records[index]?.t === 'sealed') {
+  while (index > 0 && !isCarried(reading, index)) {
     index -= 1;
   }
-  const record = reading.records[index];
-  const sum = reading.sums[index];
-  return record === undefined || sum === undefined ? undefined : { seq: record.seq, sum };
+  return { seq: index, sum: reading.sums[index] ?? '' };
 }
 
 /** Why a chat cannot be continued. */
 export type Refusal =
   | { readonly why: 'not-found' | 'damaged' | 'newer' | 'deleted' | 'lineage-full' | 'stopped' }
-  /** It was continued elsewhere, by these chats. */
+  /** It was continued elsewhere. These are the chats in the list that descend from it. */
   | { readonly why: 'continued'; readonly by: readonly string[] };
 
 /** A row of the list. */
@@ -332,8 +360,12 @@ export interface Decided {
   readonly rows: readonly Row[];
   /** The ids of the journals that are deleted. */
   readonly deleted: ReadonlySet<string>;
-  /** For each journal that is continued, the sound journals that continue it. */
-  readonly continued: ReadonlyMap<string, readonly string[]>;
+  /**
+   * The journals that are continued and so out of the list: another journal
+   * that is sound and holds a turn, or a deletion, has them in its lineage
+   * at the last line they have now.
+   */
+  readonly continued: ReadonlySet<string>;
   /**
    * The journals whose contents may be removed, as far as this reading
    * goes: sound, sealed, and either deleted or continued by a deletion.
@@ -342,61 +374,70 @@ export interface Decided {
   readonly removable: ReadonlySet<string>;
 }
 
+const place = (entry: Boundary): string => `${entry.file} ${String(entry.seq)} ${entry.sum}`;
+
+/** The files a journal descends from, as far as its header can be relied on. */
+function ancestors(journal: SeenJournal): readonly Boundary[] {
+  return journal.state === 'newer' ? [] : (journal.header?.lineage ?? []);
+}
+
 /**
  * Decides, from the journals whose marker is there and the deletions that
  * are ready, what is deleted, continued, in the list and removable.
  *
- * A journal is deleted when a deletion names it, or a file in its lineage,
- * as the chat that was deleted. It is continued when a sound journal, or a
- * deletion, has it in its lineage at exactly the last good line it has now.
- * A journal that is damaged or newer continues nothing and allows no
- * removal.
+ * A journal is deleted when a deletion names it as its chat, or names a file
+ * of its lineage so, unless the deletion keeps the journal or a file it
+ * descends from. It is continued when a sound journal that holds a turn, or
+ * a deletion, has it in its lineage at exactly the last line it has now
+ * that a continuation would carry. A journal that is damaged or newer
+ * continues nothing, is never continued, and allows no removal: what is in
+ * it beyond what can be read is not known.
  */
 export function decide(journals: readonly SeenJournal[], deletions: readonly Deletion[]): Decided {
-  const deletedChats = new Set(deletions.map((deletion) => deletion.file));
   const deleted = new Set<string>();
   for (const journal of journals) {
-    const lineage = journal.state === 'newer' ? [] : (journal.header?.lineage ?? []);
-    if (deletedChats.has(journal.id) || lineage.some((entry) => deletedChats.has(entry.file))) {
+    const descent = new Set([journal.id, ...ancestors(journal).map((entry) => entry.file)]);
+    const reached = deletions.some(
+      (deletion) =>
+        deletion.file === journal.id ||
+        (descent.has(deletion.file) && !deletion.keeps.some((kept) => descent.has(kept))),
+    );
+    if (reached) {
       deleted.add(journal.id);
     }
   }
-  const at = (journal: SeenJournal, entry: Boundary): boolean =>
-    journal.state !== 'newer' &&
-    journal.last !== undefined &&
-    entry.file === journal.id &&
-    entry.seq === journal.last.seq &&
-    entry.sum === journal.last.sum;
-  const continued = new Map<string, readonly string[]>();
+  // Where files were continued, by journals and by deletions. A deletion
+  // holds the lineage of its chat; when that chat is still there, its own
+  // header says the same and is counted too, whatever the record holds.
+  const byJournal = new Set<string>();
   const byDeletion = new Set<string>();
   for (const journal of journals) {
-    const by = journals
-      .filter(
-        (other) =>
-          other.state === 'sound' &&
-          other.id !== journal.id &&
-          other.header.lineage.some((entry) => at(journal, entry)),
-      )
-      .map((other) => other.id);
-    const inDeletion = deletions.some((deletion) =>
-      deletion.lineage.some((entry) => at(journal, entry)),
-    );
-    if (inDeletion) {
-      byDeletion.add(journal.id);
+    if (journal.state !== 'sound' || journal.session.turns.length === 0) {
+      continue;
     }
-    if (by.length > 0 || inDeletion) {
-      continued.set(journal.id, by);
+    const into = deletions.some((deletion) => deletion.file === journal.id)
+      ? byDeletion
+      : byJournal;
+    for (const entry of journal.header.lineage) {
+      into.add(place(entry));
+    }
+  }
+  for (const deletion of deletions) {
+    for (const entry of deletion.lineage) {
+      byDeletion.add(place(entry));
     }
   }
   const rows: Row[] = [];
+  const continued = new Set<string>();
   const removable = new Set<string>();
   for (const journal of journals) {
-    if (
-      journal.state === 'sound' &&
-      journal.sealed &&
-      (deleted.has(journal.id) || byDeletion.has(journal.id))
-    ) {
+    const here = journal.state === 'sound' ? place({ file: journal.id, ...journal.last }) : '';
+    const inDeletion = byDeletion.has(here);
+    if (journal.state === 'sound' && journal.sealed && (deleted.has(journal.id) || inDeletion)) {
       removable.add(journal.id);
+    }
+    if (inDeletion || byJournal.has(here)) {
+      continued.add(journal.id);
     }
     if (deleted.has(journal.id) || continued.has(journal.id)) {
       continue;
@@ -423,6 +464,45 @@ export function decide(journals: readonly SeenJournal[], deletions: readonly Del
 }
 
 /**
+ * The record of deleting the chat `id`, from the same reading the list is
+ * made from: its lineage as its own header has it, and the chats to keep.
+ * Those are the rows of the list that descend from it: they continued it
+ * before, and it has gone on since, so they are chats of their own.
+ *
+ * The answer is nothing when the chat is not in the list as a chat. A file
+ * that cannot be used is deleted by a record with no lineage and no chats
+ * to keep.
+ */
+export function deletionOf(
+  id: string,
+  journals: readonly SeenJournal[],
+  deletions: readonly Deletion[],
+  at?: number,
+): Deletion | undefined {
+  const journal = journals.find((seen) => seen.id === id);
+  const rows = decide(journals, deletions).rows;
+  if (journal === undefined || !rows.some((row) => row.id === id)) {
+    return undefined;
+  }
+  // A file that cannot be used is kept as well: what it holds is not known.
+  const listed = new Set(rows.map((row) => row.id));
+  const keeps = journals
+    .filter(
+      (other) =>
+        other.id !== id &&
+        listed.has(other.id) &&
+        ancestors(other).some((entry) => entry.file === id),
+    )
+    .map((other) => other.id);
+  return {
+    file: id,
+    lineage: journal.state === 'sound' ? journal.header.lineage : [],
+    keeps,
+    ...(at === undefined ? {} : { at }),
+  };
+}
+
+/**
  * Whether the chat `id` can be continued, by the same reading the list is
  * made from. The answer is the journal to continue, or why not.
  */
@@ -430,7 +510,7 @@ export function continuable(
   id: string,
   journals: readonly SeenJournal[],
   deletions: readonly Deletion[],
-): Extract<SeenJournal, { state: 'sound' }> | Refusal {
+): SoundJournal | Refusal {
   const journal = journals.find((seen) => seen.id === id);
   if (journal === undefined) {
     return { why: 'not-found' };
@@ -442,10 +522,16 @@ export function continuable(
   if (journal.state !== 'sound') {
     return { why: journal.state };
   }
-  const by = decided.continued.get(id);
-  if (by !== undefined) {
-    // The chats that continue it and are themselves still there.
-    return { why: 'continued', by: by.filter((other) => !decided.deleted.has(other)) };
+  if (decided.continued.has(id)) {
+    // The chats in the list that descend from it. When there is none, what
+    // continued it was deleted, and with it this part of it.
+    const listed = new Set(decided.rows.map((row) => row.id));
+    const by = journals
+      .filter(
+        (other) => listed.has(other.id) && ancestors(other).some((entry) => entry.file === id),
+      )
+      .map((other) => other.id);
+    return by.length === 0 ? { why: 'deleted' } : { why: 'continued', by };
   }
   if (journal.stopped) {
     return { why: 'stopped' };
@@ -457,8 +543,11 @@ export function continuable(
 }
 
 /**
- * What a file that continues `source` starts with: its header, and the
- * lines after it. The reading is the one `source` was seen from.
+ * What a file that continues another starts with: its header, and the lines
+ * after it. The source is judged here, from the reading that is copied, so
+ * that what is judged and what is copied cannot be two things. The answer
+ * is a reason when the source is not sound, or ends with the line that says
+ * saving stopped.
  *
  * The lines are those of the source after its header, in order, as they
  * were read, without a final seal and without the records of cuts. A turn
@@ -467,37 +556,50 @@ export function continuable(
  * as copied when it is not, since its writer may still be running it.
  *
  * @param file The id of the new file.
+ * @param source The id of the file that is continued, the name of its folder.
  */
 export function continuation(
   file: string,
-  source: Extract<SeenJournal, { state: 'sound' }>,
+  source: string,
   reading: JournalReading,
   made: { readonly app?: string; readonly at?: number } = {},
-): { readonly header: StoreHeader; readonly lines: readonly JournalLine[] } {
+):
+  | { readonly header: StoreHeader; readonly lines: readonly JournalLine[] }
+  | { readonly why: 'damaged' | 'newer' | 'stopped' | 'lineage-full' } {
+  const seen = seeJournal(source, reading);
+  if (seen.state !== 'sound') {
+    return { why: seen.state };
+  }
+  if (seen.stopped) {
+    return { why: 'stopped' };
+  }
+  if (seen.header.lineage.length >= MAX_LINEAGE) {
+    return { why: 'lineage-full' };
+  }
   const lines: JournalLine[] = [];
   reading.records.forEach((record, index) => {
-    const seal = record.t === 'sealed' && index === reading.records.length - 1;
-    if (index > 0 && record.t !== 'cut' && !seal) {
+    if (isCarried(reading, index)) {
       lines.push([record.t, record.body]);
     }
   });
-  const open = source.session.open;
+  const open = seen.session.open;
   if (open !== undefined) {
     lines.push([
       'turn-end',
       turnEndBody({
         turn: open.turn,
         outcome: 'interrupted',
-        why: source.sealed ? 'core-stopped' : 'copied',
+        why: seen.sealed ? 'core-stopped' : 'copied',
       }),
     ]);
   }
   return {
     header: {
       file,
-      lineage: [...source.header.lineage, { file: source.id, ...source.last }],
+      lineage: [...seen.header.lineage, { file: source, ...seen.last }],
       start: lines.length,
-      ...made,
+      ...(made.app === undefined ? {} : { app: made.app }),
+      ...(made.at === undefined ? {} : { at: made.at }),
     },
     lines,
   };
