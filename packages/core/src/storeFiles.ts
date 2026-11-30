@@ -12,7 +12,9 @@ export type PathKind = 'file' | 'folder' | 'link' | 'other';
  *
  * A failure that says the path exists has the code `EEXIST`, and one that
  * says it or its folder does not exist has the code `ENOENT`, as Node's own
- * failures have.
+ * failures have. Where a file stands in place of a folder on the way,
+ * Windows says `ENOENT` as well and other systems say `ENOTDIR`; the store
+ * asks what each of its folders is before it relies on either.
  */
 export interface StoreFiles {
   /**
@@ -34,8 +36,9 @@ export interface StoreFiles {
   openNew(path: string): Promise<JournalFile>;
   /**
    * Forces a folder to disk where the system can do that. On Windows, with
-   * the file operations Node offers, it cannot: there nothing happens and
-   * nothing fails. Everywhere else a failure is a failure.
+   * the file operations Node offers, a folder can be opened and cannot be
+   * forced: that one refusal is passed over there. Every other failure is a
+   * failure, on every system.
    */
   forceFolder(path: string): Promise<void>;
 }
@@ -45,8 +48,8 @@ export function hasCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
-/** How Windows refuses to open or to force a folder. */
-const UNFORCEABLE = ['EPERM', 'EISDIR', 'EINVAL', 'EACCES'];
+/** How Windows refuses to force a folder that it has opened. */
+const UNFORCEABLE = 'EPERM';
 
 /** The store's files on a local disk. */
 export const diskFiles: StoreFiles = {
@@ -98,7 +101,7 @@ export const diskFiles: StoreFiles = {
     } catch (error) {
       // On Windows a folder can be opened and cannot be forced. What that
       // leaves open is stated where the store says what a power cut can undo.
-      if (process.platform !== 'win32' || !UNFORCEABLE.some((code) => hasCode(error, code))) {
+      if (process.platform !== 'win32' || !hasCode(error, UNFORCEABLE)) {
         throw error;
       }
     } finally {

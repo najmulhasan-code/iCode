@@ -739,12 +739,6 @@ describe('reading a workspace', () => {
       },
     ],
     [
-      'without its record',
-      (files) => {
-        putDeletion(files, C, undefined);
-      },
-    ],
-    [
       'whose record is half written',
       (files) => {
         putDeletion(
@@ -767,16 +761,6 @@ describe('reading a workspace', () => {
       },
     ],
     [
-      'whose record is a link',
-      (files) => {
-        putDeletion(files, C, undefined);
-        files.entries.set(`${HOME}/deleted/${C}/record.json`, {
-          kind: 'link',
-          bytes: utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
-        });
-      },
-    ],
-    [
       'in a folder whose name is no id',
       (files) => {
         files.entries.set(`${HOME}/deleted/x`, { kind: 'folder' });
@@ -794,6 +778,104 @@ describe('reading a workspace', () => {
 
     expect((await store.read()).deletions).toEqual([]);
     expect((await store.list()).map((row) => row.id)).toEqual([A]);
+  });
+
+  it.each<[string, (files: MemoryFiles) => void]>([
+    ['is not there', () => undefined],
+    [
+      'is a link',
+      (files) => {
+        files.entries.set(`${HOME}/deleted/${C}/record.json`, {
+          kind: 'link',
+          bytes: utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+        });
+      },
+    ],
+    [
+      'is a folder',
+      (files) => files.entries.set(`${HOME}/deleted/${C}/record.json`, { kind: 'folder' }),
+    ],
+  ])(
+    'fails the reading when the record of a deletion with its marker %s',
+    async (_name, arrange) => {
+      const { files, store } = memory();
+      put(files, A, { journal: journalBytes(A) });
+      putDeletion(files, C, undefined);
+      arrange(files);
+
+      // A marker says a deletion is there. To pass it over would bring a
+      // deleted chat back into the list.
+      await expect(store.read()).rejects.toBeInstanceOf(StoreDamaged);
+      await expect(store.list()).rejects.toBeInstanceOf(StoreDamaged);
+    },
+  );
+
+  it.each<[string, string]>([
+    ['the generation', `${ROOT}/1`],
+    ['the workspace', HOME],
+  ])(
+    'fails as damaged when a link or a file stands where the folder of %s must be',
+    async (_name, path) => {
+      for (const entry of [
+        { kind: 'link' } as const,
+        { kind: 'file', bytes: new Uint8Array(), forced: new Uint8Array() } as const,
+      ]) {
+        const { files, store } = memory();
+        put(files, A, { journal: journalBytes(A) });
+        // Another generation is there too, so that this one is not the question.
+        files.entries.set(path, entry);
+        if (path === `${ROOT}/1`) {
+          // A generation that is no folder is no generation: nothing was saved.
+          expect(await store.read()).toStrictEqual({ generation: 1, journals: [], deletions: [] });
+          expect(await store.session({ generation: 1, workspace: WORKSPACE, id: A })).toStrictEqual(
+            {
+              why: 'not-found',
+            },
+          );
+        } else {
+          await expect(store.read()).rejects.toBeInstanceOf(StoreDamaged);
+          await expect(
+            store.session({ generation: 1, workspace: WORKSPACE, id: A }),
+          ).rejects.toBeInstanceOf(StoreDamaged);
+        }
+      }
+    },
+  );
+
+  it('asks nothing of the disk below the root where there is no generation', async () => {
+    const { files, store } = memory();
+    files.entries.set(`${ROOT}/1`, { kind: 'link' });
+    files.log.length = 0;
+
+    await store.read();
+    await store.session({ generation: 1, workspace: WORKSPACE, id: A });
+
+    expect(files.log.filter((step) => step.includes(`${ROOT}/1/`))).toEqual([]);
+  });
+
+  it('fails the reading when a chat folder cannot be asked what it is', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    files.before = (step) => {
+      if (step === `kind ${HOME}/journals/${A}`) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+    };
+
+    // Nothing says then whether a chat is there.
+    await expect(store.list()).rejects.toThrow('EBUSY');
+  });
+
+  it('lists a chat as one that cannot be used when its journal cannot be asked what it is', async () => {
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    files.before = (step) => {
+      if (step === `kind ${HOME}/journals/${A}/journal.jsonl`) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+    };
+
+    expect((await store.list()).map((row) => row.kind)).toEqual(['unusable']);
   });
 
   it('reads the present generation only', async () => {
@@ -1107,6 +1189,61 @@ describe('the store on a real disk', () => {
     await symlink(`${outside}/1`, `${at}/2`, 'junction');
     expect(await inside.generation()).toBe(1);
     expect((await inside.list()).map((row) => row.id)).toEqual([ref.id]);
+  });
+
+  it.each<[string, (at: string) => string, boolean]>([
+    ['the only generation', (at) => `${at}/1`, false],
+    ['the workspace', (at) => `${at}/1/${WORKSPACE}`, true],
+    ['the journals', (at) => `${at}/1/${WORKSPACE}/journals`, true],
+    ['the deletions', (at) => `${at}/1/${WORKSPACE}/deleted`, true],
+  ])('reads nothing through a link in place of the folder of %s', async (name, place, damaged) => {
+    // A whole store elsewhere, with a chat in it.
+    const outside = await root();
+    const elsewhere = new Store({
+      files: diskFiles,
+      root: outside,
+      workspace: WORKSPACE,
+      newId: () => 'e'.repeat(32),
+    });
+    const other = await elsewhere.create();
+    await other.journal.append('turn-start', start(0, 'outside'));
+    await other.journal.close();
+    // This store, with every folder on the way real, except the one that is linked.
+    const at = await root();
+    const path = place(at);
+    const target = path.replace(at, outside);
+    for (const folder of [
+      `${at}/1`,
+      `${at}/1/${WORKSPACE}`,
+      `${at}/1/${WORKSPACE}/journals`,
+      `${at}/1/${WORKSPACE}/deleted`,
+    ]) {
+      if (folder === path) {
+        await symlink(target, path, 'junction');
+        break;
+      }
+      await diskFiles.makeFolder(folder);
+    }
+    const store = new Store({ files: diskFiles, root: at, workspace: WORKSPACE });
+    const ref = { generation: 1, workspace: WORKSPACE, id: 'e'.repeat(32) };
+    expect(await diskFiles.kind(path)).toBe('link');
+
+    if (damaged) {
+      await expect(store.list(), name).rejects.toBeInstanceOf(StoreDamaged);
+      if (name !== 'the deletions') {
+        await expect(store.session(ref), name).rejects.toBeInstanceOf(StoreDamaged);
+      }
+      await expect(store.create(), name).rejects.toBeInstanceOf(StoreDamaged);
+    } else {
+      // A link with the name of a generation is no generation at all.
+      expect(await store.list()).toEqual([]);
+      expect(await store.session(ref)).toStrictEqual({ why: 'not-found' });
+      await expect(store.create()).rejects.toBeInstanceOf(StoreDamaged);
+    }
+    // Nothing was made behind the link.
+    expect((await elsewhere.read()).journals.map((journal) => journal.id)).toEqual([
+      'e'.repeat(32),
+    ]);
   });
 
   it('tells a link as a link and does not follow it', async (context) => {

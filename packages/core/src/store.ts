@@ -35,9 +35,11 @@ import {
 // folder cannot be forced to disk, a power cut just after can take the
 // marker, or the whole folder, away again.
 //
-// Every folder on the way to a file must be a folder of the store itself.
-// A link in its place is never gone through: what is behind it is not the
-// store's.
+// Every folder of the store on the way to a file must be a folder. A link
+// in its place is never gone through: what is behind it is not the store's.
+// So each folder below the root is asked what it is, from the generation
+// down, before anything in it is read or made. The root is given by whoever
+// uses the store, and is taken as it is.
 
 const JOURNAL = 'journal.jsonl';
 const RECORD = 'record.json';
@@ -221,10 +223,10 @@ export class Store {
    * the marker. The journal is open and belongs to this process.
    *
    * When a step before the marker fails, the folder stays without one and
-   * counts for nothing; it keeps its id from being used again. When forcing
-   * the folders after the marker fails, the start is told as failed though
-   * the chat counts: it holds no turn, nobody writes to it, and it is in no
-   * list.
+   * counts for nothing; it keeps its id from being used again. When a step
+   * after the marker fails, which is forcing the folders and the last look
+   * at the generation, the start is told as failed though the chat counts:
+   * it holds no turn, nobody writes to it, and it is in no list.
    *
    * A chat started at the moment at which all saved chats are removed is
    * removed with them. That is found out here when the new generation is
@@ -269,6 +271,30 @@ export class Store {
   }
 
   /**
+   * A folder of this workspace in a generation, when every folder of the
+   * store down to it is there and is a folder. Nothing when one of them is
+   * not there.
+   *
+   * @throws StoreDamaged when one of them is a file or a link.
+   */
+  async #within(generation: number, name: string): Promise<string | undefined> {
+    for (const path of [
+      join(this.#root, String(generation)),
+      this.#folder(generation),
+      this.#folder(generation, name),
+    ]) {
+      const kind = await this.#files.kind(path);
+      if (kind === undefined) {
+        return undefined;
+      }
+      if (kind !== 'folder') {
+        throw new StoreDamaged(path);
+      }
+    }
+    return this.#folder(generation, name);
+  }
+
+  /**
    * Makes a folder with a new id in `parent`, in one step that fails if it
    * exists. Then another id is taken: an existing folder is never used.
    */
@@ -304,19 +330,13 @@ export class Store {
 
   /**
    * The folders in `parent` that have the name of an id, are folders, and
-   * hold a marker that is a file. Where `parent` is not there, there are
-   * none.
+   * hold a marker that is a file. `parent` is known to be a folder of the
+   * store.
    *
-   * @throws StoreDamaged when `parent` is there and is no folder.
+   * When one of them cannot be asked what it is, the reading fails: nothing
+   * says then whether a chat or a deletion is there.
    */
   async #ready(parent: string): Promise<string[]> {
-    const kind = await this.#files.kind(parent);
-    if (kind === undefined) {
-      return [];
-    }
-    if (kind !== 'folder') {
-      throw new StoreDamaged(parent);
-    }
     let names: readonly string[];
     try {
       names = await this.#files.list(parent);
@@ -373,24 +393,35 @@ export class Store {
    * Reads the present generation of this workspace: every journal whose
    * marker is there, one file in memory at a time, and then every deletion
    * whose marker is there. The journals are read first, so that a deletion
-   * made before a journal that is seen is seen too.
+   * made before a journal that is seen is seen too. Where nothing was saved
+   * yet, there is nothing, and the disk is not asked further.
    *
-   * A deletion whose record is there and is not whole and valid counts for
-   * nothing. One whose record cannot be read fails the reading: to pass it
-   * over would bring a deleted chat back into the list.
+   * A deletion whose record is not whole and valid counts for nothing. One
+   * whose record cannot be read, or is no file though its marker is there,
+   * fails the reading: to pass it over would bring a deleted chat back
+   * into the list.
    *
-   * @throws StoreDamaged when something that is no folder stands where a folder of the store must be.
+   * @throws StoreDamaged when a file or a link stands where a folder of the
+   *   store or the record of a deletion must be.
    */
   async read(): Promise<StoreReading> {
-    const generation = await this.generation();
+    const generation = await this.#present();
     const journals: SeenJournal[] = [];
-    for (const id of await this.#ready(this.#folder(generation, JOURNALS))) {
+    const deletions: Deletion[] = [];
+    if (generation === undefined) {
+      return { generation: 1, journals, deletions };
+    }
+    const journalsIn = await this.#within(generation, JOURNALS);
+    for (const id of journalsIn === undefined ? [] : await this.#ready(journalsIn)) {
       journals.push(await this.#see(generation, id));
     }
-    const deletions: Deletion[] = [];
-    for (const id of await this.#ready(this.#folder(generation, DELETED))) {
-      const bytes = await this.#bytes(this.#folder(generation, DELETED, id, RECORD));
-      const deletion = bytes === undefined ? undefined : readRecord(bytes);
+    const deletedIn = await this.#within(generation, DELETED);
+    for (const id of deletedIn === undefined ? [] : await this.#ready(deletedIn)) {
+      const path = join(deletedIn ?? '', id, RECORD);
+      if ((await this.#files.kind(path)) !== 'file') {
+        throw new StoreDamaged(path);
+      }
+      const deletion = readRecord(await this.#files.read(path));
       if (deletion !== undefined) {
         deletions.push(deletion);
       }
@@ -409,8 +440,9 @@ export class Store {
 
   /**
    * Reads one chat whole, to show it or to go on from it. The answer is the
-   * session, or a reason: all chats were removed since the chat was named,
-   * it is not there, or it cannot be read.
+   * session, or a reason: its name is of another generation than the
+   * present one, as it is after all chats were removed; it is not there; or
+   * it cannot be read.
    *
    * The session holds the provider's blocks, which whoever goes on with the
    * chat needs. Only its display may leave the core, and seeing to that is
@@ -420,6 +452,7 @@ export class Store {
    * that is asked of a reading of the whole workspace.
    *
    * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
+   * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
    */
   async session(
     ref: ChatRef,
@@ -433,11 +466,16 @@ export class Store {
     if (!Number.isSafeInteger(generation) || generation < 1) {
       throw new StoreRefusal('a chat is named with a generation that is no whole number from 1');
     }
-    // A name of a lower generation is never looked up in the present one.
-    if (generation !== (await this.generation())) {
+    // A name of another generation is never looked up in the present one.
+    const present = await this.#present();
+    if (generation !== (present ?? 1)) {
       return { why: 'removed' };
     }
-    const folder = this.#folder(generation, JOURNALS, id);
+    const journals = present === undefined ? undefined : await this.#within(present, JOURNALS);
+    if (journals === undefined) {
+      return { why: 'not-found' };
+    }
+    const folder = join(journals, id);
     // The folder itself must be a folder, as in the list: a link with the
     // name of a chat is not gone through.
     if (
