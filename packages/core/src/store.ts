@@ -10,6 +10,8 @@ import {
   continuable,
   continuation,
   decide,
+  deletionOf,
+  deletionRecord,
   isStoreId,
   readDeletion,
   seeJournal,
@@ -393,6 +395,65 @@ export class Store {
       return made;
     }
     return this.#begin(generation, (file) => ({ ...made.header, file }), made.lines);
+  }
+
+  /**
+   * Deletes a chat that is in the list. It makes the record of the deletion
+   * in a folder of its own, forced to disk, and then the marker. The record
+   * names this one file, with the lineage its header has in the reading
+   * taken here; a file that cannot be used is deleted by a record without
+   * a lineage.
+   *
+   * From the moment the marker is there the chat is out of the list for
+   * every reader. When this fails and the marker is not there, nothing is
+   * deleted. When it fails and the marker is there, the deletion holds: in
+   * forcing or closing the marker, in forcing its folder once more, or in
+   * the last look at the generation.
+   *
+   * Nothing is removed from the disk here: that is done apart, and a
+   * deletion holds whether or not it succeeds. Whoever owns the journal of
+   * the chat stops its turn and closes it before asking for this.
+   *
+   * The answer says why nothing was deleted when the name is of another
+   * generation than the present one, or names no row of the list: a chat
+   * that is not there, holds no turn, was deleted already, or was
+   * continued elsewhere.
+   *
+   * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
+   * @throws StoreRemoved when all saved chats were removed meanwhile.
+   * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
+   * @throws Error as the disk gives it, when the folder, the record or the marker could not be made or forced.
+   */
+  async delete(
+    ref: ChatRef,
+  ): Promise<{ readonly deleted: true } | { readonly why: 'removed' | 'not-found' }> {
+    const { generation, id } = this.#named(ref);
+    const seen = await this.read();
+    // A name of another generation is never looked up in the present one.
+    if (seen.generation !== generation) {
+      return { why: 'removed' };
+    }
+    const deletion = deletionOf(id, seen.journals, seen.deletions, this.#now());
+    if (deletion === undefined) {
+      return { why: 'not-found' };
+    }
+    const record = new TextEncoder().encode(JSON.stringify(deletionRecord(deletion)));
+    try {
+      const container = await this.#within(generation, DELETED);
+      if (container === undefined) {
+        // A row was read a moment ago, so its workspace had this folder.
+        throw new StoreRemoved();
+      }
+      const folder = await this.#reserve(container);
+      await this.#files.writeNew(join(container, folder, RECORD), record);
+      await this.#publish(generation, DELETED, folder);
+      if ((await this.#present()) !== generation) {
+        throw new StoreRemoved();
+      }
+    } catch (error) {
+      throw gone(error);
+    }
+    return { deleted: true };
   }
 
   /**
