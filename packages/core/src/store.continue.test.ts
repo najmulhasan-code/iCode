@@ -148,7 +148,7 @@ describe('going on with a chat in a new file', () => {
     ]);
   });
 
-  it('reads the source once, and writes nothing to it or beside it', async () => {
+  it('judges and copies the source from one reading, and writes nothing to it or beside it', async () => {
     const files = new MemoryFiles(ROOT);
     const source = await saved(files);
     const { store } = memory([B], files);
@@ -157,7 +157,8 @@ describe('going on with a chat in a new file', () => {
     continuing(await store.continue(source));
 
     const touching = files.log.filter((step) => step.includes(`journals/${A}`));
-    // Once for the reading of the workspace, and once for the copy.
+    // Once for the reading of the workspace, and once for the reading that
+    // is judged and copied.
     expect(touching.filter((step) => step.startsWith('read '))).toHaveLength(2);
     expect(touching.filter((step) => !/^(read|kind) /.test(step))).toEqual([]);
     expect(files.paths().filter((path) => path.includes(`journals/${A}`))).toHaveLength(3);
@@ -184,6 +185,7 @@ describe('going on with a chat in a new file', () => {
       why,
     });
     const session = await store.session(ref);
+    expect('messages' in session).toBe(true);
     expect('open' in session).toBe(false);
     // The next turn has the next number.
     await expect(journal.append('turn-start', start(2))).resolves.toMatchObject({ seq: 5 });
@@ -345,6 +347,64 @@ describe('going on with a chat in a new file', () => {
     }
   });
 
+  it('says where the chat went when it is asked again after a failure past the marker', async () => {
+    const files = new MemoryFiles(ROOT);
+    const source = await saved(files);
+    const { store } = memory([B], files);
+    files.before = (step) => {
+      if (step === `forceFolder ${HOME}/journals`) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+    };
+
+    await expect(store.continue(source)).rejects.toThrow('EIO');
+    files.before = () => undefined;
+
+    // The copy counts and is whole, and stands in place of the source.
+    expect(await store.continue(source)).toStrictEqual({
+      why: 'continued',
+      by: [{ generation: 1, workspace: WORKSPACE, id: B }],
+    });
+    expect(kinds(files, B)).toEqual(['header', 'turn-start', 'turn-end']);
+    expect(journalOf(files, B).end).toBe('clean');
+  });
+
+  it('makes a copy that came late when the chat is deleted while it is done', async () => {
+    const files = new MemoryFiles(ROOT);
+    const source = await saved(files);
+    const { store } = memory([B], files);
+    let reads = 0;
+    // Another window deletes the chat between the reading of the workspace
+    // and the copy.
+    files.before = (step) => {
+      if (step === `read ${HOME}/journals/${A}/journal.jsonl`) {
+        reads += 1;
+        if (reads === 2) {
+          files.entries.set(`${HOME}/deleted/${D}`, { kind: 'folder' });
+          const record = new TextEncoder().encode(
+            JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] })),
+          );
+          files.entries.set(`${HOME}/deleted/${D}/record.json`, {
+            kind: 'file',
+            bytes: record,
+            forced: record,
+          });
+          files.entries.set(`${HOME}/deleted/${D}/ready`, {
+            kind: 'file',
+            bytes: new Uint8Array(),
+            forced: new Uint8Array(),
+          });
+        }
+      }
+    };
+
+    const { ref } = continuing(await store.continue(source));
+
+    // The deletion holds: the copy descends from the deleted chat.
+    expect(await listed(store)).toEqual([]);
+    expect(await store.continue(ref)).toStrictEqual({ why: 'deleted' });
+  });
+
   it('fails as removed when all saved chats are removed while it is done', async () => {
     const files = new MemoryFiles(ROOT);
     const source = await saved(files);
@@ -469,6 +529,93 @@ describe('a chat that cannot be gone on with', () => {
     expect(await store.continue(source)).toStrictEqual({ why: 'continued', by: [next.ref] });
   });
 
+  it('holds no turn, and so is in no list', async () => {
+    const files = new MemoryFiles(ROOT);
+    const empty = await memory([A], files).store.create();
+    const { store } = memory([B], files);
+    const before = files.paths();
+
+    expect(await store.continue(empty.ref)).toStrictEqual({ why: 'not-found' });
+    expect(files.paths()).toEqual(before);
+  });
+
+  it('was continued as often as a chat may be', async () => {
+    const files = new MemoryFiles(ROOT);
+    const lineage = Array.from({ length: 1000 }, (_item, index) => ({
+      file: (index + 1).toString(16).padStart(32, '0'),
+      seq: 1,
+      sum: '0123456789abcdef',
+    }));
+    const header = { ...storeHeaderBody({ file: A, lineage, start: 0 }), format: 1 };
+    let sum = '';
+    const lines = [
+      ['header', header],
+      ['turn-start', start(0)],
+      ['turn-end', reply(0)],
+    ] as const;
+    const bytes = Buffer.concat(
+      lines.map(([t, body], seq) => {
+        const line = encodeLine({ seq, t, body }, sum);
+        sum = line.sum;
+        return line.bytes;
+      }),
+    );
+    for (const folder of [
+      `${ROOT}/1`,
+      HOME,
+      `${HOME}/journals`,
+      `${HOME}/deleted`,
+      `${HOME}/journals/${A}`,
+    ]) {
+      files.entries.set(folder, { kind: 'folder' });
+    }
+    files.put(`${HOME}/journals/${A}/journal.jsonl`, bytes);
+    files.put(`${HOME}/journals/${A}/ready`, new Uint8Array());
+    const { store } = memory([B], files);
+    const before = files.paths();
+
+    expect(await store.continue(ref(A))).toStrictEqual({ why: 'lineage-full' });
+    expect(files.paths()).toEqual(before);
+  });
+
+  it('is gone with all saved chats, removed between the reading of the workspace and the copy', async () => {
+    const { files, store } = await withChat();
+    files.before = (step) => {
+      if (
+        step === `kind ${HOME}/journals/${A}/journal.jsonl` ||
+        step === `kind ${HOME}/journals/${A}`
+      ) {
+        if (
+          files.log.filter((done) => done === `read ${HOME}/journals/${A}/journal.jsonl`).length ===
+          1
+        ) {
+          files.removeTree(`${ROOT}/1`);
+          files.entries.set(`${ROOT}/2`, { kind: 'folder' });
+        }
+      }
+    };
+
+    expect(await store.continue(ref(A))).toStrictEqual({ why: 'removed' });
+  });
+
+  it('has a link in place of its folder by the time it is copied', async () => {
+    const { files, store } = await withChat();
+    let done = false;
+    files.before = (step) => {
+      // Something else puts a link where the folder of the chat was, after
+      // the workspace was read.
+      if (step === `list ${HOME}/deleted` && !done) {
+        done = true;
+        files.entries.set(`${HOME}/journals/${A}`, { kind: 'link' });
+      }
+    };
+
+    expect(await store.continue(ref(A))).toStrictEqual({ why: 'damaged' });
+    expect(files.log.filter((step) => step.startsWith('read ') && step.includes(A))).toHaveLength(
+      1,
+    );
+  });
+
   it('ends with the line that says saving stopped', async () => {
     const files = new MemoryFiles(ROOT);
     const made = await memory([A], files).store.create();
@@ -546,8 +693,12 @@ describe('going on with a chat on a real disk', () => {
       flag: 'a',
     });
 
+    const sourcePath = `${at}/1/${WORKSPACE}/journals/${made.ref.id}/journal.jsonl`;
+    const sourceBefore = await diskFiles.read(sourcePath);
     const second = new Store({ files: diskFiles, root: at, workspace: WORKSPACE });
     const next = continuing(await second.continue(made.ref));
+    // The source is as it was, to the byte.
+    expect(Buffer.compare(await diskFiles.read(sourcePath), sourceBefore)).toBe(0);
     await next.journal.append('turn-start', start(3, 'after the restart'));
     await next.journal.append('turn-end', reply(3));
     await next.journal.close();

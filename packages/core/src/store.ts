@@ -239,6 +239,8 @@ export class Store {
    *
    * @throws StoreRemoved when all saved chats were removed meanwhile.
    * @throws StoreDamaged when something that is no folder stands in the way.
+   * @throws JournalStopped when the new file could not be written or forced to disk.
+   * @throws Error as the disk gives it, when a folder or the marker could not be made or forced.
    */
   async create(): Promise<{ ref: ChatRef; journal: Journal }> {
     const generation = await this.#prepare();
@@ -289,22 +291,36 @@ export class Store {
    * made, so a chat that another run wrote is copied: the new file starts
    * with the lines of the old one, chained anew, and the old one is left as
    * it is. The answer is the new chat, open and owned by this process, or
-   * why the chat cannot be gone on with.
+   * why the chat cannot be gone on with. A chat that holds no turn is in no
+   * list, and is answered as not found.
    *
-   * The source is read once, and what is judged is what is copied. Lines
-   * its writer adds afterwards are not in the copy; if it does add one, the
-   * source is a chat of its own again and both are in the list. A turn that
-   * is open at the end of the source is closed in the copy, and is never
-   * sent again by itself.
+   * What is judged is what is copied: both come from one reading of the
+   * source. Lines its writer adds afterwards are not in the copy; if it
+   * does add one, the source is a chat of its own again and both are in
+   * the list. A turn that is open at the end of the source is closed in the
+   * copy, and is never sent again by itself.
    *
    * The new file counts from the moment its marker is there, which is
    * before this returns and so before a line of its own is added to it.
-   * From then on the source is out of the list. When a step fails, the
-   * source is as it was and still in the list.
+   * From then on the source is out of the list.
+   *
+   * When a step before the marker fails, the source is as it was and still
+   * in the list. When a step after the marker fails, which is forcing the
+   * folders and the last look at the generation, this fails though the copy
+   * counts: it is whole, it stands in the list in place of the source, and
+   * nobody holds it. Whoever asked reads the list again and goes on from
+   * the chat that is there.
+   *
+   * A deletion of the source that is made while this runs is not seen by
+   * it. The copy is then a copy that came late, and is deleted when it is
+   * next read, as the person asked. Whoever writes a chat asks now and then
+   * whether it is still there.
    *
    * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
    * @throws StoreRemoved when all saved chats were removed meanwhile.
    * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
+   * @throws JournalStopped when the new file could not be written or forced to disk.
+   * @throws Error as the disk gives it, when a folder or the marker could not be made or forced.
    */
   async continue(
     ref: ChatRef,
@@ -321,14 +337,22 @@ export class Store {
       return { why: 'removed' };
     }
     const journals = await this.#within(generation, JOURNALS);
+    const found = seen.journals.find((journal) => journal.id === id);
+    // Asked again just before it is read, as when one chat is read: a link
+    // with the name of a chat is not gone through.
     const bytes =
-      journals !== undefined && seen.journals.some((journal) => journal.id === id)
+      journals !== undefined &&
+      found !== undefined &&
+      (await this.#files.kind(join(journals, id))) === 'folder'
         ? await this.#bytes(join(journals, id, JOURNAL)).catch(() => undefined)
         : undefined;
     if (bytes === undefined) {
+      // All saved chats may have been removed since the workspace was read.
+      if ((await this.#present()) !== generation) {
+        return { why: 'removed' };
+      }
       // Not among the journals with a marker, or its journal is gone or
-      // cannot be read: what the reading found of it says which.
-      const found = seen.journals.find((journal) => journal.id === id);
+      // cannot be read.
       return { why: found === undefined ? 'not-found' : 'damaged' };
     }
     // This reading is the one that is copied. The chat is judged by it, in
@@ -340,6 +364,11 @@ export class Store {
       seen.journals.map((journal) => (journal.id === id ? source : journal)),
       seen.deletions,
     );
+    // A chat without a turn is in no list. A copy of it would hold no turn
+    // either, hide nothing, and only leave a folder behind.
+    if (!('why' in verdict) && verdict.turns === 0) {
+      return { why: 'not-found' };
+    }
     if ('why' in verdict) {
       return verdict.why === 'continued'
         ? {
