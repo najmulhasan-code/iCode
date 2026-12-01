@@ -43,6 +43,12 @@ import {
 // So each folder below the root is asked what it is, from the generation
 // down, before anything in it is read or made. The root is given by whoever
 // uses the store, and is taken as it is.
+//
+// Asking and then reading are two steps. A program that puts a link where
+// a folder or a file was, between the two, is gone through. The store is
+// for programs that work together, and does not defend against one that
+// does not: that would need every file to be reached from an open folder,
+// which these file operations do not offer.
 
 const JOURNAL = 'journal.jsonl';
 const RECORD = 'record.json';
@@ -135,15 +141,18 @@ export class Store {
 
   /** @throws StoreRefusal when the workspace is not named by a hash. */
   constructor(options: StoreOptions) {
-    if (!WORKSPACE.test(options.workspace)) {
+    // Taken once: what is checked is what is used, whatever the object that
+    // was given answers when it is asked again. The root is taken as it is.
+    const { files, root, workspace, app, now, newId } = options;
+    if (typeof workspace !== 'string' || !WORKSPACE.test(workspace)) {
       throw new StoreRefusal('a workspace is named by 64 hexadecimal digits');
     }
-    this.#files = options.files;
-    this.#root = options.root;
-    this.#workspace = options.workspace;
-    this.#app = options.app;
-    this.#now = options.now ?? Date.now;
-    this.#newId = options.newId ?? (() => randomBytes(16).toString('hex'));
+    this.#files = files;
+    this.#root = root;
+    this.#workspace = workspace;
+    this.#app = app;
+    this.#now = now ?? Date.now;
+    this.#newId = newId ?? (() => randomBytes(16).toString('hex'));
   }
 
   #folder(generation: number, ...parts: readonly string[]): string {
@@ -227,8 +236,9 @@ export class Store {
    *
    * When a step before the marker fails, the folder stays without one and
    * counts for nothing; it keeps its id from being used again. When a step
-   * after the marker fails, which is forcing the folders and the last look
-   * at the generation, the start is told as failed though the chat counts:
+   * after the marker fails, which is forcing its folder once more and the
+   * last look at the generation, the start is told as failed though the
+   * chat counts:
    * it holds no turn, nobody writes to it, and it is in no list.
    *
    * A chat started at the moment at which all saved chats are removed is
@@ -275,7 +285,7 @@ export class Store {
     let journal: Journal;
     try {
       journal = await Journal.create(file, body, lines);
-      await this.#publish(folder, this.#folder(generation, JOURNALS));
+      await this.#publish(generation, JOURNALS, id);
       if ((await this.#present()) !== generation) {
         throw new StoreRemoved();
       }
@@ -305,16 +315,15 @@ export class Store {
    * From then on the source is out of the list.
    *
    * When a step before the marker fails, the source is as it was and still
-   * in the list. When a step after the marker fails, which is forcing the
-   * folders and the last look at the generation, this fails though the copy
-   * counts: it is whole, it stands in the list in place of the source, and
+   * in the list. When a step after the marker fails, which is forcing its
+   * folder once more and the last look at the generation, this fails though
+   * the copy counts: it is whole, it stands in the list in place of the source, and
    * nobody holds it. Whoever asked reads the list again and goes on from
    * the chat that is there.
    *
    * A deletion of the source that is made while this runs is not seen by
-   * it. The copy is then a copy that came late, and is deleted when it is
-   * next read, as the person asked. Whoever writes a chat asks now and then
-   * whether it is still there.
+   * it. The copy is then a chat of its own: a deletion takes the one file
+   * it names. It is in the list, and can be deleted too.
    *
    * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
    * @throws StoreRemoved when all saved chats were removed meanwhile.
@@ -450,15 +459,29 @@ export class Store {
   }
 
   /**
-   * Makes what is in a folder count: the marker, made after everything
-   * beside it was forced to disk, and then the folders, where the system
-   * can force a folder.
+   * Makes what is in the folder `id` of a container count. First every
+   * folder on the way to it is forced to disk, from the root down, and then
+   * the folder itself: so everything the marker rests on is forced before
+   * the marker is made. Then the marker, and the folder once more for it.
+   *
+   * The whole way is forced each time, also where this process made none
+   * of its folders. Another process may have made one a moment ago and not
+   * forced it yet, and a marker must not rest on that. A folder is forced
+   * where the system can do that.
    */
-  async #publish(folder: string, parent: string): Promise<void> {
-    await this.#files.forceFolder(folder);
+  async #publish(generation: number, container: string, id: string): Promise<void> {
+    const folder = this.#folder(generation, container, id);
+    for (const path of [
+      this.#root,
+      join(this.#root, String(generation)),
+      this.#folder(generation),
+      this.#folder(generation, container),
+      folder,
+    ]) {
+      await this.#files.forceFolder(path);
+    }
     await this.#files.writeNew(join(folder, READY), new Uint8Array());
     await this.#files.forceFolder(folder);
-    await this.#files.forceFolder(parent);
   }
 
   /**

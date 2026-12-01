@@ -139,10 +139,15 @@ describe('going on with a chat in a new file', () => {
       steps.indexOf(`writeNew ${folder}/ready`),
     );
     expect(steps.filter((step) => step.startsWith('write ')).length).toBe(3);
-    expect(steps.slice(-5)).toEqual([
+    expect(steps.slice(-9)).toEqual([
+      // The whole way to its folder, from the root down.
+      `forceFolder ${ROOT}`,
+      `forceFolder ${ROOT}/1`,
+      `forceFolder ${HOME}`,
+      `forceFolder ${HOME}/journals`,
+      `forceFolder ${folder}`,
       `writeNew ${folder}/ready`,
       `forceFolder ${folder}`,
-      `forceFolder ${HOME}/journals`,
       `list ${ROOT}`,
       `kind ${ROOT}/1`,
     ]);
@@ -306,7 +311,7 @@ describe('going on with a chat in a new file', () => {
     for (const [step, list] of seen.slice(marker + 1)) {
       expect(list, step).toEqual([B]);
     }
-    expect(seen.length - marker - 1).toBe(2);
+    expect(seen.length - marker - 1).toBe(1);
   });
 
   it('leaves the source in the list when any one step of making the new file fails', async () => {
@@ -317,7 +322,7 @@ describe('going on with a chat in a new file', () => {
     const from = clean.log.indexOf(`makeFolder ${HOME}/journals/${B}`);
     const steps = clean.log.slice(from);
     const marker = steps.indexOf(`writeNew ${HOME}/journals/${B}/ready`);
-    expect(steps.length).toBe(12);
+    expect(steps.length).toBe(15);
 
     for (const [place, failing] of steps.entries()) {
       const files = new MemoryFiles(ROOT);
@@ -351,9 +356,14 @@ describe('going on with a chat in a new file', () => {
     const files = new MemoryFiles(ROOT);
     const source = await saved(files);
     const { store } = memory([B], files);
+    let forced = 0;
     files.before = (step) => {
-      if (step === `forceFolder ${HOME}/journals`) {
-        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      // The folder of the copy is forced once before its marker and once after.
+      if (step === `forceFolder ${HOME}/journals/${B}`) {
+        forced += 1;
+        if (forced === 2) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
       }
     };
 
@@ -369,7 +379,7 @@ describe('going on with a chat in a new file', () => {
     expect(journalOf(files, B).end).toBe('clean');
   });
 
-  it('makes a copy that came late when the chat is deleted while it is done', async () => {
+  it('makes a chat of its own when the source is deleted while it is done', async () => {
     const files = new MemoryFiles(ROOT);
     const source = await saved(files);
     const { store } = memory([B], files);
@@ -382,7 +392,7 @@ describe('going on with a chat in a new file', () => {
         if (reads === 2) {
           files.entries.set(`${HOME}/deleted/${D}`, { kind: 'folder' });
           const record = new TextEncoder().encode(
-            JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] })),
+            JSON.stringify(deletionRecord({ file: A, lineage: [] })),
           );
           files.entries.set(`${HOME}/deleted/${D}/record.json`, {
             kind: 'file',
@@ -398,11 +408,14 @@ describe('going on with a chat in a new file', () => {
       }
     };
 
-    const { ref } = continuing(await store.continue(source));
+    const { ref, journal } = continuing(await store.continue(source));
 
-    // The deletion holds: the copy descends from the deleted chat.
-    expect(await listed(store)).toEqual([]);
-    expect(await store.continue(ref)).toStrictEqual({ why: 'deleted' });
+    // The deletion took the file it named. The copy is another file, which
+    // this window asked for: it is in the list, and can be written to and
+    // deleted like any chat.
+    expect(await listed(store)).toEqual([B]);
+    await turns(journal, 1, 1);
+    expect((await store.list())[0]).toMatchObject({ id: B, turns: 2, ref });
   });
 
   it('fails as removed when all saved chats are removed while it is done', async () => {
@@ -514,7 +527,7 @@ describe('a chat that cannot be gone on with', () => {
     files.entries.set(`${HOME}/deleted/${D}`, { kind: 'folder' });
     files.put(
       `${HOME}/deleted/${D}/record.json`,
-      utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+      utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))),
     );
     files.put(`${HOME}/deleted/${D}/ready`, new Uint8Array());
 
