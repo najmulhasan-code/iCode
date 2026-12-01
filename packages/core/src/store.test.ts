@@ -525,11 +525,7 @@ describe('reading a workspace', () => {
   it('fails the reading when the record of a deletion cannot be read, so that no deleted chat comes back', async () => {
     const { files, store } = memory();
     put(files, A, { journal: journalBytes(A) });
-    putDeletion(
-      files,
-      C,
-      utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
-    );
+    putDeletion(files, C, utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))));
     files.before = (step) => {
       if (step === `read ${HOME}/deleted/${C}/record.json`) {
         throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
@@ -584,7 +580,7 @@ describe('reading a workspace', () => {
     putDeletion(
       files,
       'e'.repeat(32),
-      utf8(JSON.stringify(deletionRecord({ file: B, lineage: [], keeps: [] }))),
+      utf8(JSON.stringify(deletionRecord({ file: B, lineage: [] }))),
     );
     files.log.length = 0;
 
@@ -717,11 +713,7 @@ describe('reading a workspace', () => {
     const { files, store } = memory();
     put(files, A, { journal: journalBytes(A) });
     put(files, B, { journal: journalBytes(B) });
-    putDeletion(
-      files,
-      C,
-      utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
-    );
+    putDeletion(files, C, utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))));
 
     expect((await store.list()).map((row) => row.id)).toEqual([B]);
   });
@@ -733,7 +725,7 @@ describe('reading a workspace', () => {
         putDeletion(
           files,
           C,
-          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))),
           false,
         );
       },
@@ -744,14 +736,14 @@ describe('reading a workspace', () => {
         putDeletion(
           files,
           C,
-          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] })).slice(0, 30)),
+          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] })).slice(0, 30)),
         );
       },
     ],
     [
       'whose record is not valid',
       (files) => {
-        putDeletion(files, C, utf8(JSON.stringify({ format: 1, file: A, lineage: [] })));
+        putDeletion(files, C, utf8(JSON.stringify({ format: 1, file: A })));
       },
     ],
     [
@@ -766,7 +758,7 @@ describe('reading a workspace', () => {
         files.entries.set(`${HOME}/deleted/x`, { kind: 'folder' });
         files.put(
           `${HOME}/deleted/x/record.json`,
-          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+          utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))),
         );
         files.put(`${HOME}/deleted/x/ready`, new Uint8Array());
       },
@@ -787,7 +779,7 @@ describe('reading a workspace', () => {
       (files) => {
         files.entries.set(`${HOME}/deleted/${C}/record.json`, {
           kind: 'link',
-          bytes: utf8(JSON.stringify(deletionRecord({ file: A, lineage: [], keeps: [] }))),
+          bytes: utf8(JSON.stringify(deletionRecord({ file: A, lineage: [] }))),
         });
       },
     ],

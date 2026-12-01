@@ -312,9 +312,8 @@ export class Store {
    * the chat that is there.
    *
    * A deletion of the source that is made while this runs is not seen by
-   * it. The copy is then a copy that came late, and is deleted when it is
-   * next read, as the person asked. Whoever writes a chat asks now and then
-   * whether it is still there.
+   * it. The copy is then a chat of its own: a deletion takes the one file
+   * it names. It is in the list, and can be deleted too.
    *
    * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
    * @throws StoreRemoved when all saved chats were removed meanwhile.
