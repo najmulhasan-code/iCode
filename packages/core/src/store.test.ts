@@ -339,6 +339,23 @@ describe('starting a chat', () => {
     ]);
   });
 
+  it.each([ROOT, `${ROOT}/1`, HOME, `${HOME}/journals`, `${HOME}/journals/${A}`])(
+    'makes no marker when forcing %s fails',
+    async (folder) => {
+      const { files, store } = memory();
+      files.before = (step) => {
+        if (step === `forceFolder ${folder}`) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+      };
+
+      await expect(store.create()).rejects.toThrow('EIO');
+
+      expect(files.entries.has(`${HOME}/journals/${A}/ready`)).toBe(false);
+      expect(await store.list()).toEqual([]);
+    },
+  );
+
   it.each(['journals', 'deleted'])(
     'forces the workspace when only the folder %s was missing in it',
     async (missing) => {
@@ -1193,6 +1210,21 @@ describe('writing a new file whole', () => {
       expect(file.written).toHaveLength(1);
     },
   );
+
+  it('tells the failure of a write that comes after a part was taken', async () => {
+    let asked = 0;
+    const file = {
+      write: () => {
+        asked += 1;
+        return asked === 1
+          ? Promise.resolve({ bytesWritten: 4 })
+          : Promise.reject(new Error('EIO'));
+      },
+    };
+
+    await expect(writeWhole(file, new Uint8Array(10))).rejects.toThrow('EIO');
+    expect(asked).toBe(2);
+  });
 
   it('fails when a later write takes nothing', async () => {
     const file = taking([4, 0]);
