@@ -64,8 +64,9 @@ export interface StoreHeader {
  *
  * The lineage keeps the older files of the chat out of the list while they
  * end where they were continued. A record is relied on as it stands, so
- * its lineage must be that of its chat and nothing else; while the chat is
- * still there and sound, the header of the chat is used in its place.
+ * its lineage must be that of its chat and nothing else. The file of the
+ * chat is never asked in its place: a chat deleted while it could not be
+ * read has a record without a lineage, and its older files stay chats.
  */
 export interface Deletion {
   readonly file: string;
@@ -413,28 +414,21 @@ export function decide(journals: readonly SeenJournal[], deletions: readonly Del
   // Where files were continued, by journals that stay and by deletions.
   const byJournal = new Set<string>();
   const byDeletion = new Set<string>();
-  const present = new Set<string>();
   for (const journal of journals) {
-    if (journal.state !== 'sound') {
-      continue;
-    }
-    // The chat of a deletion that is still there: its own header says
-    // where its older files were continued, and the record is not asked.
-    if (deleted.has(journal.id)) {
-      present.add(journal.id);
-    }
-    if (journal.turns === 0) {
+    // What a deleted chat continued is said by the record of its deletion
+    // alone, as it was written. The file of the chat is not asked: it may
+    // be unreadable at one reading, readable at the next and gone after,
+    // and a decision that followed it would change each time.
+    if (journal.state !== 'sound' || deleted.has(journal.id) || journal.turns === 0) {
       continue;
     }
     for (const entry of journal.header.lineage) {
-      (deleted.has(journal.id) ? byDeletion : byJournal).add(place(entry));
+      byJournal.add(place(entry));
     }
   }
   for (const deletion of deletions) {
-    if (!present.has(deletion.file)) {
-      for (const entry of deletion.lineage) {
-        byDeletion.add(place(entry));
-      }
+    for (const entry of deletion.lineage) {
+      byDeletion.add(place(entry));
     }
   }
   const rows: Row[] = [];

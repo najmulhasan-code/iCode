@@ -884,32 +884,48 @@ describe('deleting a chat', () => {
     expect(decided.removable).toEqual(new Set([A]));
   });
 
-  it('keeps the older files out of the list by the header of the deleted chat, whatever its record holds', () => {
+  it('takes what a deletion continued from its record alone, also when the chat can be read again', () => {
+    const a = file(A, [...turn(0), SEAL]);
+    const b = continued(B, A, a, [...turn(1), SEAL]);
+    const unreadable = seeJournal(B, { ...b.reading, end: 'damaged', reason: 'a bad line' });
+    // Chosen while it could not be read: both files are rows, and the
+    // record holds no lineage.
+    const before = [seeJournal(A, a), unreadable];
+    expect(ids(decide(before, []).rows)).toEqual([A, B]);
+    const deletion = deleting(B, before);
+    expect(deletion.lineage).toEqual([]);
+
+    // Unreadable, readable again, removed: the older file is a chat in the
+    // list each time, and never one that may be removed.
+    for (const journals of [before, [seeJournal(A, a), b.seen], [seeJournal(A, a)]]) {
+      const decided = decide(journals, [deletion]);
+      expect(ids(decided.rows)).toEqual([A]);
+      expect(decided.removable.has(A)).toBe(false);
+    }
+    expect(decide([seeJournal(A, a), b.seen], [deletion]).removable).toEqual(new Set([B]));
+  });
+
+  it('does not ask the header of a deleted chat for what the record leaves out', () => {
     const a = file(A, [...turn(0), SEAL]);
     const b = continued(B, A, a, [...turn(1), SEAL]);
     const c = continued(C, B, b.reading, [...turn(2), SEAL]);
     const journals = [seeJournal(A, a), b.seen, c.seen];
 
-    // A record without the lineage, as a mistaken writer might leave it.
+    // A record without the lineage: the file it continued is a chat again.
     const decided = decide(journals, [plain(C)]);
 
-    expect(decided.rows).toEqual([]);
-    expect(decided.removable).toEqual(new Set([A, B, C]));
-    expect(continuable(B, journals, [plain(C)])).toStrictEqual({ why: 'deleted' });
+    expect(ids(decided.rows)).toEqual([B]);
+    expect(decided.removable).toEqual(new Set([C]));
   });
 
-  it('does not take the lineage from a record while the chat itself is there to say it', () => {
+  it('relies on the record as it stands, whether the chat is there or gone', () => {
     const lonely = seen(A, [...turn(0), SEAL]);
     const chosen = seen(B, [...turn(0), SEAL]);
-    // A record that claims, wrongly, that its chat continued A where A ends.
-    const wrong: Deletion = { file: B, lineage: [{ file: A, ...sound(lonely).last }] };
+    // A record that says its chat continued A where A ends.
+    const record: Deletion = { file: B, lineage: [{ file: A, ...sound(lonely).last }] };
 
-    const decided = decide([lonely, chosen], [wrong]);
-
-    expect(ids(decided.rows)).toEqual([A]);
-    expect(decided.removable).toEqual(new Set([B]));
-    // With the chat gone, the record is all there is, and it is relied on.
-    expect(decide([lonely], [wrong]).rows).toEqual([]);
+    expect(decide([lonely, chosen], [record]).rows).toEqual([]);
+    expect(decide([lonely], [record]).rows).toEqual([]);
   });
 
   it('relies on the record for the older files when the deleted chat is there and damaged', () => {
