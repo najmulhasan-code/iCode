@@ -139,8 +139,11 @@ describe('going on with a chat in a new file', () => {
       steps.indexOf(`writeNew ${folder}/ready`),
     );
     expect(steps.filter((step) => step.startsWith('write ')).length).toBe(3);
-    expect(steps.slice(-6)).toEqual([
-      // Its folder is new in the folder of the journals. Nothing above is.
+    expect(steps.slice(-9)).toEqual([
+      // The whole way to its folder, from the root down.
+      `forceFolder ${ROOT}`,
+      `forceFolder ${ROOT}/1`,
+      `forceFolder ${HOME}`,
       `forceFolder ${HOME}/journals`,
       `forceFolder ${folder}`,
       `writeNew ${folder}/ready`,
@@ -319,7 +322,7 @@ describe('going on with a chat in a new file', () => {
     const from = clean.log.indexOf(`makeFolder ${HOME}/journals/${B}`);
     const steps = clean.log.slice(from);
     const marker = steps.indexOf(`writeNew ${HOME}/journals/${B}/ready`);
-    expect(steps.length).toBe(12);
+    expect(steps.length).toBe(15);
 
     for (const [place, failing] of steps.entries()) {
       const files = new MemoryFiles(ROOT);

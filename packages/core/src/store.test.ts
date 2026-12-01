@@ -310,7 +310,8 @@ describe('starting a chat', () => {
     ]);
   });
 
-  it('forces only the folders in which something was newly made', async () => {
+  it('forces the whole way for every chat, also where it made no folder on it', async () => {
+    // Another process may have made a folder a moment ago and not forced it yet.
     const { files, store } = memory([A, B, C]);
     await store.create();
     const forced = (from: number) =>
@@ -320,6 +321,9 @@ describe('starting a chat', () => {
     let from = files.log.length;
     await store.create();
     expect(forced(from)).toEqual([
+      `forceFolder ${ROOT}`,
+      `forceFolder ${ROOT}/1`,
+      `forceFolder ${HOME}`,
       `forceFolder ${HOME}/journals`,
       `forceFolder ${HOME}/journals/${B}`,
       `forceFolder ${HOME}/journals/${B}`,
@@ -331,6 +335,7 @@ describe('starting a chat', () => {
     from = files.log.length;
     await second.create();
     expect(forced(from)).toEqual([
+      `forceFolder ${ROOT}`,
       `forceFolder ${ROOT}/1`,
       `forceFolder ${ROOT}/1/${other}`,
       `forceFolder ${ROOT}/1/${other}/journals`,
@@ -353,24 +358,6 @@ describe('starting a chat', () => {
 
       expect(files.entries.has(`${HOME}/journals/${A}/ready`)).toBe(false);
       expect(await store.list()).toEqual([]);
-    },
-  );
-
-  it.each(['journals', 'deleted'])(
-    'forces the workspace when only the folder %s was missing in it',
-    async (missing) => {
-      const { files, store } = memory();
-      const other = missing === 'journals' ? 'deleted' : 'journals';
-      for (const folder of [`${ROOT}/1`, HOME, `${HOME}/${other}`]) {
-        files.entries.set(folder, { kind: 'folder' });
-      }
-
-      await store.create();
-
-      expect(files.log.filter((step) => step.startsWith('forceFolder')).slice(0, 2)).toEqual([
-        `forceFolder ${HOME}`,
-        `forceFolder ${HOME}/journals`,
-      ]);
     },
   );
 

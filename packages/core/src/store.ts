@@ -189,14 +189,12 @@ export class Store {
   }
 
   /**
-   * Makes a folder that may exist already, and says whether it made it.
-   * What exists there must be a folder: a file or a link with its name is
-   * not gone through.
+   * Makes a folder that may exist already. What exists there must be a
+   * folder: a file or a link with its name is not gone through.
    */
-  async #make(path: string): Promise<boolean> {
+  async #make(path: string): Promise<void> {
     try {
       await this.#files.makeFolder(path);
-      return true;
     } catch (error) {
       if (!hasCode(error, 'EEXIST')) {
         throw error;
@@ -204,44 +202,32 @@ export class Store {
       if ((await this.#files.kind(path)) !== 'folder') {
         throw new StoreDamaged(path);
       }
-      return false;
     }
   }
 
   /**
    * The generation a new chat is made in, with the folders of this
-   * workspace in it, made as far as they are not there. `force` names the
-   * folders in which one was newly made, from the root down: each must be
-   * forced to disk before anything below counts, or a power cut could leave
-   * a chat whose folders are gone.
+   * workspace in it, made as far as they are not there.
    *
    * @throws StoreRemoved when the generation is gone meanwhile.
    * @throws StoreDamaged when something that is no folder stands in the way.
    */
-  async #prepare(): Promise<{ generation: number; force: string[] }> {
-    const force: string[] = [];
+  async #prepare(): Promise<number> {
     let generation = await this.#present();
     if (generation === undefined) {
       // The first one. Another process may make it at the same moment, and
       // then it is the same generation.
-      if (await this.#make(join(this.#root, '1'))) {
-        force.push(this.#root);
-      }
+      await this.#make(join(this.#root, '1'));
       generation = 1;
     }
     try {
-      if (await this.#make(this.#folder(generation))) {
-        force.push(join(this.#root, String(generation)));
-      }
-      const journals = await this.#make(this.#folder(generation, JOURNALS));
-      const deleted = await this.#make(this.#folder(generation, DELETED));
-      if (journals || deleted) {
-        force.push(this.#folder(generation));
-      }
+      await this.#make(this.#folder(generation));
+      await this.#make(this.#folder(generation, JOURNALS));
+      await this.#make(this.#folder(generation, DELETED));
     } catch (error) {
       throw gone(error);
     }
-    return { generation, force };
+    return generation;
   }
 
   /**
@@ -267,8 +253,8 @@ export class Store {
    * @throws Error as the disk gives it, when a folder or the marker could not be made or forced.
    */
   async create(): Promise<{ ref: ChatRef; journal: Journal }> {
-    const { generation, force } = await this.#prepare();
-    return this.#begin(generation, (id) => ({ file: id, lineage: [], start: 0 }), [], force);
+    const generation = await this.#prepare();
+    return this.#begin(generation, (id) => ({ file: id, lineage: [], start: 0 }), []);
   }
 
   /**
@@ -280,7 +266,6 @@ export class Store {
     generation: number,
     header: (id: string) => StoreHeader,
     lines: readonly JournalLine[],
-    force: readonly string[] = [],
   ): Promise<{ ref: ChatRef; journal: Journal }> {
     const id = await this.#reserve(this.#folder(generation, JOURNALS));
     const folder = this.#folder(generation, JOURNALS, id);
@@ -300,7 +285,7 @@ export class Store {
     let journal: Journal;
     try {
       journal = await Journal.create(file, body, lines);
-      await this.#publish(folder, [...force, this.#folder(generation, JOURNALS)]);
+      await this.#publish(generation, JOURNALS, id);
       if ((await this.#present()) !== generation) {
         throw new StoreRemoved();
       }
@@ -474,17 +459,27 @@ export class Store {
   }
 
   /**
-   * Makes what is in a folder count. First every folder above it in which
-   * something was newly made is forced to disk, from the root down, and
-   * then the folder itself: so everything the marker rests on is forced
-   * before the marker is made. Then the marker, and the folder once more
-   * for it. A folder is forced where the system can do that.
+   * Makes what is in the folder `id` of a container count. First every
+   * folder on the way to it is forced to disk, from the root down, and then
+   * the folder itself: so everything the marker rests on is forced before
+   * the marker is made. Then the marker, and the folder once more for it.
+   *
+   * The whole way is forced each time, also where this process made none
+   * of its folders. Another process may have made one a moment ago and not
+   * forced it yet, and a marker must not rest on that. A folder is forced
+   * where the system can do that.
    */
-  async #publish(folder: string, above: readonly string[]): Promise<void> {
-    for (const path of above) {
+  async #publish(generation: number, container: string, id: string): Promise<void> {
+    const folder = this.#folder(generation, container, id);
+    for (const path of [
+      this.#root,
+      join(this.#root, String(generation)),
+      this.#folder(generation),
+      this.#folder(generation, container),
+      folder,
+    ]) {
       await this.#files.forceFolder(path);
     }
-    await this.#files.forceFolder(folder);
     await this.#files.writeNew(join(folder, READY), new Uint8Array());
     await this.#files.forceFolder(folder);
   }
