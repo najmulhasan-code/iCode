@@ -405,9 +405,10 @@ export class Store {
    * a lineage.
    *
    * From the moment the marker is there the chat is out of the list for
-   * every reader. When a step before the marker fails, nothing is deleted.
-   * When a step after it fails, which is forcing its folder once more and
-   * the last look at the generation, this fails though the deletion holds.
+   * every reader. When this fails and the marker is not there, nothing is
+   * deleted. When it fails and the marker is there, the deletion holds: in
+   * forcing or closing the marker, in forcing its folder once more, or in
+   * the last look at the generation.
    *
    * Nothing is removed from the disk here: that is done apart, and a
    * deletion holds whether or not it succeeds. Whoever owns the journal of

@@ -236,6 +236,25 @@ describe('deleting a chat', () => {
     }
   });
 
+  it('holds when the marker is made and the making of it is then told as failed', async () => {
+    // On a disk, a marker can be there though forcing or closing it failed.
+    const files = new MemoryFiles(ROOT);
+    const chosen = await saved(files, A);
+    const { store } = memory([B, C], files);
+    const marker = `${HOME}/deleted/${B}/ready`;
+    files.before = (step) => {
+      if (step === `writeNew ${marker}`) {
+        files.put(marker, new Uint8Array());
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
+    };
+
+    await expect(store.delete(chosen)).rejects.toThrow('EIO');
+
+    expect(await listed(store)).toEqual([]);
+    expect(await store.delete(chosen)).toStrictEqual({ why: 'not-found' });
+  });
+
   it('holds when two windows delete the same chat at once', async () => {
     const files = new MemoryFiles(ROOT);
     const chosen = await saved(files, A);
