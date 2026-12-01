@@ -139,10 +139,12 @@ describe('going on with a chat in a new file', () => {
       steps.indexOf(`writeNew ${folder}/ready`),
     );
     expect(steps.filter((step) => step.startsWith('write ')).length).toBe(3);
-    expect(steps.slice(-5)).toEqual([
+    expect(steps.slice(-6)).toEqual([
+      // Its folder is new in the folder of the journals. Nothing above is.
+      `forceFolder ${HOME}/journals`,
+      `forceFolder ${folder}`,
       `writeNew ${folder}/ready`,
       `forceFolder ${folder}`,
-      `forceFolder ${HOME}/journals`,
       `list ${ROOT}`,
       `kind ${ROOT}/1`,
     ]);
@@ -306,7 +308,7 @@ describe('going on with a chat in a new file', () => {
     for (const [step, list] of seen.slice(marker + 1)) {
       expect(list, step).toEqual([B]);
     }
-    expect(seen.length - marker - 1).toBe(2);
+    expect(seen.length - marker - 1).toBe(1);
   });
 
   it('leaves the source in the list when any one step of making the new file fails', async () => {
@@ -351,9 +353,14 @@ describe('going on with a chat in a new file', () => {
     const files = new MemoryFiles(ROOT);
     const source = await saved(files);
     const { store } = memory([B], files);
+    let forced = 0;
     files.before = (step) => {
-      if (step === `forceFolder ${HOME}/journals`) {
-        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      // The folder of the copy is forced once before its marker and once after.
+      if (step === `forceFolder ${HOME}/journals/${B}`) {
+        forced += 1;
+        if (forced === 2) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
       }
     };
 

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { encodeLine, readJournal } from './journal.js';
 import { turnEndBody, turnStartBody } from './sessionRecords.js';
 import { type ChatRef, Store, StoreDamaged, StoreRefusal, StoreRemoved } from './store.js';
-import { diskFiles, hasCode } from './storeFiles.js';
+import { closing, diskFiles, forceOpened, hasCode, writeWhole } from './storeFiles.js';
 import { deletionRecord, readStoreHeader, storeHeaderBody } from './storeRules.js';
 import { MemoryFiles, type Step } from './testing/memoryFiles.js';
 
@@ -94,6 +94,35 @@ function putDeletion(
 const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 describe('a store', () => {
+  it('takes the name of its workspace once: what it checked is what it uses', async () => {
+    const files = new MemoryFiles(ROOT);
+    let asked = 0;
+    const options = {
+      files,
+      root: ROOT,
+      newId: () => A,
+      get workspace() {
+        asked += 1;
+        return asked > 1 ? '../../outside' : WORKSPACE;
+      },
+    };
+
+    const store = new Store(options);
+    await store.create();
+
+    expect(asked).toBe(1);
+    expect(files.log.filter((step) => step.includes('..'))).toEqual([]);
+    expect(files.entries.has(`${HOME}/journals/${A}/ready`)).toBe(true);
+  });
+
+  it('is not made for a workspace that is no text, though it reads as a valid one', () => {
+    const disguised = { toString: () => WORKSPACE } as unknown as string;
+
+    expect(
+      () => new Store({ files: new MemoryFiles(ROOT), root: ROOT, workspace: disguised }),
+    ).toThrow(StoreRefusal);
+  });
+
   it.each([
     '',
     'workspace',
@@ -254,9 +283,10 @@ describe('starting a chat', () => {
     await expect(journal.append('turn-start', start(0))).resolves.toMatchObject({ seq: 1 });
   });
 
-  it('makes the marker only after the journal was forced to disk, and then forces the folders', async () => {
+  it('makes the marker only after the journal and every folder above it were forced to disk', async () => {
     const { files, store } = memory();
 
+    // The first chat of a store: every folder on the way is new.
     await store.create();
 
     const folder = `${HOME}/journals/${A}`;
@@ -266,15 +296,66 @@ describe('starting a chat', () => {
       `openNew ${folder}/journal.jsonl`,
       `write ${folder}/journal.jsonl`,
       `sync ${folder}/journal.jsonl`,
+      // Each folder in which one was newly made, from the root down.
+      `forceFolder ${ROOT}`,
+      `forceFolder ${ROOT}/1`,
+      `forceFolder ${HOME}`,
+      `forceFolder ${HOME}/journals`,
       `forceFolder ${folder}`,
       `writeNew ${folder}/ready`,
       `forceFolder ${folder}`,
-      `forceFolder ${HOME}/journals`,
       // A last look: whether all saved chats were removed meanwhile.
       `list ${ROOT}`,
       `kind ${ROOT}/1`,
     ]);
   });
+
+  it('forces only the folders in which something was newly made', async () => {
+    const { files, store } = memory([A, B, C]);
+    await store.create();
+    const forced = (from: number) =>
+      files.log.slice(from).filter((step) => step.startsWith('forceFolder'));
+
+    // A second chat in the same workspace: only its own folder is new.
+    let from = files.log.length;
+    await store.create();
+    expect(forced(from)).toEqual([
+      `forceFolder ${HOME}/journals`,
+      `forceFolder ${HOME}/journals/${B}`,
+      `forceFolder ${HOME}/journals/${B}`,
+    ]);
+
+    // The first chat of another workspace in a generation that is there.
+    const other = 'b'.repeat(64);
+    const second = new Store({ files, root: ROOT, workspace: other, newId: () => C });
+    from = files.log.length;
+    await second.create();
+    expect(forced(from)).toEqual([
+      `forceFolder ${ROOT}/1`,
+      `forceFolder ${ROOT}/1/${other}`,
+      `forceFolder ${ROOT}/1/${other}/journals`,
+      `forceFolder ${ROOT}/1/${other}/journals/${C}`,
+      `forceFolder ${ROOT}/1/${other}/journals/${C}`,
+    ]);
+  });
+
+  it.each(['journals', 'deleted'])(
+    'forces the workspace when only the folder %s was missing in it',
+    async (missing) => {
+      const { files, store } = memory();
+      const other = missing === 'journals' ? 'deleted' : 'journals';
+      for (const folder of [`${ROOT}/1`, HOME, `${HOME}/${other}`]) {
+        files.entries.set(folder, { kind: 'folder' });
+      }
+
+      await store.create();
+
+      expect(files.log.filter((step) => step.startsWith('forceFolder')).slice(0, 2)).toEqual([
+        `forceFolder ${HOME}`,
+        `forceFolder ${HOME}/journals`,
+      ]);
+    },
+  );
 
   it('makes the header before the file, so that a header that cannot be made leaves no file', async () => {
     const files = new MemoryFiles(ROOT);
@@ -327,7 +408,7 @@ describe('starting a chat', () => {
     expect(seen.slice(0, marker + 1).map(([, count]) => count)).toEqual(
       seen.slice(0, marker + 1).map(() => 0),
     );
-    expect(seen.slice(marker + 1).map(([, count]) => count)).toEqual([1, 1]);
+    expect(seen.slice(marker + 1).map(([, count]) => count)).toEqual([1]);
   });
 
   it('takes another id when a folder with the first one exists, and leaves that folder as it is', async () => {
@@ -452,7 +533,7 @@ describe('starting a chat', () => {
     await clean.store.create();
     const from = clean.files.log.indexOf(`makeFolder ${HOME}/journals/${A}`);
     const steps = clean.files.log.slice(from);
-    expect(steps.length).toBe(10);
+    expect(steps.length).toBe(13);
     const marker = steps.indexOf(`writeNew ${HOME}/journals/${A}/ready`);
 
     // Each step by its place, since some steps are done twice.
@@ -1065,6 +1146,129 @@ describe('reading one chat', () => {
   });
 });
 
+describe('writing a new file whole', () => {
+  /** A file that takes the given numbers of bytes, one write after another. */
+  function taking(counts: readonly number[]) {
+    const left = [...counts];
+    const written: [number, number][] = [];
+    return {
+      written,
+      write: (_bytes: Uint8Array, offset: number, length: number, position: number) => {
+        expect(position).toBe(offset);
+        const bytesWritten = left.shift() ?? length;
+        written.push([offset, length]);
+        return Promise.resolve({ bytesWritten });
+      },
+    };
+  }
+
+  it('goes on until every byte was taken, each write from where the last one ended', async () => {
+    const file = taking([3, 1, 4]);
+
+    await writeWhole(file, new Uint8Array(10));
+
+    expect(file.written).toEqual([
+      [0, 10],
+      [3, 7],
+      [4, 6],
+      [8, 2],
+    ]);
+  });
+
+  it('writes nothing of a file without bytes', async () => {
+    const file = taking([]);
+
+    await writeWhole(file, new Uint8Array());
+
+    expect(file.written).toEqual([]);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, 11])(
+    'fails when a write says it took %s bytes of ten',
+    async (count) => {
+      const file = taking([count]);
+
+      await expect(writeWhole(file, new Uint8Array(10))).rejects.toThrow('the file took no bytes');
+      // It was not asked again and again.
+      expect(file.written).toHaveLength(1);
+    },
+  );
+
+  it('fails when a later write takes nothing', async () => {
+    const file = taking([4, 0]);
+
+    await expect(writeWhole(file, new Uint8Array(10))).rejects.toThrow('the file took no bytes');
+    expect(file.written).toHaveLength(2);
+  });
+});
+
+describe('forcing a folder that was opened', () => {
+  const failing = (code: string) => ({
+    sync: () => Promise.reject(Object.assign(new Error(code), { code })),
+  });
+
+  it('passes over the one refusal of Windows, and only there', async () => {
+    await expect(forceOpened(failing('EPERM'), 'win32')).resolves.toBeUndefined();
+    await expect(forceOpened(failing('EPERM'), 'linux')).rejects.toThrow('EPERM');
+    await expect(forceOpened(failing('EPERM'), 'darwin')).rejects.toThrow('EPERM');
+  });
+
+  it.each(['EIO', 'EACCES', 'EISDIR', 'EINVAL', 'ENOENT'])(
+    'fails with %s on every system',
+    async (code) => {
+      for (const platform of ['win32', 'linux', 'darwin']) {
+        await expect(forceOpened(failing(code), platform)).rejects.toThrow(code);
+      }
+    },
+  );
+
+  it('forces where the system can', async () => {
+    let forced = 0;
+    await forceOpened({ sync: () => Promise.resolve(void (forced += 1)) }, 'linux');
+
+    expect(forced).toBe(1);
+  });
+});
+
+describe('closing a file after work on it', () => {
+  it('closes after the work, and tells a failure of closing when the work was done', async () => {
+    const order: string[] = [];
+    const file = {
+      close: () => {
+        order.push('close');
+        return Promise.reject(new Error('close failed'));
+      },
+    };
+
+    await expect(closing(file, () => Promise.resolve(void order.push('work')))).rejects.toThrow(
+      'close failed',
+    );
+    expect(order).toEqual(['work', 'close']);
+  });
+
+  it('tells the failure of the work, and not one of closing over it, and still closes', async () => {
+    let closed = 0;
+    const file = {
+      close: () => {
+        closed += 1;
+        return Promise.reject(new Error('close failed'));
+      },
+    };
+
+    await expect(closing(file, () => Promise.reject(new Error('work failed')))).rejects.toThrow(
+      'work failed',
+    );
+    expect(closed).toBe(1);
+  });
+
+  it('closes once when all goes well', async () => {
+    let closed = 0;
+    await closing({ close: () => Promise.resolve(void (closed += 1)) }, () => Promise.resolve());
+
+    expect(closed).toBe(1);
+  });
+});
+
 describe('the store on a real disk', () => {
   const folders: string[] = [];
   afterEach(async () => {
@@ -1093,7 +1297,9 @@ describe('the store on a real disk', () => {
       { id: ref.id, kind: 'chat', first: 'saved on a disk', turns: 1, continuation: false, ref },
     ]);
     expect(await again.session(ref)).toMatchObject({ file: ref.id });
-    expect((await store.create()).ref.id).not.toBe(ref.id);
+    const second = await store.create();
+    await second.journal.close();
+    expect(second.ref.id).not.toBe(ref.id);
   });
 
   it('makes a folder only when it is not there and its parent is', async () => {
@@ -1236,6 +1442,23 @@ describe('the store on a real disk', () => {
     expect((await elsewhere.read()).journals.map((journal) => journal.id)).toEqual([
       'e'.repeat(32),
     ]);
+  });
+
+  it('goes through a link that another program puts in place between the asking and the reading', async () => {
+    // What the checks of folders and files do not give: they are two steps.
+    // The store is for programs that work together.
+    const { files, store } = memory();
+    put(files, A, { journal: journalBytes(A) });
+    const path = `${HOME}/journals/${A}/journal.jsonl`;
+    files.before = (step) => {
+      if (step === `read ${path}`) {
+        files.entries.set(path, { kind: 'link', bytes: journalBytes(A) });
+      }
+    };
+
+    expect(await store.session({ generation: 1, workspace: WORKSPACE, id: A })).toMatchObject({
+      file: A,
+    });
   });
 
   it('tells a link as a link and does not follow it', async (context) => {

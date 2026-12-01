@@ -43,6 +43,12 @@ import {
 // So each folder below the root is asked what it is, from the generation
 // down, before anything in it is read or made. The root is given by whoever
 // uses the store, and is taken as it is.
+//
+// Asking and then reading are two steps. A program that puts a link where
+// a folder or a file was, between the two, is gone through. The store is
+// for programs that work together, and does not defend against one that
+// does not: that would need every file to be reached from an open folder,
+// which these file operations do not offer.
 
 const JOURNAL = 'journal.jsonl';
 const RECORD = 'record.json';
@@ -135,15 +141,18 @@ export class Store {
 
   /** @throws StoreRefusal when the workspace is not named by a hash. */
   constructor(options: StoreOptions) {
-    if (!WORKSPACE.test(options.workspace)) {
+    // Taken once: what is checked is what is used, whatever the object that
+    // was given answers when it is asked again. The root is taken as it is.
+    const { files, root, workspace, app, now, newId } = options;
+    if (typeof workspace !== 'string' || !WORKSPACE.test(workspace)) {
       throw new StoreRefusal('a workspace is named by 64 hexadecimal digits');
     }
-    this.#files = options.files;
-    this.#root = options.root;
-    this.#workspace = options.workspace;
-    this.#app = options.app;
-    this.#now = options.now ?? Date.now;
-    this.#newId = options.newId ?? (() => randomBytes(16).toString('hex'));
+    this.#files = files;
+    this.#root = root;
+    this.#workspace = workspace;
+    this.#app = app;
+    this.#now = now ?? Date.now;
+    this.#newId = newId ?? (() => randomBytes(16).toString('hex'));
   }
 
   #folder(generation: number, ...parts: readonly string[]): string {
@@ -180,12 +189,14 @@ export class Store {
   }
 
   /**
-   * Makes a folder that may exist already. What exists there must be a
-   * folder: a file or a link with its name is not gone through.
+   * Makes a folder that may exist already, and says whether it made it.
+   * What exists there must be a folder: a file or a link with its name is
+   * not gone through.
    */
-  async #make(path: string): Promise<void> {
+  async #make(path: string): Promise<boolean> {
     try {
       await this.#files.makeFolder(path);
+      return true;
     } catch (error) {
       if (!hasCode(error, 'EEXIST')) {
         throw error;
@@ -193,32 +204,44 @@ export class Store {
       if ((await this.#files.kind(path)) !== 'folder') {
         throw new StoreDamaged(path);
       }
+      return false;
     }
   }
 
   /**
    * The generation a new chat is made in, with the folders of this
-   * workspace in it, made as far as they are not there.
+   * workspace in it, made as far as they are not there. `force` names the
+   * folders in which one was newly made, from the root down: each must be
+   * forced to disk before anything below counts, or a power cut could leave
+   * a chat whose folders are gone.
    *
    * @throws StoreRemoved when the generation is gone meanwhile.
    * @throws StoreDamaged when something that is no folder stands in the way.
    */
-  async #prepare(): Promise<number> {
+  async #prepare(): Promise<{ generation: number; force: string[] }> {
+    const force: string[] = [];
     let generation = await this.#present();
     if (generation === undefined) {
       // The first one. Another process may make it at the same moment, and
       // then it is the same generation.
-      await this.#make(join(this.#root, '1'));
+      if (await this.#make(join(this.#root, '1'))) {
+        force.push(this.#root);
+      }
       generation = 1;
     }
     try {
-      await this.#make(this.#folder(generation));
-      await this.#make(this.#folder(generation, JOURNALS));
-      await this.#make(this.#folder(generation, DELETED));
+      if (await this.#make(this.#folder(generation))) {
+        force.push(join(this.#root, String(generation)));
+      }
+      const journals = await this.#make(this.#folder(generation, JOURNALS));
+      const deleted = await this.#make(this.#folder(generation, DELETED));
+      if (journals || deleted) {
+        force.push(this.#folder(generation));
+      }
     } catch (error) {
       throw gone(error);
     }
-    return generation;
+    return { generation, force };
   }
 
   /**
@@ -227,8 +250,9 @@ export class Store {
    *
    * When a step before the marker fails, the folder stays without one and
    * counts for nothing; it keeps its id from being used again. When a step
-   * after the marker fails, which is forcing the folders and the last look
-   * at the generation, the start is told as failed though the chat counts:
+   * after the marker fails, which is forcing its folder once more and the
+   * last look at the generation, the start is told as failed though the
+   * chat counts:
    * it holds no turn, nobody writes to it, and it is in no list.
    *
    * A chat started at the moment at which all saved chats are removed is
@@ -243,8 +267,8 @@ export class Store {
    * @throws Error as the disk gives it, when a folder or the marker could not be made or forced.
    */
   async create(): Promise<{ ref: ChatRef; journal: Journal }> {
-    const generation = await this.#prepare();
-    return this.#begin(generation, (id) => ({ file: id, lineage: [], start: 0 }), []);
+    const { generation, force } = await this.#prepare();
+    return this.#begin(generation, (id) => ({ file: id, lineage: [], start: 0 }), [], force);
   }
 
   /**
@@ -256,6 +280,7 @@ export class Store {
     generation: number,
     header: (id: string) => StoreHeader,
     lines: readonly JournalLine[],
+    force: readonly string[] = [],
   ): Promise<{ ref: ChatRef; journal: Journal }> {
     const id = await this.#reserve(this.#folder(generation, JOURNALS));
     const folder = this.#folder(generation, JOURNALS, id);
@@ -275,7 +300,7 @@ export class Store {
     let journal: Journal;
     try {
       journal = await Journal.create(file, body, lines);
-      await this.#publish(folder, this.#folder(generation, JOURNALS));
+      await this.#publish(folder, [...force, this.#folder(generation, JOURNALS)]);
       if ((await this.#present()) !== generation) {
         throw new StoreRemoved();
       }
@@ -305,9 +330,9 @@ export class Store {
    * From then on the source is out of the list.
    *
    * When a step before the marker fails, the source is as it was and still
-   * in the list. When a step after the marker fails, which is forcing the
-   * folders and the last look at the generation, this fails though the copy
-   * counts: it is whole, it stands in the list in place of the source, and
+   * in the list. When a step after the marker fails, which is forcing its
+   * folder once more and the last look at the generation, this fails though
+   * the copy counts: it is whole, it stands in the list in place of the source, and
    * nobody holds it. Whoever asked reads the list again and goes on from
    * the chat that is there.
    *
@@ -449,15 +474,19 @@ export class Store {
   }
 
   /**
-   * Makes what is in a folder count: the marker, made after everything
-   * beside it was forced to disk, and then the folders, where the system
-   * can force a folder.
+   * Makes what is in a folder count. First every folder above it in which
+   * something was newly made is forced to disk, from the root down, and
+   * then the folder itself: so everything the marker rests on is forced
+   * before the marker is made. Then the marker, and the folder once more
+   * for it. A folder is forced where the system can do that.
    */
-  async #publish(folder: string, parent: string): Promise<void> {
+  async #publish(folder: string, above: readonly string[]): Promise<void> {
+    for (const path of above) {
+      await this.#files.forceFolder(path);
+    }
     await this.#files.forceFolder(folder);
     await this.#files.writeNew(join(folder, READY), new Uint8Array());
     await this.#files.forceFolder(folder);
-    await this.#files.forceFolder(parent);
   }
 
   /**
