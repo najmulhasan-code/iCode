@@ -1,11 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { Journal, readJournal } from './journal.js';
+import { Journal, type JournalLine, readJournal } from './journal.js';
 import { type SessionReading, readSession } from './sessionRecords.js';
 import { type StoreFiles, hasCode } from './storeFiles.js';
 import {
   type Deletion,
   type Row,
   type SeenJournal,
+  type StoreHeader,
+  continuable,
+  continuation,
   decide,
   isStoreId,
   readDeletion,
@@ -239,14 +242,25 @@ export class Store {
    */
   async create(): Promise<{ ref: ChatRef; journal: Journal }> {
     const generation = await this.#prepare();
+    return this.#begin(generation, (id) => ({ file: id, lineage: [], start: 0 }), []);
+  }
+
+  /**
+   * Makes a journal in a folder of its own in `generation`, with the header
+   * `header` gives for its new id and with `lines` after it, and makes it
+   * count. The folders of the workspace are known to be there.
+   */
+  async #begin(
+    generation: number,
+    header: (id: string) => StoreHeader,
+    lines: readonly JournalLine[],
+  ): Promise<{ ref: ChatRef; journal: Journal }> {
     const id = await this.#reserve(this.#folder(generation, JOURNALS));
     const folder = this.#folder(generation, JOURNALS, id);
     // Made before the file is, so that a header that cannot be made leaves
     // nothing behind but the folder.
-    const header = storeHeaderBody({
-      file: id,
-      lineage: [],
-      start: 0,
+    const body = storeHeaderBody({
+      ...header(id),
       ...(this.#app === undefined ? {} : { app: this.#app }),
       at: this.#now(),
     });
@@ -258,7 +272,7 @@ export class Store {
     }
     let journal: Journal;
     try {
-      journal = await Journal.create(file, header);
+      journal = await Journal.create(file, body, lines);
       await this.#publish(folder, this.#folder(generation, JOURNALS));
       if ((await this.#present()) !== generation) {
         throw new StoreRemoved();
@@ -268,6 +282,96 @@ export class Store {
       throw gone(error);
     }
     return { ref: { generation, workspace: this.#workspace, id }, journal };
+  }
+
+  /**
+   * Goes on with a chat in a new file. A process writes only to files it
+   * made, so a chat that another run wrote is copied: the new file starts
+   * with the lines of the old one, chained anew, and the old one is left as
+   * it is. The answer is the new chat, open and owned by this process, or
+   * why the chat cannot be gone on with.
+   *
+   * The source is read once, and what is judged is what is copied. Lines
+   * its writer adds afterwards are not in the copy; if it does add one, the
+   * source is a chat of its own again and both are in the list. A turn that
+   * is open at the end of the source is closed in the copy, and is never
+   * sent again by itself.
+   *
+   * The new file counts from the moment its marker is there, which is
+   * before this returns and so before a line of its own is added to it.
+   * From then on the source is out of the list. When a step fails, the
+   * source is as it was and still in the list.
+   *
+   * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
+   * @throws StoreRemoved when all saved chats were removed meanwhile.
+   * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
+   */
+  async continue(
+    ref: ChatRef,
+  ): Promise<
+    | { readonly ref: ChatRef; readonly journal: Journal }
+    | { readonly why: 'removed' | 'not-found' | 'damaged' | 'newer' | 'deleted' | 'stopped' }
+    | { readonly why: 'lineage-full' }
+    | { readonly why: 'continued'; readonly by: readonly ChatRef[] }
+  > {
+    const { generation, id } = this.#named(ref);
+    const seen = await this.read();
+    // A name of another generation is never looked up in the present one.
+    if (seen.generation !== generation) {
+      return { why: 'removed' };
+    }
+    const journals = await this.#within(generation, JOURNALS);
+    const bytes =
+      journals !== undefined && seen.journals.some((journal) => journal.id === id)
+        ? await this.#bytes(join(journals, id, JOURNAL)).catch(() => undefined)
+        : undefined;
+    if (bytes === undefined) {
+      // Not among the journals with a marker, or its journal is gone or
+      // cannot be read: what the reading found of it says which.
+      const found = seen.journals.find((journal) => journal.id === id);
+      return { why: found === undefined ? 'not-found' : 'damaged' };
+    }
+    // This reading is the one that is copied. The chat is judged by it, in
+    // place of what the reading of the workspace found a moment before.
+    const reading = readJournal(bytes);
+    const source = seeJournal(id, reading);
+    const verdict = continuable(
+      id,
+      seen.journals.map((journal) => (journal.id === id ? source : journal)),
+      seen.deletions,
+    );
+    if ('why' in verdict) {
+      return verdict.why === 'continued'
+        ? {
+            why: 'continued',
+            by: verdict.by.map((other) => ({ generation, workspace: this.#workspace, id: other })),
+          }
+        : verdict;
+    }
+    // The id of the new file is known only once its folder is made, so the
+    // header gets it then.
+    const made = continuation('0'.repeat(32), id, reading);
+    if ('why' in made) {
+      return made;
+    }
+    return this.#begin(generation, (file) => ({ ...made.header, file }), made.lines);
+  }
+
+  /**
+   * The name of a chat, taken once: what is checked is what is used,
+   * whatever the object that was given answers when it is asked again.
+   *
+   * @throws StoreRefusal when it is of another workspace, or is not the name of a chat.
+   */
+  #named(ref: ChatRef): { generation: number; id: string } {
+    const { generation, workspace, id } = ref;
+    if (workspace !== this.#workspace || !isStoreId(id)) {
+      throw new StoreRefusal('a chat of another workspace, or one that is named by no id');
+    }
+    if (!Number.isSafeInteger(generation) || generation < 1) {
+      throw new StoreRefusal('a chat is named with a generation that is no whole number from 1');
+    }
+    return { generation, id };
   }
 
   /**
@@ -457,15 +561,7 @@ export class Store {
   async session(
     ref: ChatRef,
   ): Promise<SessionReading | { readonly why: 'removed' | 'not-found' | 'damaged' | 'newer' }> {
-    // Taken once: what is checked is what is used, whatever the object
-    // that was given answers when it is asked again.
-    const { generation, workspace, id } = ref;
-    if (workspace !== this.#workspace || !isStoreId(id)) {
-      throw new StoreRefusal('a chat of another workspace, or one that is named by no id');
-    }
-    if (!Number.isSafeInteger(generation) || generation < 1) {
-      throw new StoreRefusal('a chat is named with a generation that is no whole number from 1');
-    }
+    const { generation, id } = this.#named(ref);
     // A name of another generation is never looked up in the present one.
     const present = await this.#present();
     if (generation !== (present ?? 1)) {
