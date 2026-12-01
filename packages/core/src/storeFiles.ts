@@ -1,4 +1,4 @@
-import { lstat, mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises';
 import type { JournalFile } from './journal.js';
 import { openJournalFile } from './journalFile.js';
 
@@ -34,6 +34,13 @@ export interface StoreFiles {
   writeNew(path: string, bytes: Uint8Array): Promise<void>;
   /** Makes a journal file that must not exist, and keeps it open. */
   openNew(path: string): Promise<JournalFile>;
+  /**
+   * Removes the name of one file from its folder. Never a folder, and
+   * nothing in one. A link is removed as a link, and what it leads to is
+   * left. The system may keep the bytes until every program has closed the
+   * file.
+   */
+  remove(path: string): Promise<void>;
   /**
    * Forces a folder to disk where the system can do that. On Windows, with
    * the file operations Node offers, a folder can be opened and cannot be
@@ -153,6 +160,9 @@ export const diskFiles: StoreFiles = {
   },
   openNew(path) {
     return openJournalFile(path, 'create');
+  },
+  async remove(path) {
+    await unlink(path);
   },
   async forceFolder(path) {
     // A folder that cannot be opened is a failure on every system.
