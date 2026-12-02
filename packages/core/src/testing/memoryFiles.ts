@@ -158,6 +158,18 @@ export class MemoryFiles implements StoreFiles {
     };
   }
 
+  async remove(path: string): Promise<void> {
+    await this.#begin(`remove ${path}`);
+    const entry = this.entries.get(path);
+    if (entry === undefined) {
+      throw failure('ENOENT', path);
+    }
+    if (entry.kind === 'folder') {
+      throw failure('EPERM', path);
+    }
+    this.entries.delete(path);
+  }
+
   async forceFolder(path: string): Promise<void> {
     await this.#begin(`forceFolder ${path}`);
   }
