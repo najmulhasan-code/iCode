@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Journal, type JournalLine, readJournal } from './journal.js';
-import { type SessionReading, readSession } from './sessionRecords.js';
+import { type SessionReading, readSession, turnEndBody } from './sessionRecords.js';
 import { type StoreFiles, hasCode } from './storeFiles.js';
 import {
   type Deletion,
@@ -811,17 +811,28 @@ export class Store {
   async read(): Promise<StoreReading> {
     const generation = await this.#present();
     const journals: SeenJournal[] = [];
-    const deletions: Deletion[] = [];
     if (generation === undefined) {
-      return { generation: 1, journals, deletions };
+      return { generation: 1, journals, deletions: [] };
     }
     const journalsIn = await this.#within(generation, JOURNALS);
     for (const id of journalsIn === undefined ? [] : await this.#ready(journalsIn)) {
       journals.push(await this.#see(generation, id));
     }
-    const deletedIn = await this.#within(generation, DELETED);
-    for (const id of deletedIn === undefined ? [] : await this.#ready(deletedIn)) {
-      const path = join(deletedIn ?? '', id, RECORD);
+    return { generation, journals, deletions: await this.#deletions(generation) };
+  }
+
+  /**
+   * Every deletion of this workspace in a generation whose marker is there
+   * and whose record is whole and valid.
+   *
+   * @throws StoreDamaged when a file or a link stands where a folder of the
+   *   store or the record of a deletion must be.
+   */
+  async #deletions(generation: number): Promise<Deletion[]> {
+    const deletions: Deletion[] = [];
+    const container = await this.#within(generation, DELETED);
+    for (const id of container === undefined ? [] : await this.#ready(container)) {
+      const path = join(container ?? '', id, RECORD);
       if ((await this.#files.kind(path)) !== 'file') {
         throw new StoreDamaged(path);
       }
@@ -830,7 +841,35 @@ export class Store {
         deletions.push(deletion);
       }
     }
-    return { generation, journals, deletions };
+    return deletions;
+  }
+
+  /**
+   * Whether a chat that this process writes is still there. It is gone
+   * when a deletion names its file, or when its generation is no longer
+   * the present one: then all saved chats were removed. A deletion of a
+   * chat it was continued from does not touch it.
+   *
+   * Writing to a file that was removed succeeds, so success alone does not
+   * tell its writer that the chat is still there. Whoever writes a chat
+   * asks this before the start of a turn, before a turn is told as saved,
+   * and from time to time while nothing happens. The answer is of the
+   * moment it was read: a deletion can still come just after it.
+   *
+   * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
+   * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
+   */
+  async stillThere(
+    ref: ChatRef,
+  ): Promise<{ readonly there: true } | { readonly why: 'removed' | 'deleted' }> {
+    const { generation, id } = this.#named(ref);
+    if ((await this.#present()) !== generation) {
+      return { why: 'removed' };
+    }
+    const deletions = await this.#deletions(generation);
+    return deletions.some((deletion) => deletion.file === id)
+      ? { why: 'deleted' }
+      : { there: true };
   }
 
   /** The list of chats: the rows the rules give for one reading, each with the name of its chat. */
@@ -897,6 +936,41 @@ export class Store {
     const session = readSession(reading.records);
     return typeof session === 'string' ? { why: 'damaged' } : session;
   }
+}
+
+/**
+ * Ends a journal that this process made and will write no more: a turn
+ * that is still open is ended as interrupted, the line that seals the file
+ * is written, and the file is closed. A sealed file is final. Only then
+ * may another process remove it once its chat is deleted, and a chat
+ * continued from it is known to hold all it ever held.
+ *
+ * A journal that is final already, sealed or with saving stopped, is only
+ * closed. The file is closed also when a line could not be written, and
+ * that failure is told: the file then stays as it is, not sealed.
+ *
+ * Whoever asks has waited for every line it added: what the journal holds
+ * is judged as it is at this call. The journal must not be closed yet.
+ *
+ * @throws JournalStopped when a line could not be written or forced to disk.
+ */
+export async function sealJournal(journal: Journal): Promise<void> {
+  try {
+    const { final, openTurn } = journal.state;
+    if (!final) {
+      if (openTurn !== undefined) {
+        await journal.append(
+          'turn-end',
+          turnEndBody({ turn: openTurn, outcome: 'interrupted', why: 'core-stopped' }),
+        );
+      }
+      await journal.append('sealed', {});
+    }
+  } catch (error) {
+    await journal.close().catch(() => undefined);
+    throw error;
+  }
+  await journal.close();
 }
 
 /**
