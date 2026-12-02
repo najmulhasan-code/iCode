@@ -1,4 +1,4 @@
-import { lstat, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
 import type { JournalFile } from './journal.js';
 import { openJournalFile } from './journalFile.js';
 
@@ -41,6 +41,12 @@ export interface StoreFiles {
    * file.
    */
   remove(path: string): Promise<void>;
+  /**
+   * Removes one folder, which must be empty. Nothing in a folder is ever
+   * removed with it. Where a link to a folder cannot be removed as a file,
+   * as on Windows, this removes the link and leaves what it leads to.
+   */
+  removeFolder(path: string): Promise<void>;
   /**
    * Forces a folder to disk where the system can do that. On Windows, with
    * the file operations Node offers, a folder can be opened and cannot be
@@ -163,6 +169,9 @@ export const diskFiles: StoreFiles = {
   },
   async remove(path) {
     await unlink(path);
+  },
+  async removeFolder(path) {
+    await rmdir(path);
   },
   async forceFolder(path) {
     // A folder that cannot be opened is a failure on every system.

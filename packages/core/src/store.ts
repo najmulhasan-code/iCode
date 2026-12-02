@@ -167,19 +167,23 @@ export class Store {
    * such a name is no generation.
    */
   async #present(): Promise<number | undefined> {
-    let present: number | undefined;
+    return (await this.#generations()).at(-1);
+  }
+
+  /** Every generation that is there, lowest first. */
+  async #generations(): Promise<number[]> {
+    const generations: number[] = [];
     for (const name of await this.#files.list(this.#root)) {
       const generation = Number(name);
       if (
         GENERATION.test(name) &&
         Number.isSafeInteger(generation) &&
-        generation > (present ?? 0) &&
         (await this.#files.kind(join(this.#root, name))) === 'folder'
       ) {
-        present = generation;
+        generations.push(generation);
       }
     }
-    return present;
+    return generations.sort((one, other) => one - other);
   }
 
   /**
@@ -536,6 +540,83 @@ export class Store {
       }
     }
     return { removed, failed };
+  }
+
+  /**
+   * Removes all saved chats: of every workspace of this root. It makes the
+   * folder of the next generation and forces the root to disk. From the
+   * moment that folder is there, nothing in a lower generation counts for
+   * any reader, and every name of a chat that was given out before is of a
+   * generation that is gone. When the folder exists already, another
+   * window is doing the same, and both go on.
+   *
+   * Then the lower generations are removed from the disk, as `sweep` does.
+   * What could not be removed is named, and is tried again at the next
+   * start: the removal holds regardless.
+   *
+   * @throws StoreRefusal at the highest number a generation can have.
+   * @throws StoreDamaged when a file or a link has the name of the next generation.
+   * @throws Error as the disk gives it, when the folder could not be made or the root not forced.
+   */
+  async removeAll(): Promise<{ readonly generation: number; readonly left: readonly number[] }> {
+    // Where nothing was saved yet, the first generation counts as the
+    // present one: a chat started in it at this moment is removed as well.
+    const generation = ((await this.#present()) ?? 1) + 1;
+    if (!Number.isSafeInteger(generation)) {
+      throw new StoreRefusal('there is no generation after the highest whole number');
+    }
+    await this.#make(join(this.#root, String(generation)));
+    await this.#files.forceFolder(this.#root);
+    return { generation, left: await this.sweep() };
+  }
+
+  /**
+   * Removes every generation below the present one from the disk, with all
+   * that is in it, whoever made it. Each is removed by its path as it was
+   * found here. The answer names the generations of which something is
+   * left: a file that could not be removed, or one that another process
+   * made there in the same moment. They are tried again when this is asked
+   * again, as it is at every start.
+   *
+   * A link is removed as a link, and what it leads to is left.
+   */
+  async sweep(): Promise<readonly number[]> {
+    const left: number[] = [];
+    for (const generation of (await this.#generations()).slice(0, -1)) {
+      try {
+        await this.#removeTree(join(this.#root, String(generation)));
+      } catch {
+        left.push(generation);
+      }
+    }
+    return left;
+  }
+
+  /** Removes a folder with all that is in it. What is gone already is passed over. */
+  async #removeTree(path: string): Promise<void> {
+    let names: readonly string[];
+    try {
+      names = await this.#files.list(path);
+    } catch (error) {
+      missing(error);
+      return;
+    }
+    for (const name of names) {
+      const child = join(path, name);
+      const kind = await this.#files.kind(child);
+      if (kind === 'folder') {
+        await this.#removeTree(child);
+      } else if (kind === 'link') {
+        // A link to a folder is removed as a folder on some systems.
+        await this.#files
+          .remove(child)
+          .catch(missing)
+          .catch(() => this.#files.removeFolder(child).catch(missing));
+      } else if (kind !== undefined) {
+        await this.#files.remove(child).catch(missing);
+      }
+    }
+    await this.#files.removeFolder(path).catch(missing);
   }
 
   /**
