@@ -130,6 +130,9 @@ export type ListedRow = Row & { readonly ref: ChatRef };
 
 const join = (...parts: readonly string[]): string => parts.join('/');
 
+/** How often the generations are looked for again when one goes meanwhile, before giving up. */
+const SCANS = 16;
+
 /** How often a new id is taken again when its folder exists, before giving up. */
 const ID_TRIES = 8;
 
@@ -167,19 +170,44 @@ export class Store {
    * such a name is no generation.
    */
   async #present(): Promise<number | undefined> {
-    let present: number | undefined;
-    for (const name of await this.#files.list(this.#root)) {
-      const generation = Number(name);
-      if (
-        GENERATION.test(name) &&
-        Number.isSafeInteger(generation) &&
-        generation > (present ?? 0) &&
-        (await this.#files.kind(join(this.#root, name))) === 'folder'
-      ) {
-        present = generation;
+    return (await this.#generations()).at(-1);
+  }
+
+  /**
+   * Every generation that is there, lowest first.
+   *
+   * A generation that was listed and is gone when it is asked what it is
+   * was removed in between, and that is done only once a higher one is
+   * there. The names that were listed may not hold that higher one, so the
+   * root is listed anew: to pass the missing one over would take an older
+   * generation, of which something is left, for the present one.
+   *
+   * @throws Error when the generations change every time they are looked for.
+   */
+  async #generations(): Promise<number[]> {
+    for (let scan = 0; scan < SCANS; scan += 1) {
+      const generations: number[] = [];
+      let changed = false;
+      for (const name of await this.#files.list(this.#root)) {
+        const generation = Number(name);
+        if (!GENERATION.test(name) || !Number.isSafeInteger(generation)) {
+          continue;
+        }
+        const kind = await this.#files.kind(join(this.#root, name));
+        if (kind === undefined) {
+          changed = true;
+          break;
+        }
+        // A file or a link with such a name is no generation.
+        if (kind === 'folder') {
+          generations.push(generation);
+        }
+      }
+      if (!changed) {
+        return generations.sort((one, other) => one - other);
       }
     }
-    return present;
+    throw new Error('the generations of the store change every time they are looked for');
   }
 
   /**
@@ -536,6 +564,83 @@ export class Store {
       }
     }
     return { removed, failed };
+  }
+
+  /**
+   * Removes all saved chats: of every workspace of this root. It makes the
+   * folder of the next generation and forces the root to disk. From the
+   * moment that folder is there, nothing in a lower generation counts for
+   * any reader, and every name of a chat that was given out before is of a
+   * generation that is gone. When the folder exists already, another
+   * window is doing the same, and both go on.
+   *
+   * Then the lower generations are removed from the disk, as `sweep` does.
+   * What could not be removed is named, and is tried again at the next
+   * start: the removal holds regardless.
+   *
+   * @throws StoreRefusal at the highest number a generation can have.
+   * @throws StoreDamaged when a file or a link has the name of the next generation.
+   * @throws Error as the disk gives it, when the folder could not be made or the root not forced.
+   */
+  async removeAll(): Promise<{ readonly generation: number; readonly left: readonly number[] }> {
+    // Where nothing was saved yet, the first generation counts as the
+    // present one: a chat started in it at this moment is removed as well.
+    const generation = ((await this.#present()) ?? 1) + 1;
+    if (!Number.isSafeInteger(generation)) {
+      throw new StoreRefusal('there is no generation after the highest whole number');
+    }
+    await this.#make(join(this.#root, String(generation)));
+    await this.#files.forceFolder(this.#root);
+    return { generation, left: await this.sweep() };
+  }
+
+  /**
+   * Removes every generation below the present one from the disk, with all
+   * that is in it, whoever made it. Each is removed by its path as it was
+   * found here. The answer names the generations of which something is
+   * left: a file that could not be removed, or one that another process
+   * made there in the same moment. They are tried again when this is asked
+   * again, as it is at every start.
+   *
+   * A link is removed as a link, and what it leads to is left.
+   */
+  async sweep(): Promise<readonly number[]> {
+    const left: number[] = [];
+    for (const generation of (await this.#generations()).slice(0, -1)) {
+      try {
+        await this.#removeTree(join(this.#root, String(generation)));
+      } catch {
+        left.push(generation);
+      }
+    }
+    return left;
+  }
+
+  /** Removes a folder with all that is in it. What is gone already is passed over. */
+  async #removeTree(path: string): Promise<void> {
+    let names: readonly string[];
+    try {
+      names = await this.#files.list(path);
+    } catch (error) {
+      missing(error);
+      return;
+    }
+    for (const name of names) {
+      const child = join(path, name);
+      const kind = await this.#files.kind(child);
+      if (kind === 'folder') {
+        await this.#removeTree(child);
+      } else if (kind === 'link') {
+        // A link to a folder is removed as a folder on some systems.
+        await this.#files
+          .remove(child)
+          .catch(missing)
+          .catch(() => this.#files.removeFolder(child).catch(missing));
+      } else if (kind !== undefined) {
+        await this.#files.remove(child).catch(missing);
+      }
+    }
+    await this.#files.removeFolder(path).catch(missing);
   }
 
   /**
