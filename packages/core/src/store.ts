@@ -854,7 +854,8 @@ export class Store {
    * tell its writer that the chat is still there. Whoever writes a chat
    * asks this before the start of a turn, before a turn is told as saved,
    * and from time to time while nothing happens. The answer is of the
-   * moment it was read: a deletion can still come just after it.
+   * moment it was read: a deletion can still come just after it. When this
+   * fails, nothing is known, and a turn must not be told as saved.
    *
    * @throws StoreRefusal when the name is of another workspace, or is not the name of a chat.
    * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
@@ -867,9 +868,13 @@ export class Store {
       return { why: 'removed' };
     }
     const deletions = await this.#deletions(generation);
-    return deletions.some((deletion) => deletion.file === id)
-      ? { why: 'deleted' }
-      : { there: true };
+    if (deletions.some((deletion) => deletion.file === id)) {
+      return { why: 'deleted' };
+    }
+    // Asked once more before it is said to be there: when all saved chats
+    // were removed while the deletions were read, their records went with
+    // the rest, and to find none of them says nothing.
+    return (await this.#present()) === generation ? { there: true } : { why: 'removed' };
   }
 
   /** The list of chats: the rows the rules give for one reading, each with the name of its chat. */
@@ -946,11 +951,15 @@ export class Store {
  * continued from it is known to hold all it ever held.
  *
  * A journal that is final already, sealed or with saving stopped, is only
- * closed. The file is closed also when a line could not be written, and
- * that failure is told: the file then stays as it is, not sealed.
+ * closed. The file is closed also when a line could not be written or
+ * forced to disk, and that failure is told. Whether the seal is in the
+ * file is then not known: a line is written before it is forced, so one
+ * whose forcing failed may be there.
  *
- * Whoever asks has waited for every line it added: what the journal holds
- * is judged as it is at this call. The journal must not be closed yet.
+ * Whoever asks has stopped what adds lines and has waited for every line
+ * it added: what the journal holds is judged as it is at this call. When
+ * it knows more of a turn that is open, such as the text that had come, it
+ * ends that turn itself before asking. The journal must not be closed yet.
  *
  * @throws JournalStopped when a line could not be written or forced to disk.
  */

@@ -197,6 +197,46 @@ describe('asking whether a chat is still there', () => {
     expect(await memory([]).store.stillThere(mine)).toStrictEqual({ why: 'removed' });
   });
 
+  it('never says a deleted chat is there when all chats are removed while it reads the deletions', async () => {
+    const files = new MemoryFiles(ROOT);
+    const mine = await saved(files, A);
+    const { store } = memory([B], files);
+    await store.delete(mine);
+    expect(await store.stillThere(mine)).toStrictEqual({ why: 'deleted' });
+    let played = false;
+    // The generation was found to be the present one. Before the folder of
+    // the deletions is asked for, all chats are removed and it is swept.
+    files.before = async (step) => {
+      if (!played && step === `kind ${HOME}/deleted`) {
+        played = true;
+        expect(await memory([], files).store.removeAll()).toStrictEqual({
+          generation: 2,
+          left: [],
+        });
+      }
+    };
+
+    expect(await store.stillThere(mine)).toStrictEqual({ why: 'removed' });
+    expect(played).toBe(true);
+  });
+
+  it('tells a failure of the last look as a failure, and not as a chat that is there', async () => {
+    const files = new MemoryFiles(ROOT);
+    const mine = await saved(files, A);
+    const { store } = memory([], files);
+    let lists = 0;
+    files.before = (step) => {
+      if (step === `list ${ROOT}`) {
+        lists += 1;
+        if (lists === 2) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+      }
+    };
+
+    await expect(store.stillThere(mine)).rejects.toThrow('EIO');
+  });
+
   it('does not take a deletion without a marker, or one whose record is not whole', async () => {
     const files = new MemoryFiles(ROOT);
     const mine = await saved(files, A);
