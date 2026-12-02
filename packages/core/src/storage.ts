@@ -104,7 +104,7 @@ function checkedRoot(root: unknown, platform: string): string {
     if (!posix.isAbsolute(root)) {
       throw new StorageRefused('root-not-absolute');
     }
-    return root.replace(/\/+$/, '') || '/';
+    return root.replace(/\/+$/, '');
   }
   // Two separators at the start name another machine or a device.
   if (/^[\\/]{2}/.test(root)) {
@@ -119,6 +119,14 @@ function checkedRoot(root: unknown, platform: string): string {
 }
 
 /**
+ * A name in a folder. The root of a system or of a drive, which is left
+ * without a separator at its end above, gets its separator back here: `D:`
+ * alone would be a folder that depends on where the process stands.
+ */
+const inside = (folder: string, name: string): string => `${folder}/${name}`;
+const itself = (folder: string): string => (/^([A-Za-z]:)?$/.test(folder) ? `${folder}/` : folder);
+
+/**
  * Opens the store of saved chats for one workspace, in the folder
  * `saved-chats` inside the given one.
  *
@@ -129,14 +137,18 @@ function checkedRoot(root: unknown, platform: string): string {
  * steps leaves it: then the record is written. One that holds anything
  * else and no record is refused, and nothing in it is touched.
  *
+ * Before the store is given, the record and the folders it is in are
+ * forced to disk by this call, whoever wrote the record.
+ *
  * @throws StorageRefused with the reason, which names no path.
  */
 export async function openStore(options: StorageOptions): Promise<Store> {
   const { files, workspace, app, now, newId } = options;
-  const root = checkedRoot(options.root, options.platform ?? process.platform);
+  const given = checkedRoot(options.root, options.platform ?? process.platform);
+  const root = itself(given);
   const pause = options.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-  const home = `${root}/${STORE_FOLDER}`;
-  const owner = `${home}/${OWNER_FILE}`;
+  const home = inside(given, STORE_FOLDER);
+  const owner = inside(home, OWNER_FILE);
   let store: Store;
   try {
     store = new Store({
@@ -173,6 +185,12 @@ export async function openStore(options: StorageOptions): Promise<Store> {
       }
       const kind = await files.kind(owner);
       if (kind === 'file' && isOwnerRecord(await files.read(owner))) {
+        // Forced by everyone who relies on it: the engine that wrote it may
+        // not have forced it yet, or may fail to, and a chat must not rest
+        // on a record that a power cut can still take away.
+        await files.forceFile(owner);
+        await files.forceFolder(home);
+        await files.forceFolder(root);
         break;
       }
       if (kind === undefined && (await files.list(home)).length === 0) {
@@ -180,8 +198,6 @@ export async function openStore(options: StorageOptions): Promise<Store> {
         // write the record at the same moment, and then it is the same one.
         try {
           await files.writeNew(owner, ownerRecord());
-          await files.forceFolder(home);
-          await files.forceFolder(root);
         } catch (error) {
           if (!hasCode(error, 'EEXIST')) {
             throw error;

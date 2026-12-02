@@ -35,6 +35,11 @@ export interface StoreFiles {
   /** Makes a journal file that must not exist, and keeps it open. */
   openNew(path: string): Promise<JournalFile>;
   /**
+   * Forces a file that is there to disk, as it is now. For a file another
+   * process wrote a moment ago and may not have forced yet.
+   */
+  forceFile(path: string): Promise<void>;
+  /**
    * Removes the name of one file from its folder. Never a folder, and
    * nothing in one. A link is removed as a link, and what it leads to is
    * left. The system may keep the bytes until every program has closed the
@@ -166,6 +171,11 @@ export const diskFiles: StoreFiles = {
   },
   openNew(path) {
     return openJournalFile(path, 'create');
+  },
+  async forceFile(path) {
+    // Opened for writing as well: Windows forces only a file opened so.
+    const handle = await open(path, 'r+');
+    await closing(handle, () => handle.sync());
   },
   async remove(path) {
     await unlink(path);
