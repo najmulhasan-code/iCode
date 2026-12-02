@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Journal } from './journal.js';
 import { turnEndBody, turnStartBody } from './sessionRecords.js';
-import { type ChatRef, Store } from './store.js';
+import { type ChatRef, Store, StoreRefusal } from './store.js';
 import { diskFiles, hasCode } from './storeFiles.js';
 import { MemoryFiles } from './testing/memoryFiles.js';
 
@@ -158,17 +158,51 @@ describe('removing what deleted chats no longer need', () => {
     expect(await store.clean()).toStrictEqual({ removed: [], failed: [] });
     expect(inFolder(files, A)).toEqual(['journal.jsonl', 'ready']);
 
-    expect(await store.clean([A])).toStrictEqual({ removed: [A], failed: [] });
+    expect(await store.clean([chosen])).toStrictEqual({ removed: [A], failed: [] });
     expect(inFolder(files, A)).toEqual([]);
+  });
+
+  it('takes a closed journal by its whole name: one of an older generation says nothing', async () => {
+    const files = new MemoryFiles(ROOT);
+    // Closed by this process in the first generation.
+    const old = await saved(files, A, false);
+    // All chats were removed since, and another window writes a chat with the same id.
+    files.entries.set(`${ROOT}/2`, { kind: 'folder' });
+    const other = await memory([A], files).store.create();
+    await turn(other.journal, 0);
+    expect(other.ref).toStrictEqual({ ...old, generation: 2 });
+    const { store } = memory([B], files);
+    await store.delete(other.ref);
+    const folder = `${ROOT}/2/${WORKSPACE}/journals/${A}`;
+
+    expect(await store.clean([old])).toStrictEqual({ removed: [], failed: [] });
+    expect(files.paths()).toContain(`${folder}/journal.jsonl`);
+    expect(files.paths()).toContain(`${folder}/ready`);
+
+    // Its own writer, once it has closed it, names it as it is now.
+    await other.journal.close();
+    expect(await store.clean([other.ref])).toStrictEqual({ removed: [A], failed: [] });
+    expect(files.paths()).not.toContain(`${folder}/journal.jsonl`);
+  });
+
+  it('refuses a closed journal of another workspace, or one that is named by no id', async () => {
+    const { store } = memory([]);
+
+    await expect(
+      store.clean([{ generation: 1, workspace: 'b'.repeat(64), id: A }]),
+    ).rejects.toThrow(StoreRefusal);
+    await expect(
+      store.clean([{ generation: 1, workspace: WORKSPACE, id: '../x' }]),
+    ).rejects.toThrow(StoreRefusal);
   });
 
   it('empties nothing for being named as closed when it is not deleted', async () => {
     const files = new MemoryFiles(ROOT);
-    await saved(files, A, false);
-    await saved(files, B);
+    const open = await saved(files, A, false);
+    const sealed = await saved(files, B);
     const { store } = memory([], files);
 
-    expect(await store.clean([A, B])).toStrictEqual({ removed: [], failed: [] });
+    expect(await store.clean([open, sealed])).toStrictEqual({ removed: [], failed: [] });
     expect(await listed(store)).toEqual([A, B]);
   });
 

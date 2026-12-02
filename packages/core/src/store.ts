@@ -459,16 +459,21 @@ export class Store {
   /**
    * Removes from the disk what deleted chats no longer need, and says which
    * files it emptied and which it could not. A deletion holds whether or
-   * not this succeeds, and what fails here is tried again when this is
-   * asked again, as it is at every start.
+   * not this succeeds. A file whose journal or marker is still there after
+   * a failure is tried again when this is asked again, as it is at every
+   * start; when only the last forcing of its folder failed, both are gone
+   * and nothing is left to try.
    *
    * A file is emptied when it is sound and sealed, and either it is deleted
    * or a deletion has it in its lineage where it ends: an older file of a
    * deleted chat, which nothing in the list needs, since every chat that
    * was continued from it holds its own copy. A deleted file that is not
    * sealed is emptied only when it is named in `closed`: the journals this
-   * process made, has stopped writing to and has closed. Any other file
-   * that is not sealed may still be written by its window, and stays.
+   * process made, has stopped writing to and has closed, each by its whole
+   * name. A name of another generation than the one that is read says
+   * nothing here: an id is unique within its generation only, and the file
+   * with that id now may be one that another window is writing. Any other
+   * file that is not sealed may still be written by its window, and stays.
    *
    * Each file is read once more just before, and is emptied only when that
    * reading says the same. Its journal is removed first and its marker
@@ -476,13 +481,18 @@ export class Store {
    * and is finished here the next time. The folder stays: it keeps its id
    * from being used again. The records of deletions stay too.
    *
+   * @throws StoreRefusal when a name is of another workspace, or is not the name of a chat.
    * @throws StoreDamaged when a file or a link stands where a folder of the store must be.
    */
   async clean(
-    closed: readonly string[] = [],
+    closed: readonly ChatRef[] = [],
   ): Promise<{ readonly removed: readonly string[]; readonly failed: readonly string[] }> {
-    const mine = new Set(closed);
+    // Each name is taken once, before anything is read.
+    const names = closed.map((ref) => this.#named(ref));
     const seen = await this.read();
+    const mine = new Set(
+      names.filter((name) => name.generation === seen.generation).map((name) => name.id),
+    );
     const removed: string[] = [];
     const failed: string[] = [];
     const container = await this.#within(seen.generation, JOURNALS);
