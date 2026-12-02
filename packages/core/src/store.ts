@@ -130,6 +130,9 @@ export type ListedRow = Row & { readonly ref: ChatRef };
 
 const join = (...parts: readonly string[]): string => parts.join('/');
 
+/** How often the generations are looked for again when one goes meanwhile, before giving up. */
+const SCANS = 16;
+
 /** How often a new id is taken again when its folder exists, before giving up. */
 const ID_TRIES = 8;
 
@@ -170,20 +173,41 @@ export class Store {
     return (await this.#generations()).at(-1);
   }
 
-  /** Every generation that is there, lowest first. */
+  /**
+   * Every generation that is there, lowest first.
+   *
+   * A generation that was listed and is gone when it is asked what it is
+   * was removed in between, and that is done only once a higher one is
+   * there. The names that were listed may not hold that higher one, so the
+   * root is listed anew: to pass the missing one over would take an older
+   * generation, of which something is left, for the present one.
+   *
+   * @throws Error when the generations change every time they are looked for.
+   */
   async #generations(): Promise<number[]> {
-    const generations: number[] = [];
-    for (const name of await this.#files.list(this.#root)) {
-      const generation = Number(name);
-      if (
-        GENERATION.test(name) &&
-        Number.isSafeInteger(generation) &&
-        (await this.#files.kind(join(this.#root, name))) === 'folder'
-      ) {
-        generations.push(generation);
+    for (let scan = 0; scan < SCANS; scan += 1) {
+      const generations: number[] = [];
+      let changed = false;
+      for (const name of await this.#files.list(this.#root)) {
+        const generation = Number(name);
+        if (!GENERATION.test(name) || !Number.isSafeInteger(generation)) {
+          continue;
+        }
+        const kind = await this.#files.kind(join(this.#root, name));
+        if (kind === undefined) {
+          changed = true;
+          break;
+        }
+        // A file or a link with such a name is no generation.
+        if (kind === 'folder') {
+          generations.push(generation);
+        }
+      }
+      if (!changed) {
+        return generations.sort((one, other) => one - other);
       }
     }
-    return generations.sort((one, other) => one - other);
+    throw new Error('the generations of the store change every time they are looked for');
   }
 
   /**

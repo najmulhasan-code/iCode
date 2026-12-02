@@ -195,6 +195,58 @@ describe('removing all saved chats', () => {
     expect(files.paths()).toEqual([`${ROOT}/`, `${ROOT}/2/`]);
   });
 
+  it('never takes an older generation for the present one when a higher one is swept while it looks', async () => {
+    const files = new MemoryFiles(ROOT);
+    await saved(files, A);
+    const { store } = memory([], files);
+    const held = `${ROOT}/1/${WORKSPACE}/journals/${A}/journal.jsonl`;
+    let reading = false;
+    let played = false;
+    files.before = async (step) => {
+      // Something of the first generation cannot be removed, so it is left.
+      if (step === `remove ${held}`) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+      // A reader has listed 1 and 2. Before it asks what 2 is, all chats
+      // are removed once more: 3 is made and 2 is swept.
+      if (reading && !played && step === `kind ${ROOT}/2`) {
+        played = true;
+        expect(await memory([], files).store.removeAll()).toStrictEqual({
+          generation: 3,
+          left: [1],
+        });
+      }
+    };
+    expect(await store.removeAll()).toStrictEqual({ generation: 2, left: [1] });
+
+    reading = true;
+    const rows = await memory([], files).store.list();
+
+    expect(played).toBe(true);
+    expect(rows).toEqual([]);
+    expect(await store.generation()).toBe(3);
+  });
+
+  it('gives up when the generations change every time they are looked for', async () => {
+    const files = new MemoryFiles(ROOT, `${ROOT}/1`);
+    const { store } = memory([], files);
+    let next = 2;
+    // A folder with the name of a generation is there when the root is
+    // listed and gone when it is asked what it is, every time.
+    files.before = (step) => {
+      if (step === `list ${ROOT}`) {
+        files.entries.set(`${ROOT}/${String(next)}`, { kind: 'folder' });
+      }
+      if (step === `kind ${ROOT}/${String(next)}`) {
+        files.entries.delete(`${ROOT}/${String(next)}`);
+        next += 1;
+      }
+    };
+
+    await expect(store.generation()).rejects.toThrow('change every time');
+    expect(next).toBe(18);
+  });
+
   it('removes every lower generation it finds, and never the present one', async () => {
     const files = new MemoryFiles(ROOT, `${ROOT}/1`, `${ROOT}/3`, `${ROOT}/7`, `${ROOT}/7/kept`);
     files.put(`${ROOT}/3/left-over`, new Uint8Array());
