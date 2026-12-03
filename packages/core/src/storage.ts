@@ -38,6 +38,22 @@ export type StorageRefusal =
   | 'store-not-ours'
   /** The workspace is not named by 64 hexadecimal digits. */
   | 'workspace'
+  /** The runtime has no SQLite, or it cannot be loaded. */
+  | 'sqlite-unavailable'
+  /** The SQLite of the runtime is older than the store is used with. */
+  | 'sqlite-too-old'
+  /** Where the database or a file beside it must be, a folder or a link is. */
+  | 'store-not-a-file'
+  /** The database is of a newer iCode than this one. */
+  | 'store-newer'
+  /** A file is there that says of itself neither that it is iCode's nor whose it is. */
+  | 'store-unidentified'
+  /** The database is iCode's and is not whole, or cannot be read as a database. */
+  | 'store-damaged'
+  /** The database could not be set to write as the store needs. */
+  | 'store-settings'
+  /** Another connection held the database for longer than is waited. */
+  | 'store-busy'
   /** The disk failed while the place was looked at or made. */
   | 'failed';
 
@@ -96,7 +112,7 @@ function isOwnerRecord(bytes: Uint8Array): boolean {
  *
  * @throws StorageRefused when it is no whole path of this system, or leads elsewhere.
  */
-function checkedRoot(root: unknown, platform: string): string {
+export function checkedRoot(root: unknown, platform: string): string {
   if (typeof root !== 'string' || root === '' || root.includes('\0')) {
     throw new StorageRefused('root-not-absolute');
   }
@@ -123,8 +139,9 @@ function checkedRoot(root: unknown, platform: string): string {
  * without a separator at its end above, gets its separator back here: `D:`
  * alone would be a folder that depends on where the process stands.
  */
-const inside = (folder: string, name: string): string => `${folder}/${name}`;
-const itself = (folder: string): string => (/^([A-Za-z]:)?$/.test(folder) ? `${folder}/` : folder);
+export const inside = (folder: string, name: string): string => `${folder}/${name}`;
+export const itself = (folder: string): string =>
+  /^([A-Za-z]:)?$/.test(folder) ? `${folder}/` : folder;
 
 /**
  * Opens the store of saved chats for one workspace, in the folder
