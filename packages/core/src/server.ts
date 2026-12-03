@@ -145,6 +145,13 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
+  /**
+   * Work on the store that needs no client: opening it, and the cleanup at
+   * the start. The end waits for it also when the connection has failed.
+   */
+  const maintenance = new Set<Promise<void>>();
+  /** Set when the client has stopped sending or the connection has failed. */
+  let ending = false;
   /** Aborted when the connection can no longer be used. */
   const connection = new AbortController();
   const connectionClosed = whenAborted(connection.signal);
@@ -217,7 +224,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     let store: Store;
     try {
       // Taken once: what was checked as text is what is passed on.
-      store = await openStore({ root: storage.root, workspace: storage.workspace });
+      const opening = openStore({ root: storage.root, workspace: storage.workspace });
+      // Opening works on the disk, so the end waits for it like for any
+      // other work on the store, also when the connection has failed.
+      const held: Promise<void> = opening
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => maintenance.delete(held));
+      maintenance.add(held);
+      store = await opening;
     } catch (error) {
       const refused = error instanceof StorageRefused ? error : undefined;
       const reason = refused?.why ?? 'failed';
@@ -225,8 +242,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       log(`saved chats are off: ${reason}${code === undefined ? '' : ` (${code})`}`);
       return { state: 'off', why: 'refused', reason, ...(code === undefined ? {} : { code }) };
     }
-    const task = cleanUp(store).finally(() => tasks.delete(task));
-    tasks.add(task);
+    // No cleanup is started once the connection is ending: it would run
+    // on after the end, unseen. What it would remove waits for the next start.
+    if (!ending) {
+      const work = cleanUp(store).finally(() => maintenance.delete(work));
+      maintenance.add(work);
+    }
     return { state: 'on' };
   };
 
@@ -662,6 +683,7 @@ export async function serve(options: ServerOptions): Promise<void> {
   } finally {
     // The client has stopped sending: stop the model requests, then give
     // their final answers a bounded time to be written.
+    ending = true;
     for (const controller of running.values()) {
       controller.abort();
     }
@@ -669,11 +691,22 @@ export async function serve(options: ServerOptions): Promise<void> {
     const timedOut = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, shutdownTimeoutMs);
     });
+    /** Waits until a set of work is empty, also of what was added while waiting. */
+    const drained = async (work: ReadonlySet<Promise<void>>): Promise<void> => {
+      while (work.size > 0) {
+        await Promise.all(work);
+      }
+    };
     const settled = (async () => {
-      await Promise.all(tasks);
+      await drained(tasks);
       await lastWrite;
     })();
+    // On a connection that failed nothing can be answered, so the requests
+    // are not waited for. Work on the store is waited for in every case,
+    // within the same time: when the time is over the end no longer waits,
+    // and what the system has taken may still be finished after it.
     await Promise.race([settled, timedOut, connectionClosed]);
+    await Promise.race([drained(maintenance), timedOut]);
     clearTimeout(timer);
     closeConnection();
   }

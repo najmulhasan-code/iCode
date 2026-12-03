@@ -7,7 +7,7 @@ import {
   isResponse,
   parseMessage,
 } from '@icode/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type ServerOptions, serve } from './server.js';
 import { StorageRefused, openStore } from './storage.js';
 import { MemoryFiles } from './testing/memoryFiles.js';
@@ -29,11 +29,14 @@ const initialize = (id: number, storage?: unknown) => ({
 });
 
 /** A client connected to a core that runs in this process. */
-function connect(options: Pick<ServerOptions, 'openStore'> = {}) {
+function connect(
+  options: Pick<ServerOptions, 'openStore' | 'shutdownTimeoutMs'> & { failWrites?: boolean } = {},
+) {
+  const { failWrites = false, ...serverOptions } = options;
   const received: Message[] = [];
   const logged: string[] = [];
   const waiters: (() => void)[] = [];
-  const queue: (string | null)[] = [];
+  const queue: (string | null | Error)[] = [];
   let wake: (() => void) | undefined;
   async function* input(): AsyncIterable<string> {
     for (;;) {
@@ -44,18 +47,23 @@ function connect(options: Pick<ServerOptions, 'openStore'> = {}) {
         });
       } else if (next === null) {
         return;
+      } else if (next instanceof Error) {
+        throw next;
       } else {
         yield next;
       }
     }
   }
-  const feed = (item: string | null): void => {
+  const feed = (item: string | null | Error): void => {
     queue.push(item);
     wake?.();
   };
   const closed = serve({
     input: input(),
     write: (text) => {
+      if (failWrites) {
+        throw new Error('the client is gone');
+      }
       for (const line of text.split('\n')) {
         if (line !== '') {
           received.push(parseMessage(line));
@@ -67,7 +75,7 @@ function connect(options: Pick<ServerOptions, 'openStore'> = {}) {
     },
     info: INFO,
     log: (text) => logged.push(text),
-    ...options,
+    ...serverOptions,
   });
   return {
     received,
@@ -78,6 +86,10 @@ function connect(options: Pick<ServerOptions, 'openStore'> = {}) {
     },
     end: () => {
       feed(null);
+    },
+    /** Makes reading from the client fail. */
+    breakInput: (error: Error) => {
+      feed(error);
     },
     /** Waits until the core has answered the request with this id. */
     async response(id: number): Promise<Message> {
@@ -224,6 +236,197 @@ describe('the storage a client gives when it starts', () => {
     await client.closed;
 
     expect(client.logged).toEqual(['the cleanup at the start failed: EIO']);
+  });
+
+  it('waits at the end for a cleanup that is running, until it is done', async () => {
+    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
+    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sweeping = false;
+    files.before = async (step) => {
+      if (step === `removeFolder ${HOME}/1`) {
+        sweeping = true;
+        await held;
+      }
+    };
+    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 60_000 });
+    client.send(initialize(1, STORAGE));
+    await client.response(1);
+    let ended = false;
+    void client.closed.then(() => {
+      ended = true;
+    });
+
+    client.end();
+    await vi.waitFor(() => {
+      expect(sweeping).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(ended).toBe(false);
+    release?.();
+    await client.closed;
+    expect(files.paths()).not.toContain(`${HOME}/1/`);
+  });
+
+  it('starts no cleanup when the store opens after the client has stopped sending', async () => {
+    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
+    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
+    const memory = onMemory(files);
+    let open: (() => void) | undefined;
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const client = connect({
+      openStore: async (storage) => {
+        await opened;
+        return memory.openStore(storage);
+      },
+      shutdownTimeoutMs: 60_000,
+    });
+
+    client.send(initialize(1, STORAGE));
+    await vi.waitFor(() => {
+      expect(client.received).toEqual([]);
+    });
+    client.end();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open?.();
+    await client.closed;
+
+    // The older generation is still there: it waits for the next start.
+    expect(files.paths()).toContain(`${HOME}/1/`);
+    expect(files.log.filter((step) => step.startsWith('remove'))).toEqual([]);
+  });
+
+  it('waits for a running cleanup also when the connection has failed', async () => {
+    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
+    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sweeping = false;
+    files.before = async (step) => {
+      if (step === `removeFolder ${HOME}/1`) {
+        sweeping = true;
+        await held;
+      }
+    };
+    // Every write to the client fails, so the answer to the first request does.
+    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 60_000, failWrites: true });
+    let ended = false;
+    client.closed
+      .catch(() => undefined)
+      .finally(() => {
+        ended = true;
+      });
+
+    client.send(initialize(1, STORAGE));
+    await vi.waitFor(() => {
+      expect(sweeping).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(ended).toBe(false);
+    release?.();
+    await expect(client.closed).rejects.toThrow('the client is gone');
+    expect(files.paths()).not.toContain(`${HOME}/1/`);
+  });
+
+  it.each(['input', 'output'] as const)(
+    'waits for a store that is still being opened when the %s fails, and starts no cleanup after',
+    async (side) => {
+      const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
+      files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
+      const memory = onMemory(files);
+      let open: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      let opening = false;
+      let opened = false;
+      const client = connect({
+        openStore: async (storage) => {
+          opening = true;
+          await gate;
+          const store = await memory.openStore(storage);
+          opened = true;
+          return store;
+        },
+        shutdownTimeoutMs: 60_000,
+        failWrites: side === 'output',
+      });
+      let ended = false;
+      client.closed
+        .catch(() => undefined)
+        .finally(() => {
+          ended = true;
+        });
+
+      client.send(initialize(1, STORAGE));
+      await vi.waitFor(() => {
+        expect(opening).toBe(true);
+      });
+      if (side === 'input') {
+        client.breakInput(new Error('the input broke'));
+      } else {
+        // Answered with a refusal, and writing that answer fails.
+        client.send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // The opening has not ended, and neither has the connection.
+      expect(ended).toBe(false);
+      expect(opened).toBe(false);
+      open?.();
+      await expect(client.closed).rejects.toThrow(
+        side === 'input' ? 'the input broke' : 'the client is gone',
+      );
+      // The store was opened before the end, and nothing was removed after.
+      expect(opened).toBe(true);
+      expect(files.paths()).toContain(`${HOME}/1/`);
+      expect(files.log.filter((step) => step.startsWith('remove'))).toEqual([]);
+    },
+  );
+
+  it('stops waiting for a store that is being opened when the time for the end is over', async () => {
+    const client = connect({
+      openStore: () => new Promise(() => undefined),
+      shutdownTimeoutMs: 30,
+    });
+
+    client.send(initialize(1, STORAGE));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    client.breakInput(new Error('the input broke'));
+
+    await expect(client.closed).rejects.toThrow('the input broke');
+  });
+
+  it('stops waiting for a cleanup when the time for the end is over', async () => {
+    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
+    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    files.before = async (step) => {
+      if (step === `removeFolder ${HOME}/1`) {
+        await held;
+      }
+    };
+    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 30 });
+    client.send(initialize(1, STORAGE));
+    await client.response(1);
+
+    client.end();
+    await client.closed;
+
+    expect(files.paths()).toContain(`${HOME}/1/`);
+    release?.();
   });
 
   it('turns saving off when the storage is refused, with the reason and no path, and removes nothing', async () => {
