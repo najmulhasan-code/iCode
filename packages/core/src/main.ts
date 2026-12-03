@@ -3,6 +3,8 @@ import { createAnthropicModel } from './anthropic.js';
 import { type Model, ModelConfigError } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { serve } from './server.js';
+import { openStore } from './storage.js';
+import { diskFiles } from './storeFiles.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
 function writeToStdout(text: string): Promise<void> {
@@ -58,6 +60,7 @@ async function main(): Promise<void> {
     input: process.stdin as AsyncIterable<string>,
     write: writeToStdout,
     createModel,
+    openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
     info: { name: 'icode-core', version: '0.0.0' },
     log: (text) => {
       process.stderr.write(`${text}\n`);

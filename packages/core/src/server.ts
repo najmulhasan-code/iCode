@@ -24,8 +24,10 @@ import {
   type RequestMessage,
   type RequestTiming,
   SET_MODEL_METHOD,
+  type SavedChats,
   type SetModelParams,
   type StopReason,
+  type StorageConfig,
   type TokenUsage,
   encodeMessage,
   isCancelParams,
@@ -51,6 +53,8 @@ import {
   checkedUsage,
   isCount,
 } from './model.js';
+import { StorageRefused } from './storage.js';
+import type { Store } from './store.js';
 
 export interface ServerOptions {
   /** Text from the client, in chunks of any size. */
@@ -70,6 +74,12 @@ export interface ServerOptions {
    * reported without its message, which could contain the parameters.
    */
   readonly createModel?: (params: SetModelParams) => Model;
+  /**
+   * Opens the store of saved chats in the storage the client gives with
+   * `initialize`. Without it nothing is saved. It rejects with a
+   * `StorageRefused` when the storage cannot be used.
+   */
+  readonly openStore?: (storage: StorageConfig) => Promise<Store>;
   /** Names a new conversation. By default a random id. */
   readonly createConversationId?: () => string;
   readonly info: PeerInfo;
@@ -110,6 +120,12 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The code of a failure, as the file system gives one, when it is text. */
+function codeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
 /**
  * Serves one client over a stream of protocol messages.
  *
@@ -119,7 +135,7 @@ function describe(error: unknown): string {
  * nothing is written after a failed write.
  */
 export async function serve(options: ServerOptions): Promise<void> {
-  const { input, write, info, createModel } = options;
+  const { input, write, info, createModel, openStore } = options;
   let model = options.model;
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
@@ -134,6 +150,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const connectionClosed = whenAborted(connection.signal);
   let failure: { readonly error: unknown } | undefined;
   let initialized = false;
+  /** Set from the moment a valid `initialize` is taken, so that there is one. */
+  let initializing = false;
 
   const closeConnection = (error?: unknown): void => {
     if (error !== undefined) {
@@ -167,8 +185,53 @@ export async function serve(options: ServerOptions): Promise<void> {
   const fail = (id: RequestId, code: number, message: string): Promise<unknown> =>
     send({ jsonrpc: '2.0', id, error: { code, message } });
 
-  const initialize = (request: RequestMessage): void => {
-    if (initialized) {
+  /**
+   * Removes what earlier runs left behind: generations below the present
+   * one, and what deleted chats no longer need. It never rejects, and what
+   * it could not remove is tried again at the next start.
+   */
+  const cleanUp = async (store: Store): Promise<void> => {
+    try {
+      const left = await store.sweep();
+      const { failed } = await store.clean();
+      if (left.length > 0 || failed.length > 0) {
+        log(
+          `the cleanup at the start left ${String(left.length)} older generations and ${String(failed.length)} files of deleted chats`,
+        );
+      }
+    } catch (error) {
+      // Only the code: the message of a failure of the disk holds a path.
+      log(`the cleanup at the start failed: ${codeOf(error) ?? 'no code'}`);
+    }
+  };
+
+  /**
+   * Opens the store in the storage the client gave, when it gave one and
+   * this core can save. A storage that cannot be used turns saving off and
+   * fails nothing: its reason is told, and never a path.
+   */
+  const openSavedChats = async (storage: StorageConfig | undefined): Promise<SavedChats> => {
+    if (storage === undefined || openStore === undefined) {
+      return { state: 'off', why: 'not-configured' };
+    }
+    let store: Store;
+    try {
+      // Taken once: what was checked as text is what is passed on.
+      store = await openStore({ root: storage.root, workspace: storage.workspace });
+    } catch (error) {
+      const refused = error instanceof StorageRefused ? error : undefined;
+      const reason = refused?.why ?? 'failed';
+      const code = refused?.code;
+      log(`saved chats are off: ${reason}${code === undefined ? '' : ` (${code})`}`);
+      return { state: 'off', why: 'refused', reason, ...(code === undefined ? {} : { code }) };
+    }
+    const task = cleanUp(store).finally(() => tasks.delete(task));
+    tasks.add(task);
+    return { state: 'on' };
+  };
+
+  const initialize = async (request: RequestMessage): Promise<void> => {
+    if (initialized || initializing) {
       void fail(request.id, CoreErrorCode.AlreadyInitialized, 'initialize was already called');
       return;
     }
@@ -188,8 +251,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       );
       return;
     }
+    initializing = true;
+    const savedChats = await openSavedChats(request.params.storage);
+    // Only now is another request taken: the store is open or it is off.
     initialized = true;
-    const result: InitializeResult = { protocolVersion: PROTOCOL_VERSION, core: info };
+    const result: InitializeResult = { protocolVersion: PROTOCOL_VERSION, core: info, savedChats };
     void reply(request.id, result);
   };
 
@@ -480,7 +546,12 @@ export async function serve(options: ServerOptions): Promise<void> {
 
   const handleRequest = (request: RequestMessage): void => {
     if (request.method === INITIALIZE_METHOD) {
-      initialize(request);
+      const task = initialize(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
       return;
     }
     if (!initialized) {

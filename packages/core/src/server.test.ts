@@ -108,7 +108,11 @@ describe('initialize', () => {
     expect(await client.response(1)).toEqual({
       jsonrpc: '2.0',
       id: 1,
-      result: { protocolVersion: PROTOCOL_VERSION, core: INFO },
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        core: INFO,
+        savedChats: { state: 'off', why: 'not-configured' },
+      },
     });
   });
 
