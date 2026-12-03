@@ -146,8 +146,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
   /**
-   * Work on the store that belongs to no request. The end waits for it also
-   * when the connection has failed: it touches the disk, not the client.
+   * Work on the store that needs no client: opening it, and the cleanup at
+   * the start. The end waits for it also when the connection has failed.
    */
   const maintenance = new Set<Promise<void>>();
   /** Set when the client has stopped sending or the connection has failed. */
@@ -224,7 +224,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     let store: Store;
     try {
       // Taken once: what was checked as text is what is passed on.
-      store = await openStore({ root: storage.root, workspace: storage.workspace });
+      const opening = openStore({ root: storage.root, workspace: storage.workspace });
+      // Opening works on the disk, so the end waits for it like for any
+      // other work on the store, also when the connection has failed.
+      const held: Promise<void> = opening
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => maintenance.delete(held));
+      maintenance.add(held);
+      store = await opening;
     } catch (error) {
       const refused = error instanceof StorageRefused ? error : undefined;
       const reason = refused?.why ?? 'failed';
