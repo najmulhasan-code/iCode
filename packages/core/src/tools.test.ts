@@ -249,8 +249,65 @@ describe('the pairing of tool requests and results', () => {
       [user, asking('a'), { ...answering('a'), role: 'assistant' }],
     ],
     ['a request in a message of the person', [{ ...asking('a'), role: 'user' }, answering('a')]],
+    [
+      'two requests answered by one result whose key joins theirs',
+      [user, asking('a', 'b'), answering('a\nb')],
+    ],
+    ['a result with an empty key and no request', [user, answering('')]],
+    ['a request with an empty key', [user, asking(''), answering('')]],
+    ['two requests with one key, answered twice', [user, asking('a', 'a'), answering('a', 'a')]],
+    [
+      'a request that was cut off, though it is answered',
+      [
+        user,
+        {
+          role: 'assistant',
+          parts: [
+            {
+              kind: 'tool-request',
+              request: {
+                key: 'a',
+                name: 'read_file',
+                rawInput: '{',
+                state: 'incomplete',
+                problem: 'cut',
+              },
+            },
+          ],
+        },
+        answering('a'),
+      ],
+    ],
   ])('refuses %s', (_name, messages) => {
     expect(unpairedTools(messages)).toEqual(expect.any(String));
+  });
+});
+
+describe('what is kept of a tool request', () => {
+  it('cannot be changed through the request, nor through what a client was given', () => {
+    const request = completedToolRequest(
+      call({ rawInput: '{"nested":{"path":"a.ts"},"list":[{"x":1}]}' }),
+      OFFERED,
+    );
+    if (request.state !== 'valid') {
+      throw new Error('not valid');
+    }
+    const nested = request.input.nested as { path: string };
+    const list = request.input.list as { x: number }[];
+
+    expect(() => {
+      nested.path = 'changed';
+    }).toThrow(TypeError);
+    expect(() => {
+      list.push({ x: 2 });
+    }).toThrow(TypeError);
+
+    const shown = shownParts([{ kind: 'tool-request', request }])[0];
+    const given = (shown?.kind === 'tool-request' ? shown.input : undefined) as {
+      nested: { path: string };
+    };
+    given.nested.path = 'changed by a client';
+    expect(nested.path).toBe('a.ts');
   });
 });
 
@@ -356,6 +413,8 @@ describe('the scripted model', () => {
     ]);
     expect(model.asked).toHaveLength(1);
     expect(model.asked[0]?.tools).toEqual(OFFERED);
+    // What it noted is a copy: the tools that were given are not it.
+    expect(model.asked[0]?.tools[0]).not.toBe(READ);
   });
 
   it('gives a request with a bad input as invalid, and one that is cut off as incomplete', async () => {

@@ -68,6 +68,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Freezes a value that came from JSON, and everything in it. */
+function frozen<T>(value: T): T {
+  if (typeof value === 'object' && value !== null) {
+    for (const member of Object.values(value)) {
+      frozen(member);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
 /**
  * Judges a tool request whose input is whole: by its name, which must be
  * one of those offered, and by its input, which must be a JSON object of a
@@ -108,7 +119,9 @@ export function completedToolRequest(
   if (!isPlainObject(input)) {
     return invalid('the input is not a JSON object');
   }
-  return { ...base, state: 'valid', input };
+  // Just parsed, so nothing else holds it; frozen all the way down, so
+  // that what was judged is what is run and what is shown.
+  return { ...base, state: 'valid', input: frozen(input) };
 }
 
 /** A tool request that was cut off before its input was whole. */
@@ -182,7 +195,15 @@ export function shownParts(parts: readonly MessagePart[]): readonly ShownPart[] 
       const { key, name } = part.request;
       shown.push(
         part.request.state === 'valid'
-          ? { kind: 'tool-request', key, name, state: 'valid', input: part.request.input }
+          ? {
+              kind: 'tool-request',
+              key,
+              name,
+              state: 'valid',
+              // A copy of its own: what a client is given shares nothing
+              // with what the core keeps.
+              input: structuredClone(part.request.input),
+            }
           : {
               kind: 'tool-request',
               key,
@@ -201,9 +222,15 @@ export function shownParts(parts: readonly MessagePart[]): readonly ShownPart[] 
 
 /**
  * Whether the tool requests and results in a run of messages are paired as
- * a provider needs them: every request of an assistant message is answered
- * in the very next message, once each and in the same order, and no result
- * stands without its request. The answer is what is wrong, or nothing.
+ * every provider needs them: each request of an assistant message is
+ * answered in the very next message, once each and in the same order, and
+ * no result stands without its request. A request that was cut off is never
+ * sent, so it may not stand in these messages at all, and the keys of the
+ * requests of one reply must be real and differ. The answer is what is
+ * wrong, or nothing.
+ *
+ * This is what holds for every provider. What one provider asks beyond it,
+ * such as the form of its ids, is its adapter's to check.
  */
 export function unpairedTools(
   messages: readonly { readonly role: string; readonly parts: readonly MessagePart[] }[],
@@ -214,17 +241,31 @@ export function unpairedTools(
       part.kind === 'tool-result' ? [part.result.requestKey] : [],
     );
     if (waiting.length > 0 || results.length > 0) {
-      if (message.role !== 'user' || results.join('\n') !== waiting.join('\n')) {
-        return waiting.length === 0
-          ? 'a tool result stands without the request it answers'
-          : 'the tool requests of a reply are not all answered in the next message, in their order';
+      if (waiting.length === 0) {
+        return 'a tool result stands without the request it answers';
+      }
+      if (
+        message.role !== 'user' ||
+        results.length !== waiting.length ||
+        results.some((key, place) => key !== waiting[place])
+      ) {
+        return 'the tool requests of a reply are not all answered in the next message, in their order';
       }
     }
-    const requests = toolRequestsOf(message.parts).map((request) => request.key);
+    const requests = toolRequestsOf(message.parts);
     if (requests.length > 0 && message.role !== 'assistant') {
       return "a tool request stands in a message that is not the model's";
     }
-    waiting = requests;
+    if (requests.some((request) => request.state === 'incomplete')) {
+      return 'a tool request that was cut off stands in the conversation';
+    }
+    if (requests.some((request) => request.key === '')) {
+      return 'a tool request has no key';
+    }
+    if (new Set(requests.map((request) => request.key)).size !== requests.length) {
+      return 'two tool requests of a reply have the same key';
+    }
+    waiting = requests.map((request) => request.key);
   }
   return waiting.length === 0 ? undefined : 'the last reply asks for tools that have no result yet';
 }

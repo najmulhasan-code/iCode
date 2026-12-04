@@ -47,7 +47,8 @@ export function createScriptedModel(
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const number = asked.length;
       const tools = request.tools ?? [];
-      asked.push({ messages: request.messages.map((message) => ({ ...message })), tools });
+      // A copy of what was asked, so that nothing done later changes it.
+      asked.push(structuredClone({ messages: request.messages, tools }));
       const reply = replies[number];
       if (reply === undefined) {
         throw new Error(`the script holds no reply number ${String(number + 1)}`);
