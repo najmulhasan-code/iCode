@@ -21,6 +21,7 @@ function spell(elapsedMs: number): string {
 /** Words for a reply that ended in another way than finishing, when no time is known. */
 const NOTE_WITHOUT_TIME: Partial<Record<StopReason, string>> = {
   cancelled: 'Stopped.',
+  limit: 'Stopped at a limit.',
   max_tokens: 'The reply reached the length limit.',
   refusal: 'The model declined this request.',
 };
@@ -49,6 +50,8 @@ export function endNote(
       return `Reached the length limit after ${time}`;
     case 'refusal':
       return `Declined by the model after ${time}`;
+    case 'limit':
+      return `Stopped at a limit after ${time}`;
   }
 }
 

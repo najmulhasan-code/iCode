@@ -11,6 +11,16 @@ export interface Turn {
    * it never touches a turn that began later. Returns whether the turn was kept.
    */
   end(reply?: readonly MessagePart[]): boolean;
+  /**
+   * Ends this turn with everything it added after the user message: each
+   * reply of the model and, after a reply that asked for tools, the message
+   * with their results. `acted` says that a tool was asked for and
+   * answered. A turn that acted is kept whatever came after, since what a
+   * tool did cannot be taken back by forgetting it. A turn that did not is
+   * kept when its last reply holds text. Only the first call of `end` or
+   * `endWith` has an effect. Returns whether the turn was kept.
+   */
+  endWith(added: readonly ChatMessage[], acted: boolean): boolean;
 }
 
 /**
@@ -30,6 +40,11 @@ export class Conversation {
   #current: Turn | undefined;
   /** Notes that model adapters keep about this conversation. */
   readonly memory = new Map<string, string>();
+  /**
+   * The runs of tools of this conversation that were stopped and have not
+   * ended yet. While one is there, no tool that changes something is started.
+   */
+  readonly unsettled = new Set<Promise<unknown>>();
 
   /** Whether a turn has begun and not yet ended. */
   get busy(): boolean {
@@ -46,26 +61,39 @@ export class Conversation {
     if (this.#current !== undefined) {
       throw new Error('a turn is already in progress');
     }
-    const user = textMessage('user', text);
+    // A turn that was stopped after a tool ran ends with the results, which
+    // are a message of the user. What the person writes next joins that
+    // message, after the results, so that two messages of the user never
+    // follow one another.
+    const before = this.#messages.at(-1);
+    const joins = before?.role === 'user';
+    const user: ChatMessage = joins
+      ? { role: 'user', parts: [...before.parts, { kind: 'text', text }] }
+      : textMessage('user', text);
+    const kept = joins ? this.#messages.slice(0, -1) : this.#messages;
+    const endWith = (added: readonly ChatMessage[], acted: boolean): boolean => {
+      // A turn that has ended is no longer the current one, so a late or
+      // repeated call cannot end the turn that followed it.
+      if (this.#current !== turn) {
+        return false;
+      }
+      this.#current = undefined;
+      const last = added.at(-1);
+      const said = last?.role === 'assistant' && messageText(last).trim() !== '';
+      if (!acted && !said) {
+        return false;
+      }
+      if (joins) {
+        this.#messages.pop();
+      }
+      this.#messages.push(user, ...added);
+      return true;
+    };
     const turn: Turn = {
-      messages: [...this.#messages, user],
-      end: (reply) => {
-        // A turn that has ended is no longer the current one, so a late or
-        // repeated call cannot end the turn that followed it.
-        if (this.#current !== turn) {
-          return false;
-        }
-        this.#current = undefined;
-        if (reply === undefined) {
-          return false;
-        }
-        const assistant: ChatMessage = { role: 'assistant', parts: [...reply] };
-        if (messageText(assistant).trim() === '') {
-          return false;
-        }
-        this.#messages.push(user, assistant);
-        return true;
-      },
+      messages: [...kept, user],
+      end: (reply) =>
+        endWith(reply === undefined ? [] : [{ role: 'assistant', parts: [...reply] }], false),
+      endWith,
     };
     this.#current = turn;
     return turn;
