@@ -10,6 +10,7 @@ import {
   type MessagePart,
   type Model,
   ModelError,
+  sourceOf,
   textMessage,
 } from './model.js';
 import {
@@ -929,7 +930,7 @@ describe('the conversation rebuilt from a journal', () => {
 
   it('cannot be changed through what is read', () => {
     const read = reading([start(0), end(FULL_REPLY)]);
-    const block = read.messages[1]?.parts[0]?.source?.block as { signature: string };
+    const block = sourceOf(read.messages[1]?.parts[0])?.block as { signature: string };
 
     expect(() => {
       block.signature = 'changed';

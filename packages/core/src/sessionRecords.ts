@@ -16,8 +16,10 @@ import {
 import {
   type ChatMessage,
   type MessagePart,
+  type ProviderBlock,
   checkedUsage,
   messageText,
+  sourceOf,
   textMessage,
 } from './model.js';
 
@@ -274,7 +276,7 @@ export function turnStartBody(start: TurnStart): Readonly<Record<string, unknown
  */
 export function turnEndBody(end: TurnEnd): Readonly<Record<string, unknown>> {
   return checkedBody(end, readTurnEnd, (read) =>
-    read.outcome === 'reply' ? (read.parts ?? []).map((part) => part.source?.endpoint) : [],
+    read.outcome === 'reply' ? (read.parts ?? []).map((part) => sourceOf(part)?.endpoint) : [],
   );
 }
 
@@ -332,7 +334,7 @@ function readPart(value: unknown): MessagePart | string {
   if (!isObject(value)) {
     return 'a part of a reply is not an object';
   }
-  let source: MessagePart['source'];
+  let source: ProviderBlock | undefined;
   if (value.source !== undefined) {
     const from = value.source;
     if (!isObject(from) || typeof from.adapter !== 'string' || from.adapter === '') {

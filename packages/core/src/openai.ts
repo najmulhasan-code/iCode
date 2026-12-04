@@ -9,6 +9,7 @@ import {
   type ModelUsage,
   checkedUsage,
   messageText,
+  refuseTools,
 } from './model.js';
 import { kindForStatus, redact } from './modelErrors.js';
 
@@ -42,6 +43,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
 
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+      // Refused in words until this adapter carries tools.
+      refuseTools(request, 'OpenAI-compatible');
       let servedBy: string | undefined;
       let usage: ModelUsage | undefined;
       let finishReason: string | undefined;
