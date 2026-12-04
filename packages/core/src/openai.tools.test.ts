@@ -423,6 +423,41 @@ describe('the OpenAI-compatible adapter and tools', () => {
     expect(toolRequestsProblem(requests)).toEqual(expect.any(String));
   });
 
+  it('does not hold a name or an id that a server sends without end', async () => {
+    const api = await standIn([
+      [
+        piece(0, { id: 'i'.repeat(100_000), name: 'n'.repeat(600_000), args: '{}' }),
+        piece(0, { name: 'n'.repeat(600_000) }),
+        finish('tool_calls'),
+      ],
+    ]);
+
+    const events = await ask(api.model, [QUESTION]);
+
+    const request = toolRequestsOf(partsOf(events))[0];
+    expect(request?.name).toHaveLength(65);
+    expect(request).toMatchObject({ state: 'invalid' });
+    expect(request).not.toHaveProperty('providerId');
+    expect(JSON.stringify(events).length).toBeLessThan(2_000);
+  });
+
+  it('keeps what a server wrote as a refusal with the text of the reply, in its order', async () => {
+    const api = await standIn([
+      [
+        words('I looked. '),
+        piece(0, { id: 'c', name: 'read_file', args: '{"pa' }),
+        delta({ refusal: 'Cannot do that.' }),
+        finish('stop'),
+      ],
+    ]);
+
+    const events = await ask(api.model, [QUESTION]);
+
+    expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'refusal' });
+    expect(partsOf(events)[0]).toStrictEqual({ kind: 'text', text: 'I looked. Cannot do that.' });
+    expect(toolRequestsOf(partsOf(events))[0]).toMatchObject({ state: 'incomplete' });
+  });
+
   it('passes over pieces of a shape it does not know', async () => {
     const api = await standIn([
       [

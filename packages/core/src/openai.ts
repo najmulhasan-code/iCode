@@ -131,8 +131,16 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               call = { key: randomUUID(), name: '', rawInput: '', bytes: 0, started: false };
               calls.set(piece.index, call);
             }
-            call.providerId ??= piece.id;
-            call.name += piece.name ?? '';
+            // An id or a name longer than any real one is not kept: what
+            // a server sends without end must not be held without end.
+            if (piece.id !== undefined && piece.id.length <= MAX_ID_LENGTH) {
+              call.providerId ??= piece.id;
+            }
+            if (piece.name !== undefined && call.name.length <= MAX_NAME_LENGTH) {
+              // One character more than a name may have is kept, so that a
+              // name that is too long is seen as one that was not offered.
+              call.name = (call.name + piece.name).slice(0, MAX_NAME_LENGTH + 1);
+            }
             if (piece.arguments !== undefined) {
               call.bytes += Buffer.byteLength(piece.arguments);
               if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
@@ -149,6 +157,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           const refusal = choice.delta?.refusal;
           if (typeof refusal === 'string' && refusal !== '') {
             refused = true;
+            // Kept with the text, in the order it came.
+            written += refusal;
             yield { type: 'text', text: refusal };
           }
           if (typeof choice.finish_reason === 'string') {
@@ -296,6 +306,10 @@ function writtenRequest(
   }
   return completedToolRequest(base, offered);
 }
+
+/** The most characters a tool name may have, and the most an id of a provider is kept with. */
+const MAX_NAME_LENGTH = 64;
+const MAX_ID_LENGTH = 256;
 
 /** What servers of this format take as the id of a tool request. */
 const TOOL_ID = /^[A-Za-z0-9_-]{1,40}$/;
