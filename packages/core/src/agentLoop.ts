@@ -244,7 +244,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     });
     const events = stream[Symbol.asyncIterator]();
     try {
-      while (reason === undefined) {
+      // Once the turn is stopped the provider is not asked for anything more.
+      while (reason === undefined && !isStopped()) {
         // A provider may never answer, so its progress is raced against the stop.
         const next = events.next();
         next.catch(() => undefined);
