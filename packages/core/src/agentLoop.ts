@@ -1,0 +1,627 @@
+import {
+  type ChatMessage,
+  type MessagePart,
+  type Model,
+  ModelError,
+  type ModelEvent,
+  type ModelUsage,
+  messageText,
+} from './model.js';
+import {
+  type ToolDefinition,
+  type ToolRequest,
+  type ToolResult,
+  isToolName,
+  toolRequestsOf,
+  toolRequestsProblem,
+  unpairedTools,
+} from './tools.js';
+
+// The loop that makes a model with tools an agent. One turn is a message of
+// the person and everything done until the model asks for no more tools:
+// the model replies, its tool requests are checked and run, the results go
+// back, and the model replies again.
+//
+// Four rules hold throughout. Nothing is run from a reply that did not end
+// by waiting for tools. Every request that is kept gets exactly one result,
+// which says truthfully what happened to it, so what a turn keeps can
+// always be sent to a model again. Every bound is finite: a turn ends by
+// itself, with its reason. And the turn always comes to an answer: whatever
+// a tool, a listener or a model does, what was done before is given back.
+
+/** What a tool gives back. */
+export interface ToolOutcome {
+  /** What the model is told. Bounded by the tool; cut by the loop if it is not. */
+  readonly content: string;
+  /** Whether the tool could not do what was asked. */
+  readonly failed?: boolean;
+}
+
+/** A tool the loop can run. */
+export interface Tool {
+  readonly definition: ToolDefinition;
+  /**
+   * Whether running it can change anything: a file, or the world through a
+   * command. Tools that change nothing may run side by side. One that
+   * changes something runs alone and in the order the model asked.
+   */
+  readonly changes: boolean;
+  /** The most time one run may take, in milliseconds. */
+  readonly timeoutMs?: number;
+  /** What is wrong with an input, for the model to correct, or nothing. */
+  check?(input: Readonly<Record<string, unknown>>): string | undefined;
+  /**
+   * Does the work. `signal` aborts when the turn is stopped or the time is
+   * over, and the tool must then stop what it does, a process it started
+   * included. Whatever it answers after that is not used: the run is told
+   * as interrupted, with its outcome not known.
+   */
+  run(input: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<ToolOutcome>;
+}
+
+/** How one tool request ended. */
+export type InvocationState =
+  /** The tool ran and gave a result. */
+  | 'succeeded'
+  /** The tool ran and said it could not do it, or broke. */
+  | 'failed'
+  /** Never run: the request was wrong, or could not be run now. */
+  | 'refused'
+  /** Never run: the turn was stopped first. */
+  | 'cancelled'
+  /** Stopped or timed out while it ran. What it did until then is not known. */
+  | 'interrupted';
+
+/** The record of one tool request: what was asked, and how it ended. */
+export interface Invocation {
+  readonly key: string;
+  readonly name: string;
+  /** The step of the turn it belongs to, from zero. */
+  readonly step: number;
+  readonly state: InvocationState;
+}
+
+/** What the loop tells while it works. */
+export type LoopEvent =
+  | { readonly type: 'model'; readonly step: number; readonly event: ModelEvent }
+  | {
+      readonly type: 'tool-started';
+      readonly step: number;
+      readonly key: string;
+      readonly name: string;
+    }
+  | { readonly type: 'tool-ended'; readonly step: number; readonly invocation: Invocation };
+
+/** The bounds of a turn. Every one is a whole number above zero. */
+export interface LoopBounds {
+  /** Replies of the model in one turn. */
+  readonly maxSteps: number;
+  /** Tools that change nothing, running at once. */
+  readonly maxParallel: number;
+  /** Steps in a row in which no tool succeeded, before the turn ends. */
+  readonly maxFailedSteps: number;
+  /** The time a tool may take when it states none, in milliseconds. */
+  readonly toolTimeoutMs: number;
+  /** The most bytes of one result that go to the model. */
+  readonly maxResultBytes: number;
+  /** The most bytes of all results of one step together. */
+  readonly maxStepResultBytes: number;
+  /** Tokens kept free for the model's reply when the context is checked. */
+  readonly replyReserveTokens: number;
+}
+
+export const DEFAULT_BOUNDS: LoopBounds = {
+  maxSteps: 60,
+  maxParallel: 4,
+  maxFailedSteps: 5,
+  toolTimeoutMs: 120_000,
+  maxResultBytes: 64 * 1024,
+  maxStepResultBytes: 256 * 1024,
+  replyReserveTokens: 8_000,
+};
+
+/** The longest time a timer takes. A longer one would fire at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * How many bytes of text are counted as one token when room is worked out.
+ * Low on purpose: text that takes more tokens than its bytes suggest must
+ * not be let in on a guess.
+ */
+const BYTES_PER_TOKEN = 3;
+
+/** Room kept for the words that say a result was cut, so that a cut result still fits. */
+const CUT_NOTE_BYTES = 512;
+
+/** The bounds to use: each one given is taken when it is a whole number above zero. */
+function checkedBounds(given: Partial<LoopBounds> | undefined): LoopBounds {
+  const bounds: Record<string, number> = { ...DEFAULT_BOUNDS };
+  for (const [name, value] of Object.entries(given ?? {})) {
+    if (name in DEFAULT_BOUNDS && Number.isSafeInteger(value) && value > 0) {
+      bounds[name] = value;
+    }
+  }
+  return bounds as unknown as LoopBounds;
+}
+
+/** Why a turn ended. */
+export type TurnEnd =
+  /** The model finished: it ended, reached its output limit, or declined. */
+  | { readonly kind: 'reply'; readonly reason: 'end' | 'max_tokens' | 'refusal' }
+  /** The person stopped it. */
+  | { readonly kind: 'stopped' }
+  /** A bound was reached. */
+  | { readonly kind: 'bound'; readonly bound: 'steps' | 'failed-steps' | 'context' }
+  /** A request to the model failed, or something broke. */
+  | { readonly kind: 'failed'; readonly error: unknown };
+
+export interface TurnOutcome {
+  readonly end: TurnEnd;
+  /**
+   * The messages the turn added after the person's own, in order: each
+   * reply, and after a reply that asked for tools, one message with all
+   * their results. Every request in them has its result.
+   */
+  readonly messages: readonly ChatMessage[];
+  /** Every tool request of the turn that was answered, in the order asked, with how it ended. */
+  readonly invocations: readonly Invocation[];
+  /**
+   * The counts of the last reply of the turn, when the turn ended with a
+   * reply or at a bound and that reply gave counts. They are of that one
+   * request to the model, not of the whole turn.
+   */
+  readonly usage?: ModelUsage;
+}
+
+export interface TurnOptions {
+  readonly model: Model;
+  readonly tools: readonly Tool[];
+  /** The conversation up to and including the person's new message. */
+  readonly messages: readonly ChatMessage[];
+  /** Aborted when the person stops the turn. */
+  readonly signal: AbortSignal;
+  readonly memory?: Map<string, string>;
+  readonly bounds?: Partial<LoopBounds>;
+  /** The most input tokens the model takes, when that is known. */
+  readonly contextTokens?: number;
+  /**
+   * The runs of tools that were stopped or timed out and have not ended
+   * yet. Given by whoever runs several turns of one conversation, so that a
+   * tool that changes something is not started beside one that is still
+   * going from an earlier turn.
+   */
+  readonly unsettled?: Set<Promise<unknown>>;
+  /** Told as things happen. The loop waits for it, so a slow listener slows the turn. */
+  readonly onEvent?: (event: LoopEvent) => void | Promise<void>;
+}
+
+const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
+const STOPPED_DURING =
+  'Stopped by the person while it ran. What it had done until then is not known.';
+const TIMED_OUT = 'Stopped: it took longer than it may. What it had done until then is not known.';
+const STILL_RUNNING =
+  'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.';
+const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
+
+/** Text cut to a number of bytes, on a whole character, saying that it was cut. */
+function bounded(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= maxBytes) {
+    return text;
+  }
+  // A character that was cut in two is dropped by the decoder.
+  const kept = new TextDecoder('utf-8', { fatal: false })
+    .decode(bytes.subarray(0, maxBytes))
+    .replace(/�+$/, '');
+  return `${kept}\n[The result was cut here: it was ${String(bytes.length)} bytes long and ${String(maxBytes)} are given.]`;
+}
+
+/**
+ * Waits for work or for the signal, whichever comes first. Nothing stays
+ * behind on the signal afterwards, however often this is done in a turn.
+ */
+async function orStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T | 'aborted'> {
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return 'aborted';
+  }
+  let stop: () => void = () => undefined;
+  const stopped = new Promise<'aborted'>((resolve) => {
+    stop = (): void => {
+      resolve('aborted');
+    };
+  });
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    return await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+/** The parts of a reply that are kept: text that says something, and what belongs to the provider. */
+function keptParts(parts: readonly MessagePart[], withRequests: boolean): MessagePart[] {
+  return parts.filter((part) =>
+    part.kind === 'text'
+      ? part.text.trim() !== ''
+      : part.kind === 'provider' || (withRequests && part.kind === 'tool-request'),
+  );
+}
+
+/**
+ * Runs one turn to its end. It never rejects: a failure of the model, of a
+ * tool or of a listener is an end of the turn like any other, with what was
+ * done before it kept.
+ */
+export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
+  const { model, tools, signal } = options;
+  const bounds = checkedBounds(options.bounds);
+  const definitions = tools.map((tool) => tool.definition);
+  const unsettled = options.unsettled ?? new Set<Promise<unknown>>();
+  // Read through a function: the signal can change at any time, and a plain
+  // check would tell the compiler that it never does.
+  const isStopped = (): boolean => signal.aborted;
+  /** Tells a listener, and is not undone by one that fails or by a stop while it is told. */
+  const tell = async (event: LoopEvent): Promise<void> => {
+    try {
+      await orStopped(Promise.resolve(options.onEvent?.(event)), signal);
+    } catch {
+      // A listener that fails changes nothing of what the turn does.
+    }
+  };
+  const added: ChatMessage[] = [];
+  const invocations: Invocation[] = [];
+  /** The counts of the last reply, for the room that is left. */
+  let counted: ModelUsage | undefined;
+  /** The bytes of the results that were added since those counts. */
+  let since = 0;
+  let failedSteps = 0;
+  const outcome = (end: TurnEnd): TurnOutcome => {
+    // Whatever happened, what is given back can be sent to a model again.
+    while (added.length > 0 && unpairedTools([...options.messages, ...added]) !== undefined) {
+      added.pop();
+    }
+    const usage = end.kind === 'reply' || end.kind === 'bound' ? counted : undefined;
+    return { end, messages: added, invocations, ...(usage === undefined ? {} : { usage }) };
+  };
+  const failure = (words: string): TurnOutcome =>
+    outcome({ kind: 'failed', error: new Error(words) });
+
+  try {
+    const names = definitions.map((definition) => definition.name);
+    if (!names.every(isToolName) || new Set(names).size !== names.length) {
+      return failure('the tools that are offered are not each named, with a name of their own');
+    }
+    return await steps();
+  } catch (error) {
+    return outcome({ kind: 'failed', error });
+  }
+
+  async function steps(): Promise<TurnOutcome> {
+    for (let step = 0; ; step += 1) {
+      if (isStopped()) {
+        return outcome({ kind: 'stopped' });
+      }
+      if (step >= bounds.maxSteps) {
+        return outcome({ kind: 'bound', bound: 'steps' });
+      }
+      // What the last reply counted is what the next request will carry,
+      // with the results added since. When that leaves no room for a reply,
+      // the turn ends here.
+      if (
+        options.contextTokens !== undefined &&
+        counted !== undefined &&
+        counted.inputTokens +
+          counted.outputTokens +
+          Math.ceil(since / BYTES_PER_TOKEN) +
+          bounds.replyReserveTokens >
+          options.contextTokens
+      ) {
+        return outcome({ kind: 'bound', bound: 'context' });
+      }
+
+      // One reply of the model.
+      let written = '';
+      let parts: readonly MessagePart[] | undefined;
+      let reason: 'end' | 'max_tokens' | 'refusal' | 'tool_use' | undefined;
+      let events: AsyncIterator<ModelEvent> | undefined;
+      try {
+        const stream = model.stream({
+          messages: [...options.messages, ...added],
+          signal,
+          ...(definitions.length === 0 ? {} : { tools: definitions }),
+          ...(options.memory === undefined ? {} : { memory: options.memory }),
+        });
+        events = stream[Symbol.asyncIterator]();
+        // Once the turn is stopped the provider is not asked for anything more.
+        while (reason === undefined && !isStopped()) {
+          // A provider may never answer, so its progress is raced against the stop.
+          const got = await orStopped(events.next(), signal);
+          if (got === 'aborted') {
+            break;
+          }
+          if (got.done === true) {
+            throw new Error('the model reply ended without an end event');
+          }
+          const event = got.value;
+          if (event.type === 'text') {
+            written += event.text;
+          } else if (event.type === 'end') {
+            reason = event.reason;
+            parts = event.parts;
+            counted = event.usage;
+            since = 0;
+          }
+          await tell({ type: 'model', step, event });
+        }
+      } catch (error) {
+        if (!isStopped()) {
+          return outcome({ kind: 'failed', error });
+        }
+      } finally {
+        // Not awaited: a provider that ignores the stop must not hold the turn open.
+        void Promise.resolve(events?.return?.()).catch(() => undefined);
+      }
+      if (isStopped() || reason === undefined) {
+        // What had been written is kept as text. A request that was being
+        // written is not: nothing of it was sent on.
+        if (written.trim() !== '') {
+          added.push({ role: 'assistant', parts: [{ kind: 'text', text: written }] });
+        }
+        return outcome({ kind: 'stopped' });
+      }
+      const reply = parts ?? (written === '' ? [] : [{ kind: 'text' as const, text: written }]);
+      const requests = toolRequestsOf(reply);
+
+      // A reply never holds the answer to a tool, and a model that was
+      // offered no tools never asks for one. Either is a failure of the
+      // model, and nothing of that reply is kept.
+      if (reply.some((part) => part.kind === 'tool-result')) {
+        return failure('the reply of the model holds the result of a tool');
+      }
+      if (definitions.length === 0 && (reason === 'tool_use' || requests.length > 0)) {
+        return failure('the model asked for a tool though none was offered');
+      }
+
+      /** Keeps the reply as what the model said, without anything it asked for. */
+      const keepAsSaid = (): void => {
+        const kept = keptParts(reply, false);
+        if (kept.some((part) => part.kind === 'text')) {
+          added.push({ role: 'assistant', parts: kept });
+        }
+      };
+      // Only a reply that ended by waiting for tools has its requests acted on.
+      if (reason !== 'tool_use') {
+        // A declined reply keeps nothing, as before.
+        if (reason !== 'refusal') {
+          keepAsSaid();
+        }
+        return outcome({ kind: 'reply', reason });
+      }
+      if (requests.length === 0) {
+        // It said it waits for tools and asked for none: an end like any other.
+        keepAsSaid();
+        return outcome({ kind: 'reply', reason: 'end' });
+      }
+      // A request that was cut off is never answered, so a reply that holds
+      // one cannot be acted on at all: it was cut, whatever it says.
+      if (requests.some((request) => request.state === 'incomplete')) {
+        keepAsSaid();
+        return outcome({ kind: 'reply', reason: 'max_tokens' });
+      }
+      // Requests that cannot be told apart cannot each be answered.
+      const keys = requests.map((request) => request.key);
+      if (keys.includes('') || new Set(keys).size !== keys.length) {
+        keepAsSaid();
+        return failure('the tool requests of the reply cannot be told apart');
+      }
+
+      const results = await runRequests(requests, step);
+      added.push({ role: 'assistant', parts: keptParts(reply, true) });
+      added.push({
+        role: 'user',
+        parts: results.map((result) => ({ kind: 'tool-result' as const, result })),
+      });
+      if (isStopped()) {
+        return outcome({ kind: 'stopped' });
+      }
+      failedSteps = results.some((result) => !result.failed) ? 0 : failedSteps + 1;
+      if (failedSteps >= bounds.maxFailedSteps) {
+        return outcome({ kind: 'bound', bound: 'failed-steps' });
+      }
+    }
+  }
+
+  /**
+   * Runs the requests of one reply, and gives one result for each, in their
+   * order. It never rejects, and every request is answered.
+   */
+  async function runRequests(
+    requests: readonly ToolRequest[],
+    step: number,
+  ): Promise<readonly ToolResult[]> {
+    const ended = new Map<string, { state: InvocationState; content: string }>();
+    const settle = async (
+      request: ToolRequest,
+      state: InvocationState,
+      content: string,
+    ): Promise<void> => {
+      if (ended.has(request.key)) {
+        return;
+      }
+      // Cut at once, so that a result is never held larger than it may be.
+      ended.set(request.key, { state, content: bounded(content, bounds.maxResultBytes) });
+      await tell({
+        type: 'tool-ended',
+        step,
+        invocation: { key: request.key, name: request.name, step, state },
+      });
+    };
+    const runOne = async (request: ToolRequest, tool: Tool): Promise<void> => {
+      if (request.state !== 'valid') {
+        return;
+      }
+      try {
+        if (isStopped()) {
+          await settle(request, 'cancelled', STOPPED_BEFORE);
+          return;
+        }
+        await tell({ type: 'tool-started', step, key: request.key, name: request.name });
+        // Asked again: the stop may have come while that was told.
+        if (isStopped()) {
+          await settle(request, 'cancelled', STOPPED_BEFORE);
+          return;
+        }
+        // A run that was stopped and has not ended may still be changing
+        // something. Nothing that changes anything is started beside it.
+        if (tool.changes && unsettled.size > 0) {
+          await settle(request, 'refused', STILL_RUNNING);
+          return;
+        }
+        // Its own signal: the stop of the turn, or its time being over.
+        const own = new AbortController();
+        const stop = (): void => {
+          own.abort();
+        };
+        signal.addEventListener('abort', stop, { once: true });
+        // In an object: it is set from the timer, which the compiler does not follow.
+        const time = { over: false };
+        const timer = setTimeout(
+          () => {
+            time.over = true;
+            own.abort();
+          },
+          Math.min(tool.timeoutMs ?? bounds.toolTimeoutMs, MAX_TIMER_MS),
+        );
+        // Begun in a step of its own, so that a tool that throws at once is
+        // a run that failed like any other.
+        const running = Promise.resolve().then(() => tool.run(request.input, own.signal));
+        // Held from now until it ends, however this turn goes on.
+        const held = running.then(
+          () => undefined,
+          () => undefined,
+        );
+        unsettled.add(held);
+        void held.then(() => unsettled.delete(held));
+        try {
+          // A tool that ignores its signal must not hold the turn open.
+          const got = await orStopped(running, own.signal);
+          // Whatever a tool answers once it was stopped is not relied on.
+          if (got === 'aborted' || own.signal.aborted) {
+            await settle(request, 'interrupted', time.over ? TIMED_OUT : STOPPED_DURING);
+          } else {
+            await settle(
+              request,
+              got.failed === true ? 'failed' : 'succeeded',
+              // A tool is code like any other, and may answer with what is no text.
+              typeof got.content === 'string' ? got.content : 'The tool gave no text.',
+            );
+          }
+        } catch {
+          // What a tool throws is not passed on: it may hold anything.
+          if (own.signal.aborted) {
+            await settle(request, 'interrupted', time.over ? TIMED_OUT : STOPPED_DURING);
+          } else {
+            await settle(request, 'failed', 'The tool failed.');
+          }
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        }
+      } catch {
+        // Nothing above is meant to throw. Should something, the request
+        // still gets its answer.
+        await settle(request, 'failed', 'The tool failed.');
+      }
+    };
+
+    const problem = toolRequestsProblem(requests);
+    // Runs of tools that change nothing are taken together, a few at once.
+    // A tool that changes something waits for all before it, and runs alone.
+    let batch: Promise<void>[] = [];
+    const drain = async (): Promise<void> => {
+      await Promise.all(batch);
+      batch = [];
+    };
+    for (const request of requests) {
+      const tool = tools.find((candidate) => candidate.definition.name === request.name);
+      if (problem !== undefined) {
+        await settle(request, 'refused', `Not run: ${problem}.`);
+      } else if (request.state !== 'valid') {
+        await settle(request, 'refused', `Not run: ${request.problem}.`);
+      } else if (tool === undefined) {
+        await settle(request, 'refused', `Not run: there is no tool named ${request.name}.`);
+      } else {
+        let wrong: string | undefined;
+        try {
+          wrong = tool.check?.(request.input);
+        } catch {
+          wrong = 'its input could not be checked';
+        }
+        if (wrong !== undefined) {
+          await settle(
+            request,
+            'refused',
+            `Not run: ${typeof wrong === 'string' ? wrong : 'its input could not be checked'}.`,
+          );
+        } else if (tool.changes) {
+          await drain();
+          await runOne(request, tool);
+        } else {
+          if (batch.length >= bounds.maxParallel) {
+            await drain();
+          }
+          batch.push(runOne(request, tool));
+        }
+      }
+    }
+    await drain();
+
+    // The results of one step together have a size of their own, and no
+    // more goes in than the model has room for after its last reply.
+    const room =
+      options.contextTokens === undefined || counted === undefined
+        ? Number.POSITIVE_INFINITY
+        : (options.contextTokens -
+            counted.inputTokens -
+            counted.outputTokens -
+            bounds.replyReserveTokens) *
+            BYTES_PER_TOKEN -
+          CUT_NOTE_BYTES;
+    let left = Math.max(0, Math.min(bounds.maxStepResultBytes, room));
+    return requests.map((request) => {
+      const { state, content } = ended.get(request.key) ?? {
+        state: 'cancelled' as const,
+        content: STOPPED_BEFORE,
+      };
+      invocations.push({ key: request.key, name: request.name, step, state });
+      // A result that does not fit whole is cut. Where next to nothing is
+      // left, a result of a tool that ran is named and left out, and any
+      // other keeps a short form of its reason.
+      let given = content;
+      if (Buffer.byteLength(content) > left) {
+        given =
+          left >= 1024
+            ? bounded(content, left)
+            : state === 'succeeded'
+              ? NO_ROOM
+              : bounded(content, 512);
+      }
+      const taken = Buffer.byteLength(given);
+      left = Math.max(0, left - taken);
+      since += taken;
+      return { requestKey: request.key, content: given, failed: state !== 'succeeded' };
+    });
+  }
+}
+
+/** Whether a failure of a turn is one of the model, with a kind a client can act on. */
+export function isModelFailure(error: unknown): error is ModelError {
+  return error instanceof ModelError;
+}
+
+/** The text of the last reply of a turn, for whoever shows only that. */
+export function lastReplyText(messages: readonly ChatMessage[]): string {
+  const last = messages.findLast((message) => message.role === 'assistant');
+  return last === undefined ? '' : messageText(last);
+}

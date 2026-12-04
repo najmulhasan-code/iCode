@@ -1,4 +1,11 @@
-import type { MessagePart, Model, ModelEvent, ModelRequest, ModelStopReason } from '../model.js';
+import type {
+  MessagePart,
+  Model,
+  ModelEvent,
+  ModelRequest,
+  ModelStopReason,
+  ModelUsage,
+} from '../model.js';
 import {
   type ToolDefinition,
   type ToolRequest,
@@ -25,6 +32,8 @@ export interface ScriptedReply {
   readonly end?: ModelStopReason;
   /** The reply fails with this in place of ending. */
   readonly fail?: Error;
+  /** The counts the reply reports. */
+  readonly usage?: ModelUsage;
 }
 
 /** What a scripted model was asked, one entry per request. */
@@ -81,7 +90,12 @@ export function createScriptedModel(
       if (reply.fail !== undefined) {
         throw reply.fail;
       }
-      yield { type: 'end', reason: reply.end ?? (waiting ? 'tool_use' : 'end'), parts };
+      yield {
+        type: 'end',
+        reason: reply.end ?? (waiting ? 'tool_use' : 'end'),
+        parts,
+        ...(reply.usage === undefined ? {} : { usage: reply.usage }),
+      };
     },
   };
 }
