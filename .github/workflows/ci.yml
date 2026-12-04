@@ -32,10 +32,15 @@ jobs:
       - run: npm run format:check
       # The tests of the chat page that need real keys and focus run in Chromium.
       - run: npx playwright install --with-deps chromium
+      # The search tools run ripgrep, which the editor ships and this runner may not.
+      - run: sudo apt-get install --yes ripgrep
       - run: npm test
         env:
           # The store's tests must run here, and must not be skipped unseen.
           ICODE_REQUIRE_SQLITE: '1'
+          # The same for the tests of the search tools.
+          ICODE_RG: rg
+          ICODE_REQUIRE_RG: '1'
 
   e2e:
     name: End-to-end tests
