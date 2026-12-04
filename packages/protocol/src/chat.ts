@@ -64,11 +64,19 @@ export interface RequestTiming {
 }
 
 /**
- * Why a reply ended: the model finished, the model reached its output limit,
- * the provider's safety system declined the request, or the request was
- * cancelled.
+ * Why a turn ended: the model finished, the model reached its output limit,
+ * the provider's safety system declined the request, the request was
+ * cancelled, or the core ended the turn at one of its own limits.
  */
-export type StopReason = 'end' | 'max_tokens' | 'refusal' | 'cancelled';
+export type StopReason = 'end' | 'max_tokens' | 'refusal' | 'cancelled' | 'limit';
+
+/**
+ * The limit of the core that ended a turn. `steps`: the model replied as
+ * often as one turn may. `failed-steps`: no tool succeeded for several
+ * steps in a row. `context`: the next request would have left no room for a
+ * reply in what the model takes.
+ */
+export type TurnLimit = 'steps' | 'failed-steps' | 'context';
 
 /**
  * Tokens one model request consumed, as the provider counted them. The core
@@ -100,6 +108,8 @@ export interface ContextSize {
 
 export interface ChatSendResult extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
+  /** Which limit it was, when `stopReason` is `limit`. */
+  readonly limit?: TurnLimit;
   /**
    * Left out when the counts are unknown; after a reply that was stopped,
    * declined or not kept, because what the conversation holds was then never
@@ -108,8 +118,10 @@ export interface ChatSendResult extends Partial<RequestTiming> {
    */
   readonly context?: ContextSize;
   /**
-   * Left out when the provider reported no counts that can be trusted. A
-   * stopped reply has them only if the provider had sent them before the stop.
+   * The counts of the last request to the model in this turn. A turn in
+   * which tools ran made several requests, and these are of the last one
+   * only. Left out when the provider reported no counts that can be
+   * trusted, and when the turn was stopped.
    */
   readonly usage?: TokenUsage;
 }
@@ -257,8 +269,19 @@ export const CoreErrorCode = {
   ConversationBusy: -32007,
 } as const;
 
+/**
+ * Carried in the `data` of an error that ends a turn. `kept` is set when
+ * the turn is part of the conversation all the same: a tool was asked for
+ * and answered before the failure, and what it did cannot be taken back by
+ * forgetting it. The message of the person is then in the conversation
+ * already, and sending it again would put it there twice.
+ */
+export interface TurnFailedData extends Partial<RequestTiming> {
+  readonly kept?: true;
+}
+
 /** Carried in the `data` of a `ModelRequestFailed` error. */
-export interface ModelRequestFailedData extends Partial<RequestTiming> {
+export interface ModelRequestFailedData extends TurnFailedData {
   /**
    * The kind of failure, for example `authentication` or `rate_limit`.
    * `context_overflow` means the conversation is longer than the model accepts.

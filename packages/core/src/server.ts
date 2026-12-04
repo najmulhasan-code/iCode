@@ -29,6 +29,7 @@ import {
   type StopReason,
   type StorageConfig,
   type TokenUsage,
+  type TurnFailedData,
   encodeMessage,
   isCancelParams,
   isChatSendParams,
@@ -41,14 +42,13 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { randomUUID } from 'node:crypto';
+import { type LoopBounds, type LoopEvent, type Tool, runTurn } from './agentLoop.js';
 import { Conversation } from './conversation.js';
 import {
-  type MessagePart,
   type Model,
   ModelConfigError,
   ModelError,
   type ModelLimits,
-  type ModelUsage,
   checkedLimits,
   checkedUsage,
   isCount,
@@ -80,6 +80,13 @@ export interface ServerOptions {
    * `StorageRefused` when the storage cannot be used.
    */
   readonly openStore?: (storage: StorageConfig) => Promise<Store>;
+  /**
+   * The tools a model may ask for, in the order they are offered. Without
+   * any, a turn is one reply of the model, as it always was.
+   */
+  readonly tools?: readonly Tool[];
+  /** Bounds of a turn that differ from the usual ones. */
+  readonly bounds?: Partial<LoopBounds>;
   /** Names a new conversation. By default a random id. */
   readonly createConversationId?: () => string;
   readonly info: PeerInfo;
@@ -136,6 +143,7 @@ function codeOf(error: unknown): string | undefined {
  */
 export async function serve(options: ServerOptions): Promise<void> {
   const { input, write, info, createModel, openStore } = options;
+  const tools = options.tools ?? [];
   let model = options.model;
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
@@ -378,29 +386,22 @@ export async function serve(options: ServerOptions): Promise<void> {
     return { usedTokens, ...(limitTokens === undefined ? {} : { limitTokens }) };
   };
 
-  const keptReply = (
-    stopReason: StopReason,
-    written: string,
-    parts: readonly MessagePart[] | undefined,
-  ): readonly MessagePart[] | undefined => {
-    if (stopReason === 'refusal') {
-      return undefined;
-    }
-    if (stopReason === 'cancelled' || parts === undefined) {
-      return [{ kind: 'text', text: written }];
-    }
-    return parts;
-  };
+  /** Thinking blocks of later steps are numbered after those of earlier ones. */
+  const BLOCKS_PER_STEP = 4096;
 
   /**
    * Runs one turn of a conversation to its single answer. It never rejects.
    *
-   * What the conversation keeps of the turn is decided before the answer is
-   * sent, so the client can send the next message as soon as it has the
-   * answer. A turn that ended, reached the output limit or was stopped by the
-   * user is kept with the text written so far. A turn that failed or was
-   * declined is not kept: the user can send the message again, and a declined
-   * request does not stay in what later requests carry.
+   * A turn is a loop: the model replies, the tools it asks for are run, and
+   * their results go back, until it asks for none. What the conversation
+   * keeps of the turn is decided before the answer is sent, so the client
+   * can send the next message as soon as it has the answer. A turn in which
+   * a tool was asked for and answered is kept whatever came after, since
+   * what a tool did cannot be taken back by forgetting it. Any other turn
+   * is kept when it ended with text of the model: one that ended, reached
+   * the output limit or was stopped by the user keeps the text written so
+   * far, and one that failed or was declined is not kept, so the user can
+   * send the message again.
    */
   const chat = async (
     request: RequestMessage,
@@ -430,128 +431,122 @@ export async function serve(options: ServerOptions): Promise<void> {
     running.set(request.id, controller);
     const cancelled = whenAborted(controller.signal);
     const turn = conversation.begin(text);
-    let written = '';
-    let stopReason: StopReason | undefined;
-    let parts: readonly MessagePart[] | undefined;
-    let usage: ModelUsage | undefined;
     let rerouted = false;
     let leftOut = false;
+    /** Whether a turn that failed is part of the conversation all the same. */
+    let keptThoughFailed = false;
+    // A step that fits no block is left out, and that is said once: it
+    // means the adapter broke the rule about blocks.
+    const leaveOut = (): void => {
+      if (!leftOut) {
+        leftOut = true;
+        log('a step of the thinking fitted no open block and was left out');
+      }
+    };
+    /** Passes on what the model writes and thinks. Steps of tools are told in a later change. */
+    const onEvent = async (told: LoopEvent): Promise<void> => {
+      if (told.type !== 'model') {
+        return;
+      }
+      const event = told.event;
+      if (event.type === 'text') {
+        const params: ChatDeltaParams = { requestId: request.id, text: event.text };
+        await Promise.race([
+          send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
+          cancelled,
+        ]);
+      } else if (event.type === 'thinking') {
+        if (!isCount(event.block) || event.block >= BLOCKS_PER_STEP) {
+          leaveOut();
+          return;
+        }
+        // One number for each block of the whole turn, whichever step it is in.
+        const number = told.step * BLOCKS_PER_STEP + event.block;
+        const block = blocks.get(number);
+        const about = { requestId: request.id, block: number };
+        let params: ChatThinkingParams | undefined;
+        if (event.step === 'start') {
+          if (block === undefined) {
+            blocks.set(number, { summary: '', from: elapsed() });
+            params = { ...about, step: 'start' };
+          } else {
+            leaveOut();
+          }
+        } else if (block === undefined || block.elapsedMs !== undefined) {
+          leaveOut();
+        } else if (event.step === 'text') {
+          block.summary += event.text;
+          params = { ...about, step: 'text', text: event.text };
+        } else {
+          block.elapsedMs = since(block.from);
+          params = { ...about, step: 'end', elapsedMs: block.elapsedMs };
+        }
+        if (params !== undefined) {
+          await Promise.race([
+            send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
+            cancelled,
+          ]);
+        }
+      } else if (event.type === 'end') {
+        rerouted ||= event.rerouted === true;
+      }
+    };
     askLimits(model);
     try {
-      const stream = model.stream({
+      const contextTokens = limits.get(model)?.contextTokens;
+      const outcome = await runTurn({
+        model,
+        tools,
         messages: turn.messages,
         signal: controller.signal,
         memory: conversation.memory,
+        unsettled: conversation.unsettled,
+        ...(contextTokens === undefined ? {} : { contextTokens }),
+        ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
+        onEvent,
       });
-      const events = stream[Symbol.asyncIterator]();
-      try {
-        while (stopReason === undefined) {
-          // A provider may never answer, so its progress is raced against cancellation.
-          const next = events.next();
-          next.catch(() => undefined);
-          const step = await Promise.race([next, cancelled]);
-          if (step === 'aborted') {
-            stopReason = 'cancelled';
-          } else if (step.done === true) {
-            throw new Error('the model reply ended without an end event');
-          } else if (step.value.type === 'text') {
-            written += step.value.text;
-            const params: ChatDeltaParams = { requestId: request.id, text: step.value.text };
-            await Promise.race([
-              send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
-              cancelled,
-            ]);
-            if (controller.signal.aborted) {
-              stopReason = 'cancelled';
-            }
-          } else if (step.value.type === 'thinking') {
-            const event = step.value;
-            const block = blocks.get(event.block);
-            const about = { requestId: request.id, block: event.block };
-            let params: ChatThinkingParams | undefined;
-            // A step that fits no block is left out, and that is said once:
-            // it means the adapter broke the rule about blocks.
-            const leaveOut = (): void => {
-              if (!leftOut) {
-                leftOut = true;
-                log('a step of the thinking fitted no open block and was left out');
-              }
-            };
-            if (event.step === 'start') {
-              if (block === undefined) {
-                blocks.set(event.block, { summary: '', from: elapsed() });
-                params = { ...about, step: 'start' };
-              } else {
-                leaveOut();
-              }
-            } else if (block === undefined || block.elapsedMs !== undefined) {
-              leaveOut();
-            } else {
-              if (event.step === 'text') {
-                block.summary += event.text;
-                params = { ...about, step: 'text', text: event.text };
-              } else {
-                block.elapsedMs = since(block.from);
-                params = { ...about, step: 'end', elapsedMs: block.elapsedMs };
-              }
-            }
-            if (params !== undefined) {
-              await Promise.race([
-                send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
-                cancelled,
-              ]);
-            }
-            if (controller.signal.aborted) {
-              stopReason = 'cancelled';
-            }
-          } else if (step.value.type === 'tool') {
-            // Nothing is done with a tool request yet: no tools are offered.
-          } else {
-            // No tools are offered yet. A reply that holds a tool request
-            // or result, however it ended, is a failure of the model, and
-            // nothing of it is kept.
-            if (
-              step.value.reason === 'tool_use' ||
-              step.value.parts?.some(
-                (part) => part.kind === 'tool-request' || part.kind === 'tool-result',
-              ) === true
-            ) {
-              throw new Error('the model asked for a tool though none was offered');
-            }
-            stopReason = step.value.reason;
-            parts = step.value.parts;
-            usage = step.value.usage;
-            rerouted = step.value.rerouted === true;
-          }
-        }
-      } finally {
-        // Not awaited: a provider that ignores cancellation must not hold the request open.
-        void Promise.resolve(events.return?.()).catch(() => undefined);
+      const acted = outcome.invocations.length > 0;
+      const end = outcome.end;
+      // Decided before anything is answered.
+      const kept = turn.endWith(outcome.messages, acted);
+      if (end.kind === 'failed' && !controller.signal.aborted) {
+        keptThoughFailed = kept;
+        throw end.error;
       }
+      const stopReason: StopReason =
+        controller.signal.aborted || end.kind === 'stopped' || end.kind === 'failed'
+          ? 'cancelled'
+          : end.kind === 'bound'
+            ? 'limit'
+            : end.reason;
       // Checked again here: a model is not always one of this code base's adapters.
-      const counts: TokenUsage | undefined = usage === undefined ? undefined : checkedUsage(usage);
+      const counts: TokenUsage | undefined =
+        outcome.usage === undefined ? undefined : checkedUsage(outcome.usage);
       let result: ChatSendResult = {
-        stopReason: controller.signal.aborted ? 'cancelled' : stopReason,
+        stopReason,
+        ...(stopReason === 'limit' && end.kind === 'bound' ? { limit: end.bound } : {}),
         ...timing(),
         ...(counts === undefined ? {} : { usage: counts }),
       };
       // A turn the conversation did not keep, such as a reply without text,
       // adds nothing to it, so its counts say nothing about its size.
-      const kept = turn.end(keptReply(result.stopReason, written, parts));
-      const context = kept ? contextAfter(result.stopReason, counts, model, rerouted) : undefined;
+      const context = kept ? contextAfter(stopReason, counts, model, rerouted) : undefined;
       if (context !== undefined) {
         result = { ...result, context };
       }
       await reply(request.id, result);
     } catch (error) {
-      turn.end(controller.signal.aborted ? [{ kind: 'text', text: written }] : undefined);
       if (controller.signal.aborted) {
         const result: ChatSendResult = { stopReason: 'cancelled', ...timing() };
         await reply(request.id, result);
       } else if (error instanceof ModelError) {
         // The provider's own wording stays in the log. The client gets the kind.
         log(`model request failed (${error.kind}): ${error.message}`);
-        const data: ModelRequestFailedData = { kind: error.kind, ...timing() };
+        const data: ModelRequestFailedData = {
+          kind: error.kind,
+          ...timing(),
+          ...(keptThoughFailed ? { kept: true as const } : {}),
+        };
         await send({
           jsonrpc: '2.0',
           id: request.id,
@@ -564,7 +559,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       } else {
         log(`chat request failed: ${describe(error)}`);
         // The time and the thinking are told with this failure too.
-        const data: RequestTiming = timing();
+        const data: TurnFailedData = {
+          ...timing(),
+          ...(keptThoughFailed ? { kept: true as const } : {}),
+        };
         await send({
           jsonrpc: '2.0',
           id: request.id,
