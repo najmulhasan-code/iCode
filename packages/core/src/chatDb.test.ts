@@ -92,6 +92,15 @@ async function foreign(root: string, sql: string): Promise<string> {
 }
 
 describe('the SQLite of the runtime', () => {
+  it('is the one the store needs wherever that is required, so that no suite is skipped unseen', () => {
+    // Set where the checks must run on a supporting runtime, as on GitHub.
+    if (process.env.ICODE_REQUIRE_SQLITE === '1') {
+      expect({ node: process.versions.node, sqlite: version, supported }).toMatchObject({
+        supported: true,
+      });
+    }
+  });
+
   it('turns saving off when the runtime has none, and makes nothing', async () => {
     const root = await temporary();
 
@@ -285,6 +294,98 @@ describe.skipIf(!supported)('opening the database of saved chats', () => {
 
     expect(await digest(fileOf(root))).toBe(before);
   });
+
+  it.each([
+    [
+      'sqliteXother',
+      'create table sqliteXother (secret text); insert into sqliteXother values (1)',
+    ],
+    ['sqlite', 'create table sqlite (secret text)'],
+    ['a view', 'create view seen as select 1 as one'],
+  ])('takes no database that holds %s for one that holds nothing', async (_name, sql) => {
+    const root = await temporary();
+    const before = await foreign(root, sql);
+
+    expect(await refusal(open(root))).toBe('store-unidentified');
+
+    expect(await digest(fileOf(root))).toBe(before);
+  });
+
+  it('makes a store of a database that holds no object and says nothing of itself', async () => {
+    const root = await temporary();
+    // A file with bytes in it, and nothing in its schema.
+    await foreign(root, 'create table gone (x); drop table gone');
+
+    const { databaseId } = await open(root);
+
+    expect(databaseId).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it.each<[string, string]>([
+    [
+      'a table of the right name and another form',
+      'drop table record; create table record (anything text)',
+    ],
+    ['a table in place of the index', 'drop index chat_list; create table chat_list (x)'],
+    ['an index on other columns', 'drop index chat_list; create index chat_list on chat (id)'],
+    [
+      'a table without its reference',
+      `drop table record; create table record (chat text not null, seq integer not null check (seq >= 0), line blob not null, primary key (chat, seq)) strict, without rowid`,
+    ],
+    ['a table more', 'create table more (x)'],
+    ['a trigger', 'create trigger meddle after insert on chat begin select 1; end'],
+  ])('refuses a store of iCode with %s as damaged, and does not change it', async (_name, sql) => {
+    const root = await temporary();
+    (await open(root)).close();
+    opened.length = 0;
+    if (sqlite === undefined) {
+      throw new Error('no SQLite');
+    }
+    const meddler = new sqlite.DatabaseSync(fileOf(root));
+    meddler.exec(sql);
+    meddler.exec('pragma wal_checkpoint(truncate)');
+    meddler.close();
+    const before = await digest(fileOf(root));
+
+    expect(await refusal(open(root))).toBe('store-damaged');
+
+    expect(await digest(fileOf(root))).toBe(before);
+  });
+
+  it.each<[string, number, StorageRefusal, string | undefined]>([
+    ['cannot be opened', 14, 'failed', 'SQLITE_14'],
+    ['cannot be read from the disk', 10 | (1 << 8), 'failed', 'SQLITE_10'],
+    ['is damaged, said with an extended code', 11 | (1 << 8), 'store-damaged', undefined],
+    ['is held all the time it is looked at', 5, 'store-busy', undefined],
+    ['is held, said with an extended code', 5 | (2 << 8), 'store-busy', undefined],
+  ])(
+    'tells a file that %s as what it is, while it is only looked at',
+    async (_name, errcode, why, code) => {
+      const root = await temporary();
+      await foreign(root, 'create table t (x)');
+      if (sqlite === undefined) {
+        throw new Error('no SQLite');
+      }
+      const real = sqlite.DatabaseSync;
+      // The real one for the probe in memory, and a failure for the file.
+      const loadSqlite = () =>
+        Promise.resolve({
+          DatabaseSync: function (path: string) {
+            if (path === ':memory:') {
+              return new real(path);
+            }
+            throw Object.assign(new Error('failed'), { code: 'ERR_SQLITE_ERROR', errcode });
+          },
+        } as unknown as SqliteModule);
+
+      const failed = await openChatDb({ root, loadSqlite, pause: () => Promise.resolve() }).catch(
+        (error: unknown) => error,
+      );
+
+      expect(failed).toBeInstanceOf(StorageRefused);
+      expect(failed).toMatchObject({ why, ...(code === undefined ? {} : { code }) });
+    },
+  );
 
   it('refuses a file that is no database, and does not change it', async () => {
     const root = await temporary();

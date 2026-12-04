@@ -33,6 +33,9 @@ jobs:
       # The tests of the chat page that need real keys and focus run in Chromium.
       - run: npx playwright install --with-deps chromium
       - run: npm test
+        env:
+          # The store's tests must run here, and must not be skipped unseen.
+          ICODE_REQUIRE_SQLITE: '1'
 
   e2e:
     name: End-to-end tests

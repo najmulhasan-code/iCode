@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
+import { type StorageRefusal, StorageRefused, checkedRoot, inside, itself } from './storage.js';
 
 // The database of saved chats: where it is, and whether it may be used.
 //
@@ -80,9 +80,6 @@ create table receipt (
 create index chat_list on chat (epoch, workspace, deleted_at, last_at desc, id);
 `;
 
-/** The tables and indexes a store of this version holds. */
-const OBJECTS = ['chat', 'chat_list', 'meta', 'receipt', 'record'];
-
 /** The part of the runtime's SQLite module that is used here. */
 export interface SqliteModule {
   readonly DatabaseSync: typeof DatabaseSync;
@@ -124,11 +121,59 @@ const SQLITE_LOCKED = 6;
 const SQLITE_CORRUPT = 11;
 const SQLITE_NOTADB = 26;
 
-const isBusy = (error: unknown): boolean => {
+/**
+ * A failure of opening or reading the database, as a refusal. Only what
+ * SQLite itself calls damage is told as damage. A database held by another
+ * connection is busy. Anything else, such as a file that cannot be opened
+ * or a full disk, is a failure of the disk with its code.
+ *
+ * `unread` says what a file that is no database at all is told as: one that
+ * was never found to be iCode's is not ours.
+ */
+function refused(error: unknown, unread: StorageRefusal = 'store-damaged'): StorageRefused {
+  if (error instanceof StorageRefused) {
+    return error;
+  }
   const code = sqliteCode(error);
-  // The low byte is the primary code; the rest says more about it.
-  return code !== undefined && [SQLITE_BUSY, SQLITE_LOCKED].includes(code & 0xff);
-};
+  if (code === undefined) {
+    return new StorageRefused('failed', codeOf(error));
+  }
+  const primary = code & 0xff;
+  if (primary === SQLITE_BUSY || primary === SQLITE_LOCKED) {
+    return new StorageRefused('store-busy');
+  }
+  if (primary === SQLITE_NOTADB) {
+    return new StorageRefused(unread);
+  }
+  return primary === SQLITE_CORRUPT
+    ? new StorageRefused('store-damaged')
+    : new StorageRefused('failed', `SQLITE_${String(primary)}`);
+}
+
+/**
+ * Everything the schema of a database holds: every object, of whatever
+ * name, with its kind and the text that made it. Nothing is left out by
+ * its name, so nothing can hide behind one.
+ */
+function shape(db: DatabaseSync): string {
+  return JSON.stringify(
+    db.prepare('select type, name, tbl_name, sql from sqlite_schema order by name, type').all(),
+  );
+}
+
+/** The schema of a database that holds nothing at all. */
+const EMPTY = '[]';
+
+/** The schema a store of this version has, as this runtime writes it down. */
+function expectedShape(sqlite: SqliteModule): string {
+  const fresh = new sqlite.DatabaseSync(':memory:');
+  try {
+    fresh.exec(SCHEMA);
+    return shape(fresh);
+  } finally {
+    fresh.close();
+  }
+}
 
 function atLeast(version: string, least: readonly number[]): boolean {
   const parts = version.split('.').map((part) => Number(part));
@@ -194,11 +239,16 @@ async function capable(load: () => Promise<SqliteModule>): Promise<SqliteModule>
 
 /**
  * Looks at a database file that is there, without opening it for writing:
- * whether it is iCode's, and of a version this code reads. A file that is
- * not identified is looked at again a few times, since another engine may
- * be making it at this moment.
+ * whether it is iCode's, and of a version this code reads.
  *
- * @throws StorageRefused when it is another program's, newer, or stays unidentified.
+ * A file without a byte, and a database that says nothing of itself and
+ * holds no object at all, hold nothing: they go on to be made into a store,
+ * where that is found once more inside the transaction that makes it. A
+ * database that says nothing of itself and holds something is looked at
+ * again a few times, since another engine may be making it at this moment,
+ * and is then refused.
+ *
+ * @throws StorageRefused when it is another program's, newer, held for too long, or stays unidentified.
  */
 async function identify(
   sqlite: SqliteModule,
@@ -206,67 +256,64 @@ async function identify(
   pause: () => Promise<void>,
 ): Promise<void> {
   for (let look = 0; ; look += 1) {
-    // A file without a byte holds nothing, and is made into a store.
     if ((await lstat(path)).size === 0) {
       return;
     }
-    let application: unknown;
-    let version: unknown;
-    let waiting = false;
+    let busy: StorageRefused | undefined;
     try {
       const db = new sqlite.DatabaseSync(path, { readOnly: true, timeout: BUSY_MS });
       try {
-        application = pragma(db, 'application_id');
-        version = pragma(db, 'user_version');
+        const application = pragma(db, 'application_id');
+        const version = pragma(db, 'user_version');
+        if (application === APPLICATION_ID) {
+          if (typeof version !== 'number' || version > SCHEMA_VERSION) {
+            throw new StorageRefused('store-newer');
+          }
+          return;
+        }
+        if (application !== 0) {
+          throw new StorageRefused('store-not-ours');
+        }
+        if (shape(db) === EMPTY) {
+          return;
+        }
       } finally {
         db.close();
       }
     } catch (error) {
-      if (!isBusy(error)) {
-        // Whatever it is, it is no database that this code may use.
-        throw new StorageRefused(
-          (sqliteCode(error) ?? 0) === SQLITE_NOTADB ? 'store-not-ours' : 'store-damaged',
-        );
+      const why = refused(error, 'store-not-ours');
+      if (why.why !== 'store-busy') {
+        throw why;
       }
-      waiting = true;
+      busy = why;
     }
-    if (!waiting) {
-      if (application === APPLICATION_ID) {
-        if (typeof version !== 'number' || version > SCHEMA_VERSION) {
-          throw new StorageRefused('store-newer');
-        }
-        return;
-      }
-      if (application !== 0) {
-        throw new StorageRefused('store-not-ours');
-      }
-    }
-    // No identity yet, or held by another connection: it may be in the making.
     if (look >= LOOKS) {
-      throw new StorageRefused('store-unidentified');
+      throw busy ?? new StorageRefused('store-unidentified');
     }
     await pause();
   }
 }
 
 /**
- * Makes a store of a file that holds nothing, or confirms that the file is
- * a store of this version. Done in one transaction that no other
- * connection writes beside, with the identity read once more inside it, so
- * that two engines starting at once make one store between them.
+ * Makes a store of a database that holds nothing, or confirms that the
+ * database is a store of this version, whole. Done in one transaction that
+ * no other connection writes beside, with the identity and the schema read
+ * once more inside it, so that two engines starting at once make one store
+ * between them.
  *
- * @throws StorageRefused when the file turns out to be another's, newer or not whole.
+ * A store is confirmed by its whole schema: every object with its kind and
+ * the text that made it must be what this version makes. A table of the
+ * right name and another form is damage.
+ *
+ * @throws StorageRefused when the database turns out to be another's, newer or not whole.
  */
-function establish(db: DatabaseSync): string {
+function establish(sqlite: SqliteModule, db: DatabaseSync): string {
   db.exec('begin immediate');
   try {
     const application = pragma(db, 'application_id');
     const version = pragma(db, 'user_version');
-    const objects = db
-      .prepare("select name from sqlite_schema where name not like 'sqlite_%' order by name")
-      .all()
-      .map((row) => row.name);
-    if (application === 0 && objects.length === 0) {
+    const found = shape(db);
+    if (application === 0 && found === EMPTY) {
       db.exec(SCHEMA);
       const databaseId = randomBytes(16).toString('hex');
       const put = db.prepare('insert into meta (key, value) values (?, ?)');
@@ -283,10 +330,10 @@ function establish(db: DatabaseSync): string {
     if (typeof version !== 'number' || version > SCHEMA_VERSION) {
       throw new StorageRefused('store-newer');
     }
-    const databaseId = objects.join() === OBJECTS.join() ? readMeta(db, 'database') : undefined;
-    const epoch = databaseId === undefined ? undefined : readMeta(db, 'epoch');
+    const whole = version === SCHEMA_VERSION && found === expectedShape(sqlite);
+    const databaseId = whole ? readMeta(db, 'database') : undefined;
+    const epoch = whole ? readMeta(db, 'epoch') : undefined;
     if (
-      version !== SCHEMA_VERSION ||
       typeof databaseId !== 'string' ||
       !/^[0-9a-f]{32}$/.test(databaseId) ||
       typeof epoch !== 'number' ||
@@ -298,7 +345,11 @@ function establish(db: DatabaseSync): string {
     db.exec('commit');
     return databaseId;
   } catch (error) {
-    db.exec('rollback');
+    try {
+      db.exec('rollback');
+    } catch {
+      // The first failure is the one that is told.
+    }
     throw error;
   }
 }
@@ -352,7 +403,7 @@ export async function openChatDb(options: ChatDbOptions): Promise<ChatDb> {
     db = new sqlite.DatabaseSync(path, { timeout: BUSY_MS, enableForeignKeyConstraints: true });
     // Made in the journal mode a new file has, so that a stop in the middle
     // leaves a file that holds nothing. WAL comes after.
-    const databaseId = establish(db);
+    const databaseId = establish(sqlite, db);
     const mode = pragma(db, 'journal_mode = wal');
     db.exec('pragma synchronous = full');
     if (mode !== 'wal' || pragma(db, 'synchronous') !== 2 || pragma(db, 'foreign_keys') !== 1) {
@@ -367,21 +418,11 @@ export async function openChatDb(options: ChatDbOptions): Promise<ChatDb> {
       },
     };
   } catch (error) {
-    db?.close();
-    if (error instanceof StorageRefused) {
-      throw error;
+    try {
+      db?.close();
+    } catch {
+      // The first failure is the one that is told.
     }
-    if (isBusy(error)) {
-      throw new StorageRefused('store-busy');
-    }
-    const sqliteFailure = sqliteCode(error);
-    if (sqliteFailure === undefined) {
-      throw new StorageRefused('failed', codeOf(error));
-    }
-    // Only what SQLite itself calls damage is told as damage. A file that
-    // cannot be opened or written, or a full disk, is a failure of the disk.
-    throw [SQLITE_CORRUPT, SQLITE_NOTADB].includes(sqliteFailure & 0xff)
-      ? new StorageRefused('store-damaged')
-      : new StorageRefused('failed', `SQLITE_${String(sqliteFailure & 0xff)}`);
+    throw refused(error);
   }
 }
