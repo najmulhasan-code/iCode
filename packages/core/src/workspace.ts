@@ -1,0 +1,267 @@
+import { lstat, realpath } from 'node:fs/promises';
+import { posix, win32 } from 'node:path';
+
+// Where a built-in tool may reach. Every path a model gives goes through
+// here before a tool touches the disk, and what this refuses no tool does.
+//
+// A tool works inside the folders of the workspace the person opened. A
+// path is judged twice: as it is written, and as the disk resolves it, so
+// that a link inside the workspace cannot lead a tool out of it. Files that
+// usually hold secrets are recognised by their names and are not handed to
+// a model without the person's word. Nothing of a repository's own
+// bookkeeping is written by a tool.
+//
+// This protects files that can be recognised by name. It does not find a
+// secret written inside an ordinary source file. And it is about the
+// built-in tools: a command the person approves runs as the person does.
+
+/** What a tool wants to do with a path. */
+export type Access = 'read' | 'write';
+
+/** A path a tool may use. */
+export interface Located {
+  /** The path as the disk resolves it, with every link followed. */
+  readonly real: string;
+  /** The same path from the folder of the workspace it is in, with forward slashes. */
+  readonly relative: string;
+  /** Whether something is there. */
+  readonly exists: boolean;
+  /** The folder of the workspace it is in, as the disk resolves it. */
+  readonly root: string;
+}
+
+/** Why a path is not used. Written for the model to read and act on. */
+export interface Refused {
+  readonly refused: string;
+}
+
+/** The longest path a tool is given. */
+const MAX_PATH_LENGTH = 4096;
+
+/**
+ * Names of files and folders that usually hold secrets. A name is matched
+ * whole, without regard to case. This list is short on purpose and can be
+ * added to; it is no promise that everything secret is on it.
+ */
+const SECRET_NAMES: readonly RegExp[] = [
+  /^\.env(\..+)?$/,
+  /^\.netrc$/,
+  /^\.npmrc$/,
+  /^\.pypirc$/,
+  /^\.git-credentials$/,
+  /^credentials(\.json)?$/,
+  /^secrets?\.(json|ya?ml|toml|env)$/,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/,
+  /\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|tfvars|tfstate)$/,
+  /^\.pgpass$/,
+  /^\.htpasswd$/,
+  /^\.yarnrc\.yml$/,
+];
+/** Examples of such files, which hold no secret and are read like any file. */
+const NOT_SECRET = /^\.env\.(example|sample|template|dist)$/;
+/** Folders whose whole content is treated so. */
+const SECRET_FOLDERS = new Set(['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker']);
+
+/**
+ * The same names as patterns for a search program, which must leave such
+ * files out before it reads anything in them. A little wider than the names
+ * above: every file that begins with `.env.` is left out of a search, the
+ * examples too.
+ */
+export const SECRET_GLOBS: readonly string[] = [
+  '**/.env',
+  '**/.env.*',
+  '**/.netrc',
+  '**/.npmrc',
+  '**/.pypirc',
+  '**/.git-credentials',
+  '**/credentials',
+  '**/credentials.json',
+  '**/secret.{json,yml,yaml,toml,env}',
+  '**/secrets.{json,yml,yaml,toml,env}',
+  '**/id_{rsa,dsa,ecdsa,ed25519}',
+  '**/id_{rsa,dsa,ecdsa,ed25519}.pub',
+  '**/*.{pem,key,p8,p12,pfx,keystore,jks,kdbx,tfvars,tfstate}',
+  '**/.pgpass',
+  '**/.htpasswd',
+  '**/.yarnrc.yml',
+  '**/{.ssh,.aws,.gnupg,.azure,.kube,.docker}/**',
+];
+
+/** Names Windows gives to devices, with or without an ending. */
+const DEVICE_NAME =
+  /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
+
+/** Whether a file or folder name is one that usually holds secrets. */
+export function holdsSecrets(name: string): boolean {
+  const lower = name.toLowerCase();
+  return !NOT_SECRET.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
+}
+
+function codeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+export class Workspace {
+  /** The folders of the workspace, as the disk resolves them. The first is where a relative path starts. */
+  readonly #roots: readonly string[];
+  readonly #path: typeof posix;
+
+  /** The first folder of the workspace, as the disk resolves it: where a relative path starts. */
+  get root(): string {
+    return this.#roots[0] ?? '';
+  }
+
+  private constructor(roots: readonly string[], path: typeof posix) {
+    this.#roots = roots;
+    this.#path = path;
+  }
+
+  /**
+   * Opens a workspace on its folders. Each must be a whole path to a folder
+   * that is there.
+   *
+   * @throws Error when no folder is given or one is not a folder. The message names no path.
+   */
+  static async open(folders: readonly string[], platform = process.platform): Promise<Workspace> {
+    const path = platform === 'win32' ? win32 : posix;
+    if (folders.length === 0) {
+      throw new Error('a workspace needs a folder');
+    }
+    const roots: string[] = [];
+    for (const folder of folders) {
+      if (typeof folder !== 'string' || !path.isAbsolute(folder)) {
+        throw new Error('a folder of the workspace is not a whole path');
+      }
+      let real: string;
+      try {
+        real = await realpath(folder);
+        if (!(await lstat(real)).isDirectory()) {
+          throw new Error('not a folder');
+        }
+      } catch {
+        throw new Error('a folder of the workspace is not there, or is no folder');
+      }
+      roots.push(real);
+    }
+    return new Workspace(roots, path);
+  }
+
+  /** The folder of the workspace a real path is in, with the path from it, or nothing. */
+  #inside(real: string): { root: string; relative: string } | undefined {
+    for (const root of this.#roots) {
+      const relative = this.#path.relative(root, real);
+      if (
+        relative !== '..' &&
+        !relative.startsWith(`..${this.#path.sep}`) &&
+        !this.#path.isAbsolute(relative)
+      ) {
+        return { root, relative };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Judges a path a model gave, for reading or for writing. The answer is
+   * the path to use, or why it is not used.
+   *
+   * A relative path starts at the first folder of the workspace. The path
+   * must lie in a folder of the workspace as it is written and as the disk
+   * resolves it. For writing, the folder it is in must be there; the file
+   * itself need not be.
+   */
+  async locate(given: unknown, access: Access): Promise<Located | Refused> {
+    if (typeof given !== 'string' || given === '' || given.includes('\0')) {
+      return { refused: 'the path is not a text' };
+    }
+    if (given.length > MAX_PATH_LENGTH) {
+      return { refused: 'the path is longer than a path may be' };
+    }
+    const path = this.#path;
+    const first = this.#roots[0] ?? '';
+    const written = path.resolve(first, given);
+    const OUTSIDE = { refused: 'the path is outside the workspace' };
+    // A path that is outside as it is written is outside, unless a folder of
+    // the workspace is itself reached through a link and the path is written
+    // through that link. The disk decides that below, and a path that is
+    // outside gets one and the same answer whatever is or is not there.
+    const outsideAsWritten = this.#inside(written) === undefined;
+    if (path === win32 && /^[\\/]{2}/.test(given)) {
+      return { refused: 'the path has a form that is not used' };
+    }
+    // As the disk resolves it. For something that is not there yet, the
+    // folder it would be in is resolved, and the name is added to that.
+    let real: string;
+    let exists = true;
+    try {
+      real = await realpath(written);
+    } catch (error) {
+      if (outsideAsWritten) {
+        return OUTSIDE;
+      }
+      if (codeOf(error) !== 'ENOENT' && codeOf(error) !== 'ENOTDIR') {
+        return { refused: 'the path cannot be read' };
+      }
+      exists = false;
+      // Nothing can be resolved there. But a link may be there whose end is
+      // not: writing to it would make a file wherever the link points.
+      try {
+        await lstat(written);
+        return { refused: 'the path is a link that leads nowhere' };
+      } catch (inner) {
+        if (codeOf(inner) !== 'ENOENT' && codeOf(inner) !== 'ENOTDIR') {
+          return { refused: 'the path cannot be read' };
+        }
+      }
+      try {
+        real = path.join(await realpath(path.dirname(written)), path.basename(written));
+      } catch {
+        return { refused: 'the folder of the path is not there' };
+      }
+    }
+    const inside = this.#inside(real);
+    if (inside === undefined) {
+      return outsideAsWritten
+        ? OUTSIDE
+        : { refused: 'the path leads outside the workspace through a link' };
+    }
+    const names = inside.relative.split(path.sep).filter((name) => name !== '');
+    const lower = names.map((name) => name.toLowerCase());
+    // Forms that name a device or a stream of a file, and names Windows
+    // changes on the way to the disk. Judged on the part inside the
+    // workspace, as it is written and as the disk resolves it: where the
+    // workspace itself is does not count.
+    const asWritten = this.#inside(written)?.relative.split(path.sep) ?? [];
+    if (
+      path === win32 &&
+      [...names, ...asWritten].some(
+        (name) => name.includes(':') || /[. ]$/.test(name) || DEVICE_NAME.test(name),
+      )
+    ) {
+      return { refused: 'the path has a form that is not used' };
+    }
+    // The bookkeeping of the repository is left alone altogether: nothing
+    // in it is changed, and what it holds, such as the address of a remote
+    // with a token in it, is not read either.
+    if (lower.includes('.git')) {
+      return {
+        refused:
+          access === 'write'
+            ? 'nothing inside .git is changed by a tool'
+            : 'nothing inside .git is read by a tool',
+      };
+    }
+    if (
+      lower.some((name) => SECRET_FOLDERS.has(name)) ||
+      (names.length > 0 && holdsSecrets(names[names.length - 1] ?? ''))
+    ) {
+      return {
+        refused:
+          'the file is one that usually holds secrets, and is not used without the approval of the person',
+      };
+    }
+    return { real, relative: names.join('/'), exists, root: inside.root };
+  }
+}

@@ -1,0 +1,238 @@
+import { createHash } from 'node:crypto';
+import { open } from 'node:fs/promises';
+import type { Tool, ToolOutcome } from './agentLoop.js';
+import type { Workspace } from './workspace.js';
+
+// The tools that read the files of the workspace. Each result has a size
+// limit, says when it was cut, and says how to get the rest.
+
+/** The limits of `read_file`. Provisional until they are measured on real tasks. */
+export const READ_LIMITS = {
+  /** The most lines one call gives. */
+  maxLines: 400,
+  /** The most bytes of text one call gives. */
+  maxBytes: 32 * 1024,
+  /** The most characters of one line that are given. */
+  maxLineChars: 2000,
+  /** The largest file that is read at all. */
+  maxFileBytes: 8 * 1024 * 1024,
+} as const;
+
+/**
+ * What was shown of a file: which version, and which of its lines were
+ * given whole. An edit is accepted only against lines the model was given
+ * whole, of the version that is still on the disk.
+ */
+export interface ReadReceipt {
+  /** The hash of the whole content of the file as it was read. */
+  readonly hash: string;
+  /** The lines given whole, as ranges from and to, counted from 1, in order and apart. */
+  readonly ranges: readonly (readonly [number, number])[];
+}
+
+/** What a conversation has been shown of the files it read. */
+export class ReadLedger {
+  readonly #receipts = new Map<string, ReadReceipt>();
+
+  /** The receipt of a file, by its real path, when it was read. */
+  get(real: string): ReadReceipt | undefined {
+    return this.#receipts.get(real);
+  }
+
+  /**
+   * Notes lines that were given whole. Lines of the same version add up.
+   * Lines of another version replace what was noted: the file changed.
+   */
+  note(real: string, hash: string, lines: readonly number[]): void {
+    const before = this.#receipts.get(real);
+    const seen = new Set<number>(lines);
+    if (before?.hash === hash) {
+      for (const [from, to] of before.ranges) {
+        for (let line = from; line <= to; line += 1) {
+          seen.add(line);
+        }
+      }
+    }
+    const ranges: [number, number][] = [];
+    for (const line of [...seen].sort((one, other) => one - other)) {
+      const last = ranges.at(-1);
+      if (last?.[1] === line - 1) {
+        last[1] = line;
+      } else {
+        ranges.push([line, line]);
+      }
+    }
+    this.#receipts.set(real, { hash, ranges });
+  }
+}
+
+const failed = (content: string): ToolOutcome => ({ content, failed: true });
+
+/** The start of a text up to a length, without half of a character at its end. */
+function wholeStart(text: string, length: number): string {
+  const last = text.charCodeAt(length - 1);
+  // A character outside the basic plane is two units, and must not be cut in two.
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? length - 1 : length);
+}
+
+/** Whether a value is a whole number from 1. */
+function isLineNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+/**
+ * The tool that returns lines of a text file, numbered. It gives at most a
+ * stated number of lines and bytes per call, says how many lines the file
+ * has, and says from which line to go on.
+ */
+export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
+  return {
+    definition: {
+      name: 'read_file',
+      description: `Returns lines of a text file in the workspace, each with its line number. One call gives at most ${String(READ_LIMITS.maxLines)} lines; the answer says how many lines the file has and from which line to read on. Read a file before changing it.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'The file, as a path from the folder of the workspace.',
+          },
+          start_line: {
+            type: 'integer',
+            minimum: 1,
+            description:
+              'The first line to return, counted from 1. Left out, the file is read from its start.',
+          },
+          line_count: {
+            type: 'integer',
+            minimum: 1,
+            description: 'How many lines to return at most. Left out, as many as one call gives.',
+          },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+    },
+    changes: false,
+    timeoutMs: 30_000,
+    check(input) {
+      if (typeof input.path !== 'string' || input.path === '') {
+        return 'path must be a text that names a file';
+      }
+      if (input.start_line !== undefined && !isLineNumber(input.start_line)) {
+        return 'start_line must be a whole number from 1';
+      }
+      if (input.line_count !== undefined && !isLineNumber(input.line_count)) {
+        return 'line_count must be a whole number from 1';
+      }
+      const unknown = Object.keys(input).find(
+        (key) => !['path', 'start_line', 'line_count'].includes(key),
+      );
+      return unknown === undefined ? undefined : `there is no input named ${unknown}`;
+    },
+    async run(input, signal) {
+      const located = await workspace.locate(input.path, 'read');
+      if ('refused' in located) {
+        return failed(`Not read: ${located.refused}.`);
+      }
+      const name = located.relative === '' ? '.' : located.relative;
+      if (!located.exists) {
+        return failed(`Not read: there is no file ${name}.`);
+      }
+      // Opened once: what is judged is what is read, whatever becomes of
+      // the name in between.
+      let handle;
+      try {
+        handle = await open(located.real, 'r');
+      } catch {
+        return failed(`Not read: ${name} cannot be opened.`);
+      }
+      let bytes: Buffer;
+      try {
+        const found = await handle.stat();
+        if (found.isDirectory()) {
+          return failed(`Not read: ${name} is a folder. Use list_files to see what is in it.`);
+        }
+        if (!found.isFile()) {
+          return failed(`Not read: ${name} is not a file that holds text.`);
+        }
+        if (found.size > READ_LIMITS.maxFileBytes) {
+          return failed(
+            `Not read: ${name} has ${String(found.size)} bytes, and files above ${String(READ_LIMITS.maxFileBytes)} bytes are not read. Use search_text to find what you need in it.`,
+          );
+        }
+        bytes = await handle.readFile({ signal });
+      } finally {
+        await handle.close();
+      }
+      // A file may have grown while it was read.
+      if (bytes.length > READ_LIMITS.maxFileBytes) {
+        return failed(`Not read: ${name} is larger than a file that is read.`);
+      }
+      if (bytes.subarray(0, 8192).includes(0)) {
+        return failed(`Not read: ${name} is not a text file.`);
+      }
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      let text: string;
+      try {
+        // Strict: a file in another encoding would be shown wrongly, and an
+        // edit made from what was shown would spoil it. The decoder leaves
+        // out a byte order mark at the start by itself.
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        return failed(`Not read: ${name} is not text in UTF-8.`);
+      }
+      // Every kind of line end ends a line: a line feed, a carriage return
+      // with a line feed, and a carriage return alone.
+      const lines = text.split(/\r\n|\r|\n/);
+      // A file that ends with a line end has no line after it.
+      if (lines.at(-1) === '') {
+        lines.pop();
+      }
+      const total = lines.length;
+      if (total === 0) {
+        ledger.note(located.real, hash, []);
+        return { content: `${name} is empty.` };
+      }
+      const start = (input.start_line as number | undefined) ?? 1;
+      if (start > total) {
+        return failed(
+          `Not read: ${name} has ${String(total)} lines, and line ${String(start)} was asked for.`,
+        );
+      }
+      const most = Math.min(
+        (input.line_count as number | undefined) ?? READ_LIMITS.maxLines,
+        READ_LIMITS.maxLines,
+      );
+      const width = String(Math.min(total, start + most - 1)).length;
+      const given: string[] = [];
+      const whole: number[] = [];
+      let size = 0;
+      let next = start;
+      for (; next <= total && given.length < most; next += 1) {
+        const line = lines[next - 1] ?? '';
+        const cut = line.length > READ_LIMITS.maxLineChars;
+        const shown = cut
+          ? `${wholeStart(line, READ_LIMITS.maxLineChars)} [this line was cut: it has ${String(line.length)} characters]`
+          : line;
+        const row = `${String(next).padStart(width)}\t${shown}`;
+        const rowBytes = Buffer.byteLength(row) + 1;
+        // At least one line is given, however long, so that a call always moves on.
+        if (given.length > 0 && size + rowBytes > READ_LIMITS.maxBytes) {
+          break;
+        }
+        size += rowBytes;
+        given.push(row);
+        if (!cut) {
+          whole.push(next);
+        }
+      }
+      const last = next - 1;
+      ledger.note(located.real, hash, whole);
+      const head = `${name}, lines ${String(start)} to ${String(last)} of ${String(total)}`;
+      const more =
+        last < total ? `\n[More lines follow. Read from line ${String(last + 1)} to go on.]` : '';
+      return { content: `${head}\n${given.join('\n')}${more}` };
+    },
+  };
+}

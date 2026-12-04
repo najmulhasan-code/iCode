@@ -1,0 +1,295 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Workspace, holdsSecrets } from './workspace.js';
+
+const folders: string[] = [];
+afterEach(async () => {
+  for (const folder of folders.splice(0)) {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+async function temporary(): Promise<string> {
+  const made = await mkdtemp(join(tmpdir(), 'icode-workspace-'));
+  folders.push(made);
+  return made;
+}
+/** A workspace with a few files, and a folder beside it that is not part of it. */
+async function project() {
+  const root = await temporary();
+  const outside = await temporary();
+  await mkdir(join(root, 'src'));
+  await mkdir(join(root, '.git'));
+  await writeFile(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+  await writeFile(join(root, '.git', 'config'), '[core]\n');
+  await writeFile(join(root, '.env'), 'KEY=secret\n');
+  await writeFile(join(outside, 'private.txt'), 'not yours\n');
+  return { root, outside, workspace: await Workspace.open([root]) };
+}
+/** Makes a link to a folder, or skips the test where that needs a right this run does not have. */
+async function link(target: string, at: string, skip: () => void): Promise<void> {
+  try {
+    // A junction on Windows, where it needs no special right; a link elsewhere.
+    await symlink(target, at, 'junction');
+  } catch (error) {
+    if ((error as { code?: string }).code === 'EPERM') {
+      skip();
+    }
+    throw error;
+  }
+}
+
+describe('a path a tool is given', () => {
+  it('is taken from the folder of the workspace when it is relative, and as it is when it is whole', async () => {
+    const { root, workspace } = await project();
+
+    expect(await workspace.locate('src/a.ts', 'read')).toMatchObject({
+      relative: 'src/a.ts',
+      exists: true,
+    });
+    expect(await workspace.locate(join(root, 'src', 'a.ts'), 'read')).toMatchObject({
+      relative: 'src/a.ts',
+      exists: true,
+    });
+    expect(await workspace.locate('.', 'read')).toMatchObject({ relative: '', exists: true });
+    expect(await workspace.locate('src/../src/./a.ts', 'read')).toMatchObject({
+      relative: 'src/a.ts',
+    });
+  });
+
+  it('may name a file that is not there yet, in a folder that is', async () => {
+    const { workspace } = await project();
+
+    expect(await workspace.locate('src/new.ts', 'write')).toMatchObject({
+      relative: 'src/new.ts',
+      exists: false,
+    });
+    expect(await workspace.locate('nowhere/new.ts', 'write')).toStrictEqual({
+      refused: 'the folder of the path is not there',
+    });
+  });
+
+  it.each(['../outside.txt', '..', 'src/../../x', '../../etc/passwd'])(
+    'is refused when %s leads out of the workspace as it is written',
+    async (given) => {
+      const { workspace } = await project();
+
+      expect(await workspace.locate(given, 'read')).toStrictEqual({
+        refused: 'the path is outside the workspace',
+      });
+    },
+  );
+
+  it('is refused when it is a whole path to somewhere else', async () => {
+    const { outside, workspace } = await project();
+
+    expect(await workspace.locate(join(outside, 'private.txt'), 'read')).toStrictEqual({
+      refused: 'the path is outside the workspace',
+    });
+  });
+
+  it('is refused when a link inside the workspace leads out of it', async (context) => {
+    const { root, outside, workspace } = await project();
+    await link(outside, join(root, 'escape'), () => {
+      context.skip();
+    });
+
+    expect(await workspace.locate('escape/private.txt', 'read')).toStrictEqual({
+      refused: 'the path leads outside the workspace through a link',
+    });
+    expect(await workspace.locate('escape/new.txt', 'write')).toStrictEqual({
+      refused: 'the path leads outside the workspace through a link',
+    });
+    expect(await workspace.locate('escape', 'read')).toStrictEqual({
+      refused: 'the path leads outside the workspace through a link',
+    });
+  });
+
+  it('is refused when it is a link whose end is not there', async (context) => {
+    const { root, outside, workspace } = await project();
+    // Writing to such a link would make a file where the link points.
+    await link(join(outside, 'gone'), join(root, 'dangling'), () => {
+      context.skip();
+    });
+
+    for (const access of ['read', 'write'] as const) {
+      expect(await workspace.locate('dangling', access)).toStrictEqual({
+        refused: 'the path is a link that leads nowhere',
+      });
+    }
+    expect(await workspace.locate('dangling/new.txt', 'write')).toStrictEqual({
+      refused: 'the folder of the path is not there',
+    });
+  });
+
+  it('gives one answer for a path outside, whatever is or is not there', async () => {
+    const { outside, workspace } = await project();
+
+    for (const given of [join(outside, 'private.txt'), join(outside, 'none.txt')]) {
+      expect(await workspace.locate(given, 'read')).toStrictEqual({
+        refused: 'the path is outside the workspace',
+      });
+    }
+  });
+
+  it('is followed through a link that stays inside the workspace', async (context) => {
+    const { root, workspace } = await project();
+    await link(join(root, 'src'), join(root, 'alias'), () => {
+      context.skip();
+    });
+
+    expect(await workspace.locate('alias/a.ts', 'read')).toMatchObject({ relative: 'src/a.ts' });
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['a number', 7],
+    ['an empty text', ''],
+    ['a text with a zero byte', 'src/a.ts\0.png'],
+    ['a text that is too long', 'a/'.repeat(3000)],
+  ])('is refused when it is %s', async (_name, given) => {
+    const { workspace } = await project();
+
+    expect(await workspace.locate(given, 'read')).toHaveProperty('refused');
+  });
+});
+
+describe('what a tool does not touch', () => {
+  it('reads and changes nothing inside .git', async () => {
+    const { workspace } = await project();
+
+    expect(await workspace.locate('.git/config', 'read')).toStrictEqual({
+      refused: 'nothing inside .git is read by a tool',
+    });
+    expect(await workspace.locate('.git', 'read')).toHaveProperty('refused');
+    expect(await workspace.locate('.git/config', 'write')).toStrictEqual({
+      refused: 'nothing inside .git is changed by a tool',
+    });
+    expect(await workspace.locate('.GIT/hooks/pre-commit', 'write')).toHaveProperty('refused');
+    // A file whose name only begins so is an ordinary file.
+    expect(await workspace.locate('.gitignore', 'write')).toMatchObject({ exists: false });
+  });
+
+  it.each([
+    '.env',
+    '.ENV',
+    'src/.env.local',
+    'id_rsa',
+    'server.pem',
+    'app.KEY',
+    '.npmrc',
+    'AuthKey.p8',
+    'prod.tfvars',
+    'terraform.tfstate',
+    '.pgpass',
+    '.yarnrc.yml',
+  ])('does not read or change %s, which usually holds secrets', async (name) => {
+    const { root, workspace } = await project();
+    await writeFile(join(root, ...name.split('/')), 'x');
+
+    for (const access of ['read', 'write'] as const) {
+      expect(await workspace.locate(name, access)).toStrictEqual({
+        refused:
+          'the file is one that usually holds secrets, and is not used without the approval of the person',
+      });
+    }
+  });
+
+  it('does not reach a file with secrets through a link to it under another name', async (context) => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, '.ssh'));
+    await writeFile(join(root, '.ssh', 'config'), 'Host x\n');
+    await link(join(root, '.ssh'), join(root, 'notes'), () => {
+      context.skip();
+    });
+
+    expect(await workspace.locate('notes/config', 'read')).toHaveProperty('refused');
+  });
+
+  it('does not use what is in a folder that usually holds secrets', async () => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, '.docker'));
+    await writeFile(join(root, '.docker', 'config.json'), '{}');
+
+    expect(await workspace.locate('.docker/config.json', 'read')).toHaveProperty('refused');
+  });
+
+  it.each([
+    ['.env', true],
+    ['.env.production', true],
+    ['.env.example', false],
+    ['credentials.json', true],
+    ['secrets.yaml', true],
+    ['id_ed25519.pub', true],
+    ['keys.ts', false],
+    ['environment.ts', false],
+    ['monkey', false],
+    ['README.md', false],
+  ])('takes %s as holding secrets: %s', (name, expected) => {
+    expect(holdsSecrets(name)).toBe(expected);
+  });
+});
+
+describe('opening a workspace', () => {
+  it('needs folders that are there, given as whole paths', async () => {
+    const root = await temporary();
+    await writeFile(join(root, 'file'), '');
+
+    await expect(Workspace.open([])).rejects.toThrow('a workspace needs a folder');
+    await expect(Workspace.open(['relative'])).rejects.toThrow('not a whole path');
+    await expect(Workspace.open([join(root, 'missing')])).rejects.toThrow('is not there');
+    await expect(Workspace.open([join(root, 'file')])).rejects.toThrow('is no folder');
+  });
+
+  it('takes a path in any of its folders, and starts a relative one at the first', async () => {
+    const one = await temporary();
+    const two = await temporary();
+    await writeFile(join(two, 'b.ts'), '');
+    const workspace = await Workspace.open([one, two]);
+
+    expect(await workspace.locate(join(two, 'b.ts'), 'read')).toMatchObject({
+      relative: 'b.ts',
+      exists: true,
+    });
+    expect(await workspace.locate('b.ts', 'read')).toMatchObject({ exists: false });
+  });
+
+  it('takes a whole path written through the link the workspace was opened by', async (context) => {
+    const { root } = await project();
+    const beside = await temporary();
+    const through = join(beside, 'opened');
+    await link(root, through, () => {
+      context.skip();
+    });
+    const workspace = await Workspace.open([through]);
+
+    expect(await workspace.locate(join(through, 'src', 'a.ts'), 'read')).toMatchObject({
+      relative: 'src/a.ts',
+      exists: true,
+    });
+    expect(await workspace.locate(join(through, '.env'), 'read')).toHaveProperty('refused');
+    expect(await workspace.locate(join(beside, 'other.txt'), 'read')).toStrictEqual({
+      refused: 'the path is outside the workspace',
+    });
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'refuses forms of a path that Windows reads as a device, a stream, or another name',
+    async () => {
+      const { workspace } = await project();
+
+      for (const given of [
+        'src/a.ts:stream',
+        'NUL',
+        'src/con.txt',
+        'src/COM\u00b9',
+        'src/a.ts.',
+        'src/a.ts ',
+        '\\\\server\\share\\x',
+      ]) {
+        expect(await workspace.locate(given, 'read'), given).toHaveProperty('refused');
+      }
+    },
+  );
+});

@@ -1,0 +1,215 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { READ_LIMITS, ReadLedger, readFileTool } from './fileTools.js';
+import { Workspace } from './workspace.js';
+
+const folders: string[] = [];
+afterEach(async () => {
+  for (const folder of folders.splice(0)) {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+async function project(files: Readonly<Record<string, string | Uint8Array>>) {
+  const root = await mkdtemp(join(tmpdir(), 'icode-files-'));
+  folders.push(root);
+  await mkdir(join(root, 'src'));
+  await mkdir(join(root, '.git'));
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(join(root, ...name.split('/')), content);
+  }
+  const workspace = await Workspace.open([root]);
+  const ledger = new ReadLedger();
+  const tool = readFileTool(workspace, ledger);
+  const read = (input: Record<string, unknown>) => tool.run(input, new AbortController().signal);
+  const receipt = async (name: string) => {
+    const located = await workspace.locate(name, 'read');
+    return 'real' in located ? ledger.get(located.real) : undefined;
+  };
+  return { root, tool, read, receipt };
+}
+const numbered = (count: number) =>
+  Array.from({ length: count }, (_, index) => `line ${String(index + 1)}`).join('\n');
+
+describe('read_file', () => {
+  it('returns the lines of a file with their numbers, and says how many there are', async () => {
+    const { read, receipt } = await project({ 'src/a.ts': 'one\ntwo\r\nthree\n' });
+
+    expect(await read({ path: 'src/a.ts' })).toStrictEqual({
+      content: 'src/a.ts, lines 1 to 3 of 3\n1\tone\n2\ttwo\n3\tthree',
+    });
+    expect(await receipt('src/a.ts')).toStrictEqual({
+      hash: createHash('sha256').update('one\ntwo\r\nthree\n').digest('hex'),
+      ranges: [[1, 3]],
+    });
+  });
+
+  it('returns the part that was asked for, and says where to go on', async () => {
+    const { read } = await project({ 'src/a.ts': numbered(30) });
+
+    const { content } = await read({ path: 'src/a.ts', start_line: 9, line_count: 3 });
+
+    expect(content).toBe(
+      'src/a.ts, lines 9 to 11 of 30\n 9\tline 9\n10\tline 10\n11\tline 11\n[More lines follow. Read from line 12 to go on.]',
+    );
+  });
+
+  it('gives no more lines in one call than a call may, whatever is asked', async () => {
+    const { read, receipt } = await project({ 'src/a.ts': numbered(1000) });
+
+    const { content } = await read({ path: 'src/a.ts', line_count: 5000 });
+
+    expect(content.split('\n')[0]).toBe(
+      `src/a.ts, lines 1 to ${String(READ_LIMITS.maxLines)} of 1000`,
+    );
+    expect(content.split('\n')).toHaveLength(READ_LIMITS.maxLines + 2);
+    expect(
+      content.endsWith(
+        `[More lines follow. Read from line ${String(READ_LIMITS.maxLines + 1)} to go on.]`,
+      ),
+    ).toBe(true);
+    expect(await receipt('src/a.ts')).toMatchObject({ ranges: [[1, READ_LIMITS.maxLines]] });
+  });
+
+  it('gives no more bytes in one call than a call may, and at least one line', async () => {
+    const wide = 'w'.repeat(1500);
+    const { read } = await project({
+      'src/a.ts': Array.from({ length: 100 }, () => wide).join('\n'),
+      'src/b.ts': 'x'.repeat(READ_LIMITS.maxLineChars),
+    });
+
+    const { content } = await read({ path: 'src/a.ts' });
+
+    expect(Buffer.byteLength(content)).toBeLessThan(READ_LIMITS.maxBytes + 200);
+    expect(content).toContain('[More lines follow. Read from line ');
+    expect((await read({ path: 'src/b.ts' })).content.split('\n')[1]).toHaveLength(
+      READ_LIMITS.maxLineChars + 2,
+    );
+  });
+
+  it('cuts a line that is too long, says so, and does not count it as a line given whole', async () => {
+    const long = 'y'.repeat(READ_LIMITS.maxLineChars + 500);
+    const { read, receipt } = await project({ 'src/a.ts': `short\n${long}\nshort again\n` });
+
+    const { content } = await read({ path: 'src/a.ts' });
+
+    expect(content.split('\n')[2]).toBe(
+      `2\t${'y'.repeat(READ_LIMITS.maxLineChars)} [this line was cut: it has ${String(long.length)} characters]`,
+    );
+    expect(await receipt('src/a.ts')).toMatchObject({
+      ranges: [
+        [1, 1],
+        [3, 3],
+      ],
+    });
+  });
+
+  it('adds up the lines it gave of one version, and starts anew when the file has changed', async () => {
+    const { root, read, receipt } = await project({ 'src/a.ts': numbered(30) });
+
+    await read({ path: 'src/a.ts', start_line: 1, line_count: 5 });
+    await read({ path: 'src/a.ts', start_line: 6, line_count: 5 });
+    await read({ path: 'src/a.ts', start_line: 20, line_count: 2 });
+    expect(await receipt('src/a.ts')).toMatchObject({
+      ranges: [
+        [1, 10],
+        [20, 21],
+      ],
+    });
+
+    await writeFile(join(root, 'src', 'a.ts'), numbered(31));
+    await read({ path: 'src/a.ts', start_line: 3, line_count: 1 });
+    expect(await receipt('src/a.ts')).toMatchObject({ ranges: [[3, 3]] });
+  });
+
+  it('takes every kind of line end as the end of a line', async () => {
+    const { read } = await project({ 'src/a.ts': 'one\rtwo\r\nthree\nfour\r' });
+
+    expect((await read({ path: 'src/a.ts' })).content).toBe(
+      'src/a.ts, lines 1 to 4 of 4\n1\tone\n2\ttwo\n3\tthree\n4\tfour',
+    );
+  });
+
+  it('leaves out a byte order mark, and does not cut a character in two', async () => {
+    const face = '\u{1f600}';
+    const long = `${'y'.repeat(READ_LIMITS.maxLineChars - 1)}${face}tail`;
+    const { read } = await project({ 'src/a.ts': `\ufefffirst\n${long}\n` });
+
+    const rows = (await read({ path: 'src/a.ts' })).content.split('\n');
+
+    expect(rows[1]).toBe('1\tfirst');
+    expect(rows[2]).toBe(
+      `2\t${'y'.repeat(READ_LIMITS.maxLineChars - 1)} [this line was cut: it has ${String(long.length)} characters]`,
+    );
+  });
+
+  it('says that an empty file is empty', async () => {
+    const { read } = await project({ 'src/a.ts': '' });
+
+    expect(await read({ path: 'src/a.ts' })).toStrictEqual({ content: 'src/a.ts is empty.' });
+  });
+
+  it.each([
+    ['a file that is not there', { path: 'src/none.ts' }, 'there is no file src/none.ts'],
+    ['a folder', { path: 'src' }, 'src is a folder'],
+    [
+      'a line after the last',
+      { path: 'src/a.ts', start_line: 4 },
+      'has 3 lines, and line 4 was asked for',
+    ],
+    ['a file that is not text', { path: 'src/image.png' }, 'is not a text file'],
+    ['a path outside the workspace', { path: '../x.ts' }, 'the path is outside the workspace'],
+    ['a file that usually holds secrets', { path: '.env' }, 'usually holds secrets'],
+    ['a file of the repository itself', { path: '.git/config' }, 'nothing inside .git is read'],
+    ['a file in another encoding', { path: 'src/latin.txt' }, 'is not text in UTF-8'],
+  ])('fails in words for %s, and reads nothing', async (_name, input, said) => {
+    const { read, receipt } = await project({
+      'src/a.ts': 'one\ntwo\nthree\n',
+      'src/image.png': new Uint8Array([137, 80, 78, 71, 0, 0, 1, 2]),
+      '.env': 'KEY=secret\n',
+      '.git/config': 'KEY=in the address of a remote\n',
+      // "KEY=caf" and an e with an accent as one byte, as Latin-1 writes it.
+      'src/latin.txt': new Uint8Array([75, 69, 89, 61, 99, 97, 102, 0xe9, 10]),
+    });
+
+    const outcome = await read(input);
+
+    expect(outcome.failed).toBe(true);
+    expect(outcome.content).toContain(said);
+    // Nothing of what the file holds is in the answer.
+    expect(outcome.content).not.toContain('KEY=');
+    expect(await receipt(input.path)).toBeUndefined();
+  });
+
+  it('does not read a file that is larger than is read at all', async () => {
+    const { read } = await project({
+      'src/big.txt': new Uint8Array(READ_LIMITS.maxFileBytes + 1).fill(97),
+    });
+
+    const outcome = await read({ path: 'src/big.txt' });
+
+    expect(outcome.failed).toBe(true);
+    expect(outcome.content).toContain('Use search_text');
+  });
+
+  it('checks its input before it runs', async () => {
+    const { tool } = await project({});
+
+    expect(tool.check?.({ path: 'a.ts' })).toBeUndefined();
+    expect(tool.check?.({ path: 'a.ts', start_line: 2, line_count: 10 })).toBeUndefined();
+    expect(tool.check?.({})).toBe('path must be a text that names a file');
+    expect(tool.check?.({ path: 7 })).toBe('path must be a text that names a file');
+    expect(tool.check?.({ path: 'a.ts', start_line: 0 })).toBe(
+      'start_line must be a whole number from 1',
+    );
+    expect(tool.check?.({ path: 'a.ts', line_count: 1.5 })).toBe(
+      'line_count must be a whole number from 1',
+    );
+    expect(tool.check?.({ path: 'a.ts', encoding: 'latin1' })).toBe(
+      'there is no input named encoding',
+    );
+    expect(tool.changes).toBe(false);
+  });
+});
