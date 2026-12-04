@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
 import { type ChatMessage, type ModelEvent, ModelError, sourceOf, textMessage } from './model.js';
-import { MAX_TOOL_INPUT_BYTES, type ToolDefinition, toolRequestsOf } from './tools.js';
+import { MAX_TOOL_REQUESTS, type ToolDefinition, toolRequestsOf } from './tools.js';
 
 const READ: ToolDefinition = {
   name: 'read_file',
@@ -288,23 +288,50 @@ describe('the Anthropic adapter and tools', () => {
     });
   });
 
-  it('keeps of an input that is too large only what an input may have, and tells it as invalid', async () => {
+  it('gives up a reply whose tool input grows past what a reply may hold, and keeps nothing of it', async () => {
     const piece = `"${'a'.repeat(300_000)}",`;
     const api = await standIn([
       [
         START,
-        ...tool(0, 'toolu_1', 'read_file', ['{"list":[', piece, piece, piece, piece, '"z"]}']),
+        ...tool(0, 'toolu_1', 'read_file', ['{"list":[', piece, piece]),
+        // Two requests together count as one amount.
+        ...tool(1, 'toolu_2', 'read_file', ['{"list":[', piece, piece, '"z"]}']),
+        ...ending('tool_use'),
+      ],
+    ]);
+    const events: ModelEvent[] = [];
+    const read = async () => {
+      for await (const event of api.model.stream({
+        messages: [QUESTION],
+        signal: new AbortController().signal,
+        tools: [READ],
+      })) {
+        events.push(event);
+      }
+    };
+
+    await expect(read()).rejects.toMatchObject({
+      kind: 'unexpected',
+      message: 'the reply held tool input larger than a reply may',
+    });
+    // No end, and so no parts: nothing of the reply can be acted on or kept.
+    expect(events.some((event) => event.type === 'end')).toBe(false);
+  });
+
+  it('gives up a reply that asks for more tools at once than a reply may', async () => {
+    const api = await standIn([
+      [
+        START,
+        ...Array.from({ length: MAX_TOOL_REQUESTS + 1 }, (_, index) =>
+          tool(index, `toolu_${String(index)}`, 'list_files', ['{}']),
+        ).flat(),
         ...ending('tool_use'),
       ],
     ]);
 
-    const request = toolRequestsOf(partsOf(await ask(api.model, [QUESTION])))[0];
-
-    expect(request).toMatchObject({
-      state: 'invalid',
-      problem: 'the input is larger than a tool input may be',
+    await expect(ask(api.model, [QUESTION])).rejects.toMatchObject({
+      message: 'the reply asked for more tools at once than a reply may',
     });
-    expect(Buffer.byteLength(request?.rawInput ?? '')).toBeLessThanOrEqual(MAX_TOOL_INPUT_BYTES);
   });
 
   it('reports a reply that waits for tools though none were offered', async () => {
@@ -357,13 +384,82 @@ describe('the Anthropic adapter and tools', () => {
     await ask(api.model, [QUESTION, foreign, results]);
 
     const sent = api.requests[0]?.messages as { role: string; content: Body[] }[];
-    expect(sent[1]?.content).toStrictEqual([
-      { type: 'tool_use', id: 'icode_key_one', name: 'read_file', input: { path: 'a.ts' } },
-      { type: 'tool_use', id: 'icode_key-two', name: 'read_file', input: {} },
+    const ids = (sent[1]?.content ?? []).map((block) => String(block.id));
+    expect(sent[1]?.content).toMatchObject([
+      { type: 'tool_use', name: 'read_file', input: { path: 'a.ts' } },
+      { type: 'tool_use', name: 'read_file', input: {} },
     ]);
-    expect(sent[2]?.content.map((block) => block.tool_use_id)).toEqual([
-      'icode_key_one',
-      'icode_key-two',
+    for (const id of ids) {
+      expect(id).toMatch(/^icode_[0-9a-f]{32}$/);
+    }
+    expect(sent[2]?.content.map((block) => block.tool_use_id)).toEqual(ids);
+  });
+
+  it('gives requests whose keys or ids look alike ids of their own', async () => {
+    const api = await standIn([[START, ...text(0, 'Done.'), ...ending('end_turn')]]);
+    const long = 'k'.repeat(80);
+    const keys = ['key one', 'key_one', `${long}1`, `${long}2`, 'dup-a', 'dup-b'];
+    const request = (key: string, providerId?: string) => ({
+      kind: 'tool-request' as const,
+      request: {
+        key,
+        ...(providerId === undefined ? {} : { providerId }),
+        name: 'read_file',
+        rawInput: '{}',
+        state: 'valid' as const,
+        input: {},
+      },
+    });
+    const asking: ChatMessage = {
+      role: 'assistant',
+      parts: keys.map((key) => request(key, key.startsWith('dup') ? 'call_same' : undefined)),
+    };
+    const results: ChatMessage = {
+      role: 'user',
+      parts: keys.map((requestKey) => ({
+        kind: 'tool-result',
+        result: { requestKey, content: 'x', failed: false },
+      })),
+    };
+
+    await ask(api.model, [QUESTION, asking, results]);
+
+    const sent = api.requests[0]?.messages as { role: string; content: Body[] }[];
+    const ids = (sent[1]?.content ?? []).map((block) => String(block.id));
+    expect(new Set(ids).size).toBe(keys.length);
+    expect(ids[4]).toBe('call_same');
+    expect(sent[2]?.content.map((block) => block.tool_use_id)).toEqual(ids);
+  });
+
+  it('answers the request that survives a switch of model, in the next request', async () => {
+    const reply = [
+      START,
+      ...tool(0, 'toolu_old', 'read_file', ['{"path":"old.ts"}']),
+      {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'fallback', from: { model: 'model-a' }, to: { model: 'model-b' } },
+      },
+      { type: 'content_block_stop', index: 1 },
+      ...tool(2, 'toolu_new', 'read_file', ['{"path":"new.ts"}']),
+      ...ending('tool_use'),
+    ];
+    const api = await standIn([reply, [START, ...text(0, 'Done.'), ...ending('end_turn')]]);
+    const first = partsOf(await ask(api.model, [QUESTION]));
+    const key = toolRequestsOf(first)[0]?.key ?? '';
+    const results: ChatMessage = {
+      role: 'user',
+      parts: [{ kind: 'tool-result', result: { requestKey: key, content: '1: x', failed: false } }],
+    };
+
+    await ask(api.model, [QUESTION, { role: 'assistant', parts: first }, results]);
+
+    const sent = api.requests[1]?.messages as { role: string; content: Body[] }[];
+    // What the first model asked for is not sent back, and nothing answers it.
+    expect(sent[1]?.content.map((block) => block.type)).toEqual(['fallback', 'tool_use']);
+    expect(sent[1]?.content[1]).toMatchObject({ id: 'toolu_new' });
+    expect(sent[2]?.content).toStrictEqual([
+      { type: 'tool_result', tool_use_id: 'toolu_new', content: '1: x' },
     ]);
   });
 

@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   type ChatMessage,
   type MessagePart,
@@ -20,6 +20,7 @@ import {
 import { endpointId } from './endpoint.js';
 import {
   MAX_TOOL_INPUT_BYTES,
+  MAX_TOOL_REQUESTS,
   type ToolDefinition,
   type ToolRequest,
   completedToolRequest,
@@ -324,6 +325,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
         const recover = checked && request.memory?.get(dropNote) === 'yes';
         // A second attempt writes its reply anew.
         calls = new Map();
+        let written = 0;
         try {
           const events = client.beta.messages.stream(
             {
@@ -399,10 +401,18 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                   providerId: event.content_block.id,
                   name: event.content_block.name,
                   rawInput: '',
-                  bytes: 0,
                   whole: false,
                 };
                 calls.set(event.index, call);
+                // More requests than a reply may hold: the reply is given
+                // up here, so that what it would go on to write is never held.
+                if (calls.size > MAX_TOOL_REQUESTS) {
+                  events.abort();
+                  throw new ModelError(
+                    'unexpected',
+                    'the reply asked for more tools at once than a reply may',
+                  );
+                }
                 yielded = true;
                 yield { type: 'tool', key: call.key, step: 'start', name: call.name };
               }
@@ -412,13 +422,20 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                 yield { type: 'text', text: event.delta.text };
               } else if (event.delta.type === 'input_json_delta') {
                 const call = calls.get(event.index);
-                // Kept as the model writes it, up to the size an input may
-                // have. What comes after that is counted and not kept.
+                // Kept as the model writes it. The requests of one reply
+                // together may be as large as one input may be. Past that
+                // the reply is given up: the stream is ended, so that no
+                // copy of it grows further, and nothing of it is kept.
                 if (call !== undefined) {
-                  call.bytes += Buffer.byteLength(event.delta.partial_json);
-                  if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
-                    call.rawInput += event.delta.partial_json;
+                  written += Buffer.byteLength(event.delta.partial_json);
+                  if (written > MAX_TOOL_INPUT_BYTES) {
+                    events.abort();
+                    throw new ModelError(
+                      'unexpected',
+                      'the reply held tool input larger than a reply may',
+                    );
                   }
+                  call.rawInput += event.delta.partial_json;
                 }
               } else if (
                 event.delta.type === 'thinking_delta' &&
@@ -555,8 +572,6 @@ interface WrittenCall {
   readonly providerId: string;
   readonly name: string;
   rawInput: string;
-  /** The bytes of the whole input, also where it is longer than is kept. */
-  bytes: number;
   /** Whether the model finished writing it. */
   whole: boolean;
 }
@@ -567,16 +582,6 @@ function writtenRequest(call: WrittenCall, offered: readonly ToolDefinition[]): 
   if (!call.whole) {
     return incompleteToolRequest({ key, providerId, name, rawInput });
   }
-  if (call.bytes > MAX_TOOL_INPUT_BYTES) {
-    return {
-      key,
-      providerId,
-      name,
-      rawInput,
-      state: 'invalid',
-      problem: 'the input is larger than a tool input may be',
-    };
-  }
   return completedToolRequest({ key, providerId, name, rawInput }, offered);
 }
 
@@ -584,14 +589,26 @@ function writtenRequest(call: WrittenCall, offered: readonly ToolDefinition[]): 
 const TOOL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
- * The id a tool request has towards this API: the provider's own when it
- * has the form this API takes, and one made from the key otherwise, as for
- * a request another provider's model made.
+ * Gives every tool request of a conversation an id of its own towards this
+ * API. A request keeps the id its provider gave it when that has the form
+ * this API takes and no other request has it. Otherwise it gets one made
+ * from a digest of its key, which two different keys do not share.
  */
-function toolId(request: ToolRequest): string {
-  return request.providerId !== undefined && TOOL_ID.test(request.providerId)
-    ? request.providerId
-    : `icode_${request.key.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 58)}`;
+function toolIds(): (request: ToolRequest) => string {
+  const used = new Set<string>();
+  return (request) => {
+    const own = request.providerId;
+    let id = own !== undefined && TOOL_ID.test(own) && !used.has(own) ? own : undefined;
+    for (let attempt = 0; id === undefined; attempt += 1) {
+      const made = `icode_${createHash('sha256')
+        .update(`${String(attempt)}\n${request.key}`)
+        .digest('hex')
+        .slice(0, 32)}`;
+      id = used.has(made) ? undefined : made;
+    }
+    used.add(id);
+    return id;
+  };
 }
 
 /**
@@ -646,6 +663,8 @@ function toAnthropicMessages(
 ): Anthropic.Beta.BetaMessageParam[] {
   /** The id each tool request has in this request, by its key. */
   const ids = new Map<string, string>();
+  const made = toolIds();
+  const own = new Set<string>();
   return messages.map((message) => {
     if (message.role === 'user') {
       const results = message.parts.flatMap((part) =>
@@ -673,14 +692,20 @@ function toAnthropicMessages(
     const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
     for (const part of message.parts) {
       const source = sourceOf(part);
-      const own = source?.adapter === ADAPTER && source.endpoint === endpoint;
+      const mine = source?.adapter === ADAPTER && source.endpoint === endpoint;
       if (part.kind === 'tool-request') {
-        const id = own
-          ? (source.block as Anthropic.Beta.BetaToolUseBlock).id
-          : toolId(part.request);
+        const id = mine ? (source.block as Anthropic.Beta.BetaToolUseBlock).id : made(part.request);
+        // A block of this API goes back unchanged, so its id cannot be
+        // altered. Two with one id cannot both be answered, and are refused.
+        if (mine) {
+          if (own.has(id)) {
+            throw new Error('the conversation cannot be sent: two tool requests have one id');
+          }
+          own.add(id);
+        }
         ids.set(part.request.key, id);
         blocks.push(
-          own
+          mine
             ? (source.block as Anthropic.Beta.BetaContentBlockParam)
             : {
                 type: 'tool_use',
@@ -691,7 +716,7 @@ function toAnthropicMessages(
                 input: part.request.state === 'valid' ? part.request.input : {},
               },
         );
-      } else if (own) {
+      } else if (mine) {
         blocks.push(source.block as Anthropic.Beta.BetaContentBlockParam);
       } else if (part.kind === 'text') {
         blocks.push({ type: 'text', text: part.text });
