@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { randomUUID } from 'node:crypto';
 import {
   type ChatMessage,
   type MessagePart,
@@ -14,10 +15,17 @@ import {
   checkedUsage,
   isCount,
   messageText,
-  refuseTools,
   sourceOf,
 } from './model.js';
 import { endpointId } from './endpoint.js';
+import {
+  MAX_TOOL_INPUT_BYTES,
+  type ToolDefinition,
+  type ToolRequest,
+  completedToolRequest,
+  incompleteToolRequest,
+  unpairedTools,
+} from './tools.js';
 import { kindForStatus } from './modelErrors.js';
 
 export interface AnthropicModelOptions {
@@ -278,8 +286,13 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       return answer.limits;
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
-      // Refused in words until this adapter carries tools.
-      refuseTools(request, 'Anthropic');
+      const offered = request.tools ?? [];
+      // Refused before anything is sent: the API would reject it, and what
+      // it says would be the provider's wording for a mistake of this code.
+      const unpaired = unpairedTools(request.messages);
+      if (unpaired !== undefined) {
+        throw new Error(`the conversation cannot be sent: ${unpaired}`);
+      }
       const adaptive = await thinksAdaptively(request.signal);
       // Read through a function: the signal can change at any time, and a
       // plain check here would tell the compiler that it never does.
@@ -300,6 +313,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       const writer = new Map<number, string>();
       /** The thinking blocks that have started and not ended. */
       const thinking = new Set<number>();
+      /** The tool requests of the reply being written, by the index of their block. */
+      let calls = new Map<number, WrittenCall>();
       let reply: Anthropic.Beta.BetaMessage | undefined;
       let yielded = false;
       // After the API confirms that a replayed thinking block no longer matches
@@ -307,6 +322,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       // drop the failing blocks. The stored history is never changed.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const recover = checked && request.memory?.get(dropNote) === 'yes';
+        // A second attempt writes its reply anew.
+        calls = new Map();
         try {
           const events = client.beta.messages.stream(
             {
@@ -332,6 +349,17 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                     },
                   }
                 : {}),
+              // In the order given, which stays the same from request to
+              // request: a changed list would undo the provider's cache.
+              ...(offered.length === 0
+                ? {}
+                : {
+                    tools: offered.map((tool) => ({
+                      name: tool.name,
+                      description: tool.description,
+                      input_schema: tool.inputSchema as Anthropic.Beta.BetaTool.InputSchema,
+                    })),
+                  }),
               messages,
             },
             { signal: request.signal },
@@ -365,10 +393,33 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                 yielded = true;
                 yield { type: 'thinking', block: event.index, step: 'start' };
               }
+              if (event.content_block.type === 'tool_use') {
+                const call: WrittenCall = {
+                  key: randomUUID(),
+                  providerId: event.content_block.id,
+                  name: event.content_block.name,
+                  rawInput: '',
+                  bytes: 0,
+                  whole: false,
+                };
+                calls.set(event.index, call);
+                yielded = true;
+                yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+              }
             } else if (event.type === 'content_block_delta') {
               if (event.delta.type === 'text_delta') {
                 yielded = true;
                 yield { type: 'text', text: event.delta.text };
+              } else if (event.delta.type === 'input_json_delta') {
+                const call = calls.get(event.index);
+                // Kept as the model writes it, up to the size an input may
+                // have. What comes after that is counted and not kept.
+                if (call !== undefined) {
+                  call.bytes += Buffer.byteLength(event.delta.partial_json);
+                  if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
+                    call.rawInput += event.delta.partial_json;
+                  }
+                }
               } else if (
                 event.delta.type === 'thinking_delta' &&
                 thinking.has(event.index) &&
@@ -386,6 +437,16 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
             } else if (event.type === 'content_block_stop') {
               if (thinking.delete(event.index)) {
                 yield { type: 'thinking', block: event.index, step: 'end' };
+              }
+              const call = calls.get(event.index);
+              if (call !== undefined) {
+                call.whole = true;
+                yield {
+                  type: 'tool',
+                  key: call.key,
+                  step: 'end',
+                  state: writtenRequest(call, offered).state,
+                };
               }
             } else if (event.type === 'message_delta') {
               stopReason = event.delta.stop_reason;
@@ -427,13 +488,21 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
         return;
       }
       const usage = toUsage(counted);
+      // A request that was begun and never ended is told as ended now, cut off.
+      for (const call of calls.values()) {
+        if (!call.whole) {
+          yield { type: 'tool', key: call.key, step: 'end', state: 'incomplete' };
+        }
+      }
       yield {
         type: 'end',
-        reason: toStopReason(stopReason),
+        reason: toStopReason(stopReason, offered.length > 0),
         ...(usage === undefined ? {} : { usage }),
         ...(servedBy === undefined ? {} : { model: servedBy }),
         ...(rerouted ? { rerouted } : {}),
-        ...(reply === undefined ? {} : { parts: toParts(reply.content, endpoint, writer) }),
+        ...(reply === undefined
+          ? {}
+          : { parts: toParts(reply.content, endpoint, writer, calls, offered) }),
       };
     },
   };
@@ -480,6 +549,51 @@ function toUsage(counted: Counted): ModelUsage | undefined {
   });
 }
 
+/** A tool request as it arrives, piece by piece. */
+interface WrittenCall {
+  readonly key: string;
+  readonly providerId: string;
+  readonly name: string;
+  rawInput: string;
+  /** The bytes of the whole input, also where it is longer than is kept. */
+  bytes: number;
+  /** Whether the model finished writing it. */
+  whole: boolean;
+}
+
+/** A tool request as far as it was written. */
+function writtenRequest(call: WrittenCall, offered: readonly ToolDefinition[]): ToolRequest {
+  const { key, providerId, name, rawInput } = call;
+  if (!call.whole) {
+    return incompleteToolRequest({ key, providerId, name, rawInput });
+  }
+  if (call.bytes > MAX_TOOL_INPUT_BYTES) {
+    return {
+      key,
+      providerId,
+      name,
+      rawInput,
+      state: 'invalid',
+      problem: 'the input is larger than a tool input may be',
+    };
+  }
+  return completedToolRequest({ key, providerId, name, rawInput }, offered);
+}
+
+/** What the API takes as the id of a tool request. */
+const TOOL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * The id a tool request has towards this API: the provider's own when it
+ * has the form this API takes, and one made from the key otherwise, as for
+ * a request another provider's model made.
+ */
+function toolId(request: ToolRequest): string {
+  return request.providerId !== undefined && TOOL_ID.test(request.providerId)
+    ? request.providerId
+    : `icode_${request.key.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 58)}`;
+}
+
 /**
  * The parts of a reply, in order, each block kept exactly as received with the
  * model that wrote it. Two kinds of block could never be sent back, so they
@@ -491,8 +605,13 @@ function toParts(
   blocks: readonly Anthropic.Beta.BetaContentBlock[],
   endpoint: string,
   writer: ReadonlyMap<number, string>,
+  calls: ReadonlyMap<number, WrittenCall> = new Map(),
+  offered: readonly ToolDefinition[] = [],
 ): MessagePart[] {
   const parts: MessagePart[] = [];
+  // After a switch to another model, what the first model asked for is not
+  // acted on: only the requests after the last switch are requests.
+  const lastSwitch = blocks.findLastIndex((block) => block.type === 'fallback');
   blocks.forEach((block, index) => {
     if (block.type === 'thinking' && block.signature === '') {
       return;
@@ -501,6 +620,11 @@ function toParts(
       return;
     }
     const source = { adapter: ADAPTER, endpoint, model: writer.get(index), block };
+    const call = calls.get(index);
+    if (block.type === 'tool_use' && call !== undefined && index > lastSwitch) {
+      parts.push({ kind: 'tool-request', request: writtenRequest(call, offered), source });
+      return;
+    }
     parts.push(
       block.type === 'text'
         ? { kind: 'text', text: block.text, source }
@@ -520,14 +644,54 @@ function toAnthropicMessages(
   messages: readonly ChatMessage[],
   endpoint: string,
 ): Anthropic.Beta.BetaMessageParam[] {
+  /** The id each tool request has in this request, by its key. */
+  const ids = new Map<string, string>();
   return messages.map((message) => {
     if (message.role === 'user') {
-      return { role: 'user', content: messageText(message) };
+      const results = message.parts.flatMap((part) =>
+        part.kind === 'tool-result' ? [part.result] : [],
+      );
+      if (results.length === 0) {
+        return { role: 'user', content: messageText(message) };
+      }
+      const text = messageText(message);
+      // The results first, each naming its request, and then what the
+      // person wrote, as the API asks.
+      return {
+        role: 'user',
+        content: [
+          ...results.map((result) => ({
+            type: 'tool_result' as const,
+            tool_use_id: ids.get(result.requestKey) ?? '',
+            content: result.content,
+            ...(result.failed ? { is_error: true } : {}),
+          })),
+          ...(text === '' ? [] : [{ type: 'text' as const, text }]),
+        ],
+      };
     }
     const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
     for (const part of message.parts) {
       const source = sourceOf(part);
-      if (source?.adapter === ADAPTER && source.endpoint === endpoint) {
+      const own = source?.adapter === ADAPTER && source.endpoint === endpoint;
+      if (part.kind === 'tool-request') {
+        const id = own
+          ? (source.block as Anthropic.Beta.BetaToolUseBlock).id
+          : toolId(part.request);
+        ids.set(part.request.key, id);
+        blocks.push(
+          own
+            ? (source.block as Anthropic.Beta.BetaContentBlockParam)
+            : {
+                type: 'tool_use',
+                id,
+                name: part.request.name,
+                // What another provider's model wrote badly has no input
+                // this API would take. Its result says what was wrong.
+                input: part.request.state === 'valid' ? part.request.input : {},
+              },
+        );
+      } else if (own) {
         blocks.push(source.block as Anthropic.Beta.BetaContentBlockParam);
       } else if (part.kind === 'text') {
         blocks.push({ type: 'text', text: part.text });
@@ -606,7 +770,14 @@ function logDroppedBlocks(reply: Anthropic.Beta.BetaMessage, log: (text: string)
   }
 }
 
-function toStopReason(reason: Anthropic.Beta.BetaStopReason | null): ModelStopReason {
+function toStopReason(
+  reason: Anthropic.Beta.BetaStopReason | null,
+  offered: boolean,
+): ModelStopReason {
+  // A reply waits for tools only when tools were offered.
+  if (reason === 'tool_use' && offered) {
+    return 'tool_use';
+  }
   switch (reason) {
     case 'end_turn':
     case 'stop_sequence':
@@ -621,8 +792,8 @@ function toStopReason(reason: Anthropic.Beta.BetaStopReason | null): ModelStopRe
     case 'compaction':
     case null:
     default:
-      // No tools or context management are requested, so these cannot be a
-      // normal end of a reply. A value this code does not know is treated the
+      // No tools were offered, or no context management is requested, so
+      // these cannot be a normal end of a reply. A value this code does not know is treated the
       // same way.
       // The reason is the server's text and is left out of the message.
       throw new ModelError('unexpected', 'the reply ended with an unexpected stop reason');

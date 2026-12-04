@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { createAnthropicModel } from './anthropic.js';
 import {
   type ChatMessage,
   type MessagePart,
@@ -346,10 +345,6 @@ describe('an adapter that does not carry tools yet', () => {
   });
 
   it.each([
-    [
-      'Anthropic',
-      () => createAnthropicModel({ apiKey: 'test-key', baseURL: 'http://127.0.0.1:9' }),
-    ],
     [
       'OpenAI-compatible',
       () =>
