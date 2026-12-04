@@ -14,6 +14,8 @@ import {
   checkedUsage,
   isCount,
   messageText,
+  refuseTools,
+  sourceOf,
 } from './model.js';
 import { endpointId } from './endpoint.js';
 import { kindForStatus } from './modelErrors.js';
@@ -276,6 +278,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       return answer.limits;
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+      // Refused in words until this adapter carries tools.
+      refuseTools(request, 'Anthropic');
       const adaptive = await thinksAdaptively(request.signal);
       // Read through a function: the signal can change at any time, and a
       // plain check here would tell the compiler that it never does.
@@ -522,7 +526,7 @@ function toAnthropicMessages(
     }
     const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
     for (const part of message.parts) {
-      const source = part.source;
+      const source = sourceOf(part);
       if (source?.adapter === ADAPTER && source.endpoint === endpoint) {
         blocks.push(source.block as Anthropic.Beta.BetaContentBlockParam);
       } else if (part.kind === 'text') {

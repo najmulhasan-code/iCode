@@ -504,7 +504,20 @@ export async function serve(options: ServerOptions): Promise<void> {
             if (controller.signal.aborted) {
               stopReason = 'cancelled';
             }
+          } else if (step.value.type === 'tool') {
+            // Nothing is done with a tool request yet: no tools are offered.
           } else {
+            // No tools are offered yet. A reply that holds a tool request
+            // or result, however it ended, is a failure of the model, and
+            // nothing of it is kept.
+            if (
+              step.value.reason === 'tool_use' ||
+              step.value.parts?.some(
+                (part) => part.kind === 'tool-request' || part.kind === 'tool-result',
+              ) === true
+            ) {
+              throw new Error('the model asked for a tool though none was offered');
+            }
             stopReason = step.value.reason;
             parts = step.value.parts;
             usage = step.value.usage;

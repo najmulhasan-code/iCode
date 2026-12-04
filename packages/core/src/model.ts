@@ -1,3 +1,5 @@
+import type { ToolDefinition, ToolRequest, ToolResult } from './tools.js';
+
 /**
  * A piece of content that belongs to one provider: a block of its reply kept
  * exactly as received, with where it came from. It goes back only to the same
@@ -23,12 +25,42 @@ export interface ProviderBlock {
  */
 export type MessagePart =
   | { readonly kind: 'text'; readonly text: string; readonly source?: ProviderBlock | undefined }
-  | { readonly kind: 'provider'; readonly source: ProviderBlock };
+  | { readonly kind: 'provider'; readonly source: ProviderBlock }
+  /** The model asks for a tool. Only in a message of the assistant. */
+  | {
+      readonly kind: 'tool-request';
+      readonly request: ToolRequest;
+      /** The provider's own block of the request, when it must go back unchanged. */
+      readonly source?: ProviderBlock | undefined;
+    }
+  /** The answer to a tool request. Only in the message that follows the requests. */
+  | { readonly kind: 'tool-result'; readonly result: ToolResult };
 
 /** One message of a conversation: a role and its parts, in order. */
 export interface ChatMessage {
   readonly role: 'user' | 'assistant';
   readonly parts: readonly MessagePart[];
+}
+
+/** The provider's own block a part was read from, when it has one. */
+export function sourceOf(part: MessagePart | undefined): ProviderBlock | undefined {
+  return part === undefined || part.kind === 'tool-result' ? undefined : part.source;
+}
+
+/**
+ * Refuses a request that offers tools or holds tool requests or results,
+ * for an adapter that does not carry them. What an adapter cannot carry is
+ * refused in words, and never left out without a word.
+ *
+ * @throws Error naming the adapter.
+ */
+export function refuseTools(request: ModelRequest, adapter: string): void {
+  const held = request.messages.some((message) =>
+    message.parts.some((part) => part.kind === 'tool-request' || part.kind === 'tool-result'),
+  );
+  if (held || (request.tools?.length ?? 0) > 0) {
+    throw new Error(`the ${adapter} adapter does not carry tools yet`);
+  }
 }
 
 /** A message of plain text. */
@@ -43,6 +75,12 @@ export function messageText(message: ChatMessage): string {
 
 export interface ModelRequest {
   readonly messages: readonly ChatMessage[];
+  /**
+   * The tools the model may ask for, in an order that stays the same from
+   * request to request. Left out or empty, the model is offered none, and a
+   * conversation that holds tool requests or results is refused.
+   */
+  readonly tools?: readonly ToolDefinition[];
   /** Aborted when the reply is no longer wanted. */
   readonly signal: AbortSignal;
   /**
@@ -54,10 +92,12 @@ export interface ModelRequest {
 }
 
 /**
- * Why a model stopped writing: it finished, it reached its output limit, or
- * the provider's safety system declined the request.
+ * Why a model stopped writing: it finished, it reached its output limit, the
+ * provider's safety system declined the request, or it asks for tools and
+ * waits for their results. Only after `tool_use` are the tool requests of
+ * the reply acted on. After any other end none of them is.
  */
-export type ModelStopReason = 'end' | 'max_tokens' | 'refusal';
+export type ModelStopReason = 'end' | 'max_tokens' | 'refusal' | 'tool_use';
 
 /**
  * Tokens a request consumed, when the provider reports them. Providers count
@@ -125,6 +165,24 @@ export function checkedUsage(reported: {
  */
 export type ModelEvent =
   | { readonly type: 'text'; readonly text: string }
+  /**
+   * The model began a tool request, and later finished writing it. `key`
+   * tells the requests of one reply apart. The request itself, with its
+   * input, is in the parts of the `end` event: nothing is run from these.
+   */
+  | {
+      readonly type: 'tool';
+      readonly key: string;
+      readonly step: 'start';
+      /** The tool asked for, as far as the model has named it. */
+      readonly name: string;
+    }
+  | {
+      readonly type: 'tool';
+      readonly key: string;
+      readonly step: 'end';
+      readonly state: ToolRequest['state'];
+    }
   | { readonly type: 'thinking'; readonly block: number; readonly step: 'start' | 'end' }
   | {
       readonly type: 'thinking';

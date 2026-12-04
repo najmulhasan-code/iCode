@@ -9,6 +9,7 @@ import {
   type Model,
   ModelConfigError,
   type ModelEvent,
+  sourceOf,
 } from './model.js';
 import { serve } from './server.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
@@ -1061,8 +1062,12 @@ describe('a reply kept as ordered parts', () => {
       'provider',
       'text:Because.',
     ]);
-    expect(parts[0]?.source?.block).toEqual({ type: 'thinking', thinking: '', signature: 'sig-1' });
-    expect(parts[1]?.source?.block).toEqual({ type: 'redacted_thinking', data: 'opaque' });
+    expect(sourceOf(parts[0])?.block).toEqual({
+      type: 'thinking',
+      thinking: '',
+      signature: 'sig-1',
+    });
+    expect(sourceOf(parts[1])?.block).toEqual({ type: 'redacted_thinking', data: 'opaque' });
   });
 
   it('sends a kept reply back exactly as received, to the same address', async () => {
@@ -1260,7 +1265,7 @@ describe('a reply kept as ordered parts', () => {
     });
 
     const parts = await replyParts(modelFor(api.url), [QUESTION]);
-    expect(parts.map((part) => part.source?.model)).toEqual([
+    expect(parts.map((part) => sourceOf(part)?.model)).toEqual([
       'model-a',
       'model-a',
       'model-b',

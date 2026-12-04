@@ -8,6 +8,7 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
+import { createScriptedModel } from './testing/scriptedModel.js';
 import { type Model, ModelError, type ModelEvent } from './model.js';
 import { serve } from './server.js';
 
@@ -179,6 +180,30 @@ describe('a model that does not cooperate', () => {
     await expect(client.closed).resolves.toBeUndefined();
     expect(streams[0]?.signal.aborted).toBe(true);
   });
+
+  it.each([
+    ['waits for it', { tool: 'read_file' }, 'tool_use'],
+    ['then ends', { tool: 'read_file' }, 'end'],
+    ['is cut off in the middle of it', { tool: 'read_file', raw: '{"pa', cut: true }, 'max_tokens'],
+  ] as const)(
+    'is reported, and nothing is kept, when it asks for a tool though none was offered and %s',
+    async (_name, step, end) => {
+      const model = createScriptedModel([
+        { steps: [{ text: 'I will look.' }, step], end },
+        { steps: [{ text: 'Hello again.' }] },
+      ]);
+      const client = connect(model);
+      client.send(INITIALIZE);
+      client.send(CREATE);
+      client.send(chatRequest(2));
+
+      expect(await client.response(2)).toMatchObject({ error: { code: ErrorCode.InternalError } });
+      // The turn left nothing behind: the next request carries one message.
+      client.send(chatRequest(3));
+      expect(await client.response(3)).toMatchObject({ result: { stopReason: 'end' } });
+      expect(model.asked[1]?.messages).toHaveLength(1);
+    },
+  );
 
   it('is reported when its reply ends without an end event', async () => {
     const { model, streams } = controlledModel();

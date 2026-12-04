@@ -5,7 +5,7 @@ import { standIn } from './standIn.js';
 
 /** What the stand-in provider does with one request. */
 export type Behaviour =
-  | { readonly reply: readonly string[]; readonly stop: ModelStopReason }
+  | { readonly reply: readonly string[]; readonly stop: Exclude<ModelStopReason, 'tool_use'> }
   | { readonly status: number; readonly message?: string }
   /** Sends the pieces and then never finishes the reply. */
   | { readonly stall: readonly string[] };
