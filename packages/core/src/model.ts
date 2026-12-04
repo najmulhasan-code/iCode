@@ -47,22 +47,6 @@ export function sourceOf(part: MessagePart | undefined): ProviderBlock | undefin
   return part === undefined || part.kind === 'tool-result' ? undefined : part.source;
 }
 
-/**
- * Refuses a request that offers tools or holds tool requests or results,
- * for an adapter that does not carry them. What an adapter cannot carry is
- * refused in words, and never left out without a word.
- *
- * @throws Error naming the adapter.
- */
-export function refuseTools(request: ModelRequest, adapter: string): void {
-  const held = request.messages.some((message) =>
-    message.parts.some((part) => part.kind === 'tool-request' || part.kind === 'tool-result'),
-  );
-  if (held || (request.tools?.length ?? 0) > 0) {
-    throw new Error(`the ${adapter} adapter does not carry tools yet`);
-  }
-}
-
 /** A message of plain text. */
 export function textMessage(role: ChatMessage['role'], text: string): ChatMessage {
   return { role, parts: [{ kind: 'text', text }] };

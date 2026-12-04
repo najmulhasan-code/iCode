@@ -9,9 +9,18 @@ import {
   type ModelUsage,
   checkedUsage,
   messageText,
-  refuseTools,
 } from './model.js';
 import { kindForStatus, redact } from './modelErrors.js';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  MAX_TOOL_INPUT_BYTES,
+  MAX_TOOL_REQUESTS,
+  type ToolDefinition,
+  type ToolRequest,
+  completedToolRequest,
+  incompleteToolRequest,
+  unpairedTools,
+} from './tools.js';
 
 export interface OpenAICompatibleModelOptions {
   readonly apiKey: string;
@@ -43,8 +52,16 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
 
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
-      // Refused in words until this adapter carries tools.
-      refuseTools(request, 'OpenAI-compatible');
+      const offered = request.tools ?? [];
+      // Refused before anything is sent: the server would reject it, and
+      // what it says would be its wording for a mistake of this code.
+      const unpaired = unpairedTools(request.messages);
+      if (unpaired !== undefined) {
+        throw new Error(`the conversation cannot be sent: ${unpaired}`);
+      }
+      /** The tool requests of the reply being written, by the index the server gives them. */
+      const calls = new Map<number, WrittenCall>();
+      let written = '';
       let servedBy: string | undefined;
       let usage: ModelUsage | undefined;
       let finishReason: string | undefined;
@@ -53,11 +70,22 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         const chunks = await client.chat.completions.create(
           {
             model: options.model,
-            // This API takes text only; provider blocks from another adapter are left out.
-            messages: request.messages.map((message) => ({
-              role: message.role,
-              content: messageText(message),
-            })),
+            // This API takes text and tool calls; provider blocks from another
+            // adapter are left out.
+            messages: toChatMessages(request.messages),
+            // In the order given, which stays the same from request to request.
+            ...(offered.length === 0
+              ? {}
+              : {
+                  tools: offered.map((tool) => ({
+                    type: 'function' as const,
+                    function: {
+                      name: tool.name,
+                      description: tool.description,
+                      parameters: tool.inputSchema,
+                    },
+                  })),
+                }),
             stream: true,
             // Without this the token counts are left out of a streamed reply.
             ...(options.reportUsage === false ? {} : { stream_options: { include_usage: true } }),
@@ -87,7 +115,35 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           }
           const text = choice.delta?.content;
           if (typeof text === 'string' && text !== '') {
+            written += text;
             yield { type: 'text', text };
+          }
+          // The pieces of several tool requests can arrive mixed, each
+          // naming its request by an index.
+          for (const piece of pieces(choice.delta?.tool_calls)) {
+            let call = calls.get(piece.index);
+            if (call === undefined) {
+              // One more than a reply may hold is kept, so that too many
+              // are seen as too many. Any further one is not kept at all.
+              if (calls.size > MAX_TOOL_REQUESTS) {
+                continue;
+              }
+              call = { key: randomUUID(), name: '', rawInput: '', bytes: 0, started: false };
+              calls.set(piece.index, call);
+            }
+            call.providerId ??= piece.id;
+            call.name += piece.name ?? '';
+            if (piece.arguments !== undefined) {
+              call.bytes += Buffer.byteLength(piece.arguments);
+              if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
+                call.rawInput += piece.arguments;
+              }
+            }
+            // Told once its name is known. Servers send the name whole.
+            if (!call.started && call.name !== '') {
+              call.started = true;
+              yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+            }
           }
           // A refusal is written to its own field. It is shown like any other text.
           const refusal = choice.delta?.refusal;
@@ -109,11 +165,39 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       if (request.signal.aborted) {
         return;
       }
+      const reason = refused ? 'refusal' : toStopReason(finishReason, offered.length > 0);
+      // Only a reply that ended to wait for tools has written its requests
+      // whole. After any other end they were cut off.
+      const ordered = [...calls.entries()]
+        .sort(([one], [other]) => one - other)
+        .map(([, call]) => call);
+      const requests = ordered.map((call) => writtenRequest(call, reason === 'tool_use', offered));
+      for (const [place, call] of ordered.entries()) {
+        // A request whose name never came is told now, with no name.
+        if (!call.started) {
+          yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+        }
+        yield {
+          type: 'tool',
+          key: call.key,
+          step: 'end',
+          state: requests[place]?.state ?? 'incomplete',
+        };
+      }
       yield {
         type: 'end',
-        reason: refused ? 'refusal' : toStopReason(finishReason),
+        reason,
         ...(usage === undefined ? {} : { usage }),
         ...(servedBy === undefined ? {} : { model: servedBy }),
+        // Without a tool request the reply is kept as the text it streamed.
+        ...(requests.length === 0
+          ? {}
+          : {
+              parts: [
+                ...(written === '' ? [] : [{ kind: 'text' as const, text: written }]),
+                ...requests.map((made) => ({ kind: 'tool-request' as const, request: made })),
+              ],
+            }),
       };
     },
   };
@@ -132,14 +216,175 @@ interface LooseChunk {
   } | null;
   readonly choices?: readonly (
     | {
-        readonly delta?: { readonly content?: unknown; readonly refusal?: unknown } | null;
+        readonly delta?: {
+          readonly content?: unknown;
+          readonly refusal?: unknown;
+          readonly tool_calls?: unknown;
+        } | null;
         readonly finish_reason?: unknown;
       }
     | undefined
   )[];
 }
 
-function toStopReason(reason: string | undefined): ModelStopReason {
+/** A tool request as it arrives, piece by piece. */
+interface WrittenCall {
+  readonly key: string;
+  providerId?: string | undefined;
+  name: string;
+  rawInput: string;
+  /** The bytes of the whole input, also where it is longer than is kept. */
+  bytes: number;
+  /** Whether its start was told. */
+  started: boolean;
+}
+
+/** One piece of a tool request, as far as a server sent it in a usable form. */
+interface CallPiece {
+  readonly index: number;
+  readonly id?: string;
+  readonly name?: string;
+  readonly arguments?: string;
+}
+
+/** The pieces of tool requests in one chunk. Anything of another shape is passed over. */
+function pieces(value: unknown): CallPiece[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const found: CallPiece[] = [];
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const { index, id } = entry as { index?: unknown; id?: unknown };
+    const call = (entry as { function?: unknown }).function;
+    const { name, arguments: input } = (typeof call === 'object' && call !== null ? call : {}) as {
+      name?: unknown;
+      arguments?: unknown;
+    };
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) {
+      continue;
+    }
+    found.push({
+      index,
+      ...(typeof id === 'string' && id !== '' ? { id } : {}),
+      ...(typeof name === 'string' && name !== '' ? { name } : {}),
+      ...(typeof input === 'string' ? { arguments: input } : {}),
+    });
+  }
+  return found;
+}
+
+/** A tool request as far as it was written. */
+function writtenRequest(
+  call: WrittenCall,
+  whole: boolean,
+  offered: readonly ToolDefinition[],
+): ToolRequest {
+  const base = {
+    key: call.key,
+    ...(call.providerId === undefined ? {} : { providerId: call.providerId }),
+    name: call.name,
+    rawInput: call.rawInput,
+  };
+  if (!whole) {
+    return incompleteToolRequest(base);
+  }
+  if (call.bytes > MAX_TOOL_INPUT_BYTES) {
+    return { ...base, state: 'invalid', problem: 'the input is larger than a tool input may be' };
+  }
+  return completedToolRequest(base, offered);
+}
+
+/** What servers of this format take as the id of a tool request. */
+const TOOL_ID = /^[A-Za-z0-9_-]{1,40}$/;
+
+/** What a failure of a tool begins with. This format has no way of its own to mark one. */
+export const TOOL_FAILURE_MARK = 'ERROR: ';
+
+/**
+ * The history as Chat Completions takes it. A reply with tool requests
+ * carries them as tool calls. Each result is a message of its own with the
+ * role `tool`, naming its request, and what the person wrote comes after.
+ * A request keeps the id its provider gave it when that has the form these
+ * servers take and no other request of the conversation has it; otherwise
+ * it gets one made from a digest of its key.
+ */
+function toChatMessages(
+  messages: ModelRequest['messages'],
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const ids = new Map<string, string>();
+  const used = new Set<string>();
+  const idOf = (request: ToolRequest): string => {
+    const own = request.providerId;
+    let id = own !== undefined && TOOL_ID.test(own) && !used.has(own) ? own : undefined;
+    // Made from a digest of the key, which two different keys do not share.
+    for (let attempt = 0; id === undefined; attempt += 1) {
+      const made = `call_${createHash('sha256')
+        .update(
+          `${String(attempt)}
+${request.key}`,
+        )
+        .digest('hex')
+        .slice(0, 32)}`;
+      id = used.has(made) ? undefined : made;
+    }
+    used.add(id);
+    ids.set(request.key, id);
+    return id;
+  };
+  const sent: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
+  for (const message of messages) {
+    const text = messageText(message);
+    if (message.role === 'assistant') {
+      const requests = message.parts.flatMap((part) =>
+        part.kind === 'tool-request' ? [part.request] : [],
+      );
+      sent.push(
+        requests.length === 0
+          ? { role: 'assistant', content: text }
+          : {
+              role: 'assistant',
+              content: text === '' ? null : text,
+              tool_calls: requests.map((request) => ({
+                id: idOf(request),
+                type: 'function' as const,
+                function: {
+                  name: request.name,
+                  // What was written badly is no JSON a server would take.
+                  // Its result says what was wrong.
+                  arguments: request.state === 'valid' ? JSON.stringify(request.input) : '{}',
+                },
+              })),
+            },
+      );
+      continue;
+    }
+    for (const part of message.parts) {
+      if (part.kind === 'tool-result') {
+        sent.push({
+          role: 'tool',
+          tool_call_id: ids.get(part.result.requestKey) ?? '',
+          content: part.result.failed
+            ? `${TOOL_FAILURE_MARK}${part.result.content}`
+            : part.result.content,
+        });
+      }
+    }
+    const results = message.parts.some((part) => part.kind === 'tool-result');
+    if (!results || text !== '') {
+      sent.push({ role: 'user', content: text });
+    }
+  }
+  return sent;
+}
+
+function toStopReason(reason: string | undefined, offered: boolean): ModelStopReason {
+  // A reply waits for tools only when tools were offered.
+  if (reason === 'tool_calls' && offered) {
+    return 'tool_use';
+  }
   switch (reason) {
     case 'stop':
       return 'end';
@@ -151,7 +396,7 @@ function toStopReason(reason: string | undefined): ModelStopReason {
       // A reply that was cut off must not be shown as complete.
       throw new ModelError('unexpected', 'the reply ended without a finish reason');
     default:
-      // No tools are offered, so a tool call cannot be a normal end of a reply.
+      // No tools were offered, so a tool call cannot be a normal end of a reply.
       // The reason is the server's text and is left out of the message.
       throw new ModelError('unexpected', 'the reply ended with an unexpected finish reason');
   }

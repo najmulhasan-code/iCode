@@ -4,11 +4,9 @@ import {
   type MessagePart,
   type ModelEvent,
   type ProviderBlock,
-  refuseTools,
   sourceOf,
   textMessage,
 } from './model.js';
-import { createOpenAICompatibleModel } from './openai.js';
 import { createScriptedModel } from './testing/scriptedModel.js';
 import {
   MAX_TOOL_INPUT_BYTES,
@@ -320,51 +318,6 @@ describe('the block a part was read from', () => {
       sourceOf({ kind: 'tool-result', result: { requestKey: 'a', content: '', failed: false } }),
     ).toBeUndefined();
     expect(sourceOf(undefined)).toBeUndefined();
-  });
-});
-
-describe('an adapter that does not carry tools yet', () => {
-  const signal = new AbortController().signal;
-  const plain = [textMessage('user', 'Hello')];
-
-  it('lets a request without tools pass', () => {
-    expect(() => {
-      refuseTools({ messages: plain, signal }, 'Example');
-      refuseTools({ messages: plain, signal, tools: [] }, 'Example');
-    }).not.toThrow();
-  });
-
-  it.each<[string, { messages: ChatMessage[]; tools?: ToolDefinition[] }]>([
-    ['offers tools', { messages: plain, tools: OFFERED }],
-    ['holds a tool request', { messages: [...plain, asking('a')] }],
-    ['holds a tool result', { messages: [...plain, answering('a')] }],
-  ])('refuses in words a request that %s', (_name, request) => {
-    expect(() => {
-      refuseTools({ ...request, signal }, 'Example');
-    }).toThrow('the Example adapter does not carry tools yet');
-  });
-
-  it.each([
-    [
-      'OpenAI-compatible',
-      () =>
-        createOpenAICompatibleModel({
-          apiKey: 'test-key',
-          model: 'm',
-          baseURL: 'http://127.0.0.1:9',
-        }),
-    ],
-  ])('the %s adapter refuses tools before it sends anything', async (name, create) => {
-    const model = create();
-    const read = async () => {
-      let events = 0;
-      for await (const event of model.stream({ messages: plain, signal, tools: OFFERED })) {
-        events += event.type === 'end' ? 0 : 1;
-      }
-      return events;
-    };
-
-    await expect(read()).rejects.toThrow(`the ${name} adapter does not carry tools yet`);
   });
 });
 
