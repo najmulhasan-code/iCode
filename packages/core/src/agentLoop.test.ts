@@ -8,7 +8,14 @@ import {
   lastReplyText,
   runTurn,
 } from './agentLoop.js';
-import { type ChatMessage, ModelError, textMessage } from './model.js';
+import {
+  type ChatMessage,
+  type MessagePart,
+  type Model,
+  type ModelEvent,
+  ModelError,
+  textMessage,
+} from './model.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 import { MAX_TOOL_REQUESTS, unpairedTools } from './tools.js';
 
@@ -492,5 +499,481 @@ describe('a turn in which the model fails', () => {
 
     expect(outcome.end.kind).toBe('failed');
     expect(outcome.messages).toEqual([]);
+  });
+});
+
+/** A model that answers each request with the events a function gives for it. */
+function modelOf(reply: (asked: number) => readonly ModelEvent[]): Model & { asked: number } {
+  const model = {
+    asked: 0,
+    async *stream(): AsyncIterable<ModelEvent> {
+      const events = reply(model.asked);
+      model.asked += 1;
+      await Promise.resolve();
+      yield* events;
+    },
+  };
+  return model;
+}
+const asks = (key: string, name: string, state: 'valid' | 'incomplete' = 'valid'): MessagePart => ({
+  kind: 'tool-request',
+  request:
+    state === 'valid'
+      ? { key, name, rawInput: '{}', state, input: {} }
+      : { key, name, rawInput: '{', state, problem: 'cut' },
+});
+const ends = (reason: 'end' | 'tool_use', parts: MessagePart[]): ModelEvent => ({
+  type: 'end',
+  reason,
+  parts,
+});
+const run = (model: Model, tools: readonly Tool[], more: Partial<TurnOptions> = {}) =>
+  runTurn({ model, tools, messages: [QUESTION], signal: new AbortController().signal, ...more });
+
+describe('a turn always comes to an answer', () => {
+  it('keeps what a tool changed when a later tool breaks while its input is checked', async () => {
+    const edit = tool('edit_file', { changes: true });
+    const read = tool('read_file', {
+      check: (input) => ((input.path as string).startsWith('/') ? 'no' : undefined),
+    });
+
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'edit_file' }] },
+        { steps: [{ tool: 'read_file' }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [edit, read],
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded', 'read_file refused']);
+    expect(resultsOf(outcome.messages[3])[0]?.content).toBe(
+      'Not run: its input could not be checked.',
+    );
+    expect(read.ran).toEqual([]);
+  });
+
+  it('is not undone by a listener that fails', async () => {
+    const edit = tool('edit_file', { changes: true });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'edit_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [edit],
+      {
+        onEvent: () => {
+          throw new Error('the listener broke');
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('keeps the steps before a model that breaks the moment it is asked', async () => {
+    const edit = tool('edit_file', { changes: true });
+    let asked = 0;
+    const model: Model = {
+      stream() {
+        asked += 1;
+        if (asked === 2) {
+          throw new Error('broke at once');
+        }
+        return (async function* (): AsyncIterable<ModelEvent> {
+          await Promise.resolve();
+          yield ends('tool_use', [asks('a', 'edit_file')]);
+        })();
+      },
+    };
+
+    const outcome = await run(model, [edit]);
+
+    expect(outcome.end.kind).toBe('failed');
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+    expect(outcome.messages.map((message) => message.role)).toEqual(['assistant', 'user']);
+  });
+
+  it('answers a tool that breaks the moment it is run', async () => {
+    const broken: Tool = {
+      definition: { name: 'read_file', description: 'x', inputSchema: {} },
+      changes: false,
+      run: () => {
+        throw new Error('broke at once');
+      },
+    };
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Ok.' }] }],
+      [broken],
+    );
+
+    expect(states(outcome.invocations)).toEqual(['read_file failed']);
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+  });
+
+  it('fails before the model is asked when two tools have one name, or a name is none', async () => {
+    const model = createScriptedModel([{ steps: [{ text: 'Hello.' }] }]);
+
+    expect((await run(model, [tool('read_file'), tool('read_file')])).end.kind).toBe('failed');
+    expect((await run(model, [tool('read file')])).end.kind).toBe('failed');
+    expect(model.asked).toEqual([]);
+  });
+});
+
+describe('what a turn keeps can always be sent again', () => {
+  it('runs nothing of a reply that waits for tools and holds a request that was cut off', async () => {
+    const edit = tool('edit_file', { changes: true });
+    const model = modelOf(() => [
+      ends('tool_use', [
+        { kind: 'text', text: 'I will change it.' },
+        asks('a', 'edit_file'),
+        asks('b', 'edit_file', 'incomplete'),
+      ]),
+    ]);
+
+    const outcome = await run(model, [edit]);
+
+    expect(edit.ran).toEqual([]);
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'max_tokens' });
+    expect(outcome.messages).toStrictEqual([
+      { role: 'assistant', parts: [{ kind: 'text', text: 'I will change it.' }] },
+    ]);
+    expect(outcome.invocations).toEqual([]);
+  });
+
+  it.each([
+    ['two requests with one key', [asks('a', 'edit_file'), asks('a', 'edit_file')]],
+    ['a request without a key', [asks('', 'edit_file')]],
+  ])('fails, runs nothing and keeps only the text of a reply with %s', async (_name, requests) => {
+    const edit = tool('edit_file', { changes: true });
+    const model = modelOf(() => [
+      ends('tool_use', [{ kind: 'text', text: 'Changing.' }, ...requests]),
+    ]);
+
+    const outcome = await run(model, [edit]);
+
+    expect(edit.ran).toEqual([]);
+    expect(outcome.end.kind).toBe('failed');
+    expect(outcome.messages).toStrictEqual([
+      { role: 'assistant', parts: [{ kind: 'text', text: 'Changing.' }] },
+    ]);
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it.each([[[]], [[tool('read_file')]]])(
+    'fails and keeps nothing of a reply that holds the result of a tool',
+    async (tools) => {
+      const model = modelOf(() => [
+        ends('end', [
+          { kind: 'text', text: 'Here.' },
+          { kind: 'tool-result', result: { requestKey: 'x', content: 'made up', failed: false } },
+        ]),
+      ]);
+
+      const outcome = await run(model, tools);
+
+      expect(outcome.end.kind).toBe('failed');
+      expect(outcome.messages).toEqual([]);
+    },
+  );
+
+  it('keeps no reply that holds nothing but white space, also after a tool ran', async () => {
+    const edit = tool('edit_file', { changes: true });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'edit_file' }] }, { steps: [{ text: ' \n' }] }],
+      [edit],
+    );
+
+    expect(outcome.messages.map((message) => message.role)).toEqual(['assistant', 'user']);
+
+    const stop = new AbortController();
+    const stopped = await turn(
+      [{ steps: [{ tool: 'edit_file' }] }, { steps: [{ text: '\n\n' }, { text: 'more' }] }],
+      [edit],
+      {
+        signal: stop.signal,
+        onEvent: (event) => {
+          if (event.type === 'model' && event.step === 1 && event.event.type === 'text') {
+            stop.abort();
+          }
+        },
+      },
+    );
+    expect(stopped.outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(stopped.outcome.messages.map((message) => message.role)).toEqual(['assistant', 'user']);
+  });
+
+  it('leaves white space out of a reply that asks for tools', async () => {
+    const model = modelOf((asked) =>
+      asked === 0
+        ? [ends('tool_use', [{ kind: 'text', text: '  ' }, asks('a', 'read_file')])]
+        : [ends('end', [{ kind: 'text', text: 'Done.' }])],
+    );
+
+    const outcome = await run(model, [tool('read_file')]);
+
+    expect(outcome.messages[0]?.parts.map((part) => part.kind)).toEqual(['tool-request']);
+  });
+});
+
+describe('a stop is a stop', () => {
+  it('runs no tool when the stop comes while its start is being told', async () => {
+    const stop = new AbortController();
+    const edit = tool('edit_file', { changes: true });
+
+    const { outcome } = await turn([{ steps: [{ tool: 'edit_file' }] }], [edit], {
+      signal: stop.signal,
+      onEvent: async (event) => {
+        if (event.type === 'tool-started') {
+          stop.abort();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      },
+    });
+
+    expect(edit.ran).toEqual([]);
+    expect(states(outcome.invocations)).toEqual(['edit_file cancelled']);
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+  });
+
+  it('is not held open by a listener that never comes back after a stop', async () => {
+    const stop = new AbortController();
+    const read = tool('read_file');
+
+    const { outcome } = await turn([{ steps: [{ tool: 'read_file' }] }], [read], {
+      signal: stop.signal,
+      onEvent: (event) => {
+        if (event.type === 'tool-ended') {
+          stop.abort();
+          return new Promise(() => undefined);
+        }
+        return undefined;
+      },
+    });
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('does not take the answer of a tool that was stopped as a result', async () => {
+    const stop = new AbortController();
+    const polite = tool('run_command', {
+      changes: true,
+      run: (_input, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            resolve({ content: 'partial output' });
+          });
+          stop.abort();
+        }),
+    });
+
+    const { outcome } = await turn([{ steps: [{ tool: 'run_command' }] }], [polite], {
+      signal: stop.signal,
+    });
+
+    expect(states(outcome.invocations)).toEqual(['run_command interrupted']);
+    expect(resultsOf(outcome.messages[1])[0]).toMatchObject({
+      failed: true,
+      content: 'Stopped by the person while it ran. What it had done until then is not known.',
+    });
+  });
+
+  it('starts nothing that changes anything beside a tool that was stopped and has not ended', async () => {
+    let release: (() => void) | undefined;
+    const deaf = tool('run_command', {
+      changes: true,
+      timeoutMs: 15,
+      run: () =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve({ content: 'late' });
+          };
+        }),
+    });
+    const edit = tool('edit_file', { changes: true });
+    const read = tool('read_file');
+    const unsettled = new Set<Promise<unknown>>();
+
+    const first = await turn(
+      [
+        { steps: [{ tool: 'run_command' }, { tool: 'edit_file' }, { tool: 'read_file' }] },
+        { steps: [{ text: 'Hm.' }] },
+      ],
+      [deaf, edit, read],
+      { unsettled },
+    );
+
+    expect(states(first.outcome.invocations)).toEqual([
+      'run_command interrupted',
+      'edit_file refused',
+      'read_file succeeded',
+    ]);
+    expect(resultsOf(first.outcome.messages[1])[1]?.content).toBe(
+      'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.',
+    );
+    expect(edit.ran).toEqual([]);
+
+    // The same holds in the next turn of the conversation, until that run has ended.
+    const second = await turn(
+      [{ steps: [{ tool: 'edit_file' }] }, { steps: [{ text: 'Hm.' }] }],
+      [deaf, edit, read],
+      { unsettled },
+    );
+    expect(states(second.outcome.invocations)).toEqual(['edit_file refused']);
+
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(unsettled.size).toBe(0);
+    const third = await turn(
+      [{ steps: [{ tool: 'edit_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [deaf, edit, read],
+      { unsettled },
+    );
+    expect(states(third.outcome.invocations)).toEqual(['edit_file succeeded']);
+  });
+});
+
+describe('the room for results', () => {
+  const big = (bytes: number) =>
+    tool('read_file', { run: () => Promise.resolve({ content: 'r'.repeat(bytes) }) });
+
+  it('gives the results of one step no more room together than a step has', async () => {
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'read_file' }, { tool: 'read_file' }, { tool: 'read_file' }] },
+        { steps: [{ text: 'Ok.' }] },
+      ],
+      [big(1500)],
+      { bounds: { maxStepResultBytes: 2600 } },
+    );
+
+    const contents = resultsOf(outcome.messages[1]).map((result) => result.content);
+    expect(contents[0]).toHaveLength(1500);
+    // The second is cut to what is left, and for the third next to nothing is.
+    expect(contents[1]).toContain('[The result was cut here');
+    expect(contents[2]).toBe(
+      'The tool ran. Its result is left out: there is no room left for it in this step.',
+    );
+    expect(Buffer.byteLength(contents.join(''))).toBeLessThan(2600 + 200);
+    expect(resultsOf(outcome.messages[1]).every((result) => !result.failed)).toBe(true);
+  });
+
+  it('lets in no more than the model has room for after its last reply, and ends the turn when a reply would not fit', async () => {
+    const { outcome, model } = await turn(
+      [
+        { steps: [{ tool: 'read_file' }], usage: { inputTokens: 100, outputTokens: 10 } },
+        { steps: [{ tool: 'read_file' }], usage: { inputTokens: 2600, outputTokens: 10 } },
+        { steps: [{ text: 'never asked' }] },
+      ],
+      [big(60_000)],
+      { contextTokens: 3000, bounds: { replyReserveTokens: 500 } },
+    );
+
+    // After the first reply 2,390 tokens are free, which is counted as 7,170 bytes.
+    const first = resultsOf(outcome.messages[1])[0]?.content ?? '';
+    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(7170);
+    expect(Buffer.byteLength(first)).toBeGreaterThan(6000);
+    expect(first).toContain('[The result was cut here');
+    // So the second request fits and is made. After its reply nothing is free:
+    // its result is named and left out, and no third request is made.
+    expect(model.asked).toHaveLength(2);
+    expect(resultsOf(outcome.messages[3])[0]).toStrictEqual({
+      requestKey: 'r1-0',
+      content: 'The tool ran. Its result is left out: there is no room left for it in this step.',
+      failed: false,
+    });
+    expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'context' });
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+});
+
+describe('bounds and order', () => {
+  it('takes a bound that is no whole number above zero as not given', async () => {
+    const read = tool('read_file', {
+      run: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { content: 'ok' };
+      },
+    });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [read],
+      {
+        bounds: {
+          maxSteps: Number.NaN,
+          maxParallel: 0,
+          maxFailedSteps: -1,
+          toolTimeoutMs: Number.POSITIVE_INFINITY,
+          maxResultBytes: 1.5,
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+    expect(states(outcome.invocations)).toEqual(['read_file succeeded']);
+  });
+
+  it('does not end a tool at once whose own time is longer than a timer takes', async () => {
+    const slow = tool('read_file', {
+      timeoutMs: Number.MAX_SAFE_INTEGER,
+      run: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return { content: 'ok' };
+      },
+    });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [slow],
+    );
+
+    expect(states(outcome.invocations)).toEqual(['read_file succeeded']);
+  });
+
+  it('records what was asked in the order it was asked, whichever ended first', async () => {
+    const wait = (ms: number) => () =>
+      new Promise<ToolOutcome>((resolve) => {
+        setTimeout(() => {
+          resolve({ content: 'ok' });
+        }, ms);
+      });
+    const slow = tool('slow', { run: wait(25) });
+    const fast = tool('fast', { run: wait(1) });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'slow' }, { tool: 'fast' }] }, { steps: [{ text: 'Done.' }] }],
+      [slow, fast],
+    );
+
+    expect(states(outcome.invocations)).toEqual(['slow succeeded', 'fast succeeded']);
+  });
+
+  it('gives the counts of the last reply only when the turn ended with it', async () => {
+    const stop = new AbortController();
+    const read = tool('read_file');
+
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'read_file' }], usage: { inputTokens: 10, outputTokens: 2 } },
+        { steps: [{ text: 'So ' }, { text: 'then.' }] },
+      ],
+      [read],
+      {
+        signal: stop.signal,
+        onEvent: (event) => {
+          if (event.type === 'model' && event.step === 1 && event.event.type === 'text') {
+            stop.abort();
+          }
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(outcome).not.toHaveProperty('usage');
   });
 });
