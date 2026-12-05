@@ -1,7 +1,7 @@
 import { MAX_CHANGE_CHARS, type ProposedChange, isProposedChange } from '@icode/protocol';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, open, rename, unlink } from 'node:fs/promises';
+import { type FileHandle, access, lstat, open, readFile, rename, unlink } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { READ_LIMITS, type ReadLedger } from './fileTools.js';
@@ -47,6 +47,12 @@ export interface ChangeRecorder {
    * @returns Whether the change can be taken back afterwards.
    */
   canKeep(real: string, before: Uint8Array | undefined): boolean;
+  /**
+   * A mark of the turn that runs now, taken when a change is worked out and
+   * given back when it was made: a change that is made after its turn ended
+   * is then of no turn, and never of the next one.
+   */
+  mark(): unknown;
   /** Told once a change was made: what the file held before, and the hashes around the change. */
   made(change: {
     readonly real: string;
@@ -56,6 +62,8 @@ export interface ChangeRecorder {
     readonly before: Uint8Array | undefined;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
+    /** The mark taken when the change was worked out. */
+    readonly mark: unknown;
   }): void;
 }
 
@@ -235,7 +243,8 @@ function rangesOf(lines: Iterable<number>): [number, number][] {
  * file beside it is taken away afterwards, however this ends.
  *
  * @param still Asked before every try: whether the file is still what it was.
- * @param late Asked before every try: whether it is too late to begin.
+ * @param late Asked before every try, and again once `still` has answered:
+ *   whether it is too late to begin.
  * @returns Why it was not done, or nothing when it was.
  */
 export async function putInPlace(
@@ -271,6 +280,10 @@ export async function putInPlace(
       }
       if (!(await still())) {
         return 'it was changed by something else in the meantime';
+      }
+      // Looking at the file takes time of its own.
+      if (late()) {
+        return 'it could not be made in time';
       }
       try {
         await rename(beside, real);
@@ -490,6 +503,7 @@ export function editFileTool(
         undoable: recorder?.canKeep(located.real, read.bytes) ?? false,
         guarded: located.guarded,
       };
+      const mark = recorder?.mark();
       if (!isProposedChange(change)) {
         return failed(`Not edited: the change to ${name} cannot be shown, so it is not made.`);
       }
@@ -537,6 +551,7 @@ export function editFileTool(
             before: read.bytes,
             hashBefore,
             hashAfter,
+            mark,
           });
           const words = `${String(lines.removed.length)} ${lines.removed.length === 1 ? 'line' : 'lines'} removed, ${String(lines.added.length)} added`;
           return {
@@ -548,6 +563,42 @@ export function editFileTool(
       return { ask: change, apply };
     },
   };
+}
+
+/**
+ * Takes away a file that was made here and could not be written whole, and
+ * closes it. It is taken away only when the name still leads to the file
+ * that was made, and that file holds nothing but a first part of what was
+ * to be written: anything else may be the work of the person or of another
+ * program, and is left.
+ *
+ * @returns Whether the file is gone.
+ */
+async function takenBack(real: string, handle: FileHandle, bytes: Uint8Array): Promise<boolean> {
+  try {
+    const made = await handle.stat({ bigint: true });
+    const named = await lstat(real, { bigint: true });
+    // On Windows an open file and its name report different numbers for
+    // the volume, so the volume is compared elsewhere only. The number of
+    // the file is its own within the folder's volume on every system.
+    const sameVolume = process.platform === 'win32' || named.dev === made.dev;
+    if (!named.isFile() || !sameVolume || named.ino !== made.ino) {
+      return false;
+    }
+    if (named.size > BigInt(bytes.length)) {
+      return false;
+    }
+    const holds = await readFile(real);
+    if (holds.length > bytes.length || !holds.equals(bytes.subarray(0, holds.length))) {
+      return false;
+    }
+    await unlink(real);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 /**
@@ -628,6 +679,7 @@ export function createFileTool(
         undoable: recorder?.canKeep(located.real, undefined) ?? false,
         guarded: located.guarded,
       };
+      const mark = recorder?.mark();
       if (!isProposedChange(change)) {
         return failed(`Not created: the new file ${name} cannot be shown, so it is not made.`);
       }
@@ -650,16 +702,14 @@ export function createFileTool(
             );
           }
           try {
+            // Opening takes time of its own: nothing is written after the time is over.
+            if (Date.now() > until) {
+              throw new Error('late');
+            }
             await handle.writeFile(bytes);
             await handle.sync();
           } catch {
-            await handle.close().catch(() => undefined);
-            // Made here a moment ago, exclusively: taking it away again
-            // takes nothing of anyone's.
-            const gone = await unlink(located.real).then(
-              () => true,
-              () => false,
-            );
+            const gone = await takenBack(located.real, handle, bytes);
             return failed(
               gone
                 ? `Not created: the content of ${name} could not be written.`
@@ -680,6 +730,7 @@ export function createFileTool(
             before: undefined,
             hashBefore: undefined,
             hashAfter,
+            mark,
           });
           const words = `${String(lines.length)} ${lines.length === 1 ? 'line' : 'lines'}`;
           return {

@@ -68,6 +68,8 @@ export class TurnChanges implements ChangeRecorder {
   readonly #ledger: ReadLedger;
   readonly #maxBytes: number;
   #running: string | undefined;
+  /** The mark of the turn that runs: a new one for every turn, also under a name used again. */
+  #mark: object | undefined;
   #kept: KeptTurn | undefined;
 
   constructor(ledger: ReadLedger, maxBytes: number = UNDO_LIMITS.maxBytes) {
@@ -83,6 +85,7 @@ export class TurnChanges implements ChangeRecorder {
       this.#kept = undefined;
     }
     this.#running = turn;
+    this.#mark = {};
   }
 
   /**
@@ -93,7 +96,12 @@ export class TurnChanges implements ChangeRecorder {
   end(turn?: string): void {
     if (turn === undefined || this.#running === turn) {
       this.#running = undefined;
+      this.#mark = undefined;
     }
+  }
+
+  mark(): unknown {
+    return this.#mark;
   }
 
   /** Lets go of everything that is kept, as when the conversation is closed. */
@@ -132,8 +140,11 @@ export class TurnChanges implements ChangeRecorder {
     readonly before: Uint8Array | undefined;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
+    readonly mark: unknown;
   }): void {
-    if (this.#running === undefined) {
+    // A change worked out in a turn that has ended is of no turn: it is
+    // never counted to the turn that runs when it is made at last.
+    if (this.#running === undefined || change.mark !== this.#mark) {
       return;
     }
     // The first change of a turn lets go of what was kept of the turn before.
@@ -248,8 +259,13 @@ export class TurnChanges implements ChangeRecorder {
           continue;
         }
         if (!file.existed) {
-          if (!(await removed(real))) {
-            leftForNow('another program holds the file');
+          const taken = await removed(real, look);
+          if (taken === 'changed') {
+            left(CHANGED_SINCE);
+            continue;
+          }
+          if (taken !== 'removed') {
+            leftForNow(taken === 'unread' ? NOT_READ : 'another program holds the file');
             continue;
           }
           kept.files.delete(real);
@@ -293,17 +309,28 @@ export class TurnChanges implements ChangeRecorder {
   }
 }
 
-/** Takes a file away, trying again a few times when another program holds it for a moment. */
-async function removed(real: string): Promise<boolean> {
+/**
+ * Takes a file away, trying again a few times when another program holds it
+ * for a moment. Before every try the file is looked at again: while this
+ * waited, the person may have saved something else into it.
+ */
+async function removed(
+  real: string,
+  look: () => Promise<object | 'changed' | 'unread'>,
+): Promise<'removed' | 'changed' | 'unread' | 'held'> {
   for (let attempt = 1; ; attempt += 1) {
+    const now = await look();
+    if (typeof now !== 'object') {
+      return now;
+    }
     try {
       await unlink(real);
-      return true;
+      return 'removed';
     } catch (error) {
       const code = (error as { code?: string }).code;
       const held = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
       if (!held || attempt >= EDIT_LIMITS.renameTries) {
-        return false;
+        return 'held';
       }
       await wait(EDIT_LIMITS.renameWaitMs);
     }
