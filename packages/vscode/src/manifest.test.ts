@@ -8,7 +8,7 @@ interface Manifest {
       readonly properties: Readonly<Record<string, { readonly scope?: string }>>;
     };
     readonly commands: readonly { readonly command: string; readonly icon?: string }[];
-    readonly viewsContainers: { readonly activitybar: readonly { readonly title: string }[] };
+    readonly viewsContainers: Readonly<Record<string, readonly { readonly title: string }[]>>;
     readonly views: Readonly<
       Record<string, readonly { readonly id: string; readonly name: string }[]>
     >;
@@ -55,7 +55,10 @@ describe('the extension manifest', () => {
 
   // VS Code shows "Container: View" when the two names differ, and one name when they match.
   it('names the side bar view like its container, so the title reads only iCode', () => {
-    expect(manifest.contributes.viewsContainers.activitybar[0]?.title).toBe('iCode');
+    // Beside the code, on the side the editor keeps for a chat: the files stay
+    // in view on the other side.
+    expect(Object.keys(manifest.contributes.viewsContainers)).toEqual(['secondarySidebar']);
+    expect(manifest.contributes.viewsContainers.secondarySidebar?.[0]?.title).toBe('iCode');
     expect(manifest.contributes.views.icode?.[0]).toMatchObject({
       id: 'icode.chat',
       name: 'iCode',
