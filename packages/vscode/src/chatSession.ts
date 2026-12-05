@@ -3,6 +3,7 @@ import {
   CHAT_DELTA_METHOD,
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
+  CHAT_TOOL_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChatDeltaParams,
@@ -19,10 +20,12 @@ import {
   type SetModelParams,
   type StopReason,
   isChatThinkingParams,
+  isChatToolParams,
   isConversationCreateResult,
   readRequestTiming,
 } from '@icode/protocol';
 import type { CoreSession } from './coreProcess';
+import type { ToolStep } from './panelProtocol';
 import type { ModelSettings } from './settings';
 
 /** A failure with a message written for the person using the editor. */
@@ -92,6 +95,7 @@ export type ThinkingStep =
 interface ReplyListener {
   readonly onText: (text: string) => void;
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
+  readonly onTool: ((step: ToolStep) => void) | undefined;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
   readonly waiting: () => boolean;
 }
@@ -178,6 +182,15 @@ export class ChatSession {
       }
       return;
     }
+    if (notification.method === CHAT_TOOL_METHOD) {
+      const told = notification.params;
+      if (isChatToolParams(told)) {
+        // Without the id of the request, which the listener was found by.
+        const { requestId, ...step } = told;
+        this.#listenerOf(requestId)?.onTool?.(step);
+      }
+      return;
+    }
     if (notification.method !== CHAT_DELTA_METHOD) {
       return;
     }
@@ -208,6 +221,7 @@ export class ChatSession {
     text: string,
     onText: (text: string) => void,
     onThinking?: (step: ThinkingStep) => void,
+    onTool?: (step: ToolStep) => void,
   ): Promise<ReplyEnd> {
     // One reply at a time: the settings sent to the core and the reply that
     // follows must belong to the same request.
@@ -278,6 +292,7 @@ export class ChatSession {
       this.#listeners.set(sent.id, {
         onText,
         onThinking,
+        onTool,
         waiting: () => session.connection.isWaiting(sent.id),
       });
       this.#active = { session, id: sent.id };

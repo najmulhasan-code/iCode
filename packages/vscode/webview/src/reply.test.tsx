@@ -74,3 +74,63 @@ describe('a reply that has ended', () => {
     expect(html).not.toContain('aria-expanded');
   });
 });
+
+describe('a reply in which tools were asked for', () => {
+  const parts = [
+    { kind: 'text', text: 'I will look.' },
+    {
+      kind: 'tool',
+      call: 0,
+      name: 'read_file',
+      target: 'src/a.ts',
+      state: 'succeeded',
+      summary: 'lines 1 to 3 of 3',
+    },
+    { kind: 'text', text: 'It exports a.' },
+  ] as const;
+
+  it('draws its text and its tool requests in the order they happened', () => {
+    const html = draw({ text: 'I will look.\n\nIt exports a.', parts, thinking: [] });
+
+    const first = html.indexOf('I will look.');
+    const step = html.indexOf('Read src/a.ts');
+    const last = html.indexOf('It exports a.');
+    expect(first).toBeGreaterThan(-1);
+    expect(step).toBeGreaterThan(first);
+    expect(last).toBeGreaterThan(step);
+    expect(html).toContain('lines 1 to 3 of 3');
+    expect(html).toContain('codicon-file');
+  });
+
+  it('says that a tool is running, and that iCode is at work until the model writes again', () => {
+    const running = [
+      parts[0],
+      { kind: 'tool', call: 0, name: 'read_file', target: 'src/a.ts' },
+    ] as const;
+    const html = draw({ text: 'I will look.', parts: running, thinking: [], startedAt: 0 });
+
+    expect(html).toContain('Reading src/a.ts');
+    expect(html).toContain('Working');
+    // Once the model writes again, the working line goes.
+    expect(draw({ text: 'x', parts, thinking: [], startedAt: 0 })).not.toContain('Working');
+  });
+
+  it('draws a reply without a tool request from its text, as before', () => {
+    const html = draw({ text: 'Plain.', parts: [{ kind: 'text', text: 'Plain.' }], thinking: [] });
+
+    expect(html).toContain('Plain.');
+    expect(html).not.toContain('tool-step');
+  });
+});
+
+describe('a reply with a request for a tool that does not exist', () => {
+  it.each(['constructor', '__proto__'])('is drawn, whatever the name is: %s', (name) => {
+    const html = draw({
+      text: '',
+      parts: [{ kind: 'tool', call: 0, name, state: 'refused' }],
+      thinking: [],
+    });
+
+    expect(html).toContain(`Could not run ${name}`);
+  });
+});

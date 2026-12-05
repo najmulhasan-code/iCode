@@ -1,9 +1,13 @@
-import type {
-  ChatEntry,
-  ChatListItem,
-  ContextState,
-  PanelMessage,
-  ThinkingNote,
+import {
+  type ChatEntry,
+  type ChatListItem,
+  type ContextState,
+  type PanelMessage,
+  type ReplyPart,
+  type ThinkingNote,
+  textOf,
+  withText,
+  withTool,
 } from '../../src/panelProtocol';
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
@@ -16,6 +20,8 @@ export interface Pending {
   readonly startedAt: number;
   /** The model's thinking so far, in the order it started. */
   readonly thinking: readonly PendingThinking[];
+  /** The reply so far in the order things happened: its text and its tool requests. */
+  readonly parts: readonly ReplyPart[];
 }
 
 /** One stretch of thinking of the reply being written. It has no time until it has ended. */
@@ -109,6 +115,34 @@ function isThinkingStep(data: {
   return data.step === 'start';
 }
 
+const TOOL_STATES: readonly unknown[] = [
+  'succeeded',
+  'failed',
+  'refused',
+  'cancelled',
+  'interrupted',
+];
+
+/** Whether a message is a step of a tool of the expected shape. Anything else changes nothing. */
+function isToolStep(data: {
+  readonly id?: unknown;
+  readonly call?: unknown;
+  readonly name?: unknown;
+  readonly step?: unknown;
+  readonly target?: unknown;
+  readonly state?: unknown;
+  readonly summary?: unknown;
+}): boolean {
+  const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
+  if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
+    return false;
+  }
+  if (data.step === 'start') {
+    return words(data.target);
+  }
+  return data.step === 'end' && TOOL_STATES.includes(data.state) && words(data.summary);
+}
+
 /** Text taken back from a request goes before what the composer already holds. */
 function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;
@@ -191,6 +225,11 @@ export class ChatStore {
       case 'thinking':
         if (isThinkingStep(data)) {
           this.#think(data);
+        }
+        return;
+      case 'tool':
+        if (isToolStep(data)) {
+          this.#useTool(data);
         }
         return;
       case 'text':
@@ -308,7 +347,15 @@ export class ChatStore {
     this.#nextId += 1;
     const draft = fromComposer ? '' : this.#state.draft;
     this.#set({
-      pending: { id, text: trimmed, reply: '', token, startedAt: this.#clock(), thinking: [] },
+      pending: {
+        id,
+        text: trimmed,
+        reply: '',
+        token,
+        startedAt: this.#clock(),
+        thinking: [],
+        parts: [],
+      },
       draft,
     });
     // A message typed into the composer empties it, and the send says so.
@@ -341,15 +388,31 @@ export class ChatStore {
     this.#set({ pending: { ...pending, thinking } });
   }
 
+  /** A step of a tool the model asked for. It takes its place after what was written so far. */
+  #useTool(data: Extract<PanelMessage, { type: 'tool' }>): void {
+    const { pending } = this.#state;
+    if (pending?.id !== data.id) {
+      return;
+    }
+    this.#set({ pending: { ...pending, parts: withTool(pending.parts, data) } });
+  }
+
   #answer(data: Extract<PanelMessage, { type: 'text' | 'end' | 'error' }>): void {
     const { pending } = this.#state;
     if (pending?.id !== data.id) {
       return;
     }
     if (data.type === 'text') {
-      this.#set({ pending: { ...pending, reply: pending.reply + data.text } });
+      const parts = withText(pending.parts, data.text);
+      this.#set({ pending: { ...pending, parts, reply: textOf(parts) } });
       return;
     }
+    // The extension's own record of the reply in order, when tools were asked for.
+    const steps: { parts?: readonly ReplyPart[] } =
+      data.parts === undefined ? {} : { parts: data.parts };
+    // With them, the text is theirs too: a step that never arrived here
+    // must not leave the text and the parts of one reply apart.
+    const text = data.parts === undefined ? pending.reply : textOf(data.parts);
     // The extension's own record of the thinking, with every block ended.
     const thought: { thinking?: readonly ThinkingNote[] } =
       data.thinking === undefined ? {} : { thinking: data.thinking };
@@ -359,10 +422,11 @@ export class ChatStore {
         { kind: 'user', text: pending.text },
         {
           kind: 'reply',
-          text: pending.reply,
+          text,
           stopReason: data.stopReason,
           ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
           ...thought,
+          ...steps,
         },
       ];
       this.#set({
@@ -392,8 +456,8 @@ export class ChatStore {
       return;
     }
     const entries: ChatEntry[] = [...this.#state.entries, { kind: 'user', text: pending.text }];
-    if (pending.reply !== '' || data.thinking !== undefined) {
-      entries.push({ kind: 'reply', text: pending.reply, ...thought });
+    if (text !== '' || data.thinking !== undefined || data.parts !== undefined) {
+      entries.push({ kind: 'reply', text, ...thought, ...steps });
     }
     entries.push({
       kind: 'error',

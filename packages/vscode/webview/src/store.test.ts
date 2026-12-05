@@ -536,3 +536,121 @@ describe('the chat list in the panel', () => {
     expect(page.state().history).toBeNull();
   });
 });
+
+describe('the tools of a reply', () => {
+  const start = { call: 0, step: 'start', name: 'read_file', target: 'src/a.ts' };
+  const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: '3 lines' };
+
+  it('take their place after what was written, and text after them begins a new piece', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('What is in a.ts?');
+    page.store.receive({ type: 'text', id, text: 'I will look.' });
+    page.store.receive({ type: 'tool', id, ...start });
+
+    expect(page.state().pending?.parts).toEqual([
+      { kind: 'text', text: 'I will look.' },
+      { kind: 'tool', call: 0, name: 'read_file', target: 'src/a.ts' },
+    ]);
+
+    page.store.receive({ type: 'tool', id, ...end });
+    page.store.receive({ type: 'text', id, text: 'It exports a.' });
+
+    expect(page.state().pending?.parts).toEqual([
+      { kind: 'text', text: 'I will look.' },
+      {
+        kind: 'tool',
+        call: 0,
+        name: 'read_file',
+        target: 'src/a.ts',
+        state: 'succeeded',
+        summary: '3 lines',
+      },
+      { kind: 'text', text: 'It exports a.' },
+    ]);
+    expect(page.state().pending?.reply).toBe('I will look.\n\nIt exports a.');
+  });
+
+  it('ignore steps of another request and steps of a wrong shape', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'tool', id: id + 1, ...start });
+    page.store.receive({ type: 'tool', id, ...start, call: -1 });
+    page.store.receive({ type: 'tool', id, ...start, name: 7 });
+    page.store.receive({ type: 'tool', id, ...end, state: 'done' });
+    page.store.receive({ type: 'tool', id, ...start, step: 'middle' });
+
+    expect(page.state().pending?.parts).toEqual([]);
+  });
+
+  it('are kept with the reply as the extension recorded them', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'tool', id, ...start });
+    const parts = [{ kind: 'tool', call: 0, name: 'read_file', state: 'interrupted' }];
+    page.store.receive({ type: 'end', id, stopReason: 'cancelled', parts });
+
+    expect(page.state().entries.at(-1)).toEqual({
+      kind: 'reply',
+      text: '',
+      stopReason: 'cancelled',
+      parts,
+    });
+  });
+
+  it('stay with a failed request that wrote no text', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    const parts = [{ kind: 'tool', call: 0, name: 'read_file', target: 'src/a.ts' }];
+    page.store.receive({ type: 'error', id, message: 'Failed.', parts });
+
+    expect(page.state().entries.slice(-2)).toEqual([
+      { kind: 'reply', text: '', parts },
+      { kind: 'error', text: 'Failed.' },
+    ]);
+  });
+});
+
+describe('the text of a reply whose steps the page did not all receive', () => {
+  const parts = [
+    { kind: 'text', text: 'Before.' },
+    { kind: 'tool', call: 0, name: 'read_file', state: 'succeeded' },
+    { kind: 'text', text: 'After.' },
+  ];
+
+  it('is that of the parts the extension recorded, when the reply ends', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // The step of the tool between the two pieces never arrived.
+    page.store.receive({ type: 'text', id, text: 'Before.' });
+    page.store.receive({ type: 'text', id, text: 'After.' });
+    page.store.receive({ type: 'end', id, stopReason: 'end', parts });
+
+    expect(page.state().entries.at(-1)).toMatchObject({ text: 'Before.\n\nAfter.', parts });
+  });
+
+  it('is that of the parts the extension recorded, when the request fails', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // A piece of the text never arrived either.
+    page.store.receive({ type: 'text', id, text: 'Before.' });
+    page.store.receive({ type: 'error', id, message: 'Failed.', parts });
+
+    expect(page.state().entries.at(-2)).toMatchObject({ text: 'Before.\n\nAfter.', parts });
+  });
+
+  it('is what the page gathered when the extension recorded no parts', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'text', id, text: 'Plain.' });
+    page.store.receive({ type: 'end', id, stopReason: 'end' });
+
+    expect(page.state().entries.at(-1)).toMatchObject({ text: 'Plain.' });
+  });
+});

@@ -24,7 +24,11 @@ interface TestApi {
 
 interface SeenRequest {
   readonly authorization: string | undefined;
-  readonly body: { readonly model?: string; readonly messages?: unknown };
+  readonly body: {
+    readonly model?: string;
+    readonly messages?: unknown;
+    readonly tools?: readonly { readonly function?: { readonly name?: string } }[];
+  };
 }
 
 /** A local server that stands in for an OpenAI-compatible model provider. */
@@ -72,6 +76,27 @@ function streamReply(response: ServerResponse, pieces: readonly string[]): void 
     response.write(`data: ${JSON.stringify(chunk({ content: piece }, null))}\n\n`);
   }
   response.write(`data: ${JSON.stringify(chunk({}, 'stop'))}\n\n`);
+  response.end('data: [DONE]\n\n');
+}
+
+/** Answers as a model that asks for one tool and then waits for its result. */
+function streamToolRequest(response: ServerResponse, name: string, input: object): void {
+  const chunk = (delta: object, finish: string | null) => ({
+    id: 'c',
+    object: 'chat.completion.chunk',
+    created: 0,
+    model: 'stand-in-model',
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  });
+  const call = {
+    index: 0,
+    id: 'call_e2e_1',
+    type: 'function',
+    function: { name, arguments: JSON.stringify(input) },
+  };
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.write(`data: ${JSON.stringify(chunk({ tool_calls: [call] }, null))}\n\n`);
+  response.write(`data: ${JSON.stringify(chunk({}, 'tool_calls'))}\n\n`);
   response.end('data: [DONE]\n\n');
 }
 
@@ -264,6 +289,48 @@ export const engineTests: readonly TestCase[] = [
               { role: 'user', content: 'what was the word?' },
             ]);
             assert.ok(!JSON.stringify(sent).includes('a new topic'));
+          },
+        );
+      } finally {
+        await server.close();
+      }
+    },
+  },
+  {
+    name: 'chat panel: the model reads a file of the open folder, and the panel shows the step',
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          streamToolRequest(response, 'read_file', { path: 'notes.md' });
+        } else {
+          streamReply(response, ['The word is heron.']);
+        }
+      });
+      try {
+        const extension = await api();
+        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            const outcome = await extension.submitInChatView('What is the word of the day?');
+
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'The word is heron.');
+            // The page drew the step of the tool, and then the answer.
+            assert.match(outcome.shown ?? '', /Read notes\.md, lines 1 to 3 of 3/);
+            assert.match(outcome.shown ?? '', /The word is heron\./);
+            // The model was offered the tools, with the search program of the editor.
+            const [first, second] = server.requests;
+            const offered = (first?.body.tools ?? []).map((tool) => tool.function?.name);
+            assert.deepEqual(offered, ['read_file', 'search_text', 'list_files']);
+            // What the engine read went back to the model as the result of its request.
+            const sent = second?.body.messages as { role: string; content?: string }[];
+            const result = sent.find((message) => message.role === 'tool');
+            assert.match(result?.content ?? '', /The word of the day is heron\./);
           },
         );
       } finally {
