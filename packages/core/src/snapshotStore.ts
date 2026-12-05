@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative } from 'node:path';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -8,9 +8,18 @@ import { join } from 'node:path';
 // The git program is the storage engine, with a store of its own outside
 // the folder. The folder's own repository, when it has one, is never read
 // or written: not its commits, its index, its configuration or its hooks.
-// A snapshot is a tree of the store. What the folder ignores is left out,
-// and so is a new file above a fixed size, and a repository inside the
-// folder other than its own.
+// A snapshot is a tree of the store, together with a list of what was left
+// out of it: what the folder ignores, a new file above a fixed size, a
+// repository inside the folder, and a folder that is a link.
+//
+// Taking a change back is held to one rule: a path is written or removed
+// only when the disk shows, at that moment, exactly what the change left
+// there. Anything else is left as it is and named. So nothing the person
+// did since is overwritten, and nothing is removed that the snapshot from
+// before could not see.
+//
+// Known limits: a folder that was empty is not kept, so a folder the
+// change made stays behind empty; links are never put back or removed.
 
 export const SNAPSHOT_LIMITS = {
   /** A new file larger than this is left out of snapshots. */
@@ -21,14 +30,19 @@ export const SNAPSHOT_LIMITS = {
   maxOutputBytes: 256 * 1024 * 1024,
 } as const;
 
-/** The oldest version of the git program that has everything used here. */
-const MIN_GIT: readonly [number, number] = [2, 25];
+/** The oldest version of the git program that keeps the person's settings out when told to. */
+const MIN_GIT: readonly [number, number] = [2, 32];
 
-/** One snapshot: the name of its tree, and the new files that were left out for their size. */
+/** One snapshot: the name of its tree, and what was left out of it. */
 export interface Snapshot {
   readonly id: string;
-  /** Paths from the folder, with forward slashes. */
+  /** New files left out for their size. Paths from the folder, with forward slashes. */
   readonly tooLarge: readonly string[];
+  /**
+   * Everything left out: files and folders, without a slash at the end.
+   * What lies in a folder named here is left out with it.
+   */
+  readonly leftOut: readonly string[];
 }
 
 /** What became of one path between two snapshots. */
@@ -49,10 +63,16 @@ export interface RestoredPath {
 }
 
 const CHANGED_SINCE = 'it was changed since';
+const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
+const NOT_A_FILE = 'it is a link or not a plain file';
+const IN_THE_WAY = 'a link or a file stands where a folder was';
+const OTHER_REPOSITORY = 'it lies in another repository';
+const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
 
 const isId = (value: string): boolean => /^[0-9a-f]{40,64}$/.test(value);
+const isPlainFile = (mode: string): boolean => mode === '100644' || mode === '100755';
 
 /** The texts of an output of the git program that ends each with a zero byte. */
 function listed(output: Buffer): string[] {
@@ -62,12 +82,35 @@ function listed(output: Buffer): string[] {
     .filter((one) => one !== '');
 }
 
+/**
+ * Whether a path is one of those left out, or lies in one. Letters are
+ * compared without their case: on a disk that takes two cases for one
+ * name, more is left alone that way, and never less.
+ */
+function isLeftOut(path: string, leftOut: readonly string[]): boolean {
+  const lower = path.toLowerCase();
+  return leftOut.some((entry) => {
+    const one = entry.toLowerCase();
+    return lower === one || lower.startsWith(`${one}/`);
+  });
+}
+
+interface RawChange extends ChangedPath {
+  readonly beforeMode: string;
+  readonly afterMode: string;
+  readonly beforeId: string;
+  readonly afterId: string;
+}
+
+/** The stores that are open, each once for its place: a store has one index. */
+const opened = new Map<string, SnapshotStore>();
+
 export class SnapshotStore {
   readonly #git: string;
   readonly #store: string;
   readonly #folder: string;
   readonly #maxNewFileBytes: number;
-  /** One call at a time: the store has one index. */
+  /** One call at a time. */
   #last: Promise<unknown> = Promise.resolve();
 
   private constructor(git: string, store: string, folder: string, maxNewFileBytes: number) {
@@ -79,23 +122,36 @@ export class SnapshotStore {
 
   /**
    * Opens the store for a folder, and makes it when it is not there yet.
+   * A store that is open already is given again, whatever else is asked.
    *
    * @param store A folder of iCode's own, outside `folder`, as a whole path.
    * @param folder The folder snapshots are taken of, as a whole path.
    * @returns Nothing when the git program is missing or too old: there are
    *   then no snapshots.
-   * @throws Error when the store cannot be made.
+   * @throws Error when the store lies in the folder, or cannot be made.
    */
   static async open(
     store: string,
     folder: string,
     options: { readonly git?: string; readonly maxNewFileBytes?: number } = {},
   ): Promise<SnapshotStore | undefined> {
+    if (!isAbsolute(store) || !isAbsolute(folder)) {
+      throw new Error('a snapshot store and its folder are whole paths');
+    }
     await mkdir(store, { recursive: true });
+    const [realStore, realFolder] = [await realpath(store), await realpath(folder)];
+    const between = relative(realFolder, realStore);
+    if (between === '' || (!between.startsWith('..') && !isAbsolute(between))) {
+      throw new Error('a snapshot store lies outside the folder it keeps');
+    }
+    const known = opened.get(realStore);
+    if (known !== undefined) {
+      return known;
+    }
     const made = new SnapshotStore(
       options.git ?? 'git',
-      store,
-      folder,
+      realStore,
+      realFolder,
       options.maxNewFileBytes ?? SNAPSHOT_LIMITS.maxNewFileBytes,
     );
     let version: string;
@@ -110,16 +166,17 @@ export class SnapshotStore {
       return undefined;
     }
     // The settings of the person and of the machine are not read: this file is empty.
-    await writeFile(join(store, 'config'), '');
+    await writeFile(join(realStore, 'config'), '');
     await made.#run(['init', '-q']);
     // Every file is kept byte for byte, whatever the folder says of line
     // ends, filters or encodings. What is written here goes before what
     // the folder's own files of attributes say.
-    await mkdir(join(store, 'git', 'info'), { recursive: true });
+    await mkdir(join(realStore, 'git', 'info'), { recursive: true });
     await writeFile(
-      join(store, 'git', 'info', 'attributes'),
+      join(realStore, 'git', 'info', 'attributes'),
       '* -text -eol -filter -ident -working-tree-encoding\n',
     );
+    opened.set(realStore, made);
     return made;
   }
 
@@ -190,127 +247,322 @@ export class SnapshotStore {
     return mine;
   }
 
+  /**
+   * Why nothing may be written or removed at a path, by what stands on the
+   * way to it, or nothing: every folder on the way is a real folder, and
+   * none of them is a repository of its own. A folder that is not there is
+   * no hindrance.
+   */
+  async #wayTo(path: string, seen: Map<string, string | undefined>): Promise<string | undefined> {
+    const names = path.split('/').slice(0, -1);
+    let way = '';
+    for (const name of names) {
+      way = way === '' ? name : `${way}/${name}`;
+      if (!seen.has(way)) {
+        let why: string | undefined;
+        try {
+          const found = await lstat(join(this.#folder, way));
+          if (!found.isDirectory()) {
+            // A link to a folder counts as one: it can lead out of the folder.
+            why = IN_THE_WAY;
+          } else if (await this.#exists(join(this.#folder, way, '.git'))) {
+            why = OTHER_REPOSITORY;
+          }
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code !== 'ENOENT') {
+            why = IN_THE_WAY;
+          }
+        }
+        seen.set(way, why);
+      }
+      const why = seen.get(way);
+      if (why !== undefined) {
+        return why;
+      }
+    }
+    return undefined;
+  }
+
+  async #exists(path: string): Promise<boolean> {
+    try {
+      await lstat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Takes a snapshot of the folder as it is now. */
   take(): Promise<Snapshot> {
     return this.#alone(() => this.#take());
   }
 
   async #take(): Promise<Snapshot> {
-    // What is new since the last snapshot, by what the folder itself ignores.
+    // What the folder ignores, with a folder that is ignored whole named once.
+    const ignored = listed(
+      await this.#run([
+        'ls-files',
+        '--others',
+        '--ignored',
+        '--exclude-standard',
+        '--directory',
+        '-z',
+      ]),
+    ).map((path) => (path.endsWith('/') ? path.slice(0, -1) : path));
+    // What is new since the last snapshot.
     const fresh = listed(await this.#run(['ls-files', '--others', '--exclude-standard', '-z']));
     const tooLarge: string[] = [];
-    const leftOut: string[] = [];
+    const leftOut = new Set<string>();
+    /** For each folder on the way to something new: the folder to leave out, when it is a link. */
+    const links = new Map<string, string | undefined>();
     for (const path of fresh) {
       if (path.endsWith('/')) {
         // A repository inside the folder: what it holds is its own to keep.
-        leftOut.push(path.slice(0, -1));
+        leftOut.add(path.slice(0, -1));
+        continue;
+      }
+      // A folder that is a link can lead out of the folder: it is not followed.
+      let way = '';
+      let link: string | undefined;
+      for (const name of path.split('/').slice(0, -1)) {
+        way = way === '' ? name : `${way}/${name}`;
+        if (!links.has(way)) {
+          let isLink = false;
+          try {
+            isLink = (await lstat(join(this.#folder, way))).isSymbolicLink();
+          } catch {
+            // Gone meanwhile.
+          }
+          links.set(way, isLink ? way : undefined);
+        }
+        link = links.get(way);
+        if (link !== undefined) {
+          break;
+        }
+      }
+      if (link !== undefined) {
+        leftOut.add(link);
         continue;
       }
       try {
         const found = await lstat(join(this.#folder, path));
         if (found.isFile() && found.size > this.#maxNewFileBytes) {
           tooLarge.push(path);
-          leftOut.push(path);
+          leftOut.add(path);
         }
       } catch {
         // Gone again meanwhile: there is nothing to take.
       }
     }
-    const what = [':(top)', ...leftOut.map((path) => `:(top,exclude,literal)${path}`)];
-    await this.#run(
-      ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
-      what.join('\0'),
-    );
+    const what = [':(top)', ...[...leftOut].map((path) => `:(top,exclude,literal)${path}`)];
+    const add = (): Promise<Buffer> =>
+      this.#run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], what.join('\0'));
+    try {
+      await add();
+    } catch (error) {
+      // A call that was ended in its work can leave its lock behind, and
+      // every later call would then fail. A lock older than any call may
+      // run is nobody's any more.
+      const lock = join(this.#store, 'git', 'index.lock');
+      let stale = false;
+      try {
+        stale = Date.now() - (await stat(lock)).mtimeMs > SNAPSHOT_LIMITS.gitTimeoutMs;
+      } catch {
+        // No lock: it failed for another reason.
+      }
+      if (!stale) {
+        throw error;
+      }
+      await unlink(lock);
+      await add();
+    }
     const id = (await this.#run(['write-tree'])).toString('utf8').trim();
     if (!isId(id)) {
       throw new Error('the snapshot store gave no snapshot');
     }
-    return { id, tooLarge };
+    return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
   }
 
-  /** The paths that differ between two snapshots, by what the later one did to the earlier. */
+  /**
+   * The paths that differ between two snapshots, by what the later one did
+   * to the earlier. What either snapshot left out is not among them.
+   */
   changed(before: string, after: string): Promise<readonly ChangedPath[]> {
-    return this.#alone(() => this.#changed(before, after));
+    return this.#alone(async () =>
+      (await this.#changed(before, after)).map(({ path, kind }) => ({ path, kind })),
+    );
   }
 
-  async #changed(before: string, after: string): Promise<readonly ChangedPath[]> {
+  async #changed(before: string, after: string): Promise<readonly RawChange[]> {
     if (!isId(before) || !isId(after)) {
       throw new Error('that is no snapshot');
     }
     const parts = listed(
-      await this.#run(['diff-tree', '-r', '-z', '--no-renames', '--name-status', before, after]),
+      await this.#run([
+        'diff-tree',
+        '-r',
+        '-z',
+        '--no-renames',
+        '--raw',
+        '--no-abbrev',
+        before,
+        after,
+      ]),
     );
-    const changes: ChangedPath[] = [];
+    const changes: RawChange[] = [];
     for (let at = 0; at + 1 < parts.length; at += 2) {
-      const status = parts[at] ?? '';
-      const path = parts[at + 1] ?? '';
+      // ":100644 100644 <id> <id> M", then the path.
+      const [beforeMode = '', afterMode = '', beforeId = '', afterId = '', status = ''] = (
+        parts[at] ?? ''
+      )
+        .replace(/^:/, '')
+        .split(' ');
       changes.push({
-        path,
+        path: parts[at + 1] ?? '',
         kind: status === 'A' ? 'added' : status === 'D' ? 'removed' : 'modified',
+        beforeMode,
+        afterMode,
+        beforeId,
+        afterId,
       });
     }
     return changes;
   }
 
   /**
+   * What each of some paths holds on the disk now, as the name the store
+   * gives that content, or nothing for a path that is no plain file there.
+   */
+  async #held(paths: readonly string[]): Promise<Map<string, string | undefined>> {
+    const held = new Map<string, string | undefined>();
+    const plain: string[] = [];
+    for (const path of paths) {
+      held.set(path, undefined);
+      try {
+        // A name over two lines cannot be asked about below.
+        if ((await lstat(join(this.#folder, path))).isFile() && !/[\r\n]/.test(path)) {
+          plain.push(path);
+        }
+      } catch {
+        // Not there.
+      }
+    }
+    if (plain.length > 0) {
+      try {
+        const ids = (
+          await this.#run(
+            ['hash-object', '--no-filters', '--stdin-paths'],
+            plain.map((path) => `${join(this.#folder, path)}\n`).join(''),
+          )
+        )
+          .toString('utf8')
+          .split('\n');
+        plain.forEach((path, at) => {
+          const id = (ids[at] ?? '').trim();
+          held.set(path, isId(id) ? id : undefined);
+        });
+      } catch {
+        // One of them went away meanwhile: none is taken as known.
+      }
+    }
+    return held;
+  }
+
+  /**
    * Takes back what happened between two snapshots: each path that differs
    * is put back to what the earlier one holds, or taken away when only the
-   * later one has it. A path that no longer is what the later snapshot
-   * holds is left as it is: something else changed it since, and that is
-   * not undone with it.
+   * later one has it. A path is touched only when the disk shows now what
+   * the later snapshot holds of it. Whatever was changed since, or was
+   * left out of the earlier snapshot, or is reached through a link or lies
+   * in another repository, is left as it is and named.
    *
    * @param keep Asked for each path: why it must be left as it is, such as
    *   changes in the editor that are not saved, or nothing.
    */
   restore(
-    before: string,
-    after: string,
+    before: Snapshot,
+    after: Snapshot,
     keep: (path: string) => string | undefined = () => undefined,
   ): Promise<readonly RestoredPath[]> {
     return this.#alone(async () => {
-      const changes = await this.#changed(before, after);
-      if (changes.length === 0) {
-        return [];
-      }
-      const now = await this.#take();
-      const since = new Set((await this.#changed(after, now.id)).map((one) => one.path));
+      const changes = await this.#changed(before.id, after.id);
       const done: RestoredPath[] = [];
-      const back: string[] = [];
-      for (const { path, kind } of changes) {
-        const why = since.has(path) ? CHANGED_SINCE : keep(path);
+      const leave = (path: string, why: string): void => {
+        done.push({ path, state: 'left', why });
+      };
+      const ways = new Map<string, string | undefined>();
+      const candidates: RawChange[] = [];
+      for (const change of changes) {
+        const { path } = change;
+        const why = path.includes('�')
+          ? NAME_NOT_READ
+          : // What the earlier snapshot could not see may have been there all along.
+            isLeftOut(path, before.leftOut)
+            ? NOT_SEEN_BEFORE
+            : (keep(path) ?? (await this.#wayTo(path, ways)));
         if (why !== undefined) {
-          done.push({ path, state: 'left', why });
-        } else if (kind === 'added') {
-          try {
-            await unlink(join(this.#folder, path));
-            done.push({ path, state: 'removed' });
-          } catch {
-            done.push({ path, state: 'left', why: NOT_REMOVED });
-          }
+          leave(path, why);
+        } else if (
+          (change.kind !== 'added' && !isPlainFile(change.beforeMode)) ||
+          (change.kind !== 'removed' && !isPlainFile(change.afterMode))
+        ) {
+          leave(path, NOT_A_FILE);
         } else {
-          back.push(path);
+          candidates.push(change);
+        }
+      }
+      // What the disk holds now, asked of the disk itself.
+      const now = await this.#held(candidates.map((one) => one.path));
+      const remove: RawChange[] = [];
+      const back: RawChange[] = [];
+      for (const change of candidates) {
+        const { path } = change;
+        if (change.kind === 'removed') {
+          // Nothing may stand there now, in any case of its letters.
+          if (await this.#exists(join(this.#folder, path))) {
+            leave(path, CHANGED_SINCE);
+          } else {
+            back.push(change);
+          }
+        } else if (now.get(path) !== change.afterId) {
+          leave(path, CHANGED_SINCE);
+        } else if (change.kind === 'added') {
+          remove.push(change);
+        } else {
+          back.push(change);
+        }
+      }
+      for (const { path } of remove) {
+        try {
+          await unlink(join(this.#folder, path));
+          done.push({ path, state: 'removed' });
+        } catch {
+          leave(path, NOT_REMOVED);
         }
       }
       if (back.length > 0) {
-        let failed = false;
         try {
           await this.#run(
             [
               'restore',
-              `--source=${before}`,
+              `--source=${before.id}`,
               '--worktree',
               '--pathspec-from-file=-',
               '--pathspec-file-nul',
             ],
-            back.map((path) => `:(top,literal)${path}`).join('\0'),
+            back.map(({ path }) => `:(top,literal)${path}`).join('\0'),
           );
         } catch {
-          failed = true;
+          // Some may have been put back before it failed: each is looked at below.
         }
-        for (const path of back) {
-          done.push(
-            failed ? { path, state: 'left', why: NOT_PUT_BACK } : { path, state: 'restored' },
-          );
+        const then = await this.#held(back.map((one) => one.path));
+        for (const { path, beforeId } of back) {
+          if (then.get(path) === beforeId) {
+            done.push({ path, state: 'restored' });
+          } else {
+            leave(path, NOT_PUT_BACK);
+          }
         }
       }
       return done;
