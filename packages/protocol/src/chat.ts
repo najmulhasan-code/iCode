@@ -625,7 +625,7 @@ export function isChatApprovalParams(value: unknown): value is ChatApprovalParam
 }
 
 /** The most parts of a command that are named to be allowed. */
-const MAX_COMMAND_PARTS = 64;
+export const MAX_COMMAND_PARTS = 64;
 
 function isCommandPart(value: unknown): value is readonly string[] {
   return (

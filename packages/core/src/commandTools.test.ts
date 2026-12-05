@@ -2,6 +2,7 @@ import {
   type Message,
   PROTOCOL_VERSION,
   isChatCommandApprovalParams,
+  wholeCommand,
   isResponse,
   parseMessage,
 } from '@icode/protocol';
@@ -68,6 +69,17 @@ describe('the tool that runs a command', () => {
     for (const command of ['npm test > out.txt', 'cd sub && npm test', 'echo $HOME']) {
       expect((await proposal(made, { command })).ask).not.toHaveProperty('toAllow');
     }
+  });
+
+  it('names no parts for a command with more of them than a question holds', async () => {
+    const { made } = tool();
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, at) => `a${String(at)}`).join(';');
+
+    expect((await proposal(made, { command: many(64) })).ask).toHaveProperty('toAllow.length', 64);
+    const over = (await proposal(made, { command: many(65) })).ask;
+    expect(over).not.toHaveProperty('toAllow');
+    expect(wholeCommand(over)).toEqual(over);
   });
 
   it('runs the command in the folder of the workspace, within its limits, and tells how it ended', async () => {
@@ -200,6 +212,12 @@ describe('what a command sees of the environment', () => {
         CLIENT_SECRET: 's',
         GOOGLE_APPLICATION_CREDENTIALS: 'c',
         ELECTRON_RUN_AS_NODE: '1',
+        GIT_ASKPASS: 'a',
+        SSH_ASKPASS: 'a',
+        VSCODE_GIT_ASKPASS_NODE: 'a',
+        VSCODE_GIT_IPC_HANDLE: 'a',
+        AZURE_DEVOPS_PAT: 'p',
+        SENTRY_DSN: 'd',
         KEYBOARD_LAYOUT: 'us',
         GONE: undefined,
       }),
@@ -391,13 +409,16 @@ describe('a command that waits for the person', () => {
     const running = new Promise<void>((resolve) => {
       started = resolve;
     });
-    let aborted = false;
+    let gone = false;
     const { made } = tool(
       (run) =>
         new Promise<CommandResult>((resolve) => {
           run.signal.addEventListener('abort', () => {
-            aborted = true;
-            resolve({ ended: 'stopped', output: 'half\n', truncated: false });
+            // The command takes a while to be gone after it was told to end.
+            setTimeout(() => {
+              gone = true;
+              resolve({ ended: 'stopped', output: 'half\n', truncated: false });
+            }, 150);
           });
           started?.();
         }),
@@ -414,7 +435,7 @@ describe('a command that waits for the person', () => {
     client.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 3 } });
     await client.ended();
 
-    expect(aborted).toBe(true);
+    expect(gone).toBe(true);
     await client.end();
   });
 });

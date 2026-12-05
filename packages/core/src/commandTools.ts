@@ -1,4 +1,4 @@
-import { MAX_COMMAND_CHARS, type ProposedCommand } from '@icode/protocol';
+import { MAX_COMMAND_CHARS, MAX_COMMAND_PARTS, type ProposedCommand } from '@icode/protocol';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { type CommandShell, decideCommand, systemShell } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
@@ -22,16 +22,19 @@ const END_MS = 15_000;
 
 /**
  * Variables that are not passed on to a command: by their names they hold
- * a key, a token or a password, and a command has no need of the person's.
- * The switch that makes the editor's own program run as Node goes too.
+ * a key, a token or a password, or name a program that hands out the
+ * person's sign-in, and a command has no need of the person's.
  */
-const KEPT_BACK = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)$/i;
+const KEPT_BACK = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_PAT|_PASS|_DSN|ASKPASS)$/i;
+
+/** What the editor sets so that its own git can ask it for the person's sign-in. */
+const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
 
 /** The environment a command sees: the engine's own, without what holds a secret. */
 export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const seen: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !KEPT_BACK.test(name) && name !== 'ELECTRON_RUN_AS_NODE') {
+    if (value !== undefined && !KEPT_BACK.test(name) && !OF_THE_EDITOR.test(name)) {
       seen[name] = value;
     }
   }
@@ -154,7 +157,9 @@ export function runCommandTool(
           : COMMAND_LIMITS.defaultSeconds;
       // Judged with an empty list: the list is the person's, and their client keeps it.
       const decided = decideCommand(command, shell, []);
-      const toAllow = decided.decision === 'run' ? [] : decided.toAllow;
+      const parts = decided.decision === 'run' ? [] : decided.toAllow;
+      // More parts than a question names are not allowed for good: the person is asked each time.
+      const toAllow = parts !== undefined && parts.length > MAX_COMMAND_PARTS ? undefined : parts;
       const ask: ProposedCommand = {
         kind: 'command',
         command,
