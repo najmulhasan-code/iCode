@@ -2123,6 +2123,8 @@ describe('a command the model wants to run', () => {
     const first = send.command(question('npm test && ls', [['npm', 'test']]));
     await settle();
     context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
+    // The person was told what an "always" allows: the part that does more than look.
+    expect(steps(context)[0]).toMatchObject({ always: true, parts: ['npm test'] });
     expect(await first).toBe('accept');
     expect(context.editor.allowed).toEqual([['npm', 'test']]);
 
@@ -2145,6 +2147,7 @@ describe('a command the model wants to run', () => {
     await settle();
 
     expect(steps(context)).toMatchObject([{ waiting: true, always: false }]);
+    expect(steps(context)[0]).not.toHaveProperty('parts');
     // An "always" for it runs it this once and adds nothing.
     context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
     expect(await answered).toBe('accept');

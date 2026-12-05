@@ -27,6 +27,7 @@ import {
   INITIALIZE_METHOD,
   type InitializeResult,
   LineDecoder,
+  MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
   type ModelRequestFailedData,
@@ -653,6 +654,9 @@ export async function serve(options: ServerOptions): Promise<void> {
               step: 'end',
               state: told.invocation.state,
               ...(words === undefined ? {} : { summary: words }),
+              ...(told.output === undefined
+                ? {}
+                : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
             };
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
         return;

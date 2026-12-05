@@ -200,6 +200,9 @@ export const TOOL_STATES: readonly ToolState[] = [
 /** The most characters of the words about a tool step: its target, and how it went. */
 export const MAX_TOOL_WORDS = 200;
 
+/** The most characters of what a command wrote that a client is given with its end. */
+export const MAX_TOOL_OUTPUT_CHARS = 32_000;
+
 /**
  * One step of a tool during a turn. `call` tells the requests of a turn
  * apart, counted from zero in the order they are first told. A request
@@ -213,6 +216,10 @@ export const MAX_TOOL_WORDS = 200;
  * as plain text, and does not take it as free of anything the model has
  * seen. `call` is the order in which requests are first told, which is not
  * always the order the model asked in.
+ *
+ * `output` is given with the end of a tool that ran a command: what the
+ * command wrote, as the model is given it, for the person to read. It has
+ * many lines and is text of a program: a client draws it as plain text.
  */
 export type ChatToolParams =
   | {
@@ -229,6 +236,7 @@ export type ChatToolParams =
       readonly name: string;
       readonly state: ToolState;
       readonly summary?: string;
+      readonly output?: string;
     };
 
 /** The most characters of the lines of one change together, line ends counted. */
@@ -487,7 +495,9 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
   return (
     value.step === 'end' &&
     TOOL_STATES.includes(value.state as ToolState) &&
-    isToolWords(value.summary)
+    isToolWords(value.summary) &&
+    (value.output === undefined ||
+      (typeof value.output === 'string' && value.output.length <= MAX_TOOL_OUTPUT_CHARS))
   );
 }
 

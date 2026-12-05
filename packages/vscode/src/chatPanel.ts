@@ -5,6 +5,7 @@ import {
   type AllowedCommand,
   type CommandQuestion,
   partsToAllow,
+  partWords,
   TurnCommandDecisions,
 } from './commandDecisions';
 import {
@@ -942,13 +943,15 @@ export class ChatPanelController {
       { readonly question: CommandQuestion; readonly give: (answer: CommandAnswer) => void }
     >();
     const noteCommand = (question: CommandQuestion, waiting: boolean): void => {
+      const allowing = partsToAllow(question) ?? [];
       const step: ToolStep = {
         call: question.call,
         step: 'command',
         name: question.name,
         command: question.command.command,
         waiting,
-        always: (partsToAllow(question)?.length ?? 0) > 0,
+        always: allowing.length > 0,
+        ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
       };
       parts = withTool(parts, step);
       post({ type: 'tool', id, ...step });

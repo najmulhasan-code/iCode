@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toolLine } from './toolWords';
+import { plainOutput, toolLine } from './toolWords';
 
 const read = { call: 0, name: 'read_file', target: 'src/a.ts' };
 
@@ -139,5 +139,15 @@ describe('the line of a command', () => {
       label: 'Did not run',
       detail: 'not run',
     });
+  });
+});
+
+describe('what a command wrote, as it is shown', () => {
+  it('is its text without the marks for a terminal', () => {
+    const escape = String.fromCharCode(27);
+    const coloured = `${escape}[32mPASS${escape}[0m a.test.ts${escape}[2K\r\n${escape}[1;31mFAIL${escape}[m b.test.ts\n`;
+
+    expect(plainOutput(coloured)).toBe('PASS a.test.ts\nFAIL b.test.ts\n');
+    expect(plainOutput('plain [32m text')).toBe('plain [32m text');
   });
 });

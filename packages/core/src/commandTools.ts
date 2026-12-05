@@ -71,11 +71,14 @@ export function commandOutcome(result: CommandResult, seconds: number): ToolOutc
   if (result.ended === 'not-started') {
     return { content: result.output, failed: true, summary: 'not started' };
   }
+  // The person reads what the command wrote, as the model does.
+  const output = result.output === '' ? {} : { output: result.output };
   if (result.ended === 'timeout') {
     return {
       content: `The command was ended after ${String(seconds)} seconds, its time limit. What it did until then stays done.\n${wrote}`,
       failed: true,
       summary: 'ended at its time limit',
+      ...output,
     };
   }
   if (result.ended === 'stopped') {
@@ -83,6 +86,7 @@ export function commandOutcome(result: CommandResult, seconds: number): ToolOutc
       content: `The person stopped the command. What it did until then stays done.\n${wrote}`,
       failed: true,
       summary: 'stopped',
+      ...output,
     };
   }
   if (result.exitCode === undefined) {
@@ -90,12 +94,14 @@ export function commandOutcome(result: CommandResult, seconds: number): ToolOutc
       content: `The command was ended by the system, without an exit code.\n${wrote}`,
       failed: true,
       summary: 'ended by the system',
+      ...output,
     };
   }
   return {
     content: `Exit code ${String(result.exitCode)}.\n${wrote}`,
     failed: result.exitCode !== 0,
     summary: `exit code ${String(result.exitCode)}`,
+    ...output,
   };
 }
 

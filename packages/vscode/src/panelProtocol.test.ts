@@ -128,3 +128,33 @@ describe('the command of a tool request', () => {
     expect(withTool(ended, asked)).toBe(ended);
   });
 });
+
+describe('what a command wrote', () => {
+  it('is kept with the request it ended, and so are the parts an "always" allows', () => {
+    const asked = withTool([], {
+      call: 0,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test && git push',
+      waiting: true,
+      always: true,
+      parts: ['npm test', 'git push'],
+    });
+    const ended = withTool(asked, {
+      call: 0,
+      step: 'end',
+      name: 'run_command',
+      state: 'failed',
+      summary: 'exit code 1',
+      output: 'one\ntwo\n',
+    });
+
+    expect(ended).toMatchObject([
+      {
+        state: 'failed',
+        output: 'one\ntwo\n',
+        command: { waiting: false, parts: ['npm test', 'git push'] },
+      },
+    ]);
+  });
+});

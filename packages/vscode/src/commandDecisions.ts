@@ -72,6 +72,15 @@ export function withAllowedCommands(
   return { ...kept, [root]: list };
 }
 
+/**
+ * One allowed command as the person reads it: its words with a space
+ * between, and quotes around a word that is empty or holds more than plain
+ * characters, so that two different commands never read the same.
+ */
+export function partWords(part: AllowedCommand): string {
+  return part.map((word) => (/^[A-Za-z0-9_\-./:=@+,]+$/.test(word) ? word : `"${word}"`)).join(' ');
+}
+
 /** What the decisions need from the person's settings and the panel. */
 export interface CommandDecisionDependencies {
   /** The commands the person allowed for a folder, as they are now. */

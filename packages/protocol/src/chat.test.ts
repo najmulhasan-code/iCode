@@ -489,3 +489,14 @@ describe('a question about a command', () => {
     expect(wholeCommand({ ...command, more: 'x' })).toStrictEqual(command);
   });
 });
+
+describe('what a command wrote, told with the end of its tool', () => {
+  const end = { requestId: 3, call: 0, step: 'end', name: 'run_command', state: 'succeeded' };
+
+  it('is text of many lines, within its bound', () => {
+    expect(isChatToolParams({ ...end, output: 'one\ntwo\n' })).toBe(true);
+    expect(isChatToolParams({ ...end, output: 'a'.repeat(32_000) })).toBe(true);
+    expect(isChatToolParams({ ...end, output: 'a'.repeat(32_001) })).toBe(false);
+    expect(isChatToolParams({ ...end, output: 7 })).toBe(false);
+  });
+});

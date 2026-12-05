@@ -34,7 +34,7 @@ import {
   stopsReply,
   thoughtNote,
 } from './timing';
-import { toolLine } from './toolWords';
+import { plainOutput, toolLine } from './toolWords';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -358,11 +358,14 @@ function ToolStepLine({
       </span>
     </p>
   );
-  if (note.command !== undefined) {
+  if (note.command !== undefined || note.output !== undefined) {
     return (
       <div className="flex flex-col gap-1">
         {words}
-        <Command note={note.command} asking={live && note.command.waiting} onDecide={onDecide} />
+        {note.command !== undefined && (
+          <Command note={note.command} asking={live && note.command.waiting} onDecide={onDecide} />
+        )}
+        {note.output !== undefined && <Output text={note.output} />}
       </div>
     );
   }
@@ -413,6 +416,33 @@ function ChangesLine({
   );
 }
 
+/** What a command wrote, folded until the person opens it. Plain text, never drawn as anything else. */
+function Output({ text }: { text: string }): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-1 text-[12px]">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
+        Output
+      </button>
+      {open && (
+        <div className="diff" role="group" aria-label="Output of the command">
+          <pre className="command-text" dir="ltr" tabIndex={0}>
+            {plainOutput(text)}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * The command a tool request would run, whole, with every character that
  * would not be seen named by its number. While the person is asked about
@@ -446,7 +476,7 @@ function Command({
       )}
       {open && (
         <div className="diff" role="group" aria-label="Command">
-          <div className="command-text" dir="ltr">
+          <div className="command-text" dir="ltr" tabIndex={0}>
             <Pieces pieces={linePieces(note.command)} />
           </div>
         </div>
@@ -481,6 +511,16 @@ function Command({
             <span className="text-[var(--vscode-descriptionForeground)]">
               This command is always shown first.
             </span>
+          )}
+          {note.always && note.parts !== undefined && (
+            <div className="basis-full text-[var(--vscode-descriptionForeground)]">
+              <div>Always allows, each by itself:</div>
+              {note.parts.map((part, index) => (
+                <div key={index} className="font-mono whitespace-pre-wrap" dir="ltr">
+                  {part}
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}

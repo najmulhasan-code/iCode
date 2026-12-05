@@ -41,6 +41,11 @@ export interface ToolOutcome {
    */
   readonly summary?: string;
   /**
+   * What a command wrote, for the person to read with its end. Only a
+   * tool that ran a command gives it.
+   */
+  readonly output?: string;
+  /**
    * Called by the loop, once, when this result goes to the model whole.
    * It is not called for a result that was cut or left out for want of
    * room, nor for a run that was stopped. A tool that keeps what a
@@ -154,6 +159,8 @@ export type LoopEvent =
       readonly invocation: Invocation;
       /** How it went, as the tool words it. */
       readonly summary?: string;
+      /** What a command wrote, for the person. */
+      readonly output?: string;
     };
 
 /** The bounds of a turn. Every one is a whole number above zero. */
@@ -589,6 +596,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       content: string,
       summary?: unknown,
       delivered?: unknown,
+      output?: unknown,
     ): Promise<void> => {
       if (ended.has(request.key)) {
         return;
@@ -608,6 +616,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         step,
         invocation: { key: request.key, name: request.name, step, state },
         ...(typeof summary === 'string' ? { summary } : {}),
+        ...(typeof output === 'string' && output !== '' ? { output } : {}),
       });
     };
     const runOne = async (request: ToolRequest, tool: Tool): Promise<void> => {
@@ -758,6 +767,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         typeof got.content === 'string' ? got.content : 'The tool gave no text.',
         got.summary,
         got.delivered,
+        got.output,
       );
     /**
      * A change the person approves first: worked out, shown, and made only

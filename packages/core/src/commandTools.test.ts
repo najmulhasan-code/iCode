@@ -103,6 +103,8 @@ describe('the tool that runs a command', () => {
       content: 'Exit code 0.\nfine\n',
       failed: false,
       summary: 'exit code 0',
+      // The person is given what the command wrote, and nothing iCode adds for the model.
+      output: 'fine\n',
     });
   });
 
@@ -333,6 +335,15 @@ function connect(made: Tool, command: string) {
       return (message as { params: { approval: string } }).params;
     },
     ended: () => until((one) => isResponse(one) && one.id === 3),
+    toolEnd: async () => {
+      const message = await until(
+        (one) =>
+          'method' in one &&
+          one.method === 'chat/tool' &&
+          (one.params as { step?: string }).step === 'end',
+      );
+      return (message as { params: Record<string, unknown> }).params;
+    },
     result: () => {
       const part = model.asked.at(-1)?.messages.at(-1)?.parts[0];
       return part?.kind === 'tool-result' ? part.result : undefined;
@@ -371,6 +382,12 @@ describe('a command that waits for the person', () => {
 
     expect(runs).toHaveLength(1);
     expect(client.result()).toMatchObject({ content: 'Exit code 0.\nfine\n', failed: false });
+    expect(await client.toolEnd()).toMatchObject({
+      step: 'end',
+      state: 'succeeded',
+      summary: 'exit code 0',
+      output: 'fine\n',
+    });
     await client.end();
   });
 
