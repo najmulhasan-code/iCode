@@ -654,3 +654,80 @@ describe('the text of a reply whose steps the page did not all receive', () => {
     expect(page.state().entries.at(-1)).toMatchObject({ text: 'Plain.' });
   });
 });
+
+describe('a change to a file', () => {
+  const change = {
+    kind: 'edit',
+    root: '/work',
+    path: 'a.ts',
+    line: 1,
+    before: [],
+    removed: ['one'],
+    added: ['two'],
+    after: [],
+    undoable: true,
+    guarded: false,
+  };
+
+  it('takes its place with its tool request, and the person answers it for the running reply', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    const step = { type: 'tool', id, call: 0, step: 'change', name: 'edit_file', change };
+
+    page.store.receive({ ...step, waiting: true, must: false });
+    expect(page.state().pending?.parts).toEqual([
+      { kind: 'tool', call: 0, name: 'edit_file', change: { change, waiting: true, must: false } },
+    ]);
+    page.store.decide(0, 'accept');
+    expect(page.posted.at(-1)).toEqual({ type: 'decide', id, call: 0, answer: 'accept' });
+
+    page.store.receive({ ...step, waiting: false, must: false });
+    expect(page.state().pending?.parts).toMatchObject([{ change: { waiting: false } }]);
+  });
+
+  it.each<[string, object]>([
+    ['without saying whether it waits', { must: false, change }],
+    ['without saying whether it is always shown', { waiting: true, change }],
+    ['without a change', { waiting: true, must: false }],
+    [
+      'with lines that are not text',
+      { waiting: true, must: false, change: { ...change, added: [1] } },
+    ],
+  ])('is ignored when it comes %s', (_, more) => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+
+    page.store.receive({ type: 'tool', id, call: 0, step: 'change', name: 'edit_file', ...more });
+
+    expect(page.state().pending?.parts).toEqual([]);
+  });
+
+  it('is not answered when no reply is being written', () => {
+    const page = open();
+    page.show(1);
+    const before = page.posted.length;
+
+    page.store.decide(0, 'accept');
+
+    expect(page.posted).toHaveLength(before);
+  });
+});
+
+describe('how changes are made', () => {
+  it('is what the extension says, and a choice of the person is sent to it', () => {
+    const page = open();
+    expect(page.state().mode).toBeNull();
+
+    page.store.receive({ type: 'mode', mode: 'ask' });
+    expect(page.state().mode).toBe('ask');
+    page.store.receive({ type: 'mode', mode: 'always' });
+    expect(page.state().mode).toBe('ask');
+
+    page.store.setMode('auto');
+    expect(page.posted.at(-1)).toEqual({ type: 'mode', mode: 'auto' });
+    // It holds once the extension says so.
+    expect(page.state().mode).toBe('ask');
+  });
+});
