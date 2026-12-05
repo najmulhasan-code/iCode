@@ -31,6 +31,9 @@ export const CHAT_APPROVAL_METHOD = 'chat/approval';
 /** Request from a client: what the person decided about a change that waits. */
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
+/** Request from a client: take back what one turn of a conversation changed in files. */
+export const CHAT_UNDO_METHOD = 'chat/undo';
+
 /** Notification from a client: stop the request with the given id. */
 export const CANCEL_METHOD = '$/cancel';
 
@@ -277,6 +280,42 @@ export interface ChatApproveParams {
   readonly decision: ApprovalAnswer;
 }
 
+export interface ChatUndoParams {
+  readonly conversationId: string;
+  /** The id of the chat request whose turn is taken back. */
+  readonly requestId: string | number;
+}
+
+/** What became of a file when a turn was taken back. */
+export const UNDONE_STATES = ['restored', 'removed', 'left'] as const;
+export type UndoneState = (typeof UNDONE_STATES)[number];
+
+/** One file a turn changed, and what became of it when the turn was taken back. */
+export interface UndoneFile {
+  /** The folder of the workspace the file is in, as the client gave it. */
+  readonly root: string;
+  /** The path of the file from that folder, with forward slashes. */
+  readonly path: string;
+  /**
+   * `restored`: it holds again what it held before the turn. `removed`: the
+   * turn made it, and it is gone. `left`: it is as it was found, because
+   * putting it back would have destroyed something, or was not possible.
+   */
+  readonly state: UndoneState;
+  /** Why it was left, in words for the person. */
+  readonly why?: string;
+}
+
+export interface ChatUndoResult {
+  /** Every file the turn changed, in the order it first changed them. */
+  readonly files: readonly UndoneFile[];
+  /**
+   * Whether asking again can put more back: a file was left only because
+   * it could not be read or written for now.
+   */
+  readonly again: boolean;
+}
+
 export interface CancelParams {
   readonly id: RequestId;
 }
@@ -481,6 +520,49 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
   );
 }
 
+export function isChatUndoParams(value: unknown): value is ChatUndoParams {
+  return (
+    isRecord(value) &&
+    typeof value.conversationId === 'string' &&
+    value.conversationId !== '' &&
+    (typeof value.requestId === 'string' ||
+      (typeof value.requestId === 'number' && Number.isFinite(value.requestId)))
+  );
+}
+
+/** The most files one answer about a turn that was taken back names. */
+export const MAX_UNDONE_FILES = 10_000;
+
+function isUndoneFile(value: unknown): value is UndoneFile {
+  return (
+    isRecord(value) &&
+    typeof value.root === 'string' &&
+    value.root !== '' &&
+    value.root.length <= MAX_CHANGE_PATH &&
+    isPathFromFolder(value.path) &&
+    UNDONE_STATES.includes(value.state as UndoneState) &&
+    (value.why === undefined || (typeof value.why === 'string' && value.why.length <= 1024)) &&
+    // A reason is given for a file that was left, and for no other.
+    (value.state === 'left') === (typeof value.why === 'string')
+  );
+}
+
+export function isChatUndoResult(value: unknown): value is ChatUndoResult {
+  if (!isRecord(value) || typeof value.again !== 'boolean' || !Array.isArray(value.files)) {
+    return false;
+  }
+  if (value.files.length > MAX_UNDONE_FILES) {
+    return false;
+  }
+  // Walked one by one: a gap in the list is then met as what is no file.
+  for (const file of value.files as unknown[]) {
+    if (!isUndoneFile(file)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -557,6 +639,8 @@ export const CoreErrorCode = {
   ConversationBusy: -32007,
   /** An answer named a change that does not wait: it was answered, or its request ended. */
   UnknownApproval: -32008,
+  /** A turn was to be taken back whose changes to files are not kept, or that made none. */
+  NothingToUndo: -32009,
 } as const;
 
 /**

@@ -2,6 +2,9 @@ import {
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
+  CHAT_UNDO_METHOD,
+  type ChatUndoResult,
+  isChatUndoParams,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_TOOL_METHOD,
@@ -61,6 +64,7 @@ import {
   runTurn,
 } from './agentLoop.js';
 import { Conversation } from './conversation.js';
+import type { TurnChanges } from './turnChanges.js';
 import {
   type Model,
   ModelConfigError,
@@ -73,6 +77,44 @@ import {
 import { StorageRefused } from './storage.js';
 import type { Store } from './store.js';
 import { isToolName } from './tools.js';
+
+/** The name a turn is kept under: the id of its request, a text and a number apart. */
+const turnKey = (id: RequestId): string => JSON.stringify(id);
+
+/** The most files a note to the model names of each kind. */
+const MAX_NOTED_FILES = 50;
+
+/** What the model is told after a turn was taken back, or nothing when no file was. */
+function undoNote(
+  done: readonly { readonly path: string; readonly state: string }[],
+): string | undefined {
+  // Each name in quotes, so that a name is read as one name whatever it holds.
+  const named = (state: string): string | undefined => {
+    const paths = done.filter((file) => file.state === state).map((file) => file.path);
+    if (paths.length === 0) {
+      return undefined;
+    }
+    const shown = paths.slice(0, MAX_NOTED_FILES).map((path) => JSON.stringify(path));
+    const more = paths.length - shown.length;
+    return `${shown.join(', ')}${more > 0 ? ` and ${String(more)} more` : ''}`;
+  };
+  const restored = named('restored');
+  const removed = named('removed');
+  if (restored === undefined && removed === undefined) {
+    return undefined;
+  }
+  return [
+    '[The person took back the changes of an earlier turn.',
+    ...(restored === undefined
+      ? []
+      : [
+          `These files hold again what they held before it: ${restored}. Read a file again before you edit it.`,
+        ]),
+    ...(removed === undefined ? [] : [`These files, which that turn made, are gone: ${removed}.`]),
+  ]
+    .join(' ')
+    .concat(']');
+}
 
 /** The tools of a connection. */
 export interface ToolSet {
@@ -87,7 +129,18 @@ export interface ToolSet {
    * The tools for one conversation. Each conversation has its own, since a
    * tool can keep what that conversation was shown.
    */
-  forConversation(): readonly Tool[];
+  forConversation(): ConversationTools;
+}
+
+/** The tools of one conversation, and what they keep of its turns. */
+export interface ConversationTools {
+  readonly tools: readonly Tool[];
+  /**
+   * What the tools keep of the changes a turn makes to files, when they
+   * change files: told when a turn begins and ends, and asked to take a
+   * turn back.
+   */
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn'>;
 }
 
 export interface ServerOptions {
@@ -210,10 +263,12 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The tools of this connection: those given, until a workspace is opened. */
   let toolSet: ToolSet = {
     names: given.map((tool) => tool.definition.name),
-    forConversation: () => given,
+    forConversation: () => ({ tools: given }),
   };
   /** The tools of each conversation, made when it first needs them. */
-  const toolsOf = new WeakMap<Conversation, readonly Tool[]>();
+  const toolsOf = new WeakMap<Conversation, ConversationTools>();
+  /** The conversations of which a turn is being taken back. */
+  const undoing = new WeakSet<Conversation>();
   let model = options.model;
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
@@ -373,7 +428,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       } catch {
         // Nothing of the failure is told: it could hold a path.
         log('no tools are offered: the workspace could not be opened');
-        toolSet = { names: [], forConversation: () => [] };
+        toolSet = { names: [], forConversation: () => ({ tools: [] }) };
       }
     }
     approvals = request.params.approvals === true;
@@ -677,16 +732,20 @@ export async function serve(options: ServerOptions): Promise<void> {
       });
     };
     askLimits(model);
+    let changes: ConversationTools['changes'];
     try {
       const contextTokens = limits.get(model)?.contextTokens;
-      let tools = toolsOf.get(conversation);
-      if (tools === undefined) {
-        tools = toolSet.forConversation();
-        toolsOf.set(conversation, tools);
+      let own = toolsOf.get(conversation);
+      if (own === undefined) {
+        own = toolSet.forConversation();
+        toolsOf.set(conversation, own);
       }
+      changes = own.changes;
+      // The turn is known by the id of its request, which the client has.
+      changes?.begin(turnKey(request.id));
       const outcome = await runTurn({
         model,
-        tools,
+        tools: own.tools,
         ...(toolSet.system === undefined ? {} : { system: toolSet.system }),
         messages: turn.messages,
         signal: controller.signal,
@@ -765,7 +824,76 @@ export async function serve(options: ServerOptions): Promise<void> {
     } finally {
       // Has no effect when the turn has ended, even if the next one has begun.
       turn.end();
+      changes?.end(turnKey(request.id));
       running.delete(request.id);
+    }
+  };
+
+  /** Takes back what a turn changed in files, and answers what became of each. */
+  const undo = async (request: RequestMessage): Promise<void> => {
+    if (!isChatUndoParams(request.params)) {
+      await fail(request.id, ErrorCode.InvalidParams, 'chat/undo needs a conversation and a turn');
+      return;
+    }
+    const conversation = conversations.get(request.params.conversationId);
+    if (conversation === undefined) {
+      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
+      return;
+    }
+    // A tool that was stopped and still writes belongs to a turn that is not over.
+    if (conversation.busy || undoing.has(conversation) || conversation.unsettled.size > 0) {
+      await fail(
+        request.id,
+        CoreErrorCode.ConversationBusy,
+        'the last reply in this conversation has not ended',
+      );
+      return;
+    }
+    const nothing = async (): Promise<void> => {
+      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
+    };
+    const changes = toolsOf.get(conversation)?.changes;
+    if (changes === undefined) {
+      await nothing();
+      return;
+    }
+    // No turn of the conversation begins while one is taken back.
+    undoing.add(conversation);
+    try {
+      const done = await changes.undo(turnKey(request.params.requestId));
+      if (done === 'running') {
+        await fail(
+          request.id,
+          CoreErrorCode.ConversationBusy,
+          'the last reply in this conversation has not ended',
+        );
+        return;
+      }
+      if (done === 'nothing-kept') {
+        await nothing();
+        return;
+      }
+      // The model goes on from what it did, so it is told what no longer holds.
+      const note = undoNote(done);
+      if (note !== undefined) {
+        conversation.note(note);
+      }
+      const result: ChatUndoResult = {
+        files: done.map(({ folder, path, state, why }) => ({
+          root: folder,
+          path,
+          state,
+          ...(why === undefined ? {} : { why }),
+        })),
+        again: changes.turn !== undefined,
+      };
+      await reply(request.id, result);
+    } catch {
+      // Nothing of the failure is told: it could hold a path.
+      log('a turn could not be taken back');
+      await fail(request.id, ErrorCode.InternalError, 'the turn could not be taken back');
+    } finally {
+      undoing.delete(conversation);
     }
   };
 
@@ -824,6 +952,15 @@ export async function serve(options: ServerOptions): Promise<void> {
       answerApproval(request);
       return;
     }
+    if (request.method === CHAT_UNDO_METHOD) {
+      const task = undo(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
+      return;
+    }
     if (request.method !== CHAT_SEND_METHOD) {
       void fail(request.id, ErrorCode.MethodNotFound, `unknown method ${request.method}`);
       return;
@@ -849,7 +986,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    if (conversation.busy) {
+    if (conversation.busy || undoing.has(conversation)) {
       void fail(
         request.id,
         CoreErrorCode.ConversationBusy,

@@ -1,10 +1,9 @@
 import type { WorkspaceConfig } from '@icode/protocol';
 import { stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import type { Tool } from './agentLoop.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { listFilesTool, searchTextTool } from './searchTools.js';
-import type { ToolSet } from './server.js';
+import type { ConversationTools, ToolSet } from './server.js';
 import { Workspace } from './workspace.js';
 
 // The tools the core itself brings, made for the workspace a client gives.
@@ -80,14 +79,16 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
-  const forConversation = (): readonly Tool[] => [
-    // What a conversation was shown of a file is its own.
-    readFileTool(workspace, new ReadLedger()),
-    ...(program === undefined
-      ? []
-      : [searchTextTool(workspace, program), listFilesTool(workspace, program)]),
-  ];
-  const tools = forConversation();
+  const forConversation = (): ConversationTools => ({
+    tools: [
+      // What a conversation was shown of a file is its own.
+      readFileTool(workspace, new ReadLedger()),
+      ...(program === undefined
+        ? []
+        : [searchTextTool(workspace, program), listFilesTool(workspace, program)]),
+    ],
+  });
+  const { tools } = forConversation();
   const names = tools.map((tool) => tool.definition.name);
   const changing = tools.some((tool) => tool.changes);
   return { names, system: instructionsFor(names, changing), forConversation };

@@ -1,0 +1,404 @@
+import {
+  CoreErrorCode,
+  ErrorCode,
+  type Message,
+  PROTOCOL_VERSION,
+  isChatUndoResult,
+  isResponse,
+  parseMessage,
+} from '@icode/protocol';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createFileTool, editFileTool } from './editTools.js';
+import { ReadLedger, readFileTool } from './fileTools.js';
+import { serve } from './server.js';
+import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
+import { TurnChanges } from './turnChanges.js';
+import { Workspace } from './workspace.js';
+
+const folders: string[] = [];
+afterEach(async () => {
+  for (const folder of folders.splice(0)) {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+const READS: ScriptedReply = { steps: [{ tool: 'read_file', input: { path: 'src/a.ts' } }] };
+const EDITS: ScriptedReply = {
+  steps: [{ tool: 'edit_file', input: { path: 'src/a.ts', old_text: 'one', new_text: 'two' } }],
+};
+const ENDS: ScriptedReply = { steps: [{ text: 'Done.' }] };
+/** One turn that reads the file and changes it. */
+const CHANGES = [READS, EDITS, ENDS];
+
+/**
+ * A client connected to a core that runs in this process, on a folder of
+ * its own with the tools that change files. It accepts every change it is
+ * asked about, unless told to hold them.
+ */
+async function connect(replies: readonly ScriptedReply[], hold = false) {
+  const root = await mkdtemp(join(tmpdir(), 'icode-undo-server-'));
+  folders.push(root);
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, 'src', 'a.ts'), 'one\n');
+  const model = createScriptedModel(replies);
+  let made = 0;
+  let nextId = 100;
+  const received: Message[] = [];
+  const held: string[] = [];
+  /** Done once, at the moment a message that fits is written. */
+  const hooks: { fits: (message: Message) => boolean; act: () => void }[] = [];
+  const waiters: (() => void)[] = [];
+  const queue: (string | null)[] = [];
+  let wake: (() => void) | undefined;
+  async function* input(): AsyncIterable<string> {
+    for (;;) {
+      const next = queue.shift();
+      if (next === undefined) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      } else if (next === null) {
+        return;
+      } else {
+        yield next;
+      }
+    }
+  }
+  const send = (message: unknown): void => {
+    queue.push(message === null ? null : `${JSON.stringify(message)}\n`);
+    wake?.();
+  };
+  const accept = (approval: string): void => {
+    nextId += 1;
+    send({
+      jsonrpc: '2.0',
+      id: nextId,
+      method: 'chat/approve',
+      params: { approval, decision: 'accept' },
+    });
+  };
+  const closed = serve({
+    input: input(),
+    write: (text) => {
+      for (const line of text.split('\n')) {
+        if (line === '') {
+          continue;
+        }
+        const message = parseMessage(line);
+        received.push(message);
+        for (const hook of hooks.splice(0)) {
+          if (hook.fits(message)) {
+            hook.act();
+          } else {
+            hooks.push(hook);
+          }
+        }
+        if ('method' in message && message.method === 'chat/approval') {
+          const { approval } = message.params as { approval: string };
+          if (hold) {
+            held.push(approval);
+          } else {
+            accept(approval);
+          }
+        }
+      }
+      for (const waiter of waiters.splice(0)) {
+        waiter();
+      }
+    },
+    model,
+    openTools: async (config) => {
+      const workspace = await Workspace.open(config.folders);
+      return {
+        names: ['read_file', 'edit_file', 'create_file'],
+        forConversation: () => {
+          const ledger = new ReadLedger();
+          const changes = new TurnChanges(ledger);
+          return {
+            tools: [
+              readFileTool(workspace, ledger),
+              editFileTool(workspace, ledger, changes),
+              createFileTool(workspace, ledger, changes),
+            ],
+            changes,
+          };
+        },
+      };
+    },
+    createConversationId: () => {
+      made += 1;
+      return `c${String(made)}`;
+    },
+    info: { name: 'test-core', version: '0' },
+  });
+  const until = async (fits: (message: Message) => boolean): Promise<Message> => {
+    for (;;) {
+      const found = received.find(fits);
+      if (found) {
+        return found;
+      }
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  const response = async (id: number | string) =>
+    (await until((message) => isResponse(message) && message.id === id)) as Message & {
+      result?: Record<string, unknown>;
+      error?: { code: number };
+    };
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: PROTOCOL_VERSION,
+      client: { name: 'test', version: '0' },
+      workspace: { folders: [root] },
+      approvals: true,
+    },
+  });
+  // Opening the workspace takes a moment, and nothing else is taken before it.
+  await response(1);
+  send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
+  // The workspace is open and the conversation is there before anything else is asked.
+  await response(2);
+  return {
+    root,
+    model,
+    held,
+    accept,
+    until,
+    response,
+    text: () => readFile(join(root, 'src', 'a.ts'), 'utf8'),
+    write: (content: string) => writeFile(join(root, 'src', 'a.ts'), content),
+    /** Sends a message and waits for the turn to end. */
+    chat: async (id: number | string, conversationId = 'c1') => {
+      send({ jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId, text: 'Go.' } });
+      return response(id);
+    },
+    /** Sends a message at the very moment the answer to a request is written. */
+    chatOnAnswerTo: (answered: number, id: number) => {
+      hooks.push({
+        fits: (message) => isResponse(message) && message.id === answered,
+        act: () => {
+          send({
+            jsonrpc: '2.0',
+            id,
+            method: 'chat/send',
+            params: { conversationId: 'c1', text: 'Go.' },
+          });
+        },
+      });
+    },
+    create: async (id: number) => {
+      send({ jsonrpc: '2.0', id, method: 'conversation/create' });
+      return response(id);
+    },
+    begin: (id: number, conversationId = 'c1') => {
+      send({ jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId, text: 'Go.' } });
+    },
+    undo: async (id: number, params: unknown) => {
+      send({ jsonrpc: '2.0', id, method: 'chat/undo', params });
+      return response(id);
+    },
+    end: async () => {
+      send(null);
+      await closed;
+    },
+  };
+}
+
+describe('taking a turn back at the request of the client', () => {
+  it('puts the files back, and answers what became of each', async () => {
+    const client = await connect(CHANGES);
+    expect((await client.chat(3)).result).toMatchObject({ stopReason: 'end' });
+    expect(await client.text()).toBe('two\n');
+
+    const answer = await client.undo(4, { conversationId: 'c1', requestId: 3 });
+
+    expect(answer.result).toStrictEqual({
+      files: [{ root: client.root, path: 'src/a.ts', state: 'restored' }],
+      again: false,
+    });
+    expect(isChatUndoResult(answer.result)).toBe(true);
+    expect(await client.text()).toBe('one\n');
+    await client.end();
+  });
+
+  it('tells the model with the next message which files were put back', async () => {
+    const client = await connect([...CHANGES, ENDS]);
+    await client.chat(3);
+    await client.undo(4, { conversationId: 'c1', requestId: 3 });
+
+    await client.chat(5);
+
+    const said = client.model.asked.at(-1)?.messages.at(-1);
+    expect(said?.role).toBe('user');
+    expect(said?.parts).toHaveLength(2);
+    expect(said?.parts[0]).toMatchObject({ kind: 'text' });
+    const note = said?.parts[0]?.kind === 'text' ? said.parts[0].text : '';
+    expect(note).toContain('src/a.ts');
+    expect(note).toContain('Read a file again');
+    expect(said?.parts[1]).toStrictEqual({ kind: 'text', text: 'Go.' });
+    await client.end();
+  });
+
+  it('has the file read again before the model edits it once more', async () => {
+    const client = await connect([...CHANGES, EDITS, ENDS]);
+    await client.chat(3);
+    await client.undo(4, { conversationId: 'c1', requestId: 3 });
+
+    await client.chat(5);
+
+    expect(await client.text()).toBe('one\n');
+    await client.end();
+  });
+
+  it('leaves a file the person changed since, says why, and tells the model nothing', async () => {
+    const client = await connect([...CHANGES, ENDS]);
+    await client.chat(3);
+    await client.write('two\nmine\n');
+
+    const answer = await client.undo(4, { conversationId: 'c1', requestId: 3 });
+
+    expect(answer.result).toStrictEqual({
+      files: [
+        {
+          root: client.root,
+          path: 'src/a.ts',
+          state: 'left',
+          why: 'it was changed since the turn',
+        },
+      ],
+      again: false,
+    });
+    expect(await client.text()).toBe('two\nmine\n');
+    await client.chat(5);
+    expect(client.model.asked.at(-1)?.messages.at(-1)?.parts).toHaveLength(1);
+    await client.end();
+  });
+
+  it('says when asking again can put more back', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    // Something stands in its place for a moment that is no file.
+    await rm(join(client.root, 'src', 'a.ts'));
+    await mkdir(join(client.root, 'src', 'a.ts'));
+
+    const first = await client.undo(4, { conversationId: 'c1', requestId: 3 });
+    expect(first.result).toMatchObject({ files: [{ state: 'left' }], again: true });
+    await rm(join(client.root, 'src', 'a.ts'), { recursive: true });
+    await client.write('two\n');
+    const second = await client.undo(5, { conversationId: 'c1', requestId: 3 });
+
+    expect(second.result).toMatchObject({ files: [{ state: 'restored' }], again: false });
+    expect(await client.text()).toBe('one\n');
+    await client.end();
+  });
+
+  it('takes a turn back once, and no turn that changed nothing or is not known', async () => {
+    const client = await connect([...CHANGES, ENDS]);
+    await client.chat(3);
+    await client.chat(4);
+
+    // The turn of request 4 changed nothing, and what request 3 changed is still kept.
+    for (const requestId of [4, 99, '3']) {
+      const answer = await client.undo(10 + Number(requestId), { conversationId: 'c1', requestId });
+      expect(answer.error?.code).toBe(CoreErrorCode.NothingToUndo);
+    }
+    expect(await client.text()).toBe('two\n');
+    expect((await client.undo(5, { conversationId: 'c1', requestId: 3 })).result).toBeDefined();
+    expect((await client.undo(6, { conversationId: 'c1', requestId: 3 })).error?.code).toBe(
+      CoreErrorCode.NothingToUndo,
+    );
+    expect(await client.text()).toBe('one\n');
+    await client.end();
+  });
+
+  it('keeps the turns of two conversations apart', async () => {
+    const client = await connect(CHANGES);
+    await client.create(3);
+    await client.chat(4);
+
+    expect((await client.undo(5, { conversationId: 'c2', requestId: 4 })).error?.code).toBe(
+      CoreErrorCode.NothingToUndo,
+    );
+    expect((await client.undo(6, { conversationId: 'c9', requestId: 4 })).error?.code).toBe(
+      CoreErrorCode.UnknownConversation,
+    );
+    expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it('keeps the changes of a turn that begins the moment the one before is answered', async () => {
+    const again: ScriptedReply = {
+      steps: [
+        { tool: 'edit_file', input: { path: 'src/a.ts', old_text: 'two', new_text: 'three' } },
+      ],
+    };
+    const client = await connect([...CHANGES, again, ENDS]);
+    client.chatOnAnswerTo(3, 4);
+    await client.chat(3);
+    await client.response(4);
+    expect(await client.text()).toBe('three\n');
+
+    const answer = await client.undo(5, { conversationId: 'c1', requestId: 4 });
+
+    expect(answer.result).toMatchObject({ files: [{ state: 'restored' }] });
+    expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it('takes a file away that the turn made, and tells the model that it is gone', async () => {
+    const creates: ScriptedReply = {
+      steps: [{ tool: 'create_file', input: { path: 'src/new, [1].ts', content: 'x\n' } }],
+    };
+    const client = await connect([creates, ENDS, ENDS]);
+    await client.chat(3);
+
+    const answer = await client.undo(4, { conversationId: 'c1', requestId: 3 });
+
+    expect(answer.result).toStrictEqual({
+      files: [{ root: client.root, path: 'src/new, [1].ts', state: 'removed' }],
+      again: false,
+    });
+    await client.chat(5);
+    const said = client.model.asked.at(-1)?.messages.at(-1)?.parts[0];
+    expect(said).toStrictEqual({
+      kind: 'text',
+      text: '[The person took back the changes of an earlier turn. These files, which that turn made, are gone: "src/new, [1].ts".]\n\n',
+    });
+    await client.end();
+  });
+
+  it('takes nothing back while a turn of the conversation runs', async () => {
+    const client = await connect([...CHANGES, READS, EDITS, ENDS], true);
+    client.begin(3);
+    await client.until(() => client.held.length === 1);
+    client.accept(client.held[0] ?? '');
+    await client.response(3);
+    expect(await client.text()).toBe('two\n');
+    // The next turn waits for the person, and is not over.
+    client.begin(4);
+    await client.until(() => client.model.asked.length === 5);
+
+    const answer = await client.undo(5, { conversationId: 'c1', requestId: 3 });
+
+    expect(answer.error?.code).toBe(CoreErrorCode.ConversationBusy);
+    expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['no turn', { conversationId: 'c1' }],
+    ['no conversation', { requestId: 3 }],
+  ])('refuses a request with %s', async (_, params) => {
+    const client = await connect([]);
+
+    expect((await client.undo(3, params)).error?.code).toBe(ErrorCode.InvalidParams);
+    await client.end();
+  });
+});

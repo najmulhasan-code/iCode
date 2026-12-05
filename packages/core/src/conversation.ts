@@ -45,6 +45,17 @@ export class Conversation {
    * ended yet. While one is there, no tool that changes something is started.
    */
   readonly unsettled = new Set<Promise<unknown>>();
+  /** What the model is told with the next message of the user, and has not been told yet. */
+  #notes: string[] = [];
+
+  /**
+   * Has the model told something with the next message of the user: what
+   * happened to its work between two turns. It stays to be told until a
+   * turn is kept that told it.
+   */
+  note(text: string): void {
+    this.#notes.push(text);
+  }
 
   /** Whether a turn has begun and not yet ended. */
   get busy(): boolean {
@@ -67,9 +78,17 @@ export class Conversation {
     // follow one another.
     const before = this.#messages.at(-1);
     const joins = before?.role === 'user';
-    const user: ChatMessage = joins
-      ? { role: 'user', parts: [...before.parts, { kind: 'text', text }] }
-      : textMessage('user', text);
+    // Notes come before what the person wrote, each as a text of its own.
+    const notes = [...this.#notes];
+    // An empty line after each: a model is given the texts of a message as one.
+    const said: MessagePart[] = [...notes.map((note) => `${note}\n\n`), text].map((part) => ({
+      kind: 'text',
+      text: part,
+    }));
+    const user: ChatMessage =
+      joins || notes.length > 0
+        ? { role: 'user', parts: [...(joins ? before.parts : []), ...said] }
+        : textMessage('user', text);
     const kept = joins ? this.#messages.slice(0, -1) : this.#messages;
     const endWith = (added: readonly ChatMessage[], acted: boolean): boolean => {
       // A turn that has ended is no longer the current one, so a late or
@@ -87,6 +106,8 @@ export class Conversation {
         this.#messages.pop();
       }
       this.#messages.push(user, ...added);
+      // Told now. A note that came while the turn ran waits for the next.
+      this.#notes = this.#notes.slice(notes.length);
       return true;
     };
     const turn: Turn = {
