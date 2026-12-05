@@ -2,27 +2,31 @@ import type { ToolNote } from '../../src/panelProtocol';
 
 // The words and the icon of one tool request in a reply. A request is said
 // as what iCode is doing while it runs, and as what it did once it ended.
+//
+// The name of a tool is whatever a model wrote. It is looked up in maps,
+// which hold only what was put into them: a name such as "constructor"
+// finds nothing there, as it would in an object.
 
 /** For each tool: doing it, having done it, and not having done it. */
-const VERBS: Readonly<Record<string, readonly [string, string, string]>> = {
-  read_file: ['Reading', 'Read', 'Could not read'],
-  search_text: ['Searching for', 'Searched for', 'Could not search for'],
-  list_files: ['Listing files', 'Listed files', 'Could not list files'],
-};
+const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
+  ['read_file', ['Reading', 'Read', 'Could not read']],
+  ['search_text', ['Searching for', 'Searched for', 'Could not search for']],
+  ['list_files', ['Listing files', 'Listed files', 'Could not list files']],
+]);
 
 /** One of the editor's own icons for each tool. */
-const ICONS: Readonly<Record<string, string>> = {
-  read_file: 'file',
-  search_text: 'search',
-  list_files: 'list-tree',
-};
+const ICONS: ReadonlyMap<string, string> = new Map([
+  ['read_file', 'file'],
+  ['search_text', 'search'],
+  ['list_files', 'list-tree'],
+]);
 
 /** What a request that was never run, or not to its end, is said to be. */
-const NOT_DONE: Readonly<Record<string, string>> = {
-  refused: 'not run',
-  cancelled: 'not run, the reply was stopped first',
-  interrupted: 'stopped while it ran',
-};
+const NOT_DONE: ReadonlyMap<string, string> = new Map([
+  ['refused', 'not run'],
+  ['cancelled', 'not run, the reply was stopped first'],
+  ['interrupted', 'stopped while it ran'],
+]);
 
 export interface ToolLine {
   readonly icon: string;
@@ -40,14 +44,14 @@ export interface ToolLine {
  * that has ended, such a request was stopped with the reply.
  */
 export function toolLine(note: ToolNote, live: boolean): ToolLine {
-  const known = VERBS[note.name];
+  const known = VERBS.get(note.name);
   const [doing, done, failed] = known ?? ['Running', 'Ran', 'Could not run'];
   // A tool without words of its own is named as it is.
   const about = (known === undefined ? [note.name, note.target ?? ''] : [note.target ?? ''])
     .join(' ')
     .trim();
   const say = (verb: string): string => (about === '' ? verb : `${verb} ${about}`);
-  const icon = ICONS[note.name] ?? 'tools';
+  const icon = ICONS.get(note.name) ?? 'tools';
   if (note.state === undefined) {
     return live
       ? { icon, label: say(doing), running: true }
@@ -61,7 +65,7 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
       running: false,
     };
   }
-  const detail = note.state === 'failed' ? note.summary : NOT_DONE[note.state];
+  const detail = note.state === 'failed' ? note.summary : NOT_DONE.get(note.state);
   return {
     icon: 'error',
     label: say(failed),

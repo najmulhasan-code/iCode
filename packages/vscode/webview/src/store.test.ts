@@ -613,3 +613,44 @@ describe('the tools of a reply', () => {
     ]);
   });
 });
+
+describe('the text of a reply whose steps the page did not all receive', () => {
+  const parts = [
+    { kind: 'text', text: 'Before.' },
+    { kind: 'tool', call: 0, name: 'read_file', state: 'succeeded' },
+    { kind: 'text', text: 'After.' },
+  ];
+
+  it('is that of the parts the extension recorded, when the reply ends', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // The step of the tool between the two pieces never arrived.
+    page.store.receive({ type: 'text', id, text: 'Before.' });
+    page.store.receive({ type: 'text', id, text: 'After.' });
+    page.store.receive({ type: 'end', id, stopReason: 'end', parts });
+
+    expect(page.state().entries.at(-1)).toMatchObject({ text: 'Before.\n\nAfter.', parts });
+  });
+
+  it('is that of the parts the extension recorded, when the request fails', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // A piece of the text never arrived either.
+    page.store.receive({ type: 'text', id, text: 'Before.' });
+    page.store.receive({ type: 'error', id, message: 'Failed.', parts });
+
+    expect(page.state().entries.at(-2)).toMatchObject({ text: 'Before.\n\nAfter.', parts });
+  });
+
+  it('is what the page gathered when the extension recorded no parts', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'text', id, text: 'Plain.' });
+    page.store.receive({ type: 'end', id, stopReason: 'end' });
+
+    expect(page.state().entries.at(-1)).toMatchObject({ text: 'Plain.' });
+  });
+});

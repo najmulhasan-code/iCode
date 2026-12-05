@@ -122,3 +122,15 @@ describe('a reply in which tools were asked for', () => {
     expect(html).not.toContain('tool-step');
   });
 });
+
+describe('a reply with a request for a tool that does not exist', () => {
+  it.each(['constructor', '__proto__'])('is drawn, whatever the name is: %s', (name) => {
+    const html = draw({
+      text: '',
+      parts: [{ kind: 'tool', call: 0, name, state: 'refused' }],
+      thinking: [],
+    });
+
+    expect(html).toContain(`Could not run ${name}`);
+  });
+});

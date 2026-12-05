@@ -410,6 +410,9 @@ export class ChatStore {
     // The extension's own record of the reply in order, when tools were asked for.
     const steps: { parts?: readonly ReplyPart[] } =
       data.parts === undefined ? {} : { parts: data.parts };
+    // With them, the text is theirs too: a step that never arrived here
+    // must not leave the text and the parts of one reply apart.
+    const text = data.parts === undefined ? pending.reply : textOf(data.parts);
     // The extension's own record of the thinking, with every block ended.
     const thought: { thinking?: readonly ThinkingNote[] } =
       data.thinking === undefined ? {} : { thinking: data.thinking };
@@ -419,7 +422,7 @@ export class ChatStore {
         { kind: 'user', text: pending.text },
         {
           kind: 'reply',
-          text: pending.reply,
+          text,
           stopReason: data.stopReason,
           ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
           ...thought,
@@ -453,8 +456,8 @@ export class ChatStore {
       return;
     }
     const entries: ChatEntry[] = [...this.#state.entries, { kind: 'user', text: pending.text }];
-    if (pending.reply !== '' || data.thinking !== undefined || data.parts !== undefined) {
-      entries.push({ kind: 'reply', text: pending.reply, ...thought, ...steps });
+    if (text !== '' || data.thinking !== undefined || data.parts !== undefined) {
+      entries.push({ kind: 'reply', text, ...thought, ...steps });
     }
     entries.push({
       kind: 'error',

@@ -72,3 +72,22 @@ describe('the line of a tool request', () => {
     );
   });
 });
+
+describe('a tool whose name is also a name every object has', () => {
+  it.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])(
+    'is drawn as a tool without words of its own: %s',
+    (name) => {
+      expect(toolLine({ call: 0, name, state: 'refused' }, false)).toEqual({
+        icon: 'error',
+        label: `Could not run ${name}`,
+        detail: 'not run',
+        running: false,
+      });
+      expect(toolLine({ call: 0, name }, true)).toEqual({
+        icon: 'tools',
+        label: `Running ${name}`,
+        running: true,
+      });
+    },
+  );
+});
