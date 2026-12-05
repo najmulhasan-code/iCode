@@ -37,6 +37,53 @@ export interface Located {
   readonly root: string;
   /** The same folder as the client gave it: the name the client knows it by. */
   readonly folder: string;
+  /**
+   * Whether the path is one through which a change can become something
+   * that runs by itself. A change to it always waits for the person.
+   */
+  readonly guarded: boolean;
+}
+
+/**
+ * Folders whose files the editor or the host of the repository starts
+ * things from: tasks and settings of the editor, the setup of a container,
+ * hooks of commits, pipelines.
+ */
+const STARTING_FOLDERS: ReadonlySet<string> = new Set([
+  '.vscode',
+  '.devcontainer',
+  '.husky',
+  '.github',
+  '.circleci',
+]);
+
+/** Files of the same kind that stand alone, by their whole name. */
+const STARTING_FILES: ReadonlySet<string> = new Set([
+  '.devcontainer.json',
+  '.pre-commit-config.yaml',
+  'lefthook.yml',
+  '.lefthook.yml',
+  '.gitlab-ci.yml',
+]);
+
+/**
+ * Whether a path, as its names in order, is one through which a change
+ * can become something that runs by itself: configuration from which the
+ * editor or the host of the repository starts something without the person
+ * running anything. It does not cover what the person runs themselves,
+ * such as a build file, nor code that a program they started watches.
+ */
+export function startsThings(names: readonly string[]): boolean {
+  // In any folder on the way: a part of a larger project has its own. And
+  // whatever the case of the letters, which some disks do not tell apart.
+  const lower = names.map((name) => name.toLowerCase());
+  const last = lower.at(-1) ?? '';
+  return (
+    lower.some((name) => STARTING_FOLDERS.has(name)) ||
+    STARTING_FILES.has(last) ||
+    // A workspace of the editor in one file, with tasks and settings like the folder.
+    last.endsWith('.code-workspace')
+  );
 }
 
 /** Why a path is not used. Written for the model to read and act on. */
@@ -309,6 +356,13 @@ export class Workspace {
       }
     }
     const folder = this.#given[this.#roots.indexOf(inside.root)] ?? inside.root;
-    return { real, relative: names.join('/'), exists, root: inside.root, folder };
+    // Judged under every name the path has, and with the names of the
+    // folder of the workspace itself: a folder that is opened as the
+    // workspace keeps what it is.
+    const guarded =
+      views.some((view) => startsThings(view)) ||
+      startsThings([...inside.root.split(/[\\/]/), '']) ||
+      startsThings([...folder.split(/[\\/]/), '']);
+    return { real, relative: names.join('/'), exists, root: inside.root, folder, guarded };
   }
 }
