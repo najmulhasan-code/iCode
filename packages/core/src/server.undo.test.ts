@@ -11,12 +11,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createFileTool, editFileTool } from './editTools.js';
-import { ReadLedger, readFileTool } from './fileTools.js';
+import { openBuiltinTools } from './builtinTools.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
-import { TurnChanges } from './turnChanges.js';
-import { Workspace } from './workspace.js';
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -38,7 +35,7 @@ const CHANGES = [READS, EDITS, ENDS];
  * its own with the tools that change files. It accepts every change it is
  * asked about, unless told to hold them.
  */
-async function connect(replies: readonly ScriptedReply[], hold = false) {
+async function connect(replies: readonly ScriptedReply[], hold = false, edits?: string) {
   const root = await mkdtemp(join(tmpdir(), 'icode-undo-server-'));
   folders.push(root);
   await mkdir(join(root, 'src'));
@@ -48,6 +45,8 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
   let nextId = 100;
   const received: Message[] = [];
   const held: string[] = [];
+  /** Whether each change waited for the person, in the order they came. */
+  const asks: boolean[] = [];
   /** Done once, at the moment a message that fits is written. */
   const hooks: { fits: (message: Message) => boolean; act: () => void }[] = [];
   const waiters: (() => void)[] = [];
@@ -97,7 +96,8 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
           }
         }
         if ('method' in message && message.method === 'chat/approval') {
-          const { approval } = message.params as { approval: string };
+          const { approval, ask } = message.params as { approval: string; ask: boolean };
+          asks.push(ask);
           if (hold) {
             held.push(approval);
           } else {
@@ -110,24 +110,8 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
       }
     },
     model,
-    openTools: async (config) => {
-      const workspace = await Workspace.open(config.folders);
-      return {
-        names: ['read_file', 'edit_file', 'create_file'],
-        forConversation: () => {
-          const ledger = new ReadLedger();
-          const changes = new TurnChanges(ledger);
-          return {
-            tools: [
-              readFileTool(workspace, ledger),
-              editFileTool(workspace, ledger, changes),
-              createFileTool(workspace, ledger, changes),
-            ],
-            changes,
-          };
-        },
-      };
-    },
+    // The tools as the engine itself makes them for a client that shows changes.
+    openTools: (config, offer) => openBuiltinTools(config, undefined, offer),
     createConversationId: () => {
       made += 1;
       return `c${String(made)}`;
@@ -157,15 +141,18 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
       client: { name: 'test', version: '0' },
       workspace: { folders: [root] },
       approvals: true,
+      ...(edits === undefined ? {} : { edits }),
     },
   });
   // Opening the workspace takes a moment, and nothing else is taken before it.
-  await response(1);
+  const opened = await response(1);
   send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
   // The workspace is open and the conversation is there before anything else is asked.
   await response(2);
   return {
     root,
+    opened,
+    asks,
     model,
     held,
     accept,
@@ -211,6 +198,15 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
 }
 
 describe('taking a turn back at the request of the client', () => {
+  it('works with the tools the engine offers a client that shows changes', async () => {
+    const client = await connect(CHANGES);
+
+    expect(client.opened.result?.tools).toEqual(['read_file', 'edit_file', 'create_file']);
+    await client.chat(3);
+    expect(client.model.asked[0]?.system).toContain('Your tools read and change the files');
+    await client.end();
+  });
+
   it('puts the files back, and answers what became of each', async () => {
     const client = await connect(CHANGES);
     expect((await client.chat(3)).result).toMatchObject({ stopReason: 'end' });
@@ -399,6 +395,29 @@ describe('taking a turn back at the request of the client', () => {
     const client = await connect([]);
 
     expect((await client.undo(3, params)).error?.code).toBe(ErrorCode.InvalidParams);
+    await client.end();
+  });
+});
+
+describe('whether a change of the real tools waits for the person', () => {
+  const creates = (path: string): ScriptedReply => ({
+    steps: [{ tool: 'create_file', input: { path, content: '{}' } }],
+  });
+
+  it('does not for an ordinary file when the person chose that, and does for a guarded one', async () => {
+    const client = await connect([...CHANGES, creates('app.code-workspace'), ENDS], false, 'auto');
+    await client.chat(3);
+    await client.chat(4);
+
+    expect(client.asks).toEqual([false, true]);
+    await client.end();
+  });
+
+  it('does for every change when the person did not choose otherwise', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+
+    expect(client.asks).toEqual([true]);
     await client.end();
   });
 });

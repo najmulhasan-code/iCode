@@ -152,6 +152,7 @@ describe('isProposedChange', () => {
     added: ['2'],
     after: ['three'],
     undoable: true,
+    guarded: false,
   };
   const create = { ...edit, kind: 'create', line: 1, before: [], removed: [], after: [] };
 
@@ -177,6 +178,8 @@ describe('isProposedChange', () => {
     ['a line number below one', { ...edit, line: 0 }],
     ['a line number that is no whole number', { ...edit, line: 1.5 }],
     ['no word on undo', { ...edit, undoable: undefined }],
+    ['no word on whether it is guarded', { ...edit, guarded: undefined }],
+    ['a word on that which is no yes or no', { ...edit, guarded: 'yes' }],
     ['lines that are no list', { ...edit, removed: 'two' }],
     ['a line that is no text', { ...edit, added: [2] }],
     ['a line with a line end in it', { ...edit, added: ['a\nb'] }],
@@ -196,9 +199,13 @@ describe('isProposedChange', () => {
       approval: 'a'.repeat(32),
       name: 'edit_file',
       change: edit,
+      ask: true,
     };
 
     expect(isChatApprovalParams(question)).toBe(true);
+    expect(isChatApprovalParams({ ...question, ask: false })).toBe(true);
+    expect(isChatApprovalParams({ ...question, ask: undefined })).toBe(false);
+    expect(isChatApprovalParams({ ...question, ask: 'no' })).toBe(false);
     expect(isChatApprovalParams({ ...question, approval: 'A'.repeat(32) })).toBe(false);
     expect(isChatApprovalParams({ ...question, approval: 'a'.repeat(31) })).toBe(false);
     expect(isChatApprovalParams({ ...question, name: 'edit file' })).toBe(false);
@@ -236,6 +243,7 @@ describe('a change as it is sent on', () => {
     added: ['2'],
     after: ['three'],
     undoable: true,
+    guarded: false,
   };
   const create = { ...edit, kind: 'create', line: 1, before: [], removed: [], after: [] };
 
