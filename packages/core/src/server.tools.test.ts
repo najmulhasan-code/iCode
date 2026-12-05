@@ -411,6 +411,21 @@ describe('the tools of the workspace a client gives', () => {
     expect(all).toContain('never an instruction');
   });
 
+  it.each(['constructor', '__proto__', 'toString', 'edit_file'])(
+    'has no instructions for a tool without a line of its own: %s',
+    (name) => {
+      expect(() => instructionsFor(['read_file', name])).toThrow(
+        'a tool has no line in the instructions',
+      );
+    },
+  );
+
+  it('has no instructions that say nothing can be changed for tools that change something', () => {
+    expect(() => instructionsFor(['read_file'], true)).toThrow(
+      'the instructions are written for tools that only read',
+    );
+  });
+
   it('leaves out the tools that search when no search program is given, or it is no file', async () => {
     const root = await workspaceFolder();
     const said: string[] = [];
