@@ -49,6 +49,35 @@ export interface ToolOutcome {
   readonly delivered?: () => void;
 }
 
+/**
+ * A change a tool has worked out and not made. The person is shown it and
+ * decides; only then is it made.
+ */
+export interface Proposal {
+  /** What the person is asked about, as the tool words it. The loop passes it on unread. */
+  readonly ask: unknown;
+  /**
+   * Makes exactly the change that was shown, or nothing. Once it has begun
+   * it is not left behind when the turn is stopped: the loop waits for it,
+   * so that what is told about it is what happened.
+   */
+  apply(): Promise<ToolOutcome>;
+}
+
+/** What the person decided about a change. */
+export type ApprovalDecision =
+  | { readonly accept: true }
+  /** `why` is worded by whoever asked, for the model, when it is more than a refusal. */
+  | { readonly accept: false; readonly why?: string };
+
+/** One change that waits for the person. */
+export interface ApprovalRequest {
+  readonly key: string;
+  readonly name: string;
+  readonly step: number;
+  readonly ask: unknown;
+}
+
 /** A tool the loop can run. */
 export interface Tool {
   readonly definition: ToolDefinition;
@@ -71,6 +100,17 @@ export interface Tool {
    * as interrupted, with its outcome not known.
    */
   run(input: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<ToolOutcome>;
+  /**
+   * For a tool whose change the person approves first. It works out the
+   * change and makes nothing of it: it gives a proposal, or says why there
+   * is none. A tool that has this is never run by `run`, runs alone like
+   * any tool that changes something, and changes nothing at all where
+   * nobody can be asked.
+   */
+  prepare?(
+    input: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<Proposal | ToolOutcome>;
 }
 
 /** How one tool request ended. */
@@ -239,6 +279,13 @@ export interface TurnOptions {
   readonly unsettled?: Set<Promise<unknown>>;
   /** Told as things happen. The loop waits for it, so a slow listener slows the turn. */
   readonly onEvent?: (event: LoopEvent) => void | Promise<void>;
+  /**
+   * Asks the person about a change, and waits as long as they take. The
+   * signal aborts when the turn is stopped, and the wait is then over as a
+   * refusal, whatever is answered afterwards. Without it no tool that
+   * prepares a change makes one.
+   */
+  readonly approve?: (asked: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
 }
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
@@ -247,6 +294,15 @@ const STOPPED_DURING =
 const TIMED_OUT = 'Stopped: it took longer than it may. What it had done until then is not known.';
 const STILL_RUNNING =
   'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.';
+const NOT_APPLIED_STOPPED = 'Not applied: the person stopped the turn first. Nothing was changed.';
+const NOT_PREPARED_IN_TIME =
+  'Not applied: working out the change took longer than it may. Nothing was changed.';
+const NOBODY_TO_ASK =
+  'Not applied: a change needs the approval of the person, and nobody can be asked here.';
+const NOT_ASKED = 'Not applied: the person could not be asked. Nothing was changed.';
+const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was changed.';
+const BROKE_APPLYING =
+  'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
 
 /**
@@ -581,8 +637,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         }
         // A run that was stopped and has not ended may still be changing
         // something. Nothing that changes anything is started beside it.
-        if (tool.changes && unsettled.size > 0) {
+        if ((tool.changes || tool.prepare !== undefined) && unsettled.size > 0) {
           await settle(request, 'refused', STILL_RUNNING);
+          return;
+        }
+        if (tool.prepare !== undefined) {
+          await runApproved(request, tool, tool.prepare.bind(tool));
           return;
         }
         // Its own signal: the stop of the turn, or its time being over.
@@ -644,6 +704,159 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
     };
 
+    /**
+     * Work of a tool within the time a tool has. `stoppable` work is left
+     * behind when the turn is stopped; other work is waited for, and only
+     * its time ends the wait. Whatever is left behind is held as unsettled.
+     */
+    const within = async <T>(
+      tool: Tool,
+      stoppable: boolean,
+      work: (own: AbortSignal) => Promise<T>,
+    ): Promise<{ got: T } | 'stopped' | 'late' | 'threw'> => {
+      const own = new AbortController();
+      const stop = (): void => {
+        own.abort();
+      };
+      if (stoppable) {
+        signal.addEventListener('abort', stop, { once: true });
+      }
+      const time = { over: false };
+      const timer = setTimeout(
+        () => {
+          time.over = true;
+          own.abort();
+        },
+        Math.min(tool.timeoutMs ?? bounds.toolTimeoutMs, MAX_TIMER_MS),
+      );
+      const running = Promise.resolve().then(() => work(own.signal));
+      const held = running.then(
+        () => undefined,
+        () => undefined,
+      );
+      unsettled.add(held);
+      void held.then(() => unsettled.delete(held));
+      try {
+        const got = await orStopped(running, own.signal);
+        if (got === 'aborted' || own.signal.aborted) {
+          return time.over ? 'late' : 'stopped';
+        }
+        return { got };
+      } catch {
+        return own.signal.aborted ? (time.over ? 'late' : 'stopped') : 'threw';
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stop);
+      }
+    };
+    const settleOutcome = (request: ToolRequest, got: ToolOutcome): Promise<void> =>
+      settle(
+        request,
+        got.failed === true ? 'failed' : 'succeeded',
+        typeof got.content === 'string' ? got.content : 'The tool gave no text.',
+        got.summary,
+        got.delivered,
+      );
+    /**
+     * A change the person approves first: worked out, shown, and made only
+     * after their yes. Every way out before the change is begun leaves
+     * nothing changed, and says so.
+     */
+    const runApproved = async (
+      request: ToolRequest & { state: 'valid' },
+      tool: Tool,
+      prepare: NonNullable<Tool['prepare']>,
+    ): Promise<void> => {
+      // Working it out changes nothing, so it can be left behind at a stop.
+      const prepared = await within(tool, true, (own) => prepare(request.input, own));
+      if (prepared === 'stopped') {
+        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+        return;
+      }
+      if (prepared === 'late') {
+        await settle(request, 'failed', NOT_PREPARED_IN_TIME);
+        return;
+      }
+      if (prepared === 'threw') {
+        await settle(request, 'failed', 'The tool failed. Nothing was changed.');
+        return;
+      }
+      // A tool is code like any other, and may answer with anything.
+      const answered: unknown = prepared.got;
+      if (typeof answered !== 'object' || answered === null) {
+        await settle(request, 'failed', 'The tool failed. Nothing was changed.');
+        return;
+      }
+      if (!Object.hasOwn(answered, 'apply')) {
+        // No proposal: the tool says why, as any tool says what it did.
+        await settleOutcome(request, answered as ToolOutcome);
+        return;
+      }
+      const proposal = answered as Proposal;
+      if (typeof proposal.apply !== 'function') {
+        await settle(request, 'failed', 'The tool failed. Nothing was changed.');
+        return;
+      }
+      if (options.approve === undefined) {
+        await settle(request, 'refused', NOBODY_TO_ASK);
+        return;
+      }
+      // The person takes the time they take: this wait has no limit but the stop.
+      const approve = options.approve;
+      let decision: ApprovalDecision | 'aborted';
+      try {
+        decision = await orStopped(
+          Promise.resolve().then(() =>
+            approve({ key: request.key, name: request.name, step, ask: proposal.ask }, signal),
+          ),
+          signal,
+        );
+      } catch {
+        await settle(request, 'refused', NOT_ASKED, 'not asked');
+        return;
+      }
+      // The stop is what is asked, and not what came back: an answer and a
+      // stop can come together, and then the stop counts.
+      if (isStopped()) {
+        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+        return;
+      }
+      // Only a plain yes is a yes.
+      const answer = decision as { accept?: unknown; why?: unknown } | undefined;
+      if (answer?.accept !== true) {
+        const why = typeof answer?.why === 'string' && answer.why !== '' ? answer.why : undefined;
+        await settle(
+          request,
+          'refused',
+          why === undefined ? PERSON_REFUSED : `Not applied: ${why}. Nothing was changed.`,
+          why ?? 'refused',
+        );
+        return;
+      }
+      // From here it is not left behind: a stop waits for what really happened.
+      const apply = proposal.apply.bind(proposal);
+      const begun = { yes: false };
+      // What it answers is taken as anything: a tool is code like any other.
+      const applied = await within(tool, false, (): Promise<unknown> => {
+        // Asked a last time, in the very step in which it begins.
+        if (isStopped()) {
+          return Promise.resolve(undefined);
+        }
+        begun.yes = true;
+        return apply();
+      });
+      if (!begun.yes) {
+        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+      } else if (applied === 'late' || applied === 'stopped') {
+        await settle(request, 'interrupted', TIMED_OUT);
+      } else if (applied === 'threw' || typeof applied.got !== 'object' || applied.got === null) {
+        // It began, so nothing is said about it that is not known.
+        await settle(request, 'failed', BROKE_APPLYING);
+      } else {
+        await settleOutcome(request, applied.got as ToolOutcome);
+      }
+    };
+
     const problem = toolRequestsProblem(requests);
     // Runs of tools that change nothing are taken together, a few at once.
     // A tool that changes something waits for all before it, and runs alone.
@@ -673,7 +886,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             'refused',
             `Not run: ${typeof wrong === 'string' ? wrong : 'its input could not be checked'}.`,
           );
-        } else if (tool.changes) {
+        } else if (tool.changes || tool.prepare !== undefined) {
           await drain();
           await runOne(request, tool);
         } else {
