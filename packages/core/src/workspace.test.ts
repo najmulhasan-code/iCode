@@ -391,4 +391,18 @@ describe('the folders of a workspace', () => {
       });
     }
   });
+
+  it('names the folder of a path as the client gave it, and as the disk resolves it', async (context) => {
+    const { root } = await project();
+    const via = join(await temporary(), 'linked');
+    await link(root, via, () => {
+      context.skip();
+    });
+    const workspace = await Workspace.open([via]);
+
+    const located = await workspace.locate('src/a.ts', 'write');
+
+    expect(located).toMatchObject({ relative: 'src/a.ts', folder: via });
+    expect('root' in located && located.root).not.toBe(via);
+  });
 });
