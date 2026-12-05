@@ -4,7 +4,7 @@
  * A client and a core exchange this number before any other message and
  * refuse to continue when they disagree.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** Name of the first request a client sends. */
 export const INITIALIZE_METHOD = 'initialize';
@@ -75,7 +75,18 @@ export interface InitializeParams {
    * approval of the person is ever done.
    */
   readonly approvals?: boolean;
+  /**
+   * How a change to a file is made. `auto`: at once, unless it is one that
+   * always waits for the person. `ask`: every change waits for the person.
+   * Left out, every change waits. This is the person's own choice: a
+   * client takes it from their own settings, never from a setting of the
+   * workspace, which a project they open could carry.
+   */
+  readonly edits?: EditMode;
 }
+
+export const EDIT_MODES = ['auto', 'ask'] as const;
+export type EditMode = (typeof EDIT_MODES)[number];
 
 export interface InitializeResult {
   readonly protocolVersion: number;
@@ -104,7 +115,8 @@ export function isInitializeParams(value: unknown): value is InitializeParams {
     isPeerInfo(params.client) &&
     (params.storage === undefined || isStorageConfig(params.storage)) &&
     (params.workspace === undefined || isWorkspaceConfig(params.workspace)) &&
-    (params.approvals === undefined || typeof params.approvals === 'boolean')
+    (params.approvals === undefined || typeof params.approvals === 'boolean') &&
+    (params.edits === undefined || EDIT_MODES.includes(params.edits as EditMode))
   );
 }
 

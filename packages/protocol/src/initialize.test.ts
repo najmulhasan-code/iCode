@@ -65,3 +65,13 @@ describe('isSupportedVersion', () => {
     expect(isSupportedVersion(0)).toBe(false);
   });
 });
+
+describe('how changes to files are made, as a client says it', () => {
+  it.each([['auto'], ['ask'], [undefined]])('is taken as %s', (edits) => {
+    expect(isInitializeParams({ ...WHOLE, edits })).toBe(true);
+  });
+
+  it.each([['always'], [true], [''], [null]])('is not taken as %s', (edits) => {
+    expect(isInitializeParams({ ...WHOLE, edits })).toBe(false);
+  });
+});
