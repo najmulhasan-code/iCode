@@ -39,6 +39,7 @@ describe('read_file', () => {
 
     expect(await read({ path: 'src/a.ts' })).toStrictEqual({
       content: 'src/a.ts, lines 1 to 3 of 3\n1\tone\n2\ttwo\n3\tthree',
+      summary: 'lines 1 to 3 of 3',
     });
     expect(await receipt('src/a.ts')).toStrictEqual({
       hash: createHash('sha256').update('one\ntwo\r\nthree\n').digest('hex'),
@@ -148,7 +149,10 @@ describe('read_file', () => {
   it('says that an empty file is empty', async () => {
     const { read } = await project({ 'src/a.ts': '' });
 
-    expect(await read({ path: 'src/a.ts' })).toStrictEqual({ content: 'src/a.ts is empty.' });
+    expect(await read({ path: 'src/a.ts' })).toStrictEqual({
+      content: 'src/a.ts is empty.',
+      summary: 'empty',
+    });
   });
 
   it.each([
@@ -178,6 +182,8 @@ describe('read_file', () => {
 
     expect(outcome.failed).toBe(true);
     expect(outcome.content).toContain(said);
+    // The person is told the same words.
+    expect(outcome.summary).toBe(outcome.content);
     // Nothing of what the file holds is in the answer.
     expect(outcome.content).not.toContain('KEY=');
     expect(await receipt(input.path)).toBeUndefined();
@@ -211,5 +217,6 @@ describe('read_file', () => {
       'there is no input named encoding',
     );
     expect(tool.changes).toBe(false);
+    expect(tool.target?.({ path: 'src/a.ts' })).toBe('src/a.ts');
   });
 });

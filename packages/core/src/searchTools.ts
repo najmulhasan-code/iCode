@@ -34,7 +34,21 @@ export const SEARCH_LIMITS = {
   timeoutMs: 10_000,
 } as const;
 
-const failed = (content: string): ToolOutcome => ({ content, failed: true });
+/** A failure. Its words are this file's own, so they are also what the person is told. */
+const failed = (content: string): ToolOutcome => ({ content, failed: true, summary: content });
+
+/** What a search works on, in a few words: the pattern, and the place when one is given. */
+function targetOf(pattern: unknown, path: unknown): string | undefined {
+  const words = [
+    ...(typeof pattern === 'string' ? [pattern] : []),
+    ...(typeof path === 'string' ? [`in ${path}`] : []),
+  ];
+  return words.length === 0 ? undefined : words.join(' ');
+}
+
+/** How many there were, in words, with a plus when there are more than were taken. */
+const counted = (count: number, more: boolean, one: string, many: string): string =>
+  `${String(count)}${more ? '+' : ''} ${count === 1 && !more ? one : many}`;
 
 /**
  * What every search leaves out: the bookkeeping of the repository, and
@@ -283,6 +297,9 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
       const unknown = Object.keys(input).find((key) => !known.includes(key));
       return unknown === undefined ? undefined : `there is no input named ${unknown}`;
     },
+    target(input) {
+      return targetOf(input.pattern, input.path);
+    },
     async run(input, signal) {
       const start = await startOf(workspace, input.path);
       if ('refused' in start) {
@@ -323,12 +340,15 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
         return failed(`Not searched: ${problem}.`);
       }
       if (ran.lines.length === 0) {
-        return { content: 'No line matches.' };
+        return { content: 'No line matches.', summary: 'no line matches' };
       }
       const tail = ran.more
         ? '\n[The search stopped here: there are more matches. Narrow the pattern or the path to see the rest.]'
         : '';
-      return { content: `${ran.lines.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}` };
+      return {
+        content: `${ran.lines.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
+        summary: counted(ran.lines.length, ran.more, 'line', 'lines'),
+      };
     },
   };
 }
@@ -374,6 +394,9 @@ export function listFilesTool(workspace: Workspace, program: string): Tool {
       const unknown = Object.keys(input).find((key) => !['pattern', 'path'].includes(key));
       return unknown === undefined ? undefined : `there is no input named ${unknown}`;
     },
+    target(input) {
+      return targetOf(input.pattern, input.path);
+    },
     async run(input, signal) {
       const start = await startOf(workspace, input.path);
       if ('refused' in start) {
@@ -399,13 +422,16 @@ export function listFilesTool(workspace: Workspace, program: string): Tool {
         return failed(`Not listed: ${problem}.`);
       }
       if (ran.lines.length === 0) {
-        return { content: 'No file matches.' };
+        return { content: 'No file matches.', summary: 'no file matches' };
       }
       const names = ran.lines.map((line) => line.replace(/^\.\//, ''));
       const tail = ran.more
         ? '\n[The list stopped here: there are more files. Narrow the pattern or the path to see the rest.]'
         : '';
-      return { content: `${names.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}` };
+      return {
+        content: `${names.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
+        summary: counted(names.length, ran.more, 'file', 'files'),
+      };
     },
   };
 }

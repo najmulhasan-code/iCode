@@ -1,5 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { isChatThinkingParams, readRequestTiming, readWaitedMs } from './chat.js';
+import {
+  MAX_TOOL_WORDS,
+  isChatThinkingParams,
+  isChatToolParams,
+  readRequestTiming,
+  readWaitedMs,
+} from './chat.js';
+
+describe('isChatToolParams', () => {
+  const start = { requestId: 3, call: 0, step: 'start', name: 'read_file' };
+  const end = { requestId: 3, call: 0, step: 'end', name: 'read_file', state: 'succeeded' };
+
+  it.each([
+    ['a start', start],
+    ['a start with a target', { ...start, target: 'src/a.ts' }],
+    ['an end', end],
+    ['an end with a summary', { ...end, summary: 'lines 1 to 3 of 3' }],
+    ['an end that was refused', { ...end, state: 'refused' }],
+  ])('accepts %s', (_name, value) => {
+    expect(isChatToolParams(value)).toBe(true);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['no request', { call: 0, step: 'start', name: 'read_file' }],
+    ['a call that is no count', { ...start, call: -1 }],
+    ['a name that is no name of a tool', { ...start, name: 'read file' }],
+    ['a step that is not known', { ...start, step: 'middle' }],
+    ['an end without a state', { ...start, step: 'end' }],
+    ['a state that is not known', { ...end, state: 'done' }],
+    ['a target that is no text', { ...start, target: 7 }],
+    ['a target of several lines', { ...start, target: 'a\nb' }],
+    ['a target that is too long', { ...start, target: 'x'.repeat(MAX_TOOL_WORDS + 1) }],
+    ['a summary that is too long', { ...end, summary: 'x'.repeat(MAX_TOOL_WORDS + 1) }],
+  ])('rejects %s', (_name, value) => {
+    expect(isChatToolParams(value)).toBe(false);
+  });
+});
 
 describe('isChatThinkingParams', () => {
   it.each([

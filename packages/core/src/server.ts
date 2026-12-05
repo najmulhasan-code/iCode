@@ -2,11 +2,13 @@ import {
   CANCEL_METHOD,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
+  CHAT_TOOL_METHOD,
   CHAT_SEND_METHOD,
   CONVERSATION_CREATE_METHOD,
   type ChatDeltaParams,
   type ChatSendResult,
   type ChatThinkingParams,
+  type ChatToolParams,
   type ContextSize,
   type ConversationCreateResult,
   CoreErrorCode,
@@ -14,6 +16,7 @@ import {
   INITIALIZE_METHOD,
   type InitializeResult,
   LineDecoder,
+  MAX_TOOL_WORDS,
   type Message,
   type ModelRequestFailedData,
   type NotificationMessage,
@@ -30,6 +33,7 @@ import {
   type StorageConfig,
   type TokenUsage,
   type TurnFailedData,
+  type WorkspaceConfig,
   encodeMessage,
   isCancelParams,
   isChatSendParams,
@@ -55,6 +59,18 @@ import {
 } from './model.js';
 import { StorageRefused } from './storage.js';
 import type { Store } from './store.js';
+import { isToolName } from './tools.js';
+
+/** The tools of a connection. */
+export interface ToolSet {
+  /** Their names, in the order they are offered. */
+  readonly names: readonly string[];
+  /**
+   * The tools for one conversation. Each conversation has its own, since a
+   * tool can keep what that conversation was shown.
+   */
+  forConversation(): readonly Tool[];
+}
 
 export interface ServerOptions {
   /** Text from the client, in chunks of any size. */
@@ -85,6 +101,12 @@ export interface ServerOptions {
    * any, a turn is one reply of the model, as it always was.
    */
   readonly tools?: readonly Tool[];
+  /**
+   * Makes the tools that work in the workspace the client gives with
+   * `initialize`. They are offered in place of `tools`. It rejects when the
+   * workspace cannot be used, and then no tool is offered.
+   */
+  readonly openTools?: (workspace: WorkspaceConfig) => Promise<ToolSet>;
   /** Bounds of a turn that differ from the usual ones. */
   readonly bounds?: Partial<LoopBounds>;
   /** Names a new conversation. By default a random id. */
@@ -123,6 +145,29 @@ function whenAborted(signal: AbortSignal): Promise<'aborted'> {
   });
 }
 
+/**
+ * Words about a tool step as they are told to a client: on one line, and no
+ * longer than they may be.
+ */
+function toolWords(text: string | undefined): string | undefined {
+  if (text === undefined) {
+    return undefined;
+  }
+  // Control characters, line breaks among them, become spaces.
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
+  if (line === '') {
+    return undefined;
+  }
+  if (line.length <= MAX_TOOL_WORDS) {
+    return line;
+  }
+  // Cut on a whole character, with a mark that it was cut.
+  const cut = line.slice(0, MAX_TOOL_WORDS - 1);
+  const last = cut.charCodeAt(cut.length - 1);
+  return `${last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut}\u2026`;
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -142,8 +187,15 @@ function codeOf(error: unknown): string | undefined {
  * nothing is written after a failed write.
  */
 export async function serve(options: ServerOptions): Promise<void> {
-  const { input, write, info, createModel, openStore } = options;
-  const tools = options.tools ?? [];
+  const { input, write, info, createModel, openStore, openTools } = options;
+  const given = options.tools ?? [];
+  /** The tools of this connection: those given, until a workspace is opened. */
+  let toolSet: ToolSet = {
+    names: given.map((tool) => tool.definition.name),
+    forConversation: () => given,
+  };
+  /** The tools of each conversation, made when it first needs them. */
+  const toolsOf = new WeakMap<Conversation, readonly Tool[]>();
   let model = options.model;
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
@@ -282,9 +334,30 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     initializing = true;
     const savedChats = await openSavedChats(request.params.storage);
+    const workspace = request.params.workspace;
+    if (workspace !== undefined && openTools !== undefined) {
+      try {
+        // Taken once: what was checked as text is what is passed on.
+        toolSet = await openTools({
+          folders: [...workspace.folders],
+          ...(workspace.searchProgram === undefined
+            ? {}
+            : { searchProgram: workspace.searchProgram }),
+        });
+      } catch {
+        // Nothing of the failure is told: it could hold a path.
+        log('no tools are offered: the workspace could not be opened');
+        toolSet = { names: [], forConversation: () => [] };
+      }
+    }
     // Only now is another request taken: the store is open or it is off.
     initialized = true;
-    const result: InitializeResult = { protocolVersion: PROTOCOL_VERSION, core: info, savedChats };
+    const result: InitializeResult = {
+      protocolVersion: PROTOCOL_VERSION,
+      core: info,
+      savedChats,
+      tools: [...toolSet.names],
+    };
     void reply(request.id, result);
   };
 
@@ -443,9 +516,37 @@ export async function serve(options: ServerOptions): Promise<void> {
         log('a step of the thinking fitted no open block and was left out');
       }
     };
-    /** Passes on what the model writes and thinks. Steps of tools are told in a later change. */
+    /** The requests for tools of this turn, numbered in the order they are first told. */
+    const calls = new Map<string, number>();
+    const callOf = (key: string): number => {
+      const known = calls.get(key);
+      if (known !== undefined) {
+        return known;
+      }
+      calls.set(key, calls.size);
+      return calls.size - 1;
+    };
+    /** Passes on what the model writes and thinks, and the steps of its tools. */
     const onEvent = async (told: LoopEvent): Promise<void> => {
       if (told.type !== 'model') {
+        const started = told.type === 'tool-started';
+        const asked = started ? told : told.invocation;
+        const about = {
+          requestId: request.id,
+          call: callOf(asked.key),
+          // A model can ask for a tool by any text. Only a name is passed on.
+          name: isToolName(asked.name) ? asked.name : 'unknown',
+        };
+        const words = toolWords(started ? told.target : told.summary);
+        const params: ChatToolParams = started
+          ? { ...about, step: 'start', ...(words === undefined ? {} : { target: words }) }
+          : {
+              ...about,
+              step: 'end',
+              state: told.invocation.state,
+              ...(words === undefined ? {} : { summary: words }),
+            };
+        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
         return;
       }
       const event = told.event;
@@ -494,6 +595,11 @@ export async function serve(options: ServerOptions): Promise<void> {
     askLimits(model);
     try {
       const contextTokens = limits.get(model)?.contextTokens;
+      let tools = toolsOf.get(conversation);
+      if (tools === undefined) {
+        tools = toolSet.forConversation();
+        toolsOf.set(conversation, tools);
+      }
       const outcome = await runTurn({
         model,
         tools,

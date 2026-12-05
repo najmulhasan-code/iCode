@@ -35,6 +35,11 @@ export interface ToolOutcome {
   readonly content: string;
   /** Whether the tool could not do what was asked. */
   readonly failed?: boolean;
+  /**
+   * How it went, in a few words for the person, such as the number of
+   * lines read. Never what the tool returns to the model.
+   */
+  readonly summary?: string;
 }
 
 /** A tool the loop can run. */
@@ -50,6 +55,8 @@ export interface Tool {
   readonly timeoutMs?: number;
   /** What is wrong with an input, for the model to correct, or nothing. */
   check?(input: Readonly<Record<string, unknown>>): string | undefined;
+  /** What an input has the tool work on, in a few words for the person, such as a path. */
+  target?(input: Readonly<Record<string, unknown>>): string | undefined;
   /**
    * Does the work. `signal` aborts when the turn is stopped or the time is
    * over, and the tool must then stop what it does, a process it started
@@ -89,8 +96,16 @@ export type LoopEvent =
       readonly step: number;
       readonly key: string;
       readonly name: string;
+      /** What the tool works on, as the tool words it. */
+      readonly target?: string;
     }
-  | { readonly type: 'tool-ended'; readonly step: number; readonly invocation: Invocation };
+  | {
+      readonly type: 'tool-ended';
+      readonly step: number;
+      readonly invocation: Invocation;
+      /** How it went, as the tool words it. */
+      readonly summary?: string;
+    };
 
 /** The bounds of a turn. Every one is a whole number above zero. */
 export interface LoopBounds {
@@ -445,6 +460,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       request: ToolRequest,
       state: InvocationState,
       content: string,
+      summary?: unknown,
     ): Promise<void> => {
       if (ended.has(request.key)) {
         return;
@@ -455,6 +471,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         type: 'tool-ended',
         step,
         invocation: { key: request.key, name: request.name, step, state },
+        ...(typeof summary === 'string' ? { summary } : {}),
       });
     };
     const runOne = async (request: ToolRequest, tool: Tool): Promise<void> => {
@@ -466,7 +483,19 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           await settle(request, 'cancelled', STOPPED_BEFORE);
           return;
         }
-        await tell({ type: 'tool-started', step, key: request.key, name: request.name });
+        let target: unknown;
+        try {
+          target = tool.target?.(request.input);
+        } catch {
+          // A tool that cannot word its target is run all the same.
+        }
+        await tell({
+          type: 'tool-started',
+          step,
+          key: request.key,
+          name: request.name,
+          ...(typeof target === 'string' ? { target } : {}),
+        });
         // Asked again: the stop may have come while that was told.
         if (isStopped()) {
           await settle(request, 'cancelled', STOPPED_BEFORE);
@@ -515,6 +544,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
               got.failed === true ? 'failed' : 'succeeded',
               // A tool is code like any other, and may answer with what is no text.
               typeof got.content === 'string' ? got.content : 'The tool gave no text.',
+              got.summary,
             );
           }
         } catch {

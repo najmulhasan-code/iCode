@@ -128,7 +128,7 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     const stopped = new AbortController();
     stopped.abort();
 
-    expect(await search.run({ pattern: 'alpha' }, stopped.signal)).toStrictEqual({
+    expect(await search.run({ pattern: 'alpha' }, stopped.signal)).toMatchObject({
       content: 'Not searched: it was stopped before it ended.',
       failed: true,
     });
@@ -138,7 +138,7 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     const { find } = await project(FILES);
 
     expect(await find({ pattern: 'alpha', path: '.env' })).toMatchObject({ failed: true });
-    expect(await find({ pattern: 'alpha', path: '../elsewhere' })).toStrictEqual({
+    expect(await find({ pattern: 'alpha', path: '../elsewhere' })).toMatchObject({
       content: 'Not searched: the path is outside the workspace.',
       failed: true,
     });
@@ -173,6 +173,7 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
 
     expect(await find({ pattern: 'no such text anywhere' })).toStrictEqual({
       content: 'No line matches.',
+      summary: 'no line matches',
     });
   });
 
@@ -185,6 +186,10 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     const lines = content.split('\n');
     expect(lines).toHaveLength(SEARCH_LIMITS.maxMatches + 1);
     expect(lines.at(-1)).toContain('there are more matches');
+    // The person is told that there are more than were taken.
+    expect((await find({ pattern: 'needle' })).summary).toBe(
+      `${String(SEARCH_LIMITS.maxMatches)}+ lines`,
+    );
   });
 
   it('cuts a long line, and stays within the bytes it gives', async () => {
@@ -210,7 +215,7 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     const outcome = await find({ pattern: 'alpha(' });
 
     // In words of the tool: nothing the program wrote is passed on.
-    expect(outcome).toStrictEqual({
+    expect(outcome).toMatchObject({
       content:
         'Not searched: the pattern is no regular expression that can be used. With literal set, a pattern is taken as plain text.',
       failed: true,
@@ -232,6 +237,15 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     }
 
     expect((await find({ pattern: 'alpha' })).content).not.toContain('outside');
+  });
+
+  it('words what it works on for the person', async () => {
+    const { search, list } = await project({});
+
+    expect(search.target?.({ pattern: 'alpha' })).toBe('alpha');
+    expect(search.target?.({ pattern: 'alpha', path: 'src' })).toBe('alpha in src');
+    expect(list.target?.({})).toBeUndefined();
+    expect(list.target?.({ pattern: '*.ts', path: 'src' })).toBe('*.ts in src');
   });
 
   it('checks its input before it runs', async () => {
@@ -308,13 +322,13 @@ describe.skipIf(program === undefined)('list_files', { timeout: 30_000 }, () => 
         { path: join(second.root, 'lib') },
         signal,
       ),
-    ).toStrictEqual({ content: 'lib/z.ts' });
+    ).toStrictEqual({ content: 'lib/z.ts', summary: '1 file' });
     expect(
       await searchTextTool(workspace, program ?? 'rg').run(
         { pattern: 'alpha', path: second.root },
         signal,
       ),
-    ).toStrictEqual({ content: './lib/z.ts:1:const alpha = 9;' });
+    ).toStrictEqual({ content: './lib/z.ts:1:const alpha = 9;', summary: '1 line' });
   });
 
   it('narrows by a pattern and by a folder', async () => {
@@ -325,7 +339,10 @@ describe.skipIf(program === undefined)('list_files', { timeout: 30_000 }, () => 
       'src/deep/b.ts',
     ]);
     expect((await files({ path: 'docs' })).content).toBe('docs/notes.md');
-    expect(await files({ pattern: '*.rs' })).toStrictEqual({ content: 'No file matches.' });
+    expect(await files({ pattern: '*.rs' })).toStrictEqual({
+      content: 'No file matches.',
+      summary: 'no file matches',
+    });
     expect(await files({ path: '../elsewhere' })).toMatchObject({ failed: true });
   });
 

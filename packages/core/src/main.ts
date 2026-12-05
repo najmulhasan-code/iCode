@@ -1,5 +1,6 @@
 import type { SetModelParams } from '@icode/protocol';
 import { createAnthropicModel } from './anthropic.js';
+import { openBuiltinTools } from './builtinTools.js';
 import { type Model, ModelConfigError } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { serve } from './server.js';
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
     write: writeToStdout,
     createModel,
     openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
+    openTools: (workspace) => openBuiltinTools(workspace, writeLog),
     info: { name: 'icode-core', version: '0.0.0' },
     log: (text) => {
       process.stderr.write(`${text}\n`);

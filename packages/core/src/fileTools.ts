@@ -66,7 +66,8 @@ export class ReadLedger {
   }
 }
 
-const failed = (content: string): ToolOutcome => ({ content, failed: true });
+/** A failure. Its words are this file's own, so they are also what the person is told. */
+const failed = (content: string): ToolOutcome => ({ content, failed: true, summary: content });
 
 /** The start of a text up to a length, without half of a character at its end. */
 function wholeStart(text: string, length: number): string {
@@ -130,6 +131,9 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       );
       return unknown === undefined ? undefined : `there is no input named ${unknown}`;
     },
+    target(input) {
+      return typeof input.path === 'string' ? input.path : undefined;
+    },
     async run(input, signal) {
       const located = await workspace.locate(input.path, 'read');
       if ('refused' in located) {
@@ -192,7 +196,7 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       const total = lines.length;
       if (total === 0) {
         ledger.note(located.real, hash, []);
-        return { content: `${name} is empty.` };
+        return { content: `${name} is empty.`, summary: 'empty' };
       }
       const start = (input.start_line as number | undefined) ?? 1;
       if (start > total) {
@@ -232,7 +236,10 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       const head = `${name}, lines ${String(start)} to ${String(last)} of ${String(total)}`;
       const more =
         last < total ? `\n[More lines follow. Read from line ${String(last + 1)} to go on.]` : '';
-      return { content: `${head}\n${given.join('\n')}${more}` };
+      return {
+        content: `${head}\n${given.join('\n')}${more}`,
+        summary: `lines ${String(start)} to ${String(last)} of ${String(total)}`,
+      };
     },
   };
 }
