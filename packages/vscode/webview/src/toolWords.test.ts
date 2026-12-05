@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { toolLine } from './toolWords';
+
+const read = { call: 0, name: 'read_file', target: 'src/a.ts' };
+
+describe('the line of a tool request', () => {
+  it('says what is being done while it runs', () => {
+    expect(toolLine(read, true)).toEqual({
+      icon: 'file',
+      label: 'Reading src/a.ts',
+      running: true,
+    });
+    expect(toolLine({ call: 0, name: 'search_text', target: 'alpha in src' }, true).label).toBe(
+      'Searching for alpha in src',
+    );
+    expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
+  });
+
+  it('says what was done and how it went once it has ended', () => {
+    expect(toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 3' }, true)).toEqual({
+      icon: 'file',
+      label: 'Read src/a.ts',
+      detail: 'lines 1 to 3 of 3',
+      running: false,
+    });
+    expect(toolLine({ ...read, state: 'succeeded' }, false)).toEqual({
+      icon: 'file',
+      label: 'Read src/a.ts',
+      running: false,
+    });
+  });
+
+  it('says that it could not be done, with the reason the engine gave', () => {
+    expect(
+      toolLine(
+        { ...read, state: 'failed', summary: 'Not read: there is no file src/a.ts.' },
+        false,
+      ),
+    ).toEqual({
+      icon: 'error',
+      label: 'Could not read src/a.ts',
+      detail: 'Not read: there is no file src/a.ts.',
+      running: false,
+    });
+  });
+
+  it.each([
+    ['refused', 'not run'],
+    ['cancelled', 'not run, the reply was stopped first'],
+    ['interrupted', 'stopped while it ran'],
+  ] as const)('says of a request that was %s: %s', (state, detail) => {
+    expect(toolLine({ ...read, state }, false)).toMatchObject({ icon: 'error', detail });
+  });
+
+  it('says of a request without an end in a reply that has ended that it was stopped', () => {
+    expect(toolLine(read, false)).toEqual({
+      icon: 'file',
+      label: 'Reading src/a.ts',
+      detail: 'stopped',
+      running: false,
+    });
+  });
+
+  it('names a tool it has no words for as it is', () => {
+    expect(toolLine({ call: 0, name: 'run_command', target: 'npm test' }, true)).toEqual({
+      icon: 'tools',
+      label: 'Running run_command npm test',
+      running: true,
+    });
+    expect(toolLine({ call: 0, name: 'unknown', state: 'refused' }, false).label).toBe(
+      'Could not run unknown',
+    );
+  });
+});

@@ -17,7 +17,13 @@ async function main(): Promise<void> {
   await runTests({
     extensionDevelopmentPath: path.resolve(__dirname, '../../packages/vscode'),
     extensionTestsPath: path.resolve(__dirname, 'index.js'),
-    launchArgs: ['--disable-extensions'],
+    // A small folder is open, so that the tools of the engine have a
+    // workspace. It is trusted without a question, which would wait for a person.
+    launchArgs: [
+      path.resolve(__dirname, '../fixtures/workspace'),
+      '--disable-extensions',
+      '--disable-workspace-trust',
+    ],
   });
 }
 
