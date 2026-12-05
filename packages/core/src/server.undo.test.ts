@@ -36,7 +36,7 @@ const CHANGES = [READS, EDITS, ENDS];
  * its own with the tools that change files. It accepts every change it is
  * asked about, unless told to hold them.
  */
-async function connect(replies: readonly ScriptedReply[], hold = false, edits?: string) {
+async function connect(replies: readonly ScriptedReply[], hold = false) {
   const root = await mkdtemp(join(tmpdir(), 'icode-undo-server-'));
   folders.push(root);
   await mkdir(join(root, 'src'));
@@ -97,8 +97,11 @@ async function connect(replies: readonly ScriptedReply[], hold = false, edits?: 
           }
         }
         if ('method' in message && message.method === 'chat/approval') {
-          const { approval, ask } = message.params as { approval: string; ask: boolean };
-          asks.push(ask);
+          const { approval, mustAsk } = message.params as {
+            approval: string;
+            mustAsk: boolean;
+          };
+          asks.push(mustAsk);
           if (hold) {
             held.push(approval);
           } else {
@@ -142,7 +145,6 @@ async function connect(replies: readonly ScriptedReply[], hold = false, edits?: 
       client: { name: 'test', version: '0' },
       workspace: { folders: [root] },
       approvals: true,
-      ...(edits === undefined ? {} : { edits }),
     },
   });
   // Opening the workspace takes a moment, and nothing else is taken before it.
@@ -505,25 +507,17 @@ describe('taking a turn back at the request of the client', () => {
   });
 });
 
-describe('whether a change of the real tools waits for the person', () => {
+describe('whether the person must be asked about a change of the real tools', () => {
   const creates = (path: string): ScriptedReply => ({
     steps: [{ tool: 'create_file', input: { path, content: '{}' } }],
   });
 
-  it('does not for an ordinary file when the person chose that, and does for a guarded one', async () => {
-    const client = await connect([...CHANGES, creates('app.code-workspace'), ENDS], false, 'auto');
+  it('is not so for an ordinary file, and is for a guarded one', async () => {
+    const client = await connect([...CHANGES, creates('app.code-workspace'), ENDS]);
     await client.chat(3);
     await client.chat(4);
 
     expect(client.asks).toEqual([false, true]);
-    await client.end();
-  });
-
-  it('does for every change when the person did not choose otherwise', async () => {
-    const client = await connect(CHANGES);
-    await client.chat(3);
-
-    expect(client.asks).toEqual([true]);
     await client.end();
   });
 });

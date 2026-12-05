@@ -289,8 +289,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   const running = new Map<RequestId, AbortController>();
   /** Whether the client shows a change to the person and answers for them. */
   let approvals = false;
-  /** Whether a change is made at once when nothing about it says to wait. */
-  let autoEdits = false;
   /**
    * The changes that wait for the person, each by the name it was asked
    * under. A name is taken out the moment its wait ends, whatever ended it,
@@ -449,7 +447,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
     }
     approvals = request.params.approvals === true;
-    autoEdits = request.params.edits === 'auto';
     // Only now is another request taken: the store is open or it is off.
     initialized = true;
     const result: InitializeResult = {
@@ -744,9 +741,10 @@ export async function serve(options: ServerOptions): Promise<void> {
           approval,
           name: asked.name,
           change: shown,
-          // At once only when the person chose that, the change can be
-          // taken back, and the file is none through which a change runs.
-          ask: !autoEdits || !shown.undoable || shown.guarded,
+          // The person must be asked when the change cannot be taken
+          // back, or the file is one through which a change runs. For any
+          // other change the client knows what the person chose.
+          mustAsk: !shown.undoable || shown.guarded,
         };
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });

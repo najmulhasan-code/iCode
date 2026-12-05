@@ -1,11 +1,16 @@
 import {
+  APPROVAL_ANSWERS,
+  type ApprovalAnswer,
   CANCEL_METHOD,
+  CHAT_APPROVAL_METHOD,
+  CHAT_APPROVE_METHOD,
   CHAT_DELTA_METHOD,
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_TOOL_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
+  type ChatApproveParams,
   type ChatDeltaParams,
   type ChatSendParams,
   type ChatSendResult,
@@ -16,6 +21,7 @@ import {
   type NotificationMessage,
   type RequestId,
   RpcError,
+  isChatApprovalParams,
   SET_MODEL_METHOD,
   type SetModelParams,
   type StopReason,
@@ -24,6 +30,7 @@ import {
   isConversationCreateResult,
   readRequestTiming,
 } from '@icode/protocol';
+import type { ChangeQuestion } from './changeDecisions';
 import type { CoreSession } from './coreProcess';
 import type { ToolStep } from './panelProtocol';
 import type { ModelSettings } from './settings';
@@ -96,6 +103,9 @@ interface ReplyListener {
   readonly onText: (text: string) => void;
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
   readonly onTool: ((step: ToolStep) => void) | undefined;
+  readonly onChange: ((question: ChangeQuestion) => Promise<ApprovalAnswer>) | undefined;
+  /** Tells the core what was decided about a change that waits. */
+  readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
   readonly waiting: () => boolean;
 }
@@ -191,6 +201,36 @@ export class ChatSession {
       }
       return;
     }
+    if (notification.method === CHAT_APPROVAL_METHOD) {
+      const asked = notification.params;
+      if (!isChatApprovalParams(asked)) {
+        return;
+      }
+      const listener = this.#listenerOf(asked.requestId);
+      if (listener === undefined) {
+        return;
+      }
+      const { call, name, change, mustAsk, approval } = asked;
+      // The core waits for an answer to every change it asks about. Where
+      // nothing decides, or deciding fails, the answer is that it is not made.
+      const refuse = (): ApprovalAnswer => 'refuse';
+      const deciding =
+        listener.onChange === undefined
+          ? Promise.resolve(refuse())
+          : Promise.resolve()
+              .then(() => listener.onChange?.({ call, name, change, mustAsk }) ?? refuse())
+              .catch(refuse);
+      void deciding.then((decision) => {
+        // Whatever was decided, the core is given one of its own answers:
+        // any other would be turned away, and the change would go on waiting.
+        // A change decided after its request ended is not made.
+        listener.answer({
+          approval,
+          decision: listener.waiting() && APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
+        });
+      });
+      return;
+    }
     if (notification.method !== CHAT_DELTA_METHOD) {
       return;
     }
@@ -215,6 +255,10 @@ export class ChatSession {
    * cancelled before the message has left resolves with `cancelled`, and
    * nothing is sent.
    *
+   * @param onChange Decides what the core is answered about a change it
+   *   wants to make. Without it every change is refused. It is not told
+   *   when the reply ends: the caller ends its own waiting on every way
+   *   this method returns or throws.
    * @throws ChatError with a message for the person using the editor.
    */
   async send(
@@ -222,6 +266,7 @@ export class ChatSession {
     onText: (text: string) => void,
     onThinking?: (step: ThinkingStep) => void,
     onTool?: (step: ToolStep) => void,
+    onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd> {
     // One reply at a time: the settings sent to the core and the reply that
     // follows must belong to the same request.
@@ -293,6 +338,12 @@ export class ChatSession {
         onText,
         onThinking,
         onTool,
+        onChange,
+        answer: (params) => {
+          // The wait may have ended meanwhile, with the turn: the core then
+          // says that it knows no such change, and nothing is lost by that.
+          session.connection.request(CHAT_APPROVE_METHOD, params).catch(() => undefined);
+        },
         waiting: () => session.connection.isWaiting(sent.id),
       });
       this.#active = { session, id: sent.id };
