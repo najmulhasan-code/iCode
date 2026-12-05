@@ -41,6 +41,17 @@ const NOT_DONE: ReadonlyMap<string, string> = new Map([
   ['interrupted', 'stopped while it ran'],
 ]);
 
+/**
+ * What a command wrote, as plain text: the marks a program writes for a
+ * terminal to colour its text or move its cursor are left out, since
+ * nothing here acts on them.
+ */
+export function plainOutput(output: string): string {
+  // The escape character, then a bracket, numbers and a final letter.
+  const marks = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+  return output.replace(marks, '').replace(/\r\n/g, '\n');
+}
+
 export interface ToolLine {
   readonly icon: string;
   /** What is or was done, with what it works on. */

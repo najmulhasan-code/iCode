@@ -55,6 +55,12 @@ export interface CommandNote {
   readonly command: string;
   readonly waiting: boolean;
   readonly always: boolean;
+  /**
+   * What an answer of "always" allows from then on: each plain command of
+   * the line that does more than look, as its words with a space between.
+   * Each is allowed by itself, also outside this line.
+   */
+  readonly parts?: readonly string[];
 }
 
 /**
@@ -69,6 +75,8 @@ export interface ToolNote {
   readonly target?: string;
   readonly state?: ToolState;
   readonly summary?: string;
+  /** What a command wrote, when the request ran one. */
+  readonly output?: string;
   /** The change the request would make to a file, when it is one that changes a file. */
   readonly change?: ChangeNote;
   /** The command the request would run, when the person was asked about it. */
@@ -101,6 +109,7 @@ export type ToolStep =
       readonly name: string;
       readonly state: ToolState;
       readonly summary?: string;
+      readonly output?: string;
     };
 
 /**
@@ -172,6 +181,7 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       command: step.command,
       waiting: step.waiting,
       always: step.always,
+      ...(step.parts === undefined ? {} : { parts: step.parts }),
     };
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, command }];
@@ -195,6 +205,7 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
   const ended = {
     state: step.state,
     ...(step.summary === undefined ? {} : { summary: step.summary }),
+    ...(step.output === undefined ? {} : { output: step.output }),
   };
   if (known === undefined) {
     return [...parts, { kind: 'tool', call: step.call, name: step.name, ...ended }];

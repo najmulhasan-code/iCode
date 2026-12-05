@@ -165,6 +165,8 @@ function isToolStep(data: {
   readonly must?: unknown;
   readonly command?: unknown;
   readonly always?: unknown;
+  readonly parts?: unknown;
+  readonly output?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
   if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
@@ -182,10 +184,17 @@ function isToolStep(data: {
     return (
       typeof data.waiting === 'boolean' &&
       typeof data.always === 'boolean' &&
-      typeof data.command === 'string'
+      typeof data.command === 'string' &&
+      (data.parts === undefined ||
+        (Array.isArray(data.parts) && data.parts.every((part) => typeof part === 'string')))
     );
   }
-  return data.step === 'end' && TOOL_STATES.includes(data.state) && words(data.summary);
+  return (
+    data.step === 'end' &&
+    TOOL_STATES.includes(data.state) &&
+    words(data.summary) &&
+    words(data.output)
+  );
 }
 
 /** Text taken back from a request goes before what the composer already holds. */
