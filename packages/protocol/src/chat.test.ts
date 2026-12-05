@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_CHANGE_CHARS,
+  MAX_CHANGE_PATH,
   MAX_TOOL_WORDS,
   isChatApprovalParams,
   isChatApproveParams,
   isChatThinkingParams,
   isChatToolParams,
   isProposedChange,
+  wholeChange,
   readRequestTiming,
   readWaitedMs,
 } from './chat.js';
@@ -218,5 +220,75 @@ describe('isProposedChange', () => {
     ['nothing', undefined],
   ])('rejects %s', (_name, value) => {
     expect(isChatApproveParams(value)).toBe(false);
+  });
+});
+
+describe('a change as it is sent on', () => {
+  const edit = {
+    kind: 'edit',
+    root: '/work',
+    path: 'src/a.ts',
+    line: 2,
+    before: ['one'],
+    removed: ['two'],
+    added: ['2'],
+    after: ['three'],
+    undoable: true,
+  };
+  const create = { ...edit, kind: 'create', line: 1, before: [], removed: [], after: [] };
+
+  it.each([
+    ['a path that leads up', { ...edit, path: '../a.ts' }],
+    ['a path that leads up in the middle', { ...edit, path: 'src/../../a.ts' }],
+    ['a path from the top', { ...edit, path: '/etc/passwd' }],
+    ['a path with a drive', { ...edit, path: 'C:/a.ts' }],
+    ['a path with a backward slash', { ...edit, path: 'src\\a.ts' }],
+    ['a path with nothing between two slashes', { ...edit, path: 'src//a.ts' }],
+    ['a path with a NUL', { ...edit, path: 'a\0.ts' }],
+    ['a path longer than a path may be', { ...edit, path: 'x'.repeat(MAX_CHANGE_PATH + 1) }],
+    ['a folder longer than a path may be', { ...edit, root: 'x'.repeat(MAX_CHANGE_PATH + 1) }],
+    ['a folder of several lines', { ...edit, root: '/a\nb' }],
+    ['a line number beyond what is counted safely', { ...edit, line: 2 ** 53 }],
+    ['a new file that does not start at its first line', { ...create, line: 7 }],
+    ['a new file with lines around it', { ...create, before: ['x'] }],
+    [
+      'a list of lines with a gap',
+      { ...edit, added: Object.assign(new Array<string>(2), { 1: 'x' }) },
+    ],
+  ])('is none when it has %s', (_name, value) => {
+    expect(isProposedChange(value)).toBe(false);
+    expect(wholeChange(value)).toBeUndefined();
+  });
+
+  it('may be as large as a change may be, and no larger', () => {
+    const most = {
+      ...edit,
+      before: [],
+      after: [],
+      removed: [],
+      added: ['x'.repeat(MAX_CHANGE_CHARS - 1)],
+    };
+
+    expect(isProposedChange(most)).toBe(true);
+    expect(isProposedChange({ ...most, added: ['x'.repeat(MAX_CHANGE_CHARS)] })).toBe(false);
+  });
+
+  it('holds nothing but what a change holds, in lists of its own', () => {
+    const given = { ...edit, secret: 'not for the client', added: ['2'] };
+
+    const sent = wholeChange(given);
+    given.added.push('added afterwards');
+
+    expect(sent).toStrictEqual(edit);
+    expect(sent?.added).toEqual(['2']);
+  });
+
+  it('is what was checked, also for a value that would word itself otherwise', () => {
+    const given = {
+      ...edit,
+      toJSON: () => ({ ...edit, path: 'other.ts', added: ['something else'] }),
+    };
+
+    expect(JSON.parse(JSON.stringify(wholeChange(given)))).toStrictEqual(edit);
   });
 });

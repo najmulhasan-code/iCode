@@ -54,6 +54,7 @@ function connect(
   approvals: boolean | 'unsaid' = true,
 ) {
   const model = createScriptedModel(replies);
+  let made = 0;
   const received: Message[] = [];
   const waiters: (() => void)[] = [];
   const queue: (string | null)[] = [];
@@ -90,7 +91,10 @@ function connect(
     },
     model,
     tools,
-    createConversationId: () => 'c1',
+    createConversationId: () => {
+      made += 1;
+      return `c${String(made)}`;
+    },
     info: { name: 'test-core', version: '0' },
   });
   /** The first message that fits, once it has come. */
@@ -111,12 +115,23 @@ function connect(
   const asked = () =>
     received.flatMap((message) =>
       'method' in message && message.method === 'chat/approval'
-        ? [message.params as { approval: string; call: number; requestId: number }]
+        ? [
+            message.params as {
+              approval: string;
+              call: number;
+              requestId: number;
+              change: Record<string, unknown>;
+            },
+          ]
         : [],
     );
   const question = async (number = 0) => {
     await until(() => asked().length > number);
-    return asked()[number] as { approval: string; call: number; requestId: number };
+    const found = asked()[number];
+    if (found === undefined) {
+      throw new Error('no such question');
+    }
+    return found;
   };
   send({
     jsonrpc: '2.0',
@@ -129,8 +144,13 @@ function connect(
     },
   });
   send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
-  const chat = (id: number, text = 'Change it.') => {
-    send({ jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId: 'c1', text } });
+  const chat = (id: number, conversationId = 'c1') => {
+    send({
+      jsonrpc: '2.0',
+      id,
+      method: 'chat/send',
+      params: { conversationId, text: 'Change it.' },
+    });
   };
   const decide = (id: number, approval: unknown, decision: unknown) => {
     send({ jsonrpc: '2.0', id, method: 'chat/approve', params: { approval, decision } });
@@ -333,6 +353,85 @@ describe('a change that waits for the person', () => {
     expect(lastResult(client)?.content).toBe(
       'Not applied: the change could not be shown to the person. Nothing was changed.',
     );
+    await client.end();
+  });
+  it('keeps the changes of two conversations apart', async () => {
+    const edit = editing();
+    // Each conversation asks for an edit, and each then ends.
+    const asks: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const ends: ScriptedReply = { steps: [{ text: 'Done.' }] };
+    const client = connect([asks, asks, ends, ends], [edit]);
+    client.send({ jsonrpc: '2.0', id: 9, method: 'conversation/create' });
+    await client.response(9);
+    client.chat(3, 'c1');
+    client.chat(4, 'c2');
+    const first = await client.question(0);
+    const second = await client.question(1);
+    expect(first.approval).not.toBe(second.approval);
+    expect(new Set([first.requestId, second.requestId])).toEqual(new Set([3, 4]));
+
+    // One is refused: only the other is made.
+    client.decide(5, first.approval, 'refuse');
+    await client.response(first.requestId);
+    expect(edit.applied).toBe(0);
+    client.decide(6, second.approval, 'accept');
+    await client.response(second.requestId);
+    expect(edit.applied).toBe(1);
+
+    client.decide(7, first.approval, 'accept');
+    expect((await client.response(7)).error?.code).toBe(CoreErrorCode.UnknownApproval);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
+  it('has nothing to answer for a client that does not show changes', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit], false);
+    client.chat(3);
+    await client.response(3);
+
+    client.decide(4, 'a'.repeat(32), 'accept');
+
+    expect((await client.response(4)).error?.code).toBe(CoreErrorCode.UnknownApproval);
+    expect(edit.applied).toBe(0);
+    await client.end();
+  });
+
+  it('shows the person what was checked, and nothing else a tool put beside it', async () => {
+    const edit = editing({
+      ...CHANGE,
+      secret: 'not for the client',
+      toJSON: () => ({ ...CHANGE, path: 'other.ts', added: ['something else'] }),
+    });
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    const question = await client.question();
+
+    expect(question.change).toStrictEqual({ ...CHANGE });
+    client.decide(4, question.approval, 'refuse');
+    await client.response(3);
+    await client.end();
+  });
+
+  it('makes nothing of a change whose value breaks while it is read', async () => {
+    const edit = editing(
+      new Proxy(
+        {},
+        {
+          get: () => {
+            throw new Error('broken');
+          },
+        },
+      ),
+    );
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    await client.response(3);
+
+    expect(client.asked()).toEqual([]);
+    expect(edit.applied).toBe(0);
     await client.end();
   });
 });

@@ -25,6 +25,7 @@ import {
   type NotificationMessage,
   PROTOCOL_VERSION,
   type PeerInfo,
+  type ProposedChange,
   ProtocolError,
   type RequestId,
   type RequestMessage,
@@ -41,8 +42,8 @@ import {
   isCancelParams,
   isChatApproveParams,
   isChatSendParams,
-  isProposedChange,
   readWaitedMs,
+  wholeChange,
   isInitializeParams,
   isNotification,
   isRequest,
@@ -615,13 +616,21 @@ export async function serve(options: ServerOptions): Promise<void> {
     };
     /**
      * Asks the person about a change, through the client, and waits for
-     * the answer. The wait ends as a refusal when the request is stopped
-     * or the question cannot be sent.
+     * the answer. The wait ends as a refusal when the request is stopped,
+     * which a connection that fails does to every request.
      */
     const approve = (asked: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> => {
-      const change = asked.ask;
+      // A copy with nothing but what a change holds: what is checked here is
+      // what the person is shown, whatever the tool does with its own value.
+      let change: ProposedChange | undefined;
+      try {
+        change = wholeChange(asked.ask);
+      } catch {
+        // A value that breaks while it is read is no change.
+      }
+      const shown = change;
       // What cannot be shown is not approved.
-      if (!isProposedChange(change) || !isToolName(asked.name)) {
+      if (shown === undefined || !isToolName(asked.name)) {
         log('a change could not be shown, and was not made');
         return Promise.resolve({
           accept: false,
@@ -656,11 +665,10 @@ export async function serve(options: ServerOptions): Promise<void> {
           call: callOf(asked.key),
           approval,
           name: asked.name,
-          change,
+          change: shown,
         };
-        send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params }).catch(() => {
-          done({ accept: false, why: 'the person could not be asked' });
-        });
+        // A write that fails ends the connection, and with it this wait.
+        void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
       });
     };
     askLimits(model);

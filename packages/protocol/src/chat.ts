@@ -347,8 +347,35 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
   );
 }
 
-const isLines = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((line) => typeof line === 'string' && !/[\r\n]/.test(line));
+/** Whether a value is a list of lines, each a text without a line end. A list with a gap is none. */
+function isLines(value: unknown): value is string[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  // Walked one by one: a gap in the list is then met as what is no text.
+  for (const line of value as unknown[]) {
+    if (typeof line !== 'string' || /[\r\n]/.test(line)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The most characters of the folder and of the path of a change. */
+export const MAX_CHANGE_PATH = 4096;
+
+/** Whether a text is a path from a folder: forward slashes, no way up or out, no drive. */
+function isPathFromFolder(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value.length <= MAX_CHANGE_PATH &&
+    !/[\r\n\0\\]/.test(value) &&
+    !value.startsWith('/') &&
+    !/^[A-Za-z]:/.test(value) &&
+    value.split('/').every((name) => name !== '' && name !== '.' && name !== '..')
+  );
+}
 
 export function isProposedChange(value: unknown): value is ProposedChange {
   if (!isRecord(value)) {
@@ -358,10 +385,9 @@ export function isProposedChange(value: unknown): value is ProposedChange {
     (value.kind !== 'edit' && value.kind !== 'create') ||
     typeof value.root !== 'string' ||
     value.root === '' ||
-    typeof value.path !== 'string' ||
-    value.path === '' ||
-    value.path.length > 4096 ||
-    /[\r\n\0]/.test(value.path) ||
+    value.root.length > MAX_CHANGE_PATH ||
+    /[\r\n\0]/.test(value.root) ||
+    !isPathFromFolder(value.path) ||
     !isCount(value.line) ||
     value.line < 1 ||
     typeof value.undoable !== 'boolean' ||
@@ -379,7 +405,14 @@ export function isProposedChange(value: unknown): value is ProposedChange {
   if (value.removed.length + value.added.length === 0) {
     return false;
   }
-  if (value.kind === 'create' && value.removed.length > 0) {
+  // A new file is all there is of it: it starts at its first line, and has nothing around it.
+  if (
+    value.kind === 'create' &&
+    (value.removed.length > 0 ||
+      value.line !== 1 ||
+      value.before.length > 0 ||
+      value.after.length > 0)
+  ) {
     return false;
   }
   let chars = 0;
@@ -392,6 +425,30 @@ export function isProposedChange(value: unknown): value is ProposedChange {
     }
   }
   return true;
+}
+
+/**
+ * A change with nothing in it but what a change holds, in lists of its own:
+ * what was checked is then what is sent on, whatever else the value given
+ * carried and whatever is done to it afterwards. Nothing for what is no change.
+ */
+export function wholeChange(value: unknown): ProposedChange | undefined {
+  if (!isProposedChange(value)) {
+    return undefined;
+  }
+  const change: ProposedChange = {
+    kind: value.kind,
+    root: value.root,
+    path: value.path,
+    line: value.line,
+    before: [...value.before],
+    removed: [...value.removed],
+    added: [...value.added],
+    after: [...value.after],
+    undoable: value.undoable,
+  };
+  // Asked again of the copy: a value can answer differently each time it is read.
+  return isProposedChange(change) ? change : undefined;
 }
 
 /** Whether a text can name a change that waits: 32 hexadecimal digits. */
