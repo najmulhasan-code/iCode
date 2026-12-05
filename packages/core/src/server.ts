@@ -132,6 +132,15 @@ export interface ToolSet {
   forConversation(): ConversationTools;
 }
 
+/** What of the tools a connection can use. */
+export interface ToolOffer {
+  /**
+   * Whether tools that change files are offered: the client shows a change
+   * to the person and answers for them. Without that no change is ever made.
+   */
+  readonly changes: boolean;
+}
+
 /** The tools of one conversation, and what they keep of its turns. */
 export interface ConversationTools {
   readonly tools: readonly Tool[];
@@ -177,7 +186,7 @@ export interface ServerOptions {
    * `initialize`. They are offered in place of `tools`. It rejects when the
    * workspace cannot be used, and then no tool is offered.
    */
-  readonly openTools?: (workspace: WorkspaceConfig) => Promise<ToolSet>;
+  readonly openTools?: (workspace: WorkspaceConfig, offer: ToolOffer) => Promise<ToolSet>;
   /** Bounds of a turn that differ from the usual ones. */
   readonly bounds?: Partial<LoopBounds>;
   /** Names a new conversation. By default a random id. */
@@ -277,6 +286,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const running = new Map<RequestId, AbortController>();
   /** Whether the client shows a change to the person and answers for them. */
   let approvals = false;
+  /** Whether a change is made at once when nothing about it says to wait. */
+  let autoEdits = false;
   /**
    * The changes that wait for the person, each by the name it was asked
    * under. A name is taken out the moment its wait ends, whatever ended it,
@@ -419,12 +430,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     if (workspace !== undefined && openTools !== undefined) {
       try {
         // Taken once: what was checked as text is what is passed on.
-        toolSet = await openTools({
-          folders: [...workspace.folders],
-          ...(workspace.searchProgram === undefined
-            ? {}
-            : { searchProgram: workspace.searchProgram }),
-        });
+        toolSet = await openTools(
+          {
+            folders: [...workspace.folders],
+            ...(workspace.searchProgram === undefined
+              ? {}
+              : { searchProgram: workspace.searchProgram }),
+          },
+          { changes: request.params.approvals === true },
+        );
       } catch {
         // Nothing of the failure is told: it could hold a path.
         log('no tools are offered: the workspace could not be opened');
@@ -432,6 +446,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
     }
     approvals = request.params.approvals === true;
+    autoEdits = request.params.edits === 'auto';
     // Only now is another request taken: the store is open or it is off.
     initialized = true;
     const result: InitializeResult = {
@@ -726,6 +741,9 @@ export async function serve(options: ServerOptions): Promise<void> {
           approval,
           name: asked.name,
           change: shown,
+          // At once only when the person chose that, the change can be
+          // taken back, and the file is none through which a change runs.
+          ask: !autoEdits || !shown.undoable || shown.guarded,
         };
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });

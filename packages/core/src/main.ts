@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     write: writeToStdout,
     createModel,
     openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
-    openTools: (workspace) => openBuiltinTools(workspace, writeLog),
+    openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },
     log: (text) => {
       process.stderr.write(`${text}\n`);

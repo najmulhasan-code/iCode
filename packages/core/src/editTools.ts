@@ -488,6 +488,7 @@ export function editFileTool(
         path: located.relative,
         ...lines,
         undoable: recorder?.canKeep(located.real, read.bytes) ?? false,
+        guarded: located.guarded,
       };
       if (!isProposedChange(change)) {
         return failed(`Not edited: the change to ${name} cannot be shown, so it is not made.`);
@@ -625,6 +626,7 @@ export function createFileTool(
         added: lines.length === 0 ? [''] : lines,
         after: [],
         undoable: recorder?.canKeep(located.real, undefined) ?? false,
+        guarded: located.guarded,
       };
       if (!isProposedChange(change)) {
         return failed(`Not created: the new file ${name} cannot be shown, so it is not made.`);
