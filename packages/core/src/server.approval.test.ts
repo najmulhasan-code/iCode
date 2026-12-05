@@ -198,7 +198,7 @@ describe('a change that waits for the person', () => {
       name: 'edit_file',
       change: CHANGE,
       // An ordinary change: whether the person is asked is the client's to know.
-      ask: false,
+      mustAsk: false,
     });
     // Nothing is made while the person has not answered.
     expect(edit.applied).toBe(0);
@@ -447,7 +447,7 @@ describe('whether the person must be asked about a change', () => {
     client.decide(4, question.approval, 'accept');
     await client.response(3);
     await client.end();
-    return (question as { ask?: unknown }).ask;
+    return (question as { mustAsk?: unknown }).mustAsk;
   };
 
   it('is left to the client for an ordinary change, which knows what the person chose', async () => {

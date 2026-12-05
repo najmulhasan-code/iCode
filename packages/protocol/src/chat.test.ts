@@ -202,13 +202,13 @@ describe('isProposedChange', () => {
       approval: 'a'.repeat(32),
       name: 'edit_file',
       change: edit,
-      ask: true,
+      mustAsk: true,
     };
 
     expect(isChatApprovalParams(question)).toBe(true);
-    expect(isChatApprovalParams({ ...question, ask: false })).toBe(true);
-    expect(isChatApprovalParams({ ...question, ask: undefined })).toBe(false);
-    expect(isChatApprovalParams({ ...question, ask: 'no' })).toBe(false);
+    expect(isChatApprovalParams({ ...question, mustAsk: false })).toBe(true);
+    expect(isChatApprovalParams({ ...question, mustAsk: undefined })).toBe(false);
+    expect(isChatApprovalParams({ ...question, mustAsk: 'no' })).toBe(false);
     expect(isChatApprovalParams({ ...question, approval: 'A'.repeat(32) })).toBe(false);
     expect(isChatApprovalParams({ ...question, approval: 'a'.repeat(31) })).toBe(false);
     expect(isChatApprovalParams({ ...question, name: 'edit file' })).toBe(false);

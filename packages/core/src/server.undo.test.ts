@@ -97,8 +97,11 @@ async function connect(replies: readonly ScriptedReply[], hold = false) {
           }
         }
         if ('method' in message && message.method === 'chat/approval') {
-          const { approval, ask } = message.params as { approval: string; ask: boolean };
-          asks.push(ask);
+          const { approval, mustAsk } = message.params as {
+            approval: string;
+            mustAsk: boolean;
+          };
+          asks.push(mustAsk);
           if (hold) {
             held.push(approval);
           } else {

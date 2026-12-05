@@ -265,7 +265,7 @@ export interface ProposedChange {
 }
 
 /**
- * A change that waits for the person. `approval` names it in the answer and
+ * A change the core asks the client about. `approval` names it in the answer and
  * is good for one answer. `call` is the number of the tool request, as in
  * `chat/tool`. The wait ends by itself, as a refusal, when the request it
  * belongs to is stopped or ends.
@@ -279,19 +279,21 @@ export interface ChatApprovalParams {
   /**
    * Whether the engine holds that the person must be asked, whatever they
    * chose: the change cannot be taken back, or it is to a file through
-   * which a change runs by itself. A client never answers such a change
-   * for the person.
+   * which a change runs by itself. A client never accepts such a change
+   * for the person. It may still answer that the file is not saved, or
+   * refuse it when the request has ended.
    *
    * For every other change the client decides. Whether the person wants
    * to be asked about each change is theirs to choose, and the client
-   * keeps that choice: the engine does not know it. The choice counts as
-   * it is when the change arrives. It is the person's own, taken from
-   * their own settings and never from a setting of the workspace, which a
-   * project they open could carry. A client that answers for the person
-   * answers `unsaved` when the file is open with changes that are not
-   * saved, and `accept` otherwise, and shows the change as one that was made.
+   * keeps that choice: the engine does not know it. The choice counts for
+   * every change that is not answered yet. It is the person's own, taken
+   * from their own settings and never from a setting of the workspace,
+   * which a project they open could carry. A client that answers for the
+   * person answers `unsaved` when the file is open with changes that are
+   * not saved, and `accept` otherwise, and shows the change as one that
+   * was made.
    */
-  readonly ask: boolean;
+  readonly mustAsk: boolean;
 }
 
 /**
@@ -572,7 +574,7 @@ export function isChatApprovalParams(value: unknown): value is ChatApprovalParam
     isApprovalId(value.approval) &&
     typeof value.name === 'string' &&
     /^[A-Za-z0-9_]{1,64}$/.test(value.name) &&
-    typeof value.ask === 'boolean' &&
+    typeof value.mustAsk === 'boolean' &&
     isProposedChange(value.change)
   );
 }
