@@ -316,6 +316,12 @@ export interface TurnFile {
 }
 
 export interface ChatUndoFilesResult {
+  /**
+   * A name for exactly this list, to give back with `chat/undo`. It means
+   * nothing to a client. When what is kept of the turn is no longer this
+   * list, the name no longer counts, and the turn is not taken back with it.
+   */
+  readonly checkpoint: string;
   /** Every file kept of the turn, in the order the turn first changed them. */
   readonly files: readonly TurnFile[];
 }
@@ -324,6 +330,8 @@ export interface ChatUndoParams {
   readonly conversationId: string;
   /** The id of the chat request whose turn is taken back. */
   readonly requestId: string | number;
+  /** The name `chat/undoFiles` gave the list of files that was looked at. */
+  readonly checkpoint: string;
   /**
    * The files of the turn, named as `chat/undoFiles` named them, that are
    * open with changes that are not saved. They are left as they are. The
@@ -607,12 +615,22 @@ function isTurnFiles(value: unknown): value is readonly TurnFile[] {
   return true;
 }
 
+/** The most characters the name of a list of files of a turn has. */
+export const MAX_CHECKPOINT_NAME = 64;
+
+const isCheckpointName = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length <= MAX_CHECKPOINT_NAME;
+
 export function isChatUndoFilesResult(value: unknown): value is ChatUndoFilesResult {
-  return isRecord(value) && isTurnFiles(value.files);
+  return isRecord(value) && isCheckpointName(value.checkpoint) && isTurnFiles(value.files);
 }
 
 export function isChatUndoParams(value: unknown): value is ChatUndoParams {
-  return isChatUndoFilesParams(value) && isTurnFiles((value as { unsaved?: unknown }).unsaved);
+  if (!isChatUndoFilesParams(value)) {
+    return false;
+  }
+  const more = value as { checkpoint?: unknown; unsaved?: unknown };
+  return isCheckpointName(more.checkpoint) && isTurnFiles(more.unsaved);
 }
 
 function isUndoneFile(value: unknown): value is UndoneFile {
@@ -723,6 +741,12 @@ export const CoreErrorCode = {
   UnknownApproval: -32008,
   /** A turn was to be taken back whose changes to files are not kept, or that made none. */
   NothingToUndo: -32009,
+  /**
+   * A turn was to be taken back with a list of files that is no longer what
+   * is kept of it, or with a file named as unsaved that is not of the list.
+   * Nothing was changed: the list is to be asked for and looked at again.
+   */
+  UndoOutOfDate: -32010,
 } as const;
 
 /**
