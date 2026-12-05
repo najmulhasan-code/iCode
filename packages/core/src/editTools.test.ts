@@ -601,6 +601,7 @@ describe('edit_file', () => {
   it('tells what keeps changes what the file held, and says whether it can be undone', async () => {
     const calls: unknown[] = [];
     const recorder: ChangeRecorder = {
+      mark: () => undefined,
       canKeep: (real, before) => {
         calls.push(['canKeep', before === undefined ? undefined : Buffer.from(before).toString()]);
         return true;
@@ -630,7 +631,11 @@ describe('edit_file', () => {
 
   it('tells what keeps changes nothing of a change that was not made', async () => {
     const made: unknown[] = [];
-    const recorder: ChangeRecorder = { canKeep: () => true, made: (change) => made.push(change) };
+    const recorder: ChangeRecorder = {
+      canKeep: () => true,
+      mark: () => undefined,
+      made: (change) => made.push(change),
+    };
     const { read, proposeEdit, at } = await project({ 'src/a.ts': 'one\n' }, recorder);
     await read({ path: 'src/a.ts' });
     const waiting = await proposeEdit({ path: 'src/a.ts', old_text: 'one', new_text: 'two' });
@@ -820,6 +825,7 @@ describe('create_file', () => {
   it('tells what keeps changes that the file was not there before', async () => {
     const calls: unknown[] = [];
     const recorder: ChangeRecorder = {
+      mark: () => undefined,
       canKeep: (real, before) => {
         calls.push(['canKeep', before]);
         return true;

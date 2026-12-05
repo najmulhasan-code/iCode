@@ -436,6 +436,7 @@ describe('taking the changes of a turn back', () => {
       before,
       hashBefore: createHash('sha256').update('one\n').digest('hex'),
       hashAfter: createHash('sha256').update('two\n').digest('hex'),
+      mark: changes.mark(),
     });
     before.fill(0);
     changes.end();
