@@ -21,6 +21,16 @@ export const CHAT_THINKING_METHOD = 'chat/thinking';
 /** Notification from the core: a tool the model asked for started, or ended. */
 export const CHAT_TOOL_METHOD = 'chat/tool';
 
+/**
+ * Notification from the core: a change waits for the person. The client
+ * shows it and answers with `chat/approve`. Sent only to a client that
+ * said at `initialize` that it does this.
+ */
+export const CHAT_APPROVAL_METHOD = 'chat/approval';
+
+/** Request from a client: what the person decided about a change that waits. */
+export const CHAT_APPROVE_METHOD = 'chat/approve';
+
 /** Notification from a client: stop the request with the given id. */
 export const CANCEL_METHOD = '$/cancel';
 
@@ -210,6 +220,63 @@ export type ChatToolParams =
       readonly summary?: string;
     };
 
+/** The most characters of the lines of one change together, line ends counted. */
+export const MAX_CHANGE_CHARS = 1024 * 1024;
+
+/** The most lines around a change that are shown with it, on each side. */
+export const MAX_CONTEXT_LINES = 3;
+
+/**
+ * One change to one file, as the person is shown it. `removed` and `added`
+ * are every line that goes and every line that comes, whole: nothing of
+ * them is ever left out, so what is approved is what was shown. `before`
+ * and `after` are a few unchanged lines around them. `line` is the number,
+ * from 1, of the first line that goes or comes. Lines hold no line end.
+ *
+ * `root` is the folder of the workspace the file is in, as the client gave
+ * it, and `path` leads from there with forward slashes. `undoable` says
+ * whether the change can be taken back afterwards.
+ */
+export interface ProposedChange {
+  readonly kind: 'edit' | 'create';
+  readonly root: string;
+  readonly path: string;
+  readonly line: number;
+  readonly before: readonly string[];
+  readonly removed: readonly string[];
+  readonly added: readonly string[];
+  readonly after: readonly string[];
+  readonly undoable: boolean;
+}
+
+/**
+ * A change that waits for the person. `approval` names it in the answer and
+ * is good for one answer. `call` is the number of the tool request, as in
+ * `chat/tool`. The wait ends by itself, as a refusal, when the request it
+ * belongs to is stopped or ends.
+ */
+export interface ChatApprovalParams {
+  readonly requestId: RequestId;
+  readonly call: number;
+  readonly approval: string;
+  readonly name: string;
+  readonly change: ProposedChange;
+}
+
+/**
+ * What the person decided. `unsaved` is the client's own answer when the
+ * file is open with changes that are not saved: the change is then not
+ * made, and the person was not asked.
+ */
+export type ApprovalAnswer = 'accept' | 'refuse' | 'unsaved';
+
+export const APPROVAL_ANSWERS: readonly ApprovalAnswer[] = ['accept', 'refuse', 'unsaved'];
+
+export interface ChatApproveParams {
+  readonly approval: string;
+  readonly decision: ApprovalAnswer;
+}
+
 export interface CancelParams {
   readonly id: RequestId;
 }
@@ -277,6 +344,83 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
     value.step === 'end' &&
     TOOL_STATES.includes(value.state as ToolState) &&
     isToolWords(value.summary)
+  );
+}
+
+const isLines = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((line) => typeof line === 'string' && !/[\r\n]/.test(line));
+
+export function isProposedChange(value: unknown): value is ProposedChange {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    (value.kind !== 'edit' && value.kind !== 'create') ||
+    typeof value.root !== 'string' ||
+    value.root === '' ||
+    typeof value.path !== 'string' ||
+    value.path === '' ||
+    value.path.length > 4096 ||
+    /[\r\n\0]/.test(value.path) ||
+    !isCount(value.line) ||
+    value.line < 1 ||
+    typeof value.undoable !== 'boolean' ||
+    !isLines(value.before) ||
+    !isLines(value.removed) ||
+    !isLines(value.added) ||
+    !isLines(value.after)
+  ) {
+    return false;
+  }
+  if (value.before.length > MAX_CONTEXT_LINES || value.after.length > MAX_CONTEXT_LINES) {
+    return false;
+  }
+  // A change that changes nothing is none, and a new file takes nothing away.
+  if (value.removed.length + value.added.length === 0) {
+    return false;
+  }
+  if (value.kind === 'create' && value.removed.length > 0) {
+    return false;
+  }
+  let chars = 0;
+  for (const lines of [value.before, value.removed, value.added, value.after]) {
+    for (const line of lines) {
+      chars += line.length + 1;
+      if (chars > MAX_CHANGE_CHARS) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** Whether a text can name a change that waits: 32 hexadecimal digits. */
+export function isApprovalId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
+export function isChatApprovalParams(value: unknown): value is ChatApprovalParams {
+  if (!isRecord(value) || !('requestId' in value)) {
+    return false;
+  }
+  const id = value.requestId;
+  if (id !== null && typeof id !== 'string' && typeof id !== 'number') {
+    return false;
+  }
+  return (
+    isCount(value.call) &&
+    isApprovalId(value.approval) &&
+    typeof value.name === 'string' &&
+    /^[A-Za-z0-9_]{1,64}$/.test(value.name) &&
+    isProposedChange(value.change)
+  );
+}
+
+export function isChatApproveParams(value: unknown): value is ChatApproveParams {
+  return (
+    isRecord(value) &&
+    isApprovalId(value.approval) &&
+    APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer)
   );
 }
 
@@ -354,6 +498,8 @@ export const CoreErrorCode = {
   UnknownConversation: -32006,
   /** A message arrived for a conversation whose last reply has not ended. */
   ConversationBusy: -32007,
+  /** An answer named a change that does not wait: it was answered, or its request ended. */
+  UnknownApproval: -32008,
 } as const;
 
 /**

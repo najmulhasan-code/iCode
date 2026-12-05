@@ -30,8 +30,13 @@ describe('isInitializeParams', () => {
       'a workspace whose search program is no text',
       { ...WHOLE, workspace: { folders: ['/folder'], searchProgram: 1 } },
     ],
+    ['a word on approvals that is no yes or no', { ...WHOLE, approvals: 'yes' }],
   ])('rejects %s', (_name, value) => {
     expect(isInitializeParams(value)).toBe(false);
+  });
+
+  it.each([true, false])('accepts a client that says whether it shows changes: %s', (approvals) => {
+    expect(isInitializeParams({ ...WHOLE, approvals })).toBe(true);
   });
 
   it('accepts a storage with a root and a workspace', () => {

@@ -1,0 +1,338 @@
+import {
+  CoreErrorCode,
+  type Message,
+  PROTOCOL_VERSION,
+  type ProposedChange,
+  isResponse,
+  parseMessage,
+} from '@icode/protocol';
+import { describe, expect, it } from 'vitest';
+import type { Tool, ToolOutcome } from './agentLoop.js';
+import { serve } from './server.js';
+import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
+
+const CHANGE: ProposedChange = {
+  kind: 'edit',
+  root: '/work',
+  path: 'src/a.ts',
+  line: 2,
+  before: ['one'],
+  removed: ['two'],
+  added: ['2', 'two and a half'],
+  after: ['three'],
+  undoable: true,
+};
+
+/** A tool that proposes a change, and notes when it was made. */
+function editing(ask: unknown = CHANGE, apply?: () => Promise<ToolOutcome>) {
+  const made: Tool & { applied: number } = {
+    applied: 0,
+    definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
+    changes: true,
+    run: () => Promise.resolve({ content: 'never' }),
+    prepare: () =>
+      Promise.resolve({
+        ask,
+        apply: () => {
+          made.applied += 1;
+          return apply === undefined ? Promise.resolve({ content: 'Edited src/a.ts.' }) : apply();
+        },
+      }),
+  };
+  return made;
+}
+
+const EDITS: readonly ScriptedReply[] = [
+  { steps: [{ tool: 'edit_file' }] },
+  { steps: [{ text: 'Done.' }] },
+];
+
+/** A client connected to a core that runs in this process. */
+function connect(
+  replies: readonly ScriptedReply[],
+  tools: readonly Tool[],
+  approvals: boolean | 'unsaid' = true,
+) {
+  const model = createScriptedModel(replies);
+  const received: Message[] = [];
+  const waiters: (() => void)[] = [];
+  const queue: (string | null)[] = [];
+  let wake: (() => void) | undefined;
+  async function* input(): AsyncIterable<string> {
+    for (;;) {
+      const next = queue.shift();
+      if (next === undefined) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      } else if (next === null) {
+        return;
+      } else {
+        yield next;
+      }
+    }
+  }
+  const send = (message: unknown): void => {
+    queue.push(message === null ? null : `${JSON.stringify(message)}\n`);
+    wake?.();
+  };
+  const closed = serve({
+    input: input(),
+    write: (text) => {
+      for (const line of text.split('\n')) {
+        if (line !== '') {
+          received.push(parseMessage(line));
+        }
+      }
+      for (const waiter of waiters.splice(0)) {
+        waiter();
+      }
+    },
+    model,
+    tools,
+    createConversationId: () => 'c1',
+    info: { name: 'test-core', version: '0' },
+  });
+  /** The first message that fits, once it has come. */
+  const until = async <T extends Message>(fits: (message: Message) => boolean): Promise<T> => {
+    for (;;) {
+      const found = received.find(fits);
+      if (found) {
+        return found as T;
+      }
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  const response = (id: number) =>
+    until<Message & { result?: Record<string, unknown>; error?: { code: number } }>(
+      (message) => isResponse(message) && message.id === id,
+    );
+  /** The questions about changes, in the order they came. */
+  const asked = () =>
+    received.flatMap((message) =>
+      'method' in message && message.method === 'chat/approval'
+        ? [message.params as { approval: string; call: number; requestId: number }]
+        : [],
+    );
+  const question = async (number = 0) => {
+    await until(() => asked().length > number);
+    return asked()[number] as { approval: string; call: number; requestId: number };
+  };
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: PROTOCOL_VERSION,
+      client: { name: 'test', version: '0' },
+      ...(approvals === 'unsaid' ? {} : { approvals }),
+    },
+  });
+  send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
+  const chat = (id: number, text = 'Change it.') => {
+    send({ jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId: 'c1', text } });
+  };
+  const decide = (id: number, approval: unknown, decision: unknown) => {
+    send({ jsonrpc: '2.0', id, method: 'chat/approve', params: { approval, decision } });
+  };
+  return {
+    model,
+    received,
+    send,
+    response,
+    asked,
+    question,
+    chat,
+    decide,
+    end: async () => {
+      send(null);
+      await closed;
+    },
+  };
+}
+const toolEnds = (received: readonly Message[]) =>
+  received.flatMap((message) =>
+    'method' in message &&
+    message.method === 'chat/tool' &&
+    (message.params as { step: string }).step === 'end'
+      ? [message.params as { state: string; summary?: string }]
+      : [],
+  );
+const lastResult = (client: ReturnType<typeof connect>) => {
+  const part = client.model.asked.at(-1)?.messages.at(-1)?.parts[0];
+  return part?.kind === 'tool-result' ? part.result : undefined;
+};
+
+describe('a change that waits for the person', () => {
+  it('is shown to the client whole, and made when the person accepts', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    const question = await client.question();
+    expect(question).toStrictEqual({
+      requestId: 3,
+      call: 0,
+      approval: expect.stringMatching(/^[0-9a-f]{32}$/) as string,
+      name: 'edit_file',
+      change: CHANGE,
+    });
+    // Nothing is made while the person has not answered.
+    expect(edit.applied).toBe(0);
+
+    client.decide(4, question.approval, 'accept');
+    expect((await client.response(4)).result).toStrictEqual({});
+    expect((await client.response(3)).result).toMatchObject({ stopReason: 'end' });
+    expect(edit.applied).toBe(1);
+    expect(lastResult(client)).toMatchObject({ content: 'Edited src/a.ts.', failed: false });
+    await client.end();
+  });
+
+  it('is not made when the person refuses, and the model is told', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    client.decide(4, (await client.question()).approval, 'refuse');
+    await client.response(3);
+
+    expect(edit.applied).toBe(0);
+    expect(lastResult(client)).toMatchObject({
+      content: 'Not applied: the person refused this change. Nothing was changed.',
+      failed: true,
+    });
+    expect(toolEnds(client.received)).toMatchObject([{ state: 'refused', summary: 'refused' }]);
+    await client.end();
+  });
+
+  it('is not made when the file has unsaved changes in the editor, and the model is told why', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    client.decide(4, (await client.question()).approval, 'unsaved');
+    await client.response(3);
+
+    expect(edit.applied).toBe(0);
+    expect(lastResult(client)?.content).toContain('changes that are not saved');
+    await client.end();
+  });
+
+  it('takes one answer for one question, and refuses a second', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+    const { approval } = await client.question();
+
+    client.decide(4, approval, 'refuse');
+    client.decide(5, approval, 'accept');
+
+    expect((await client.response(5)).error?.code).toBe(CoreErrorCode.UnknownApproval);
+    await client.response(3);
+    expect(edit.applied).toBe(0);
+    await client.end();
+  });
+
+  it.each([
+    ['a name that was never given', 'f'.repeat(32), 'accept'],
+    ['a name that is no name', 'constructor', 'accept'],
+    ['a decision that is none', 'the one that waits', 'yes'],
+  ])('answers an error for %s, and goes on waiting', async (_, name, decision) => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+    const { approval } = await client.question();
+
+    client.decide(4, name === 'the one that waits' ? approval : name, decision);
+    expect((await client.response(4)).error).toBeDefined();
+    expect(edit.applied).toBe(0);
+
+    client.decide(5, approval, 'accept');
+    await client.response(3);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
+  it('ends as not made when the request is stopped, and an answer that comes after finds nothing', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+    const { approval } = await client.question();
+
+    client.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 3 } });
+    client.decide(4, approval, 'accept');
+
+    expect((await client.response(3)).result).toMatchObject({ stopReason: 'cancelled' });
+    expect((await client.response(4)).error?.code).toBe(CoreErrorCode.UnknownApproval);
+    expect(edit.applied).toBe(0);
+    await client.end();
+  });
+
+  it('ends as not made when the client goes away', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+    await client.question();
+
+    await client.end();
+
+    expect(edit.applied).toBe(0);
+  });
+
+  it('asks about the changes of one reply one after another, each under a name of its own', async () => {
+    const edit = editing();
+    const client = connect(
+      [{ steps: [{ tool: 'edit_file' }, { tool: 'edit_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [edit],
+    );
+    client.chat(3);
+
+    const first = await client.question(0);
+    expect(client.asked()).toHaveLength(1);
+    client.decide(4, first.approval, 'accept');
+    const second = await client.question(1);
+    client.decide(5, second.approval, 'refuse');
+    await client.response(3);
+
+    expect(second.approval).not.toBe(first.approval);
+    expect([first.call, second.call]).toEqual([0, 1]);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
+  it.each([
+    ['says nothing about it', 'unsaid' as const],
+    ['says it does not', false],
+  ])('makes nothing for a client that %s showing changes', async (_, approvals) => {
+    const edit = editing();
+    const client = connect(EDITS, [edit], approvals);
+    client.chat(3);
+
+    await client.response(3);
+
+    expect(client.asked()).toEqual([]);
+    expect(edit.applied).toBe(0);
+    expect(lastResult(client)?.content).toContain('nobody can be asked here');
+    await client.end();
+  });
+
+  it.each([
+    ['is no change at all', { path: 'src/a.ts' }],
+    ['leaves out a line that goes', { ...CHANGE, removed: undefined }],
+    ['holds a line end inside a line', { ...CHANGE, added: ['a\nb'] }],
+    ['changes nothing', { ...CHANGE, removed: [], added: [] }],
+  ])('makes nothing of a change that cannot be shown: one that %s', async (_, ask) => {
+    const edit = editing(ask);
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    await client.response(3);
+
+    expect(client.asked()).toEqual([]);
+    expect(edit.applied).toBe(0);
+    expect(lastResult(client)?.content).toBe(
+      'Not applied: the change could not be shown to the person. Nothing was changed.',
+    );
+    await client.end();
+  });
+});
