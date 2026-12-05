@@ -7,6 +7,7 @@ import {
   type ConversationRef,
   type ThinkingStep,
 } from './chatSession';
+import type { ToolStep } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -21,6 +22,7 @@ function fakeChat() {
     conversation: string;
     piece: (text: string) => void;
     think: (step: ThinkingStep) => void;
+    tool: (step: ToolStep) => void;
     end: (stopReason: StopReason, context?: ContextSize, timing?: Partial<RequestTiming>) => void;
     fail: (message: string, timing?: Partial<RequestTiming>) => void;
   }[] = [];
@@ -34,7 +36,7 @@ function fakeChat() {
     hold?: Promise<void> | undefined;
   } = { current: undefined, lost: new Set() };
   const backend: ChatBackend = {
-    send: (text, onText, onThinking) => {
+    send: (text, onText, onThinking, onTool) => {
       if (state.current !== undefined && state.lost.has(state.current.id)) {
         return Promise.reject(new ConversationLostError());
       }
@@ -48,6 +50,7 @@ function fakeChat() {
           conversation: state.current.id,
           piece: onText,
           think: (step) => onThinking?.(step),
+          tool: (step) => onTool?.(step),
           end: (stopReason, context, timing) => {
             resolve({ stopReason, ...timing, ...(context === undefined ? {} : { context }) });
           },
@@ -1472,5 +1475,83 @@ describe('a submission waiting for the page to report what it displayed', () => 
     controller.handle(port, { type: 'notShown', id: 1 });
 
     await expect(result).resolves.toEqual({ text: 'Hi.', stopReason: 'end', shown: 'Hi.' });
+  });
+});
+
+describe('the tools of the model', () => {
+  const start: ToolStep = { call: 0, step: 'start', name: 'read_file', target: 'src/a.ts' };
+  const end: ToolStep = {
+    call: 0,
+    step: 'end',
+    name: 'read_file',
+    state: 'succeeded',
+    summary: 'lines 1 to 3 of 3',
+  };
+  const parts = [
+    { kind: 'text', text: 'I will look.' },
+    {
+      kind: 'tool',
+      call: 0,
+      name: 'read_file',
+      target: 'src/a.ts',
+      state: 'succeeded',
+      summary: 'lines 1 to 3 of 3',
+    },
+    { kind: 'text', text: 'It exports a.' },
+  ];
+
+  it('go to the page step by step, and are kept with the reply in the order things happened', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'What is in a.ts?');
+    sends[0]?.piece('I will ');
+    sends[0]?.piece('look.');
+    sends[0]?.tool(start);
+    sends[0]?.tool(end);
+    sends[0]?.piece('It exports a.');
+    sends[0]?.end('end');
+    await settle();
+
+    expect(port.posted).toMatchObject([
+      { type: 'text', id: 1, text: 'I will ' },
+      { type: 'text', id: 1, text: 'look.' },
+      { type: 'tool', id: 1, ...start },
+      { type: 'tool', id: 1, ...end },
+      { type: 'text', id: 1, text: 'It exports a.' },
+      { type: 'end', id: 1, stopReason: 'end', parts },
+    ]);
+    // The text of the reply sets the two pieces apart.
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({
+      kind: 'reply',
+      text: 'I will look.\n\nIt exports a.',
+      parts,
+    });
+  });
+
+  it('leave a reply without tools as it always was', async () => {
+    const context = await setup();
+    await exchange(context, 1, 'hello', 'Hello.');
+
+    expect(context.port.posted.at(-1)).not.toHaveProperty('parts');
+  });
+
+  it('stay readable after a failure, also when no text was written', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'Read it');
+    sends[0]?.tool(start);
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+
+    const done = [{ kind: 'tool', call: 0, name: 'read_file', target: 'src/a.ts' }];
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', parts: done });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.slice(-2)).toMatchObject([
+      { kind: 'reply', text: '', parts: done },
+      { kind: 'error' },
+    ]);
   });
 });

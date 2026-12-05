@@ -351,6 +351,34 @@ describe('ChatSession.cancel', () => {
     ]);
   });
 
+  it('passes the steps of tools on to the request they belong to, and ignores malformed ones', async () => {
+    const context = setup();
+    const steps: unknown[] = [];
+    const reply = context.chat.send(
+      'hi',
+      () => undefined,
+      undefined,
+      (step) => steps.push(step),
+    );
+    const id = await prepare(context);
+    const tell = (params: object) => {
+      context.fromCore({ method: 'chat/tool', params });
+    };
+    const start = { call: 0, step: 'start', name: 'read_file', target: 'src/a.ts' };
+    const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: '3 lines' };
+    tell({ requestId: id, ...start });
+    tell({ requestId: 999, ...start, call: 5 });
+    tell({ requestId: id, ...start, call: -1 });
+    tell({ requestId: id, ...start, name: 'not a name' });
+    tell({ requestId: id, ...end, state: 'done' });
+    tell({ requestId: id, ...end, summary: 'a\nb' });
+    tell({ requestId: id, ...end });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+
+    expect(steps).toEqual([start, end]);
+  });
+
   it('tells the core how long the person had waited when the message left, rounded down', async () => {
     const clock = { at: 10_000 };
     const context = setup({ holdKey: true, holdCore: true, elapsed: () => clock.at });

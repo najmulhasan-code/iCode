@@ -5,6 +5,7 @@ import {
   type InitializeParams,
   type NotificationMessage,
   PROTOCOL_VERSION,
+  type WorkspaceConfig,
 } from '@icode/protocol';
 
 /** A running core and the connection to it. */
@@ -21,6 +22,11 @@ export interface CoreProcessOptions {
   /** Receives what the core writes to standard error, and notes about its lifetime. */
   readonly log: (text: string) => void;
   readonly onNotification: (notification: NotificationMessage) => void;
+  /**
+   * What the person has open, read each time the core is started. With
+   * nothing open, the model is offered no tools.
+   */
+  readonly workspace?: () => WorkspaceConfig | undefined;
 }
 
 /**
@@ -108,9 +114,11 @@ export class CoreProcess {
       ended('the iCode core stopped');
     });
 
+    const workspace = this.#options.workspace?.();
     const params: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,
       client: { name: 'icode-vscode', version: clientVersion },
+      ...(workspace === undefined ? {} : { workspace }),
     };
     try {
       await connection.request(INITIALIZE_METHOD, params);

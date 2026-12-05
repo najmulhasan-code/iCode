@@ -7,7 +7,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ChatEntry, ThinkingNote } from '../../src/panelProtocol';
+import {
+  type ChatEntry,
+  type ReplyPart,
+  type ThinkingNote,
+  type ToolNote,
+  usedTools,
+} from '../../src/panelProtocol';
 import { CopyButton } from './copy';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
@@ -22,6 +28,7 @@ import {
   stopsReply,
   thoughtNote,
 } from './timing';
+import { toolLine } from './toolWords';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -151,6 +158,7 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
           {
             kind: 'live',
             text: pending.reply,
+            parts: pending.parts,
             thinking: pending.thinking,
             startedAt: pending.startedAt,
           },
@@ -178,6 +186,7 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
 interface LiveReply {
   readonly kind: 'live';
   readonly text: string;
+  readonly parts: readonly ReplyPart[];
   readonly thinking: readonly PendingThinking[];
   readonly startedAt: number;
 }
@@ -212,6 +221,7 @@ function Entry({
     return (
       <Reply
         text={entry.text}
+        parts={entry.parts}
         thinking={entry.thinking}
         startedAt={entry.startedAt}
         store={store}
@@ -222,6 +232,7 @@ function Entry({
   return (
     <Reply
       text={entry.text}
+      parts={entry.parts}
       thinking={entry.thinking ?? []}
       note={endNote(entry.stopReason, entry.elapsedMs)}
       store={store}
@@ -232,10 +243,13 @@ function Entry({
 
 /**
  * One reply: its thinking, folded, then its text, then what is going on now
- * or how it ended. `startedAt` is set while the reply is being written.
+ * or how it ended. `startedAt` is set while the reply is being written. In
+ * a reply in which tools were asked for, the text and the tool requests are
+ * drawn in the order they happened.
  */
 export function Reply({
   text,
+  parts,
   thinking,
   startedAt,
   note,
@@ -243,6 +257,8 @@ export function Reply({
   shownRef,
 }: {
   text: string;
+  /** The reply in order, when it is known so. Without a tool request in it, the text is drawn. */
+  parts?: readonly ReplyPart[] | undefined;
   /** A stretch without a time has not ended yet. */
   thinking: readonly { readonly summary: string; readonly elapsedMs?: number }[];
   startedAt?: number | undefined;
@@ -252,6 +268,20 @@ export function Reply({
 }): ReactNode {
   const live = startedAt !== undefined;
   const active = live ? thinking.find((block) => block.elapsedMs === undefined) : undefined;
+  const ordered = parts !== undefined && usedTools(parts) ? parts : undefined;
+  const write = (written: string, streaming: boolean, key?: number): ReactNode => (
+    <Markdown
+      key={key}
+      text={written}
+      streaming={streaming}
+      onCopy={(copied) => store.copy(copied)}
+      onOpenLink={(url) => {
+        store.openLink(url);
+      }}
+    />
+  );
+  // After a tool request the model has not written yet: it is still at work.
+  const afterTool = ordered?.at(-1)?.kind === 'tool';
   return (
     <div className="group flex flex-col gap-1">
       {/* Thinking that has ended folds into one line each, in the order it started. */}
@@ -261,25 +291,39 @@ export function Reply({
         ),
       )}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
-      <div ref={shownRef}>
-        {text !== '' && (
-          <Markdown
-            text={text}
-            streaming={live}
-            onCopy={(copied) => store.copy(copied)}
-            onOpenLink={(url) => {
-              store.openLink(url);
-            }}
-          />
-        )}
+      <div ref={shownRef} className={ordered === undefined ? undefined : 'flex flex-col gap-1'}>
+        {ordered === undefined
+          ? text !== '' && write(text, live)
+          : ordered.map((part, index) =>
+              part.kind === 'text' ? (
+                // Only the last piece can still be growing.
+                write(part.text, live && index === ordered.length - 1, index)
+              ) : (
+                <ToolStepLine key={index} note={part} live={live} />
+              ),
+            )}
       </div>
-      {/* Shown until the text starts, and again whenever the model thinks once more. */}
-      {live && (text === '' || active !== undefined) && (
+      {/* Shown until the text starts, and again whenever the model thinks or works once more. */}
+      {live && (text === '' || active !== undefined || afterTool) && (
         <Working startedAt={startedAt} thinking={active?.summary} />
       )}
       {note !== undefined && <EndNote text={note} />}
       {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
+  );
+}
+
+/** One tool request of a reply: a quiet line with what was done and how it went. */
+function ToolStepLine({ note, live }: { note: ToolNote; live: boolean }): ReactNode {
+  const line = toolLine(note, live);
+  return (
+    <p className="tool-step flex items-baseline gap-1.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
+      <Icon name={line.icon} className="flex-none translate-y-[2px] text-[12px]" />
+      <span className="min-w-0 break-words">
+        <span className={line.running ? 'shimmer' : undefined}>{line.label}</span>
+        {line.detail !== undefined && <span className="opacity-80">{`, ${line.detail}`}</span>}
+      </span>
+    </p>
   );
 }
 

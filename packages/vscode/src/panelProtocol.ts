@@ -1,4 +1,4 @@
-import type { StopReason } from '@icode/protocol';
+import type { StopReason, ToolState } from '@icode/protocol';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which
@@ -22,6 +22,96 @@ export interface ThinkingNote {
 }
 
 /**
+ * One request of the model for a tool, as a chat shows it. `call` tells the
+ * requests of one reply apart. `target` and `summary` are short words of the
+ * engine: what the tool works on, and how it went. A request without a
+ * state has not ended, or its end was never told.
+ */
+export interface ToolNote {
+  readonly call: number;
+  readonly name: string;
+  readonly target?: string;
+  readonly state?: ToolState;
+  readonly summary?: string;
+}
+
+/** One step of a tool during a reply, as the engine tells it. */
+export type ToolStep =
+  | {
+      readonly call: number;
+      readonly step: 'start';
+      readonly name: string;
+      readonly target?: string;
+    }
+  | {
+      readonly call: number;
+      readonly step: 'end';
+      readonly name: string;
+      readonly state: ToolState;
+      readonly summary?: string;
+    };
+
+/** A piece of a reply in which tools were used: text of the model, or one tool request. */
+export type ReplyPart =
+  { readonly kind: 'text'; readonly text: string } | ({ readonly kind: 'tool' } & ToolNote);
+
+/**
+ * The parts of a reply with a piece of text added. Text that follows a tool
+ * request begins a part of its own, so the parts stay in the order things
+ * happened.
+ */
+export function withText(parts: readonly ReplyPart[], piece: string): readonly ReplyPart[] {
+  const last = parts.at(-1);
+  if (last?.kind === 'text') {
+    return [...parts.slice(0, -1), { kind: 'text', text: last.text + piece }];
+  }
+  return [...parts, { kind: 'text', text: piece }];
+}
+
+/**
+ * The parts of a reply with a step of a tool taken in. A request starts at
+ * most once and ends once: a second start, and an end after the end, change
+ * nothing. A request that is never run is told by its end alone.
+ */
+export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPart[] {
+  const known = parts.find((part) => part.kind === 'tool' && part.call === step.call);
+  if (step.step === 'start') {
+    return known === undefined
+      ? [
+          ...parts,
+          {
+            kind: 'tool',
+            call: step.call,
+            name: step.name,
+            ...(step.target === undefined ? {} : { target: step.target }),
+          },
+        ]
+      : parts;
+  }
+  const ended = {
+    state: step.state,
+    ...(step.summary === undefined ? {} : { summary: step.summary }),
+  };
+  if (known === undefined) {
+    return [...parts, { kind: 'tool', call: step.call, name: step.name, ...ended }];
+  }
+  if (known.kind !== 'tool' || known.state !== undefined) {
+    return parts;
+  }
+  return parts.map((part) => (part === known ? { ...known, ...ended } : part));
+}
+
+/** The text of a reply: its pieces of text, each set apart from the next. */
+export function textOf(parts: readonly ReplyPart[]): string {
+  return parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])).join('\n\n');
+}
+
+/** Whether a tool was asked for in a reply. */
+export function usedTools(parts: readonly ReplyPart[]): boolean {
+  return parts.some((part) => part.kind === 'tool');
+}
+
+/**
  * One thing a chat shows, in order. A reply without a stop reason is the part
  * of a reply that was written before the request failed. `elapsedMs` is how
  * long the request took, from the moment the extension accepted the message
@@ -36,6 +126,12 @@ export type ChatEntry =
       readonly elapsedMs?: number;
       /** The model's thinking before and between the text, in order. Never part of the answer. */
       readonly thinking?: readonly ThinkingNote[];
+      /**
+       * The reply in the order things happened, when tools were asked for:
+       * its text and its tool requests. `text` is then the text of these
+       * parts together. Left out for a reply without tools.
+       */
+      readonly parts?: readonly ReplyPart[];
     }
   | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number };
 
@@ -78,10 +174,14 @@ export type PanelMessage =
       readonly step: 'end';
       readonly elapsedMs: number;
     }
+  /** A tool the model asked for started, or ended. */
+  | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   | {
       readonly type: 'end';
       readonly id: number;
       readonly stopReason: StopReason;
+      /** The reply in order, when tools were asked for. It replaces what the page gathered. */
+      readonly parts?: readonly ReplyPart[];
       /** How long the request took. */
       readonly elapsedMs?: number;
       /** The thinking of the whole reply, every block ended. It replaces what the page gathered. */
@@ -102,6 +202,8 @@ export type PanelMessage =
       readonly elapsedMs?: number;
       /** The thinking done before the failure, every block ended. */
       readonly thinking?: readonly ThinkingNote[];
+      /** What was written and done before the failure, in order, when tools were asked for. */
+      readonly parts?: readonly ReplyPart[];
       /** Where the chat's context stands now, when the failure changed that. */
       readonly context?: ContextState;
     }

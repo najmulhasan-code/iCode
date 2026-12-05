@@ -1,4 +1,5 @@
 import type { ModelProvider, StopReason } from '@icode/protocol';
+import { statSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { ChatSession } from './chatSession';
 import {
@@ -11,6 +12,7 @@ import {
 import { ChatViewProvider } from './chatView';
 import { CoreProcess } from './coreProcess';
 import { readModelSettings, secretName } from './settings';
+import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
@@ -82,6 +84,18 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
+    // Read when the core starts. Folders added later are known to the next core.
+    workspace: () =>
+      workspaceConfig(
+        (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
+        findSearchProgram(vscode.env.appRoot, (path) => {
+          try {
+            return statSync(path).isFile();
+          } catch {
+            return false;
+          }
+        }),
+      ),
   });
   const session = new ChatSession({
     core,

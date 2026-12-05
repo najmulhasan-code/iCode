@@ -1,6 +1,17 @@
 import type { StopReason } from '@icode/protocol';
 import { chatListItems } from './chatList';
-import type { ChatEntry, ContextState, PanelMessage, ThinkingNote } from './panelProtocol';
+import {
+  type ChatEntry,
+  type ContextState,
+  type PanelMessage,
+  type ReplyPart,
+  type ThinkingNote,
+  type ToolStep,
+  textOf,
+  usedTools,
+  withText,
+  withTool,
+} from './panelProtocol';
 import {
   ChatError,
   ConversationLostError,
@@ -32,6 +43,7 @@ export interface ChatBackend {
     text: string,
     onText: (text: string) => void,
     onThinking?: (step: ThinkingStep) => void,
+    onTool?: (step: ToolStep) => void,
   ): Promise<ReplyEnd>;
   cancel(): void;
   setAside(): Promise<ConversationRef | undefined>;
@@ -632,7 +644,11 @@ export class ChatPanelController {
         port.post(message);
       }
     };
+    // The reply in the order things happened: its text and its tool requests.
+    let parts: readonly ReplyPart[] = [];
     let reply = '';
+    /** The parts, for a reply in which a tool was asked for. */
+    const steps = (): { parts?: readonly ReplyPart[] } => (usedTools(parts) ? { parts } : {});
     let outcome: ChatOutcome;
     let lost = false;
     /** The time the request took, kept with the chat so that a reopened chat shows it again. */
@@ -693,17 +709,29 @@ export class ChatPanelController {
       const end = await this.#chat.send(
         text,
         (piece) => {
-          reply += piece;
+          parts = withText(parts, piece);
+          reply = textOf(parts);
           post({ type: 'text', id, text: piece });
         },
         onThinking,
+        (step) => {
+          parts = withTool(parts, step);
+          post({ type: 'tool', id, ...step });
+        },
       );
       const { stopReason, context } = end;
       measure();
       notes = thought();
       useTiming(end);
       outcome = { text: reply, stopReason };
-      record.entries.push({ kind: 'reply', text: reply, stopReason, elapsedMs, ...notes });
+      record.entries.push({
+        kind: 'reply',
+        text: reply,
+        stopReason,
+        elapsedMs,
+        ...notes,
+        ...steps(),
+      });
       // An old size is never kept: the model or its limit may have changed
       // since it was counted, and nothing here can tell.
       record.context =
@@ -733,9 +761,9 @@ export class ChatPanelController {
           record.draft = joinDraft(text, record.draft);
         }
       } else {
-        // What was written and thought before the failure stays readable.
-        if (reply !== '' || notes.thinking !== undefined) {
-          record.entries.push({ kind: 'reply', text: reply, ...notes });
+        // What was written, thought and done before the failure stays readable.
+        if (reply !== '' || notes.thinking !== undefined || usedTools(parts)) {
+          record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps() });
         }
         record.entries.push({ kind: 'error', text: message, elapsedMs });
       }
@@ -751,7 +779,15 @@ export class ChatPanelController {
       post(
         lost
           ? { type: 'error', id, message: outcome.error, withdraw: true, ...known }
-          : { type: 'error', id, message: outcome.error, elapsedMs, ...notes, ...known },
+          : {
+              type: 'error',
+              id,
+              message: outcome.error,
+              elapsedMs,
+              ...notes,
+              ...steps(),
+              ...known,
+            },
       );
     } else {
       post({
@@ -760,6 +796,7 @@ export class ChatPanelController {
         stopReason: outcome.stopReason,
         elapsedMs,
         ...notes,
+        ...steps(),
         ...known,
       });
     }
