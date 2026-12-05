@@ -17,7 +17,7 @@ import {
   usedTools,
 } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
-import { diffRows } from './diffLines';
+import { type LinePiece, diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
 import type { ChatState, ChatStore, PendingThinking } from './store';
@@ -403,7 +403,9 @@ function Change({
       )}
       {open && (
         <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
-          <div className="diff-path">{change.path}</div>
+          <div className="diff-path" dir="ltr">
+            <Pieces pieces={linePieces(change.path)} />
+          </div>
           <div className="diff-lines">
             {diffRows(change).map((row, index) => (
               <div key={index} className={`diff-row ${row.kind}`}>
@@ -413,16 +415,8 @@ function Change({
                 <span className="diff-sign">
                   {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
                 </span>
-                <span className="diff-text">
-                  {row.pieces.map((piece, at) =>
-                    piece.odd ? (
-                      <span key={at} className="diff-odd" title="A character that is not seen">
-                        {piece.text}
-                      </span>
-                    ) : (
-                      piece.text
-                    ),
-                  )}
+                <span className="diff-text" dir="ltr">
+                  <Pieces pieces={row.pieces} />
                 </span>
               </div>
             ))}
@@ -462,6 +456,19 @@ function Change({
         </div>
       )}
     </div>
+  );
+}
+
+/** Text of a change, with every character that would not be seen named by its number. */
+function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {
+  return pieces.map((piece, at) =>
+    piece.odd ? (
+      <span key={at} className="diff-odd" title="A character that is not seen">
+        {piece.text}
+      </span>
+    ) : (
+      piece.text
+    ),
   );
 }
 

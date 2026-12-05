@@ -104,12 +104,26 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     readKey: (provider) => context.secrets.get(secretName(provider)),
   });
   routes.chat = session;
+  // The choices of the panel are written one after another. While one is
+  // being written, what the settings say is an older choice, and is not
+  // taken for a new one.
+  const modeWrites = { last: Promise.resolve(), pending: 0 };
   const panel = new ChatPanelController(session, {
     changes: {
       mode: readChangeMode,
       keepMode: (mode) => {
-        // A mode that could not be kept still counts in this window.
-        keepChangeMode(mode).catch(() => undefined);
+        modeWrites.pending += 1;
+        modeWrites.last = modeWrites.last
+          .then(() => keepChangeMode(mode))
+          .catch(() => {
+            // The choice still counts in this window.
+            void vscode.window.showWarningMessage(
+              'iCode could not save how changes are made to your settings. The choice holds until this window closes.',
+            );
+          })
+          .finally(() => {
+            modeWrites.pending -= 1;
+          });
       },
       unsaved: (root, path) =>
         isOpenUnsaved(
@@ -144,7 +158,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.workspace.onDidChangeConfiguration((changed) => {
-      if (changed.affectsConfiguration('icode.edits')) {
+      if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
       }
     }),

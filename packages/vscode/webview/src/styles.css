@@ -326,6 +326,7 @@ body {
   border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
   color: var(--vscode-descriptionForeground);
   overflow-wrap: anywhere;
+  unicode-bidi: isolate;
 }
 
 .diff-lines {
@@ -339,7 +340,6 @@ body {
 
 .diff-row {
   display: flex;
-  min-width: max-content;
 }
 
 .diff-row.added {
@@ -372,8 +372,12 @@ body {
 }
 
 .diff-text {
+  min-width: 0;
   padding-right: 8px;
-  white-space: pre;
+  /* Wrapped, so that nothing of a long line is out of sight when it is answered. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
   tab-size: 4;
 }
 

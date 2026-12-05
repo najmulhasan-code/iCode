@@ -17,24 +17,31 @@ export interface LinePiece {
 }
 
 /**
- * Characters that are drawn as nothing, or that change the direction in
- * which what follows is read, and control characters other than the tab. A
- * line that holds one could read as something other than what is written
- * to the file, so each is shown by its number.
+ * Characters that are drawn as nothing or as a plain space without being
+ * one, or that change the direction in which what follows is read, and
+ * control characters other than the tab. A line that holds one could read
+ * as something other than what is written to the file, so each is shown by
+ * its number.
  */
+const ODD_KINDS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}]/u;
+
+/** Characters of other kinds that are drawn as nothing: fillers, and marks that pick a form. */
 const ODD_RANGES: readonly (readonly [number, number])[] = [
-  [0x00, 0x08],
-  [0x0b, 0x1f],
-  [0x7f, 0x9f],
-  [0x061c, 0x061c],
-  [0x200b, 0x200f],
-  [0x202a, 0x202e],
-  [0x2060, 0x2069],
-  [0xfeff, 0xfeff],
+  [0x034f, 0x034f],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
+  [0xffa0, 0xffa0],
+  [0xe0100, 0xe01ef],
 ];
 
-function isOdd(code: number): boolean {
-  return ODD_RANGES.some(([from, to]) => code >= from && code <= to);
+function isOdd(character: string, code: number): boolean {
+  if (character === '\t' || character === ' ') {
+    return false;
+  }
+  return ODD_KINDS.test(character) || ODD_RANGES.some(([from, to]) => code >= from && code <= to);
 }
 
 /** A line in stretches, with every odd character named by its number. */
@@ -43,7 +50,7 @@ export function linePieces(line: string): readonly LinePiece[] {
   let plain = '';
   for (const character of line) {
     const code = character.codePointAt(0) ?? 0;
-    if (!isOdd(code)) {
+    if (!isOdd(character, code)) {
       plain += character;
       continue;
     }
