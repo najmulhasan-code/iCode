@@ -97,3 +97,64 @@ describe('Conversation', () => {
     expect(first.messages).toEqual([{ role: 'user', parts: [{ kind: 'text', text: 'first' }] }]);
   });
 });
+
+describe('what the model is told with the next message', () => {
+  const reply = [{ kind: 'text' as const, text: 'Done.' }];
+
+  it('comes before what the person wrote, and is told once', () => {
+    const conversation = new Conversation();
+    conversation.note('[a file was put back]');
+
+    const first = conversation.begin('Go on.');
+    expect(first.messages.at(-1)).toStrictEqual({
+      role: 'user',
+      parts: [
+        { kind: 'text', text: '[a file was put back]\n\n' },
+        { kind: 'text', text: 'Go on.' },
+      ],
+    });
+    first.end(reply);
+
+    const second = conversation.begin('And now?');
+    expect(second.messages.at(-1)).toStrictEqual({
+      role: 'user',
+      parts: [{ kind: 'text', text: 'And now?' }],
+    });
+    expect(second.messages).toHaveLength(3);
+  });
+
+  it('is told again when the turn that told it was not kept', () => {
+    const conversation = new Conversation();
+    conversation.note('[a file was put back]');
+    conversation.begin('Go on.').end();
+
+    const next = conversation.begin('Go on.');
+
+    expect(next.messages).toHaveLength(1);
+    expect(next.messages[0]?.parts).toHaveLength(2);
+  });
+
+  it('waits for the next turn when it comes while a turn runs', () => {
+    const conversation = new Conversation();
+    const first = conversation.begin('Go on.');
+    conversation.note('[a file was put back]');
+    first.end(reply);
+
+    const second = conversation.begin('And now?');
+
+    expect(second.messages.at(-1)?.parts).toStrictEqual([
+      { kind: 'text', text: '[a file was put back]\n\n' },
+      { kind: 'text', text: 'And now?' },
+    ]);
+  });
+
+  it('is told once, also when the same is noted again while it is told', () => {
+    const conversation = new Conversation();
+    conversation.note('[a file was put back]');
+    const first = conversation.begin('Go on.');
+    conversation.note('[a file was put back]');
+    first.end(reply);
+
+    expect(conversation.begin('And now?').messages.at(-1)?.parts).toHaveLength(2);
+  });
+});
