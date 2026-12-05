@@ -56,6 +56,16 @@ export class ReadLedger {
   }
 
   /**
+   * Forgets what was shown of a file that was put back to what it held
+   * before: it is read again before it is edited. A read from before that
+   * reaches the model afterwards is not noted either.
+   */
+  forget(real: string): void {
+    this.#receipts.delete(real);
+    this.#writes.set(real, this.written(real) + 1);
+  }
+
+  /**
    * Notes lines that were given whole. Lines of the same version add up.
    * Lines of another version replace what was noted: the file changed.
    *

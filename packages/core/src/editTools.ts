@@ -50,6 +50,9 @@ export interface ChangeRecorder {
   /** Told once a change was made: what the file held before, and the hashes around the change. */
   made(change: {
     readonly real: string;
+    /** The folder of the workspace the file is in, as the client gave it, and the path from it. */
+    readonly folder: string;
+    readonly path: string;
     readonly before: Uint8Array | undefined;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
@@ -59,7 +62,8 @@ export interface ChangeRecorder {
 /** A failure. Its words are this file's own, so they are also what the person is told. */
 const failed = (content: string): ToolOutcome => ({ content, failed: true, summary: content });
 
-const hashOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+export const hashOf = (bytes: Uint8Array): string =>
+  createHash('sha256').update(bytes).digest('hex');
 
 /** The lines of a text, as `read_file` counts them: every kind of line end ends a line. */
 function linesOf(text: string): string[] {
@@ -136,7 +140,7 @@ function bytesOf(text: string, bom: boolean): Uint8Array {
  * a file and write it in between each other.
  */
 let writing: Promise<unknown> = Promise.resolve();
-function alone<T>(work: () => Promise<T>): Promise<T> {
+export function alone<T>(work: () => Promise<T>): Promise<T> {
   const mine = writing.then(work, work);
   writing = mine.then(
     () => undefined,
@@ -146,7 +150,7 @@ function alone<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** What a file holds now, or why it cannot be changed. Opened once: what is judged is what is read. */
-async function readForChange(
+export async function readForChange(
   real: string,
   name: string,
   signal?: AbortSignal,
@@ -234,7 +238,7 @@ function rangesOf(lines: Iterable<number>): [number, number][] {
  * @param late Asked before every try: whether it is too late to begin.
  * @returns Why it was not done, or nothing when it was.
  */
-async function putInPlace(
+export async function putInPlace(
   real: string,
   bytes: Uint8Array,
   mode: number,
@@ -525,7 +529,14 @@ export function editFileTool(
             known.push(lines.line + index);
           }
           ledger.replace(located.real, { hash: hashAfter, ranges: rangesOf(known) });
-          recorder?.made({ real: located.real, before: read.bytes, hashBefore, hashAfter });
+          recorder?.made({
+            real: located.real,
+            folder: located.folder,
+            path: located.relative,
+            before: read.bytes,
+            hashBefore,
+            hashAfter,
+          });
           const words = `${String(lines.removed.length)} ${lines.removed.length === 1 ? 'line' : 'lines'} removed, ${String(lines.added.length)} added`;
           return {
             content: `Edited ${name} from line ${String(lines.line)}: ${words}. You need not read it again to go on editing it.`,
@@ -662,6 +673,8 @@ export function createFileTool(
           });
           recorder?.made({
             real: located.real,
+            folder: located.folder,
+            path: located.relative,
             before: undefined,
             hashBefore: undefined,
             hashAfter,
