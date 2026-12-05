@@ -5,6 +5,8 @@ import {
   MAX_TOOL_WORDS,
   isChatApprovalParams,
   isChatApproveParams,
+  isChatUndoParams,
+  isChatUndoResult,
   isChatThinkingParams,
   isChatToolParams,
   isProposedChange,
@@ -290,5 +292,57 @@ describe('a change as it is sent on', () => {
     };
 
     expect(JSON.parse(JSON.stringify(wholeChange(given)))).toStrictEqual(edit);
+  });
+});
+
+describe('a request to take a turn back', () => {
+  it.each([
+    ['a number as the turn', { conversationId: 'c1', requestId: 3 }],
+    ['a text as the turn', { conversationId: 'c1', requestId: 'r3' }],
+  ])('is whole with %s', (_, params) => {
+    expect(isChatUndoParams(params)).toBe(true);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['no conversation', { requestId: 3 }],
+    ['an empty conversation', { conversationId: '', requestId: 3 }],
+    ['no turn', { conversationId: 'c1' }],
+    ['a turn that is no id', { conversationId: 'c1', requestId: null }],
+    ['a turn that is no number', { conversationId: 'c1', requestId: Number.NaN }],
+  ])('is not whole with %s', (_, params) => {
+    expect(isChatUndoParams(params)).toBe(false);
+  });
+});
+
+describe('the answer about a turn that was taken back', () => {
+  const restored = { root: '/work', path: 'src/a.ts', state: 'restored' };
+  const left = { root: '/work', path: 'src/b.ts', state: 'left', why: 'it was changed' };
+
+  it('names each file with what became of it', () => {
+    expect(isChatUndoResult({ files: [restored, left], again: false })).toBe(true);
+    expect(isChatUndoResult({ files: [{ ...restored, state: 'removed' }], again: true })).toBe(
+      true,
+    );
+    expect(isChatUndoResult({ files: [], again: false })).toBe(true);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['no list', { again: false }],
+    ['no word about asking again', { files: [] }],
+    ['a state that is none', { files: [{ ...restored, state: 'gone' }], again: false }],
+    ['a path that leads out', { files: [{ ...restored, path: '../a.ts' }], again: false }],
+    ['a path from the root of the disk', { files: [{ ...restored, path: '/a.ts' }], again: false }],
+    ['no folder', { files: [{ ...restored, root: '' }], again: false }],
+    ['a file left without a reason', { files: [{ ...left, why: undefined }], again: false }],
+    ['a reason for a file put back', { files: [{ ...restored, why: 'x' }], again: false }],
+    ['a reason that is no text', { files: [{ ...left, why: 7 }], again: false }],
+    [
+      'a gap in the list',
+      { files: Object.assign(new Array<unknown>(2), { 1: restored }), again: false },
+    ],
+  ])('is not taken with %s', (_, result) => {
+    expect(isChatUndoResult(result)).toBe(false);
   });
 });
