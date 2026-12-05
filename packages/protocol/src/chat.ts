@@ -18,6 +18,9 @@ export const CHAT_DELTA_METHOD = 'chat/delta';
  */
 export const CHAT_THINKING_METHOD = 'chat/thinking';
 
+/** Notification from the core: a tool the model asked for started, or ended. */
+export const CHAT_TOOL_METHOD = 'chat/tool';
+
 /** Notification from a client: stop the request with the given id. */
 export const CANCEL_METHOD = '$/cancel';
 
@@ -156,6 +159,53 @@ export type ChatThinkingParams =
       readonly elapsedMs: number;
     };
 
+/**
+ * How a tool request ended. `succeeded`: it ran and gave a result. `failed`:
+ * it ran and could not do it. `refused`: it was never run, because the
+ * request was wrong or could not be run then. `cancelled`: it was never
+ * run, because the turn was stopped first. `interrupted`: it was stopped or
+ * timed out while it ran, and what it did until then is not known.
+ */
+export type ToolState = 'succeeded' | 'failed' | 'refused' | 'cancelled' | 'interrupted';
+
+export const TOOL_STATES: readonly ToolState[] = [
+  'succeeded',
+  'failed',
+  'refused',
+  'cancelled',
+  'interrupted',
+];
+
+/** The most characters of the words about a tool step: its target, and how it went. */
+export const MAX_TOOL_WORDS = 200;
+
+/**
+ * One step of a tool during a turn. `call` tells the requests of a turn
+ * apart, counted from zero in the order they are first told. A request
+ * starts at most once and ends once. One that is never run ends without a
+ * start. A turn that is stopped can leave a request without its end.
+ *
+ * `target` and `summary` are short words for a person, on one line: what
+ * the tool works on, such as a path, and how it went, such as the number of
+ * lines read. They never hold what a file contains.
+ */
+export type ChatToolParams =
+  | {
+      readonly requestId: RequestId;
+      readonly call: number;
+      readonly step: 'start';
+      readonly name: string;
+      readonly target?: string;
+    }
+  | {
+      readonly requestId: RequestId;
+      readonly call: number;
+      readonly step: 'end';
+      readonly name: string;
+      readonly state: ToolState;
+      readonly summary?: string;
+    };
+
 export interface CancelParams {
   readonly id: RequestId;
 }
@@ -191,6 +241,39 @@ export function isChatThinkingParams(value: unknown): value is ChatThinkingParam
     return isDuration(value.elapsedMs);
   }
   return value.step === 'start';
+}
+
+/** Whether a value is short words about a tool step, or left out. */
+function isToolWords(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (typeof value === 'string' && value.length <= MAX_TOOL_WORDS && !/[\r\n]/.test(value))
+  );
+}
+
+export function isChatToolParams(value: unknown): value is ChatToolParams {
+  if (!isRecord(value) || !('requestId' in value)) {
+    return false;
+  }
+  const id = value.requestId;
+  if (id !== null && typeof id !== 'string' && typeof id !== 'number') {
+    return false;
+  }
+  if (
+    !isCount(value.call) ||
+    typeof value.name !== 'string' ||
+    !/^[A-Za-z0-9_]{1,64}$/.test(value.name)
+  ) {
+    return false;
+  }
+  if (value.step === 'start') {
+    return isToolWords(value.target);
+  }
+  return (
+    value.step === 'end' &&
+    TOOL_STATES.includes(value.state as ToolState) &&
+    isToolWords(value.summary)
+  );
 }
 
 function isCount(value: unknown): value is number {

@@ -4,7 +4,7 @@
  * A client and a core exchange this number before any other message and
  * refuse to continue when they disagree.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** Name of the first request a client sends. */
 export const INITIALIZE_METHOD = 'initialize';
@@ -43,17 +43,40 @@ export type SavedChats =
       readonly code?: string;
     };
 
+/** The most folders a workspace is given with. */
+export const MAX_WORKSPACE_FOLDERS = 64;
+
+/**
+ * What the person has open, which the tools of the core work in. This is
+ * privileged configuration, like the storage: only the program that starts
+ * the core gives it, once. It never comes from a page, a workspace setting
+ * or a conversation.
+ */
+export interface WorkspaceConfig {
+  /** The folders, as whole paths of the machine the core runs on. The first is where a relative path starts. */
+  readonly folders: readonly string[];
+  /**
+   * The search program (ripgrep) the client ships, as a whole path. Left
+   * out, the tools that search are not offered.
+   */
+  readonly searchProgram?: string;
+}
+
 export interface InitializeParams {
   readonly protocolVersion: number;
   readonly client: PeerInfo;
   /** Left out, nothing is saved. */
   readonly storage?: StorageConfig;
+  /** Left out, the model is offered no tools. */
+  readonly workspace?: WorkspaceConfig;
 }
 
 export interface InitializeResult {
   readonly protocolVersion: number;
   readonly core: PeerInfo;
   readonly savedChats: SavedChats;
+  /** The names of the tools a model is offered on this connection, in their order. */
+  readonly tools: readonly string[];
 }
 
 function isPeerInfo(value: unknown): value is PeerInfo {
@@ -73,7 +96,23 @@ export function isInitializeParams(value: unknown): value is InitializeParams {
   return (
     typeof params.protocolVersion === 'number' &&
     isPeerInfo(params.client) &&
-    (params.storage === undefined || isStorageConfig(params.storage))
+    (params.storage === undefined || isStorageConfig(params.storage)) &&
+    (params.workspace === undefined || isWorkspaceConfig(params.workspace))
+  );
+}
+
+function isWorkspaceConfig(value: unknown): value is WorkspaceConfig {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const workspace = value as Record<string, unknown>;
+  return (
+    Array.isArray(workspace.folders) &&
+    workspace.folders.length > 0 &&
+    workspace.folders.length <= MAX_WORKSPACE_FOLDERS &&
+    workspace.folders.every((folder) => typeof folder === 'string' && folder !== '') &&
+    (workspace.searchProgram === undefined ||
+      (typeof workspace.searchProgram === 'string' && workspace.searchProgram !== ''))
   );
 }
 

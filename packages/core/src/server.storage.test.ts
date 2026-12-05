@@ -158,7 +158,12 @@ describe('the storage a client gives when it starts', () => {
     expect(await client.response(1)).toStrictEqual({
       jsonrpc: '2.0',
       id: 1,
-      result: { protocolVersion: PROTOCOL_VERSION, core: INFO, savedChats: { state: 'on' } },
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        core: INFO,
+        savedChats: { state: 'on' },
+        tools: [],
+      },
     });
     expect(memory.asked).toStrictEqual([STORAGE]);
     expect(files.paths()).toContain(`${HOME}/icode-store`);
@@ -444,6 +449,7 @@ describe('the storage a client gives when it starts', () => {
         protocolVersion: PROTOCOL_VERSION,
         core: INFO,
         savedChats: { state: 'off', why: 'refused', reason: 'store-not-ours' },
+        tools: [],
       },
     });
     client.end();

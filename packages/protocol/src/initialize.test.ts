@@ -19,6 +19,17 @@ describe('isInitializeParams', () => {
     ['a storage that is nothing', { ...WHOLE, storage: null }],
     ['a storage without a workspace', { ...WHOLE, storage: { root: '/folder' } }],
     ['a storage whose root is no text', { ...WHOLE, storage: { root: 1, workspace: 'w' } }],
+    ['a workspace that is no object', { ...WHOLE, workspace: '/folder' }],
+    ['a workspace without folders', { ...WHOLE, workspace: { folders: [] } }],
+    ['a workspace whose folder is no text', { ...WHOLE, workspace: { folders: [1] } }],
+    [
+      'a workspace with more folders than one may have',
+      { ...WHOLE, workspace: { folders: Array.from({ length: 65 }, () => '/folder') } },
+    ],
+    [
+      'a workspace whose search program is no text',
+      { ...WHOLE, workspace: { folders: ['/folder'], searchProgram: 1 } },
+    ],
   ])('rejects %s', (_name, value) => {
     expect(isInitializeParams(value)).toBe(false);
   });
@@ -27,6 +38,18 @@ describe('isInitializeParams', () => {
     expect(isInitializeParams({ ...WHOLE, storage: { root: '/folder', workspace: 'w' } })).toBe(
       true,
     );
+  });
+});
+
+describe('the workspace in the params of initialize', () => {
+  it('is accepted with folders, and with a search program', () => {
+    expect(isInitializeParams({ ...WHOLE, workspace: { folders: ['/one', '/two'] } })).toBe(true);
+    expect(
+      isInitializeParams({
+        ...WHOLE,
+        workspace: { folders: ['/one'], searchProgram: '/bin/rg' },
+      }),
+    ).toBe(true);
   });
 });
 

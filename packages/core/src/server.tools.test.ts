@@ -5,8 +5,12 @@ import {
   isResponse,
   parseMessage,
 } from '@icode/protocol';
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
+import { openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
 import { type ServerOptions, serve } from './server.js';
@@ -49,7 +53,8 @@ function tool(
 function connect(
   replies: readonly ScriptedReply[],
   tools: readonly Tool[],
-  more: Pick<ServerOptions, 'bounds'> = {},
+  more: Pick<ServerOptions, 'bounds' | 'openTools'> = {},
+  workspace?: { readonly folders: readonly string[]; readonly searchProgram?: string },
 ) {
   const model = createScriptedModel(replies);
   const received: Message[] = [];
@@ -101,9 +106,24 @@ function connect(
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
-  send(INITIALIZE);
-  send(CREATE);
+  send(
+    workspace === undefined
+      ? INITIALIZE
+      : { ...INITIALIZE, params: { ...INITIALIZE.params, workspace } },
+  );
+  // A client sends nothing more until its first request is answered: with a
+  // workspace the answer takes a moment.
+  if (workspace === undefined) {
+    send(CREATE);
+  }
+  const ready = response(1).then(() => {
+    if (workspace !== undefined) {
+      send(CREATE);
+    }
+    return response(2);
+  });
   return {
+    ready,
     model,
     received,
     send,
@@ -116,6 +136,286 @@ function connect(
 }
 const roles = (messages: readonly ChatMessage[] | undefined) =>
   (messages ?? []).map((message) => message.role);
+/** What a client was told about the steps of tools, in order. */
+const toolSteps = (received: readonly Message[]) =>
+  received
+    .filter((message) => 'method' in message && message.method === 'chat/tool')
+    .map((message) => (message as { params: Record<string, unknown> }).params);
+
+const folders: string[] = [];
+afterEach(async () => {
+  for (const folder of folders.splice(0)) {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+describe('the steps of tools that a client is told', () => {
+  it('tells the start and the end of each request, numbered, between the text of the replies', async () => {
+    const read: Tool = {
+      definition: { name: 'read_file', description: 'Reads.', inputSchema: { type: 'object' } },
+      changes: false,
+      target: (input) => String(input.path),
+      run: () => Promise.resolve({ content: 'the content', summary: 'lines 1 to 9 of 9' }),
+    };
+    const client = connect(
+      [
+        {
+          steps: [
+            { text: 'Looking. ' },
+            { tool: 'read_file', input: { path: 'a.ts' } },
+            { tool: 'read_file', input: { path: 'b.ts' } },
+          ],
+        },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [read],
+      { bounds: { maxParallel: 1 } },
+    );
+
+    client.send(chat(3, 'Read both'));
+    await client.response(3);
+
+    expect(toolSteps(client.received)).toStrictEqual([
+      { requestId: 3, call: 0, step: 'start', name: 'read_file', target: 'a.ts' },
+      {
+        requestId: 3,
+        call: 0,
+        step: 'end',
+        name: 'read_file',
+        state: 'succeeded',
+        summary: 'lines 1 to 9 of 9',
+      },
+      { requestId: 3, call: 1, step: 'start', name: 'read_file', target: 'b.ts' },
+      {
+        requestId: 3,
+        call: 1,
+        step: 'end',
+        name: 'read_file',
+        state: 'succeeded',
+        summary: 'lines 1 to 9 of 9',
+      },
+    ]);
+    // In the order things happened: the first text, the steps, the last text.
+    const order = client.received
+      .filter((message) => 'method' in message)
+      .map((message) => (message as { method: string }).method);
+    expect(order).toEqual([
+      'chat/delta',
+      'chat/tool',
+      'chat/tool',
+      'chat/tool',
+      'chat/tool',
+      'chat/delta',
+    ]);
+    // Nothing of what the tool gave the model is told.
+    expect(JSON.stringify(toolSteps(client.received))).not.toContain('the content');
+    await client.end();
+  });
+
+  it('tells a request that is never run by its end alone, and a name only when it is one', async () => {
+    const client = connect(
+      [
+        {
+          steps: [{ tool: 'no_such_tool' }, { tool: 'read_file', raw: '{"path": ' }],
+        },
+        { steps: [{ text: 'Sorry.' }] },
+      ],
+      [tool('read_file', false)],
+    );
+
+    client.send(chat(3, 'Read'));
+    await client.response(3);
+
+    expect(toolSteps(client.received)).toStrictEqual([
+      { requestId: 3, call: 0, step: 'end', name: 'no_such_tool', state: 'refused' },
+      { requestId: 3, call: 1, step: 'end', name: 'read_file', state: 'refused' },
+    ]);
+    await client.end();
+  });
+
+  it('tells the words of a tool on one line and no longer than they may be', async () => {
+    const wordy: Tool = {
+      definition: { name: 'read_file', description: 'Reads.', inputSchema: { type: 'object' } },
+      changes: false,
+      target: () => `first\nsecond\u0000third ${'x'.repeat(500)}`,
+      run: () => Promise.resolve({ content: 'c', summary: '  \n ' }),
+    };
+    const client = connect(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [wordy],
+    );
+
+    client.send(chat(3, 'Read'));
+    await client.response(3);
+
+    const [start, end] = toolSteps(client.received);
+    expect(start?.target).toMatch(/^first second third x+\u2026$/);
+    expect(start?.target).toHaveLength(200);
+    // Words that are empty are left out.
+    expect(end).not.toHaveProperty('summary');
+    await client.end();
+  });
+
+  it('runs a tool whose words for its target fail', async () => {
+    const broken: Tool & { ran: number } = {
+      ...tool('read_file', false),
+      target: () => {
+        throw new Error('no words');
+      },
+    };
+    const client = connect(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [broken],
+    );
+
+    client.send(chat(3, 'Read'));
+
+    expect(await client.response(3)).toMatchObject({ result: { stopReason: 'end' } });
+    expect(toolSteps(client.received).map((step) => step.state)).toEqual([undefined, 'succeeded']);
+    await client.end();
+  });
+});
+
+describe('the tools of the workspace a client gives', () => {
+  async function workspaceFolder(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'icode-offered-'));
+    folders.push(root);
+    await writeFile(join(root, 'a.ts'), 'export const a = 1;\n');
+    await writeFile(join(root, '.env'), 'KEY=secret\n');
+    return root;
+  }
+
+  it('offers them, says so in the answer to initialize, and reads a file for the model', async () => {
+    const root = await workspaceFolder();
+    const client = connect(
+      [
+        { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+        { steps: [{ text: 'It exports a.' }] },
+      ],
+      [],
+      { openTools: (workspace) => openBuiltinTools(workspace) },
+      { folders: [root] },
+    );
+    await client.ready;
+
+    expect(await client.response(1)).toMatchObject({ result: { tools: ['read_file'] } });
+    client.send(chat(3, 'What is in a.ts?'));
+    await client.response(3);
+
+    expect(client.model.asked[0]?.tools.map((definition) => definition.name)).toEqual([
+      'read_file',
+    ]);
+    const result = client.model.asked[1]?.messages[2]?.parts[0];
+    expect(result?.kind === 'tool-result' ? result.result : undefined).toMatchObject({
+      failed: false,
+      content: 'a.ts, lines 1 to 1 of 1\n1\texport const a = 1;',
+    });
+    expect(toolSteps(client.received)).toMatchObject([
+      { step: 'start', name: 'read_file', target: 'a.ts' },
+      { step: 'end', state: 'succeeded', summary: 'lines 1 to 1 of 1' },
+    ]);
+    await client.end();
+  });
+
+  it('tells the person why a file was not read, and nothing of what it holds', async () => {
+    const root = await workspaceFolder();
+    const client = connect(
+      [
+        { steps: [{ tool: 'read_file', input: { path: '.env' } }] },
+        { steps: [{ text: 'I may not.' }] },
+      ],
+      [],
+      { openTools: (workspace) => openBuiltinTools(workspace) },
+      { folders: [root] },
+    );
+    await client.ready;
+
+    client.send(chat(3, 'Read .env'));
+    await client.response(3);
+
+    expect(toolSteps(client.received)[1]).toMatchObject({ state: 'failed' });
+    expect(JSON.stringify(client.received)).not.toContain('secret\\n');
+    expect(JSON.stringify(client.model.asked)).not.toContain('KEY=');
+    await client.end();
+  });
+
+  it('gives each conversation its own tools', async () => {
+    const root = await workspaceFolder();
+    let made = 0;
+    const client = connect(
+      [
+        { steps: [{ text: 'One.' }] },
+        { steps: [{ text: 'Two.' }] },
+        { steps: [{ text: 'Three.' }] },
+      ],
+      [],
+      {
+        openTools: async (workspace) => {
+          const set = await openBuiltinTools(workspace);
+          return {
+            names: set.names,
+            forConversation: () => {
+              made += 1;
+              return set.forConversation();
+            },
+          };
+        },
+      },
+      { folders: [root] },
+    );
+    await client.ready;
+
+    client.send(chat(3, 'Hello'));
+    await client.response(3);
+    client.send(chat(4, 'Again'));
+    await client.response(4);
+
+    // Once for the one conversation, however many turns it has.
+    expect(made).toBe(1);
+    await client.end();
+  });
+
+  it('offers no tool when the workspace cannot be opened, and still answers', async () => {
+    const root = await workspaceFolder();
+    const client = connect(
+      [{ steps: [{ text: 'Hello.' }] }],
+      [tool('read_file', false)],
+      { openTools: (workspace) => openBuiltinTools(workspace) },
+      { folders: [join(root, 'missing')] },
+    );
+    await client.ready;
+
+    expect(await client.response(1)).toMatchObject({ result: { tools: [] } });
+    client.send(chat(3, 'Hello'));
+
+    expect(await client.response(3)).toMatchObject({ result: { stopReason: 'end' } });
+    expect(client.model.asked[0]?.tools).toEqual([]);
+    await client.end();
+  });
+
+  it('leaves out the tools that search when no search program is given, or it is no file', async () => {
+    const root = await workspaceFolder();
+    const said: string[] = [];
+
+    expect((await openBuiltinTools({ folders: [root] })).names).toEqual(['read_file']);
+    expect(
+      (
+        await openBuiltinTools({ folders: [root], searchProgram: join(root, 'missing') }, (text) =>
+          said.push(text),
+        )
+      ).names,
+    ).toEqual(['read_file']);
+    expect(said).toHaveLength(1);
+    expect(
+      (await openBuiltinTools({ folders: [root], searchProgram: 'rg' }, (text) => said.push(text)))
+        .names,
+    ).toEqual(['read_file']);
+    // A file at a whole path is taken.
+    expect(
+      (await openBuiltinTools({ folders: [root], searchProgram: join(root, 'a.ts') })).names,
+    ).toEqual(['read_file', 'search_text', 'list_files']);
+  });
+});
 
 describe('a turn of the engine with tools', () => {
   it('offers the tools, runs what the model asks for, and answers once the model is done', async () => {

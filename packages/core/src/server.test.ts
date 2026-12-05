@@ -112,6 +112,7 @@ describe('initialize', () => {
         protocolVersion: PROTOCOL_VERSION,
         core: INFO,
         savedChats: { state: 'off', why: 'not-configured' },
+        tools: [],
       },
     });
   });
