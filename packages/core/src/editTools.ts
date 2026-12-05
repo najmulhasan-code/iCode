@@ -566,30 +566,41 @@ export function editFileTool(
 }
 
 /**
- * Takes away a file that was made here and could not be written whole, and
+ * Takes away a file that was made here and could not be finished, and
  * closes it. It is taken away only when the name still leads to the file
- * that was made, and that file holds nothing but a first part of what was
- * to be written: anything else may be the work of the person or of another
- * program, and is left.
+ * that was made and that file holds exactly what was left in it here.
+ * Anything else may be the work of the person or of another program, also
+ * a shorter or an empty file, and is left.
  *
+ * @param left What the file was left holding here, when that is known:
+ *   nothing, or all of it. Not given when writing stopped part of the way,
+ *   and the file is then always left.
  * @returns Whether the file is gone.
  */
-async function takenBack(real: string, handle: FileHandle, bytes: Uint8Array): Promise<boolean> {
+async function takenBack(
+  real: string,
+  handle: FileHandle,
+  left: Uint8Array | undefined,
+): Promise<boolean> {
   try {
+    if (left === undefined) {
+      return false;
+    }
     const made = await handle.stat({ bigint: true });
     const named = await lstat(real, { bigint: true });
     // On Windows an open file and its name report different numbers for
     // the volume, so the volume is compared elsewhere only. The number of
-    // the file is its own within the folder's volume on every system.
+    // the file tells files of one volume apart where the file system gives
+    // every file its own; a file without a number is not known to be ours.
     const sameVolume = process.platform === 'win32' || named.dev === made.dev;
-    if (!named.isFile() || !sameVolume || named.ino !== made.ino) {
+    if (!named.isFile() || !sameVolume || made.ino === 0n || named.ino !== made.ino) {
       return false;
     }
-    if (named.size > BigInt(bytes.length)) {
+    if (named.size !== BigInt(left.length)) {
       return false;
     }
     const holds = await readFile(real);
-    if (holds.length > bytes.length || !holds.equals(bytes.subarray(0, holds.length))) {
+    if (!holds.equals(left)) {
       return false;
     }
     await unlink(real);
@@ -701,15 +712,20 @@ export function createFileTool(
                 : `Not created: ${name} could not be made.`,
             );
           }
+          // What the file was left holding here: nothing so far.
+          let left: Uint8Array | undefined = new Uint8Array(0);
           try {
             // Opening takes time of its own: nothing is written after the time is over.
             if (Date.now() > until) {
               throw new Error('late');
             }
+            // While it is written, how much of it is in the file is not known.
+            left = undefined;
             await handle.writeFile(bytes);
+            left = bytes;
             await handle.sync();
           } catch {
-            const gone = await takenBack(located.real, handle, bytes);
+            const gone = await takenBack(located.real, handle, left);
             return failed(
               gone
                 ? `Not created: the content of ${name} could not be written.`

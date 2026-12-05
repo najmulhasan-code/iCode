@@ -22,6 +22,9 @@ const hooks = vi.hoisted(() => ({
   opening: undefined as ((path: string, flags: string) => void) | undefined,
   /** Called in the place of forcing a new file to the disk. */
   sync: undefined as ((path: string) => Promise<void>) | undefined,
+  /** Called in the place of writing the content of a new file, with the real writing. */
+  write: undefined as
+    ((path: string, real: (bytes: Uint8Array) => Promise<void>) => Promise<void>) | undefined,
   renames: 0,
 }));
 
@@ -42,6 +45,11 @@ vi.mock('node:fs/promises', async (original) => {
       if (sync !== undefined && flags === 'wx') {
         handle.sync = () => sync(path);
       }
+      const write = hooks.write;
+      if (write !== undefined && flags === 'wx') {
+        const real = handle.writeFile.bind(handle);
+        handle.writeFile = () => write(path, (bytes) => real(bytes));
+      }
       return handle;
     },
   };
@@ -56,6 +64,7 @@ afterEach(async () => {
   hooks.unlink = undefined;
   hooks.opening = undefined;
   hooks.sync = undefined;
+  hooks.write = undefined;
   hooks.renames = 0;
   vi.restoreAllMocks();
   for (const folder of folders.splice(0)) {
@@ -216,6 +225,39 @@ describe('a new file whose content cannot be written', () => {
     expect(await text('src/new.ts')).toBe('y\n');
     // Not made by the turn, so never taken back by it.
     expect(changes.turn).toBe(undefined);
+  });
+
+  it.each([
+    ['a first part of what was written', 'first\n'],
+    ['nothing', ''],
+  ])('is left when the person saved %s into it meanwhile', async (_, saved) => {
+    const { proposeCreate, text } = await project({});
+    // All of it was written, and then the person saved less.
+    hooks.sync = async (path) => {
+      await writeFile(path, saved);
+      throw new Error('the disk is full');
+    };
+
+    const outcome = await (await proposeCreate('src/new.ts', 'first\nsecond\n')).apply();
+
+    expect(outcome.content).toContain('What it holds is not known.');
+    expect(await text('src/new.ts')).toBe(saved);
+  });
+
+  it('is left when writing stopped part of the way, since what it holds is not known', async () => {
+    const { proposeCreate, text } = await project({});
+    hooks.write = async (_path, real) => {
+      await real(Buffer.from('fir'));
+      throw new Error('the disk is full');
+    };
+
+    const outcome = await (await proposeCreate('src/new.ts', 'first\n')).apply();
+
+    expect(outcome.failed).toBe(true);
+    expect(outcome.content).toBe(
+      'The file src/new.ts was made, and writing its content failed. What it holds is not known.',
+    );
+    expect(await text('src/new.ts')).toBe('fir');
   });
 
   it('is left when it holds more than was to be written', async () => {
