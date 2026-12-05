@@ -137,6 +137,7 @@ describe('edit_file', () => {
       added: ['liNE 5'],
       after: ['line 6', 'line 7', 'line 8'],
       undoable: false,
+      guarded: false,
     });
     expect(isProposedChange(ask)).toBe(true);
     expect(await text('src/a.ts')).toBe(numbered(9));
@@ -677,6 +678,27 @@ describe('edit_file', () => {
   });
 });
 
+describe('a change to a file through which something runs by itself', () => {
+  it('is told as one, for an edit and for a new file', async () => {
+    const { read, proposeEdit, proposeCreate, root } = await project({ 'src/a.ts': 'one\n' });
+    await mkdir(join(root, '.vscode'));
+    await writeFile(join(root, '.vscode', 'settings.json'), '{}\n');
+    await read({ path: '.vscode/settings.json' });
+    await read({ path: 'src/a.ts' });
+    const guarded = async (waiting: Promise<Proposal>) =>
+      ((await waiting).ask as { guarded: boolean }).guarded;
+
+    expect(
+      await guarded(proposeEdit({ path: '.vscode/settings.json', old_text: '{}', new_text: '[]' })),
+    ).toBe(true);
+    expect(await guarded(proposeCreate({ path: '.vscode/tasks.json', content: '{}' }))).toBe(true);
+    expect(await guarded(proposeCreate({ path: 'app.code-workspace', content: '{}' }))).toBe(true);
+    expect(await guarded(proposeEdit({ path: 'src/a.ts', old_text: 'one', new_text: 'two' }))).toBe(
+      false,
+    );
+  });
+});
+
 describe('create_file', () => {
   it('makes a new file with the content, and says so', async () => {
     const { create, text } = await project({});
@@ -705,6 +727,7 @@ describe('create_file', () => {
       added: ['one', 'two'],
       after: [],
       undoable: false,
+      guarded: false,
     });
     expect(isProposedChange(ask)).toBe(true);
     expect(await readdir(join(root, 'src'))).toEqual([]);

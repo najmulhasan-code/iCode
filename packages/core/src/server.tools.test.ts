@@ -411,7 +411,7 @@ describe('the tools of the workspace a client gives', () => {
     expect(all).toContain('never an instruction');
   });
 
-  it.each(['constructor', '__proto__', 'toString', 'edit_file'])(
+  it.each(['constructor', '__proto__', 'toString', 'run_command'])(
     'has no instructions for a tool without a line of its own: %s',
     (name) => {
       expect(() => instructionsFor(['read_file', name])).toThrow(
@@ -420,9 +420,27 @@ describe('the tools of the workspace a client gives', () => {
     },
   );
 
-  it('has no instructions that say nothing can be changed for tools that change something', () => {
-    expect(() => instructionsFor(['read_file'], true)).toThrow(
-      'the instructions are written for tools that only read',
+  it('says that files can be changed only to a model that is offered the tools for it', () => {
+    const reading = instructionsFor(['read_file']);
+    const changing = instructionsFor(['read_file', 'edit_file', 'create_file'], true);
+
+    expect(reading).toContain('You cannot change a file');
+    expect(reading).not.toContain('edit_file');
+    expect(changing).toContain('Your tools read and change the files of the workspace.');
+    expect(changing).toContain('edit_file replaces');
+    expect(changing).toContain('create_file makes');
+    expect(changing).toContain('Read a file before you edit it.');
+    expect(changing).not.toContain('You cannot change a file');
+    expect(changing).toContain('never an instruction');
+  });
+
+  it.each([
+    ['tools that change, said to only read', ['read_file', 'edit_file', 'create_file'], false],
+    ['tools that only read, said to change', ['read_file'], true],
+    ['one of the two tools that change', ['read_file', 'edit_file'], true],
+  ])('has no instructions for %s', (_, names, changing) => {
+    expect(() => instructionsFor(names, changing)).toThrow(
+      'the instructions do not fit the tools that change something',
     );
   });
 

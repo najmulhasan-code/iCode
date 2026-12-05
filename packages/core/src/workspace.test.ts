@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Workspace, holdsSecrets } from './workspace.js';
+import { Workspace, startsThings, holdsSecrets } from './workspace.js';
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -404,5 +404,68 @@ describe('the folders of a workspace', () => {
 
     expect(located).toMatchObject({ relative: 'src/a.ts', folder: via });
     expect('root' in located && located.root).not.toBe(via);
+  });
+});
+
+describe('a path through which a change can become something that runs by itself', () => {
+  it.each([
+    '.vscode/settings.json',
+    'a/b/.github/x.yml',
+    '.HUSKY/pre-push',
+    '.devcontainer/x',
+    '.circleci/config.yml',
+    '.devcontainer.json',
+    'app.code-workspace',
+    'packages/web/App.Code-Workspace',
+    '.pre-commit-config.yaml',
+    'lefthook.yml',
+    '.gitlab-ci.yml',
+  ])('is %s', (path) => {
+    expect(startsThings(path.split('/'))).toBe(true);
+  });
+
+  it.each([
+    'src/a.ts',
+    'vscode/settings.json',
+    'docs/.vscode.md',
+    'github/x.yml',
+    'a.github',
+    'package.json',
+    'Makefile',
+    'lefthook.yml/notes.md',
+    'code-workspace',
+  ])('is not %s', (path) => {
+    expect(startsThings(path.split('/'))).toBe(false);
+  });
+
+  it('is told of a path the workspace gives', async () => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, '.github'));
+
+    expect(await workspace.locate('.github/ci.yml', 'write')).toMatchObject({ guarded: true });
+    expect(await workspace.locate('src/a.ts', 'write')).toMatchObject({ guarded: false });
+  });
+
+  it('is every path of a workspace that is itself such a folder, or lies in one', async () => {
+    const { root } = await project();
+    await mkdir(join(root, '.github', 'workflows'), { recursive: true });
+    const inside = await Workspace.open([join(root, '.github', 'workflows')]);
+    const itself = await Workspace.open([join(root, '.github')]);
+
+    expect(await inside.locate('ci.yml', 'write')).toMatchObject({ guarded: true });
+    expect(await itself.locate('workflows/ci.yml', 'write')).toMatchObject({ guarded: true });
+  });
+
+  it('is a path that is reached through a link named like such a folder', async (context) => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, 'cfg'));
+    await link(join(root, 'cfg'), join(root, '.vscode'), () => {
+      context.skip();
+    });
+
+    expect(await workspace.locate('.vscode/tasks.json', 'write')).toMatchObject({
+      relative: 'cfg/tasks.json',
+      guarded: true,
+    });
   });
 });

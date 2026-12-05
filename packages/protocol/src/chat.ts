@@ -238,7 +238,10 @@ export const MAX_CONTEXT_LINES = 3;
  *
  * `root` is the folder of the workspace the file is in, as the client gave
  * it, and `path` leads from there with forward slashes. `undoable` says
- * whether the change can be taken back afterwards.
+ * whether the change can be taken back afterwards. `guarded` says that the
+ * file is one through which a change can become something that runs by
+ * itself, such as a task of the editor or a hook of a commit: such a
+ * change always waits for the person.
  */
 export interface ProposedChange {
   readonly kind: 'edit' | 'create';
@@ -250,6 +253,7 @@ export interface ProposedChange {
   readonly added: readonly string[];
   readonly after: readonly string[];
   readonly undoable: boolean;
+  readonly guarded: boolean;
 }
 
 /**
@@ -264,6 +268,15 @@ export interface ChatApprovalParams {
   readonly approval: string;
   readonly name: string;
   readonly change: ProposedChange;
+  /**
+   * Whether the change waits for the person. It is as the person had
+   * chosen when the connection began: a client whose person has since
+   * chosen that changes wait asks them all the same. When it does not, the client
+   * answers at once and by itself: `unsaved` when the file is open with
+   * changes that are not saved, and `accept` otherwise. The change is then
+   * shown as one that was made.
+   */
+  readonly ask: boolean;
 }
 
 /**
@@ -430,6 +443,7 @@ export function isProposedChange(value: unknown): value is ProposedChange {
     !isCount(value.line) ||
     value.line < 1 ||
     typeof value.undoable !== 'boolean' ||
+    typeof value.guarded !== 'boolean' ||
     !isLines(value.before) ||
     !isLines(value.removed) ||
     !isLines(value.added) ||
@@ -485,6 +499,7 @@ export function wholeChange(value: unknown): ProposedChange | undefined {
     added: [...value.added],
     after: [...value.after],
     undoable: value.undoable,
+    guarded: value.guarded,
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedChange(change) ? change : undefined;
@@ -508,6 +523,7 @@ export function isChatApprovalParams(value: unknown): value is ChatApprovalParam
     isApprovalId(value.approval) &&
     typeof value.name === 'string' &&
     /^[A-Za-z0-9_]{1,64}$/.test(value.name) &&
+    typeof value.ask === 'boolean' &&
     isProposedChange(value.change)
   );
 }
