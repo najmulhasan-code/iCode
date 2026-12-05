@@ -5,6 +5,7 @@ import {
   type Tool,
   type ToolOutcome,
   type TurnOptions,
+  isModelFailure,
   lastReplyText,
   runTurn,
 } from './agentLoop.js';
@@ -224,10 +225,10 @@ describe('a turn with tools', () => {
 
     const content = resultsOf(outcome.messages[1])[0]?.content ?? '';
     expect(content.startsWith('é'.repeat(50))).toBe(true);
-    expect(content).toContain(
-      '[The result was cut here: it was 2000 bytes long and 101 are given.]',
-    );
+    expect(content).toContain('[The result was cut here: 160 of its 2000 bytes are given.]');
     expect(content).not.toContain('\uFFFD');
+    // The words that say so are counted, and no result keeps less than the least.
+    expect(Buffer.byteLength(content)).toBeLessThanOrEqual(256);
   });
 
   it('runs none of the requests of a reply that asks for more than a reply may', async () => {
@@ -848,7 +849,7 @@ describe('the room for results', () => {
         { steps: [{ text: 'Ok.' }] },
       ],
       [big(1500)],
-      { bounds: { maxStepResultBytes: 2600 } },
+      { bounds: { maxStepResultBytes: 2900 } },
     );
 
     const contents = resultsOf(outcome.messages[1]).map((result) => result.content);
@@ -858,7 +859,7 @@ describe('the room for results', () => {
     expect(contents[2]).toBe(
       'The tool ran. Its result is left out: there is no room left for it in this step.',
     );
-    expect(Buffer.byteLength(contents.join(''))).toBeLessThan(2600 + 200);
+    expect(Buffer.byteLength(contents.join(''))).toBeLessThanOrEqual(2900);
     expect(resultsOf(outcome.messages[1]).every((result) => !result.failed)).toBe(true);
   });
 
@@ -1069,5 +1070,184 @@ describe('a result told as given whole', () => {
       failed: false,
     });
     expect(outcome.end).toMatchObject({ kind: 'reply' });
+  });
+});
+
+describe('the room for results, counted on what is given', () => {
+  const sixteen = Array.from({ length: 16 }, () => ({ tool: 'read_file' }));
+  const sizes = (message: ChatMessage | undefined) =>
+    resultsOf(message).map((result) => Buffer.byteLength(result.content));
+  const sum = (numbers: readonly number[]) => numbers.reduce((total, one) => total + one, 0);
+
+  it.each([
+    ['failed', true],
+    ['succeeded', false],
+  ])('keeps sixteen %s results within the room of a step', async (_, failed) => {
+    const long = tool('read_file', {
+      run: () => Promise.resolve({ content: 'w'.repeat(3000), failed }),
+    });
+    const { outcome } = await turn([{ steps: sixteen }, { steps: [{ text: 'Ok.' }] }], [long], {
+      bounds: { maxStepResultBytes: 16 * 256, maxResultBytes: 2048 },
+    });
+
+    const given = sizes(outcome.messages[1]);
+    expect(given).toHaveLength(16);
+    expect(given.every((size) => size > 0 && size <= 2048)).toBe(true);
+    expect(sum(given)).toBeLessThanOrEqual(16 * 256);
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('gives each request a short result of its own when no room is left at all', async () => {
+    const long = tool('read_file', {
+      run: () => Promise.resolve({ content: 'Not read: '.concat('w'.repeat(3000)), failed: true }),
+    });
+    const { outcome } = await turn(
+      [
+        { steps: sixteen, usage: { inputTokens: 2600, outputTokens: 10 } },
+        { steps: [{ text: 'never asked' }] },
+      ],
+      [long],
+      { contextTokens: 3000, bounds: { replyReserveTokens: 500 } },
+    );
+
+    const results = resultsOf(outcome.messages[1]);
+    expect(results).toHaveLength(16);
+    expect(results.every((result) => result.content.startsWith('Not read: '))).toBe(true);
+    // No more than the least for each: that is all the room there is over.
+    expect(sizes(outcome.messages[1]).every((size) => size <= 256)).toBe(true);
+    expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'context' });
+  });
+
+  it('does not let an early result take what a later one needs', async () => {
+    let made = 0;
+    const uneven = tool('read_file', {
+      run: () => {
+        made += 1;
+        return Promise.resolve({ content: made === 1 ? 'w'.repeat(4000) : 'short' });
+      },
+    });
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'read_file' }, { tool: 'read_file' }, { tool: 'read_file' }] },
+        { steps: [{ text: 'Ok.' }] },
+      ],
+      [uneven],
+      { bounds: { maxStepResultBytes: 2000 } },
+    );
+
+    const contents = resultsOf(outcome.messages[1]).map((result) => result.content);
+    expect(contents[0]).toContain('[The result was cut here');
+    expect(contents.slice(1)).toEqual(['short', 'short']);
+    expect(Buffer.byteLength(contents.join(''))).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe('a model that goes silent', () => {
+  /** A model that sends some events and then nothing, until it is given up. */
+  function stalling(replies: readonly (readonly ModelEvent[] | 'stall-after-text' | 'stall')[]) {
+    const seen = { asked: 0, givenUp: 0 };
+    const model: Model = {
+      async *stream(request): AsyncIterable<ModelEvent> {
+        const reply = replies[seen.asked] ?? 'stall';
+        seen.asked += 1;
+        await Promise.resolve();
+        if (typeof reply !== 'string') {
+          yield* reply;
+          return;
+        }
+        if (reply === 'stall-after-text') {
+          yield { type: 'text', text: 'Half a' };
+        }
+        await new Promise<void>((resolve) => {
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              seen.givenUp += 1;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+    };
+    return Object.assign(model, { seen });
+  }
+  const quick = { bounds: { modelSilenceMs: 40 } };
+
+  it('ends the turn as a failure of the model when nothing ever comes', async () => {
+    const model = stalling(['stall']);
+
+    const outcome = await run(model, [], quick);
+
+    expect(outcome.end.kind).toBe('failed');
+    expect(isModelFailure(outcome.end.kind === 'failed' ? outcome.end.error : undefined)).toBe(
+      true,
+    );
+    expect(outcome.end).toMatchObject({ error: { kind: 'connection' } });
+    expect(outcome.messages).toEqual([]);
+    expect(model.seen).toEqual({ asked: 1, givenUp: 1 });
+  });
+
+  it('ends it too when the model stops in the middle of a reply, and keeps nothing of that reply', async () => {
+    const model = stalling(['stall-after-text']);
+
+    const outcome = await run(model, [], quick);
+
+    expect(outcome.end).toMatchObject({ kind: 'failed', error: { kind: 'connection' } });
+    expect(outcome.messages).toEqual([]);
+    expect(model.seen.givenUp).toBe(1);
+  });
+
+  it('keeps what a tool did before, and asks nothing again by itself', async () => {
+    const edit = tool('edit_file', { changes: true });
+    const model = stalling([[ends('tool_use', [asks('k1', 'edit_file')])], 'stall']);
+
+    const outcome = await run(model, [edit], quick);
+
+    expect(outcome.end).toMatchObject({ kind: 'failed', error: { kind: 'connection' } });
+    expect(edit.ran).toHaveLength(1);
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+    expect(outcome.messages).toHaveLength(2);
+    expect(sendable(outcome.messages)).toBeUndefined();
+    expect(model.seen.asked).toBe(2);
+  });
+
+  it('does not count the time a tool takes, nor a reply that keeps coming', async () => {
+    const slow = tool('read_file', {
+      run: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        return { content: 'ok' };
+      },
+    });
+    const model: Model = {
+      async *stream(request): AsyncIterable<ModelEvent> {
+        if (request.messages.length === 1) {
+          yield ends('tool_use', [asks('k1', 'read_file')]);
+          return;
+        }
+        for (let piece = 0; piece < 6; piece += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          yield { type: 'text', text: 'word ' };
+        }
+        yield ends('end', [{ kind: 'text', text: 'word word word word word word ' }]);
+      },
+    };
+
+    const outcome = await run(model, [slow], quick);
+
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+  });
+
+  it('is a stop, and no failure, when the person stops it while it is silent', async () => {
+    const model = stalling(['stall']);
+    const stop = new AbortController();
+    setTimeout(() => {
+      stop.abort();
+    }, 10);
+
+    const outcome = await run(model, [], { signal: stop.signal, bounds: { modelSilenceMs: 5000 } });
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(model.seen.givenUp).toBe(1);
   });
 });
