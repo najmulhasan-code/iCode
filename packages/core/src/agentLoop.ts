@@ -124,6 +124,14 @@ export interface LoopBounds {
   readonly maxFailedSteps: number;
   /** The time a tool may take when it states none, in milliseconds. */
   readonly toolTimeoutMs: number;
+  /**
+   * The longest a model may send nothing while it is asked, in
+   * milliseconds. Silence is what is measured, and not the length of a
+   * reply: a long reply that keeps coming is in order, and one that stops
+   * coming is not. Long, because a model that thinks may send nothing for
+   * minutes before its first word.
+   */
+  readonly modelSilenceMs: number;
   /** The most bytes of one result that go to the model. */
   readonly maxResultBytes: number;
   /** The most bytes of all results of one step together. */
@@ -137,6 +145,7 @@ export const DEFAULT_BOUNDS: LoopBounds = {
   maxParallel: 4,
   maxFailedSteps: 5,
   toolTimeoutMs: 120_000,
+  modelSilenceMs: 600_000,
   maxResultBytes: 64 * 1024,
   maxStepResultBytes: 256 * 1024,
   replyReserveTokens: 8_000,
@@ -154,6 +163,19 @@ const BYTES_PER_TOKEN = 3;
 
 /** Room kept for the words that say a result was cut, so that a cut result still fits. */
 const CUT_NOTE_BYTES = 512;
+
+/** The most bytes the words that say a result was cut take. */
+const CUT_WORDS_BYTES = 96;
+
+/**
+ * What every request keeps for its result even when no room is left: enough
+ * to say that the tool ran, or why it did not. So the results of a step can
+ * be larger than its room by this much for each request and no more, which
+ * the room kept for the reply of the model covers many times over.
+ */
+const MIN_RESULT_BYTES = 256;
+
+const SILENT = 'The model sent nothing for longer than a request may be silent.';
 
 /** The bounds to use: each one given is taken when it is a whole number above zero. */
 function checkedBounds(given: Partial<LoopBounds> | undefined): LoopBounds {
@@ -225,17 +247,23 @@ const STILL_RUNNING =
   'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
 
-/** Text cut to a number of bytes, on a whole character, saying that it was cut. */
+/**
+ * Text cut to a number of bytes, on a whole character, saying that it was
+ * cut. The words that say so are counted: what is returned is never longer
+ * than the number given, which is taken as no less than the least a result
+ * keeps.
+ */
 function bounded(text: string, maxBytes: number): string {
+  const most = Math.max(maxBytes, MIN_RESULT_BYTES);
   const bytes = Buffer.from(text, 'utf8');
-  if (bytes.length <= maxBytes) {
+  if (bytes.length <= most) {
     return text;
   }
   // A character that was cut in two is dropped by the decoder.
   const kept = new TextDecoder('utf-8', { fatal: false })
-    .decode(bytes.subarray(0, maxBytes))
+    .decode(bytes.subarray(0, most - CUT_WORDS_BYTES))
     .replace(/�+$/, '');
-  return `${kept}\n[The result was cut here: it was ${String(bytes.length)} bytes long and ${String(maxBytes)} are given.]`;
+  return `${kept}\n[The result was cut here: ${String(Buffer.byteLength(kept))} of its ${String(bytes.length)} bytes are given.]`;
 }
 
 /**
@@ -347,20 +375,47 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       let parts: readonly MessagePart[] | undefined;
       let reason: 'end' | 'max_tokens' | 'refusal' | 'tool_use' | undefined;
       let events: AsyncIterator<ModelEvent> | undefined;
+      // The request is ended by the stop of the person, and by its own silence.
+      const request = new AbortController();
+      const forward = (): void => {
+        request.abort();
+      };
+      signal.addEventListener('abort', forward, { once: true });
       try {
         const stream = model.stream({
           messages: [...options.messages, ...added],
-          signal,
+          signal: request.signal,
           ...(definitions.length === 0 ? {} : { tools: definitions }),
           ...(options.memory === undefined ? {} : { memory: options.memory }),
         });
         events = stream[Symbol.asyncIterator]();
         // Once the turn is stopped the provider is not asked for anything more.
         while (reason === undefined && !isStopped()) {
-          // A provider may never answer, so its progress is raced against the stop.
-          const got = await orStopped(events.next(), signal);
+          // A provider may never answer, so its progress is raced against
+          // the stop, and against the time it may send nothing.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const silence = new Promise<'silent'>((resolve) => {
+            timer = setTimeout(
+              () => {
+                resolve('silent');
+              },
+              Math.min(bounds.modelSilenceMs, MAX_TIMER_MS),
+            );
+          });
+          let got: IteratorResult<ModelEvent> | 'silent' | 'aborted';
+          try {
+            got = await orStopped(Promise.race([events.next(), silence]), signal);
+          } finally {
+            clearTimeout(timer);
+          }
           if (got === 'aborted') {
             break;
+          }
+          if (got === 'silent') {
+            // The request is given up. What tools did before it stays, and
+            // nothing is asked again by itself.
+            request.abort();
+            throw new ModelError('connection', SILENT);
           }
           if (got.done === true) {
             throw new Error('the model reply ended without an end event');
@@ -381,6 +436,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           return outcome({ kind: 'failed', error });
         }
       } finally {
+        signal.removeEventListener('abort', forward);
         // Not awaited: a provider that ignores the stop must not hold the turn open.
         void Promise.resolve(events?.return?.()).catch(() => undefined);
       }
@@ -639,6 +695,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             BYTES_PER_TOKEN -
           CUT_NOTE_BYTES;
     let left = Math.max(0, Math.min(bounds.maxStepResultBytes, room));
+    let waiting = requests.length;
     return requests.map((request) => {
       const { state, content, delivered } = ended.get(request.key) ?? {
         state: 'cancelled' as const,
@@ -647,15 +704,19 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       invocations.push({ key: request.key, name: request.name, step, state });
       // A result that does not fit whole is cut. Where next to nothing is
       // left, a result of a tool that ran is named and left out, and any
-      // other keeps a short form of its reason.
+      // other keeps a short form of its reason. The least that each later
+      // request keeps is set aside first, so that an early result does not
+      // take what a later one needs to say anything at all.
+      waiting -= 1;
+      const mine = Math.max(MIN_RESULT_BYTES, left - waiting * MIN_RESULT_BYTES);
       let given = content;
-      if (Buffer.byteLength(content) > left) {
+      if (Buffer.byteLength(content) > mine) {
         given =
-          left >= 1024
-            ? bounded(content, left)
+          mine >= 1024
+            ? bounded(content, mine)
             : state === 'succeeded'
               ? NO_ROOM
-              : bounded(content, 512);
+              : bounded(content, MIN_RESULT_BYTES);
       }
       const taken = Buffer.byteLength(given);
       left = Math.max(0, left - taken);
