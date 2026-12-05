@@ -293,3 +293,102 @@ describe('opening a workspace', () => {
     },
   );
 });
+
+describe('a name that is kept from tools, under every name a path has', () => {
+  it('keeps a link named like a folder of secrets or of the repository, wherever it points', async (context) => {
+    const root = await temporary();
+    await mkdir(join(root, 'plain'));
+    await writeFile(join(root, 'plain', 'notes.txt'), 'nothing secret\n');
+    await link(join(root, 'plain'), join(root, '.ssh'), () => context.skip());
+    await link(join(root, 'plain'), join(root, 'sub.git'), () => context.skip());
+    await mkdir(join(root, 'deep'));
+    await link(join(root, 'plain'), join(root, 'deep', '.git'), () => context.skip());
+    const workspace = await Workspace.open([root]);
+
+    expect(await workspace.locate('.ssh/notes.txt', 'read')).toHaveProperty('refused');
+    expect(await workspace.locate('deep/.git/notes.txt', 'read')).toStrictEqual({
+      refused: 'nothing inside .git is read by a tool',
+    });
+    // A name that only looks alike is a name like any other.
+    expect(await workspace.locate('sub.git/notes.txt', 'read')).toMatchObject({
+      relative: 'plain/notes.txt',
+    });
+    expect(await workspace.locate('plain/notes.txt', 'read')).toMatchObject({ exists: true });
+  });
+
+  it('keeps a link named like a file of secrets, wherever it points', async (context) => {
+    const root = await temporary();
+    await writeFile(join(root, 'plain.txt'), 'nothing secret\n');
+    try {
+      await symlink(join(root, 'plain.txt'), join(root, '.env'), 'file');
+    } catch (error) {
+      if ((error as { code?: string }).code === 'EPERM') {
+        context.skip();
+      }
+      throw error;
+    }
+    const workspace = await Workspace.open([root]);
+
+    expect(await workspace.locate('.env', 'read')).toHaveProperty('refused');
+    expect(await workspace.locate('.env', 'write')).toHaveProperty('refused');
+  });
+
+  it('still keeps a file of secrets that is reached through a link with another name', async (context) => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, 'conf'));
+    await writeFile(join(root, 'conf', '.env'), 'KEY=secret\n');
+    await link(join(root, 'conf'), join(root, 'alias'), () => context.skip());
+
+    expect(await workspace.locate('alias/.env', 'read')).toHaveProperty('refused');
+    expect(await workspace.locate('alias', 'read')).toMatchObject({ relative: 'conf' });
+  });
+});
+
+describe('the folders of a workspace', () => {
+  it.each(['.ssh', '.git', '.aws', '.SSH'])(
+    'are not one that is kept from tools: %s',
+    async (name) => {
+      const root = await temporary();
+      await mkdir(join(root, name, 'inner'), { recursive: true });
+
+      await expect(Workspace.open([join(root, name)])).rejects.toThrow(
+        'a folder of the workspace is one that is kept from tools',
+      );
+      await expect(Workspace.open([root, join(root, name, 'inner')])).rejects.toThrow(
+        'a folder of the workspace is one that is kept from tools',
+      );
+    },
+  );
+
+  it('are not a link with a plain name to one that is kept from tools', async (context) => {
+    const root = await temporary();
+    await mkdir(join(root, '.ssh'));
+    await link(join(root, '.ssh'), join(root, 'keys'), () => context.skip());
+
+    await expect(Workspace.open([join(root, 'keys')])).rejects.toThrow(
+      'a folder of the workspace is one that is kept from tools',
+    );
+  });
+
+  it('judge a path from each of them when one lies inside another, in either order', async () => {
+    const root = await temporary();
+    await mkdir(join(root, 'pkg', '.aws'), { recursive: true });
+    await writeFile(join(root, 'pkg', '.env'), 'KEY=secret\n');
+    await writeFile(join(root, 'pkg', '.aws', 'credentials'), 'secret\n');
+    await writeFile(join(root, 'pkg', 'a.ts'), 'export {};\n');
+
+    for (const order of [
+      [root, join(root, 'pkg')],
+      [join(root, 'pkg'), root],
+    ]) {
+      const workspace = await Workspace.open(order);
+      expect(await workspace.locate(join(root, 'pkg', '.env'), 'read')).toHaveProperty('refused');
+      expect(
+        await workspace.locate(join(root, 'pkg', '.aws', 'credentials'), 'read'),
+      ).toHaveProperty('refused');
+      expect(await workspace.locate(join(root, 'pkg', 'a.ts'), 'read')).toMatchObject({
+        exists: true,
+      });
+    }
+  });
+});

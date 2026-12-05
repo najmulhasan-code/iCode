@@ -977,3 +977,97 @@ describe('bounds and order', () => {
     expect(outcome).not.toHaveProperty('usage');
   });
 });
+
+describe('a result told as given whole', () => {
+  const noting = (bytes: number, told: string[]) => {
+    let made = 0;
+    return tool('read_file', {
+      run: () => {
+        const name = `result ${String(made)}`;
+        made += 1;
+        return Promise.resolve({
+          content: 'r'.repeat(bytes),
+          delivered: () => {
+            told.push(name);
+          },
+        });
+      },
+    });
+  };
+
+  it('is told once, after the step, when it goes to the model as the tool gave it', async () => {
+    const told: string[] = [];
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Ok.' }] }],
+      [noting(100, told)],
+    );
+
+    expect(told).toEqual(['result 0']);
+    expect(resultsOf(outcome.messages[1])[0]?.content).toHaveLength(100);
+  });
+
+  it('is not told when it was cut or left out for the room of a step', async () => {
+    const told: string[] = [];
+    await turn(
+      [
+        { steps: [{ tool: 'read_file' }, { tool: 'read_file' }, { tool: 'read_file' }] },
+        { steps: [{ text: 'Ok.' }] },
+      ],
+      [noting(1500, told)],
+      { bounds: { maxStepResultBytes: 2600 } },
+    );
+
+    expect(told).toEqual(['result 0']);
+  });
+
+  it('is not told when it was larger than one result may be', async () => {
+    const told: string[] = [];
+    await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Ok.' }] }],
+      [noting(5000, told)],
+      { bounds: { maxResultBytes: 2048 } },
+    );
+
+    expect(told).toEqual([]);
+  });
+
+  it('is not told for a tool that failed', async () => {
+    const told: string[] = [];
+    const failing = tool('read_file', {
+      run: () =>
+        Promise.resolve({
+          content: 'Not read.',
+          failed: true,
+          delivered: () => {
+            told.push('failed');
+          },
+        }),
+    });
+    await turn([{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Ok.' }] }], [failing]);
+
+    expect(told).toEqual([]);
+  });
+
+  it('gives the result all the same when telling it breaks', async () => {
+    const breaking = tool('read_file', {
+      run: () =>
+        Promise.resolve({
+          content: 'the lines',
+          delivered: () => {
+            throw new Error('broken');
+          },
+        }),
+    });
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'read_file' }] }, { steps: [{ text: 'Ok.' }] }],
+      [breaking],
+    );
+
+    expect(resultsOf(outcome.messages[1])[0]).toStrictEqual({
+      requestKey: 'r0-0',
+      content: 'the lines',
+      failed: false,
+    });
+    expect(outcome.end).toMatchObject({ kind: 'reply' });
+  });
+});

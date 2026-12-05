@@ -40,6 +40,13 @@ export interface ToolOutcome {
    * lines read. Never what the tool returns to the model.
    */
   readonly summary?: string;
+  /**
+   * Called by the loop, once, when this result goes to the model whole.
+   * It is not called for a result that was cut or left out for want of
+   * room, nor for a run that was stopped. A tool that keeps what a
+   * conversation was shown notes it here, and not when it ran.
+   */
+  readonly delivered?: () => void;
 }
 
 /** A tool the loop can run. */
@@ -455,18 +462,30 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     requests: readonly ToolRequest[],
     step: number,
   ): Promise<readonly ToolResult[]> {
-    const ended = new Map<string, { state: InvocationState; content: string }>();
+    const ended = new Map<
+      string,
+      { state: InvocationState; content: string; delivered?: () => void }
+    >();
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
       content: string,
       summary?: unknown,
+      delivered?: unknown,
     ): Promise<void> => {
       if (ended.has(request.key)) {
         return;
       }
       // Cut at once, so that a result is never held larger than it may be.
-      ended.set(request.key, { state, content: bounded(content, bounds.maxResultBytes) });
+      const kept = bounded(content, bounds.maxResultBytes);
+      ended.set(request.key, {
+        state,
+        content: kept,
+        // Only a result that is still whole can be told as given whole.
+        ...(kept === content && typeof delivered === 'function'
+          ? { delivered: delivered as () => void }
+          : {}),
+      });
       await tell({
         type: 'tool-ended',
         step,
@@ -545,6 +564,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
               // A tool is code like any other, and may answer with what is no text.
               typeof got.content === 'string' ? got.content : 'The tool gave no text.',
               got.summary,
+              got.delivered,
             );
           }
         } catch {
@@ -620,7 +640,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           CUT_NOTE_BYTES;
     let left = Math.max(0, Math.min(bounds.maxStepResultBytes, room));
     return requests.map((request) => {
-      const { state, content } = ended.get(request.key) ?? {
+      const { state, content, delivered } = ended.get(request.key) ?? {
         state: 'cancelled' as const,
         content: STOPPED_BEFORE,
       };
@@ -640,6 +660,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       const taken = Buffer.byteLength(given);
       left = Math.max(0, left - taken);
       since += taken;
+      // Told only now, after the last cut: what a tool notes as shown is
+      // what goes to the model, and a note that fails changes nothing here.
+      if (state === 'succeeded' && given === content && delivered !== undefined) {
+        try {
+          delivered();
+        } catch {
+          // The result is given all the same.
+        }
+      }
       return { requestKey: request.key, content: given, failed: state !== 'succeeded' };
     });
   }

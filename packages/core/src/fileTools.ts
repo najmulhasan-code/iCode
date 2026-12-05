@@ -195,8 +195,13 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       }
       const total = lines.length;
       if (total === 0) {
-        ledger.note(located.real, hash, []);
-        return { content: `${name} is empty.`, summary: 'empty' };
+        return {
+          content: `${name} is empty.`,
+          summary: 'empty',
+          delivered: () => {
+            ledger.note(located.real, hash, []);
+          },
+        };
       }
       const start = (input.start_line as number | undefined) ?? 1;
       if (start > total) {
@@ -232,13 +237,18 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
         }
       }
       const last = next - 1;
-      ledger.note(located.real, hash, whole);
       const head = `${name}, lines ${String(start)} to ${String(last)} of ${String(total)}`;
       const more =
         last < total ? `\n[More lines follow. Read from line ${String(last + 1)} to go on.]` : '';
       return {
         content: `${head}\n${given.join('\n')}${more}`,
         summary: `lines ${String(start)} to ${String(last)} of ${String(total)}`,
+        // Noted when the lines reach the model whole, and not before: a
+        // result that was cut or left out for want of room showed nothing
+        // that an edit may rest on.
+        delivered: () => {
+          ledger.note(located.real, hash, whole);
+        },
       };
     },
   };
