@@ -1,8 +1,17 @@
-import { execFile, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 
 // Runs one command of the system's shell for a tool, within fixed limits: a
 // time limit, a cap on what is kept of its output, no keyboard, and an end
-// that takes everything the command started with it.
+// that takes what the command started with it, as far as the system allows.
+//
+// What the end reaches. On macOS and Linux the command leads a process
+// group of its own and the group is signalled, at a stop, at the time limit
+// and when the command exits: a program that moved itself out of the group
+// is not reached. On Windows the tree of the command is ended at a stop and
+// at the time limit, while the command is alive: what it left running when
+// it exited by itself is not reached, because the number of a process that
+// has exited may already name another. In both cases a program that stays
+// behind loses the pipe it wrote its output to.
 
 export interface CommandRun {
   /** The command line, as typed into the system's shell. */
@@ -11,9 +20,9 @@ export interface CommandRun {
   readonly cwd: string;
   /** What the command sees of the environment. */
   readonly env: NodeJS.ProcessEnv;
-  /** After this long the command is ended. */
+  /** After this long the command is ended. A whole number of milliseconds, at least 1. */
   readonly timeoutMs: number;
-  /** The most that is kept of its output, in bytes. */
+  /** The most that is kept of its output, in bytes. A whole number, at least 16. */
   readonly maxOutputBytes: number;
   /** Ends the command when it is aborted. */
   readonly signal: AbortSignal;
@@ -22,7 +31,7 @@ export interface CommandRun {
 /**
  * How a command ended. `exited`: by itself, with `exitCode`. `timeout`: it
  * ran into the time limit. `stopped`: the signal ended it. `not-started`:
- * the shell could not be started, and `output` says why.
+ * it could not be started, and `output` says why.
  */
 export interface CommandResult {
   readonly ended: 'exited' | 'timeout' | 'stopped' | 'not-started';
@@ -37,23 +46,36 @@ export interface CommandResult {
 /** How long a command that was told to end is given before it is ended by force. */
 const GRACE_MS = 2000;
 
+/** How long is waited for a command to be gone after it was ended by force. */
+const GONE_MS = 3000;
+
 /** How long is waited for the last output of a command that has exited. */
 const DRAIN_MS = 500;
+
+/** The longest time a timer of the system can wait. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const MARKER = '\n[... output left out here ...]\n';
+
+/** Whether a byte continues a character of more than one byte. */
+function continues(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
+}
 
 /**
  * Keeps the start and the end of what a command writes, within a cap: the
  * start says what ran, and the end usually holds the failure.
  */
-class CappedOutput {
+export class CappedOutput {
   readonly #half: number;
   readonly #head: Buffer[] = [];
   #headBytes = 0;
-  #tail: Buffer[] = [];
+  readonly #tail: Buffer[] = [];
   #tailBytes = 0;
   #dropped = false;
 
   constructor(maxBytes: number) {
-    this.#half = Math.max(1, Math.floor(maxBytes / 2));
+    this.#half = Math.floor(maxBytes / 2);
   }
 
   add(chunk: Buffer): void {
@@ -92,21 +114,43 @@ class CappedOutput {
   }
 
   text(): string {
-    const head = Buffer.concat(this.#head).toString('utf8');
-    const tail = Buffer.concat(this.#tail).toString('utf8');
-    return this.#dropped ? `${head}\n[... output left out here ...]\n${tail}` : head + tail;
+    const head = Buffer.concat(this.#head);
+    const tail = Buffer.concat(this.#tail);
+    if (!this.#dropped) {
+      // Nothing is missing, so no character is cut where the two meet.
+      return Buffer.concat([head, tail]).toString('utf8');
+    }
+    // A character cut at the gap is left out whole, on either side of it.
+    let end = head.length;
+    while (end > 0 && continues(head[end - 1])) {
+      end -= 1;
+    }
+    const lead = head[end - 1];
+    if (end > 0 && lead !== undefined && lead >= 0xc0) {
+      const needs = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+      end = head.length - (end - 1) >= needs ? head.length : end - 1;
+    }
+    let start = 0;
+    while (continues(tail[start])) {
+      start += 1;
+    }
+    return `${head.subarray(0, end).toString('utf8')}${MARKER}${tail.subarray(start).toString('utf8')}`;
   }
 }
 
 /**
- * Ends a command and everything it started. On Windows the system's own
- * tool ends the whole tree. Elsewhere the command is the leader of a group
- * of its own, and the group is signalled.
+ * Ends a command that is alive, and what it started. On Windows the
+ * system's own tool ends the tree. Elsewhere the command leads a group of
+ * its own, and the group is signalled.
  */
-function endTree(pid: number, force: boolean): void {
+function endTree(child: ChildProcess, pid: number, force: boolean): void {
   if (process.platform === 'win32') {
     // Without force, Windows only asks programs with a window to close.
     execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined);
+    if (force) {
+      // By its handle, which names this command and no other, should the tool fail.
+      child.kill();
+    }
     return;
   }
   try {
@@ -116,89 +160,130 @@ function endTree(pid: number, force: boolean): void {
   }
 }
 
+function isLimit(value: number, least: number): boolean {
+  return Number.isSafeInteger(value) && value >= least;
+}
+
 /**
- * Runs a command and resolves when it has ended and nothing it started is
- * left. It never rejects: every way a command can end is a result.
+ * Runs a command and resolves when it has ended. It never rejects: every
+ * way a command can end, or fail to start, is a result.
  */
 export function runCommand(run: CommandRun): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const output = new CappedOutput(run.maxOutputBytes);
+    const notStarted = (why: string): void => {
+      resolve({
+        ended: 'not-started',
+        output: `The command could not be started: ${why}`,
+        truncated: false,
+      });
+    };
+    if (!isLimit(run.timeoutMs, 1) || !isLimit(run.maxOutputBytes, 16)) {
+      notStarted('its limits are not valid.');
+      return;
+    }
     if (run.signal.aborted) {
       resolve({ ended: 'stopped', output: '', truncated: false });
       return;
     }
-    const child = spawn(run.command, {
-      cwd: run.cwd,
-      env: run.env,
-      shell: true,
-      // Nobody is at its keyboard: a command that asks a question reads the end of input.
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      // A group of its own, so that the whole group can be ended.
-      detached: process.platform !== 'win32',
-    });
+    const output = new CappedOutput(run.maxOutputBytes);
+    let child: ChildProcess;
+    try {
+      child = spawn(run.command, {
+        cwd: run.cwd,
+        env: run.env,
+        shell: true,
+        // Nobody is at its keyboard: a command that asks a question reads the end of input.
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        // A group of its own, so that the whole group can be ended.
+        detached: process.platform !== 'win32',
+      });
+    } catch (error) {
+      // Some commands are refused before anything starts: one that holds a zero byte, for one.
+      notStarted(error instanceof Error ? error.message : 'it was refused.');
+      return;
+    }
     let ended: CommandResult['ended'] = 'exited';
+    let exited = false;
+    let exitCode: number | null = null;
     let done = false;
-    let force: ReturnType<typeof setTimeout> | undefined;
-    let drain: ReturnType<typeof setTimeout> | undefined;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const later = (run: () => void, ms: number): void => {
+      timers.push(setTimeout(run, ms));
+    };
     const finish = (result: CommandResult): void => {
       if (done) {
         return;
       }
       done = true;
-      clearTimeout(limit);
-      clearTimeout(force);
-      clearTimeout(drain);
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
       run.signal.removeEventListener('abort', stop);
+      // A program that stayed behind writes to nothing from here on.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       resolve(result);
     };
-    const end = (why: 'timeout' | 'stopped'): void => {
-      if (ended !== 'exited' || child.pid === undefined) {
-        return;
-      }
-      ended = why;
-      endTree(child.pid, false);
-      const { pid } = child;
-      force = setTimeout(() => {
-        endTree(pid, true);
-      }, GRACE_MS);
-    };
-    const stop = (): void => {
-      end('stopped');
-    };
-    const limit = setTimeout(() => {
-      end('timeout');
-    }, run.timeoutMs);
-    run.signal.addEventListener('abort', stop, { once: true });
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      output.add(chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output.add(chunk);
-    });
-    child.on('error', (error) => {
-      finish({
-        ended: 'not-started',
-        output: `The command could not be started: ${error.message}`,
-        truncated: false,
-      });
-    });
-    let exitCode: number | null = null;
     const result = (): CommandResult => ({
       ended,
       ...(ended === 'exited' && exitCode !== null ? { exitCode } : {}),
       output: output.text(),
       truncated: output.truncated,
     });
+    const end = (why: 'timeout' | 'stopped'): void => {
+      const { pid } = child;
+      // A command that has exited is not ended again: its number may name another by now.
+      if (exited || done || ended !== 'exited' || pid === undefined) {
+        return;
+      }
+      ended = why;
+      endTree(child, pid, false);
+      later(() => {
+        if (!exited) {
+          endTree(child, pid, true);
+        }
+        // Whatever became of it, the wait ends.
+        later(() => {
+          finish(result());
+        }, GONE_MS);
+      }, GRACE_MS);
+    };
+    function stop(): void {
+      end('stopped');
+    }
+    later(
+      () => {
+        end('timeout');
+      },
+      Math.min(run.timeoutMs, MAX_TIMER_MS),
+    );
+    run.signal.addEventListener('abort', stop, { once: true });
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      output.add(chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      output.add(chunk);
+    });
+    child.on('error', (error) => {
+      if (child.pid === undefined) {
+        finish({
+          ended: 'not-started',
+          output: `The command could not be started: ${error.message}`,
+          truncated: false,
+        });
+      }
+    });
     child.on('exit', (code) => {
+      exited = true;
       exitCode = code;
-      // What the command started and left behind is ended with it.
-      if (child.pid !== undefined) {
-        endTree(child.pid, true);
+      // What the command left running is ended with it, where its group still names it.
+      if (process.platform !== 'win32' && child.pid !== undefined) {
+        endTree(child, child.pid, true);
       }
       // Something it started may still hold its output open: that is not waited for long.
-      drain = setTimeout(() => {
+      later(() => {
         finish(result());
       }, DRAIN_MS);
     });

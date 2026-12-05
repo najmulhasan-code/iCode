@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { type CommandRun, runCommand } from './commandRunner.js';
+import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
 
 // Real programs are run here: small scripts for Node, written to a folder
 // of the test, so that the same commands work in every system's shell.
@@ -87,19 +87,19 @@ describe('a command', () => {
     const command = script('hang.js', "console.log('started'); setInterval(() => {}, 1000);");
     const before = Date.now();
 
-    const result = await run(command, { timeoutMs: 500 });
+    const result = await run(command, { timeoutMs: 3000 });
 
     expect(result.ended).toBe('timeout');
     expect(result.exitCode).toBeUndefined();
     expect(result.output).toContain('started');
-    expect(Date.now() - before).toBeLessThan(10_000);
+    expect(Date.now() - before).toBeLessThan(15_000);
   });
 
   it('is ended by a stop, together with what it started', async () => {
     // The command starts a second program, which would write a file later.
     writeFileSync(
       join(folder, 'late.js'),
-      "setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 2500);",
+      "require('fs').writeFileSync('late-started.txt', 'x'); setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 2500);",
     );
     const command = script(
       'parent.js',
@@ -108,14 +108,19 @@ describe('a command', () => {
     const stopper = new AbortController();
 
     const running = run(command, { signal: stopper.signal });
-    await wait(800);
+    // Stopped only once the second program is known to run.
+    for (let tries = 0; tries < 100 && !existsSync(join(folder, 'late-started.txt')); tries += 1) {
+      await wait(100);
+    }
+    expect(existsSync(join(folder, 'late-started.txt'))).toBe(true);
     stopper.abort();
     const result = await running;
-    await wait(3000);
+    await wait(3500);
 
     expect(result.ended).toBe('stopped');
+    expect(result.output).toContain('up');
     expect(existsSync(join(folder, 'late.txt'))).toBe(false);
-  }, 20_000);
+  }, 30_000);
 
   it('does not start once it was stopped', async () => {
     const stopper = new AbortController();
@@ -156,5 +161,74 @@ describe('a command', () => {
 
     expect(result.ended).toBe('exited');
     expect(result.exitCode).not.toBe(0);
+  });
+});
+
+describe('a command that cannot be run as asked', () => {
+  it.each([
+    ['holds a zero byte', { command: 'echo a\0b' }],
+    ['is empty', { command: '' }],
+    ['has a time limit that is no number', { timeoutMs: Number.NaN }],
+    ['has a time limit of nothing', { timeoutMs: 0 }],
+    ['has no room for output', { maxOutputBytes: 0 }],
+    ['has a cap that is no number', { maxOutputBytes: Number.NaN }],
+  ])('is not started when it %s, and nothing is thrown', async (_, more) => {
+    const result = await run('echo fine', more);
+
+    expect(result.ended).toBe('not-started');
+    expect(result.truncated).toBe(false);
+  });
+
+  it('accepts a time limit longer than a timer can wait', async () => {
+    const result = await run(script('quick.js', "console.log('quick');"), {
+      timeoutMs: Number.MAX_SAFE_INTEGER,
+    });
+
+    expect(result).toMatchObject({ ended: 'exited', exitCode: 0 });
+  });
+});
+
+describe('the kept output', () => {
+  const REPLACEMENT = '�';
+
+  it('is whole when it fits, also where a character lies across its middle', () => {
+    const kept = new CappedOutput(16);
+    // Seven bytes, then a character of two bytes across the eighth and ninth.
+    kept.add(Buffer.from('1234567é89', 'utf8'));
+
+    expect(kept.truncated).toBe(false);
+    expect(kept.text()).toBe('1234567é89');
+  });
+
+  it('leaves out a character that the gap cuts, on either side, and never shows half of one', () => {
+    const kept = new CappedOutput(16);
+    kept.add(Buffer.from(`1234567é${'x'.repeat(40)}é1234567`, 'utf8'));
+
+    const text = kept.text();
+    expect(kept.truncated).toBe(true);
+    expect(text).not.toContain(REPLACEMENT);
+    expect(text.startsWith('1234567\n[')).toBe(true);
+    expect(text.endsWith(']\n1234567')).toBe(true);
+  });
+
+  it('keeps a character that ends exactly at the gap', () => {
+    const kept = new CappedOutput(16);
+    kept.add(Buffer.from(`123456é${'x'.repeat(40)}`, 'utf8'));
+
+    expect(kept.text().startsWith('123456é\n[')).toBe(true);
+  });
+
+  it('arrives in pieces of any size and is kept the same', () => {
+    const whole = Buffer.from(`START ${'m'.repeat(500)} END`, 'utf8');
+    const once = new CappedOutput(64);
+    once.add(whole);
+    const pieces = new CappedOutput(64);
+    for (let at = 0; at < whole.length; at += 7) {
+      pieces.add(whole.subarray(at, at + 7));
+    }
+
+    expect(pieces.text()).toBe(once.text());
+    expect(once.text().startsWith('START ')).toBe(true);
+    expect(once.text().endsWith(' END')).toBe(true);
   });
 });
