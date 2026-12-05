@@ -281,7 +281,7 @@ export const engineTests: readonly TestCase[] = [
               content: string;
             }[];
             assert.equal(fresh[0]?.role, 'system');
-            assert.ok(fresh[0]?.content.startsWith('You are iCode, a coding agent.'));
+            assert.ok(fresh[0].content.startsWith('You are iCode, a coding agent.'));
             assert.deepEqual(fresh.slice(1), [{ role: 'user', content: 'a new topic' }]);
 
             const old = extension.chats().find((chat) => chat.text === 'the word is apple');
