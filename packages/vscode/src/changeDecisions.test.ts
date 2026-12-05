@@ -24,7 +24,7 @@ const question = (more: Partial<ChangeQuestion> = {}, path = 'src/a.ts'): Change
   call: 0,
   name: 'edit_file',
   change: { ...CHANGE, path },
-  ask: false,
+  mustAsk: false,
   ...more,
 });
 
@@ -32,18 +32,25 @@ const question = (more: Partial<ChangeQuestion> = {}, path = 'src/a.ts'): Change
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function setup(mode: ChangeMode = 'ask') {
-  const state = { mode, unsaved: new Set<string>() };
+  const state = {
+    mode,
+    unsaved: new Set<string>(),
+    /** What taking a question away does besides being noted. */
+    onStop: (() => undefined) as (path: string) => void,
+  };
   /** The questions the person has before them, each with the way to answer it. */
   const shown: { question: ChangeQuestion; answer: (answer: PersonAnswer) => void }[] = [];
   const stopped: string[] = [];
   const decisions = new TurnChangeDecisions({
     mode: () => state.mode,
     unsaved: (_root, path) => state.unsaved.has(path),
-    askPerson: (asked, onStop) =>
-      new Promise((resolve) => {
-        shown.push({ question: asked, answer: resolve });
-        onStop(() => stopped.push(asked.change.path));
-      }),
+    showPerson: (asked, answer) => {
+      shown.push({ question: asked, answer });
+      return () => {
+        stopped.push(asked.change.path);
+        state.onStop(asked.change.path);
+      };
+    },
   });
   return { state, shown, stopped, decisions };
 }
@@ -60,21 +67,25 @@ describe('what the engine is answered about a change', () => {
     const { decisions, shown } = setup('ask');
 
     const accepted = decisions.decide(question());
-    await settle();
     shown[0]?.answer('accept');
     const refused = decisions.decide(question());
-    await settle();
     shown[1]?.answer('refuse');
 
     expect(await accepted).toBe('accept');
     expect(await refused).toBe('refuse');
   });
 
-  it('is what the person says for a change the engine marked, whatever the mode', async () => {
+  it.each([
+    ['the engine marked', question({ mustAsk: true })],
+    ['cannot be taken back', question({ change: { ...CHANGE, undoable: false } })],
+    [
+      'is to a file through which a change runs',
+      question({ change: { ...CHANGE, guarded: true } }),
+    ],
+  ])('is what the person says for a change that %s, whatever the mode', async (_, asked) => {
     const { decisions, shown } = setup('auto');
 
-    const waiting = decisions.decide(question({ ask: true }));
-    await settle();
+    const waiting = decisions.decide(asked);
     expect(shown).toHaveLength(1);
     shown[0]?.answer('refuse');
 
@@ -87,7 +98,7 @@ describe('what the engine is answered about a change', () => {
       state.unsaved.add('src/a.ts');
 
       expect(await decisions.decide(question())).toBe('unsaved');
-      expect(await decisions.decide(question({ ask: true }))).toBe('unsaved');
+      expect(await decisions.decide(question({ mustAsk: true }))).toBe('unsaved');
       expect(shown).toEqual([]);
     }
   });
@@ -96,11 +107,36 @@ describe('what the engine is answered about a change', () => {
     const { decisions, shown, state } = setup('ask');
 
     const waiting = decisions.decide(question());
-    await settle();
     state.unsaved.add('src/a.ts');
     shown[0]?.answer('accept');
 
     expect(await waiting).toBe('unsaved');
+  });
+
+  it('is the first answer to a question, and no later one', async () => {
+    const { decisions, shown } = setup('ask');
+
+    const waiting = decisions.decide(question());
+    shown[0]?.answer('refuse');
+    shown[0]?.answer('accept');
+
+    expect(await waiting).toBe('refuse');
+  });
+
+  it('is not given when the change cannot be shown, and nothing is left waiting', async () => {
+    const stopped: string[] = [];
+    const decisions = new TurnChangeDecisions({
+      mode: () => 'ask',
+      unsaved: () => false,
+      showPerson: () => {
+        throw new Error('the panel is gone');
+      },
+    });
+
+    await expect(decisions.decide(question())).rejects.toThrow('the panel is gone');
+    // Nothing waits, so the end of the turn has nothing to take away.
+    decisions.end();
+    expect(stopped).toEqual([]);
   });
 });
 
@@ -108,23 +144,40 @@ describe('accepting the rest of a turn', () => {
   it('lets the ordinary changes that follow through, and no change the engine marked', async () => {
     const { decisions, shown } = setup('ask');
     const first = decisions.decide(question());
-    await settle();
     shown[0]?.answer('rest');
     expect(await first).toBe('accept');
 
     expect(await decisions.decide(question({}, 'src/unseen.ts'))).toBe('accept');
-    const marked = decisions.decide(question({ ask: true }));
-    await settle();
+    const marked = decisions.decide(question({ mustAsk: true }));
 
     expect(shown).toHaveLength(2);
     shown[1]?.answer('accept');
     expect(await marked).toBe('accept');
   });
 
+  it('lets the ordinary changes through that wait already, and takes their questions away', async () => {
+    const { decisions, shown, stopped, state } = setup('ask');
+    const first = decisions.decide(question());
+    const second = decisions.decide(question({}, 'src/b.ts'));
+    const unsavedByThen = decisions.decide(question({}, 'src/c.ts'));
+    const marked = decisions.decide(question({ mustAsk: true }, 'src/d.ts'));
+    state.unsaved.add('src/c.ts');
+
+    shown[0]?.answer('rest');
+
+    expect(await first).toBe('accept');
+    expect(await second).toBe('accept');
+    // Let through, and still not made: it is not saved.
+    expect(await unsavedByThen).toBe('unsaved');
+    expect(stopped).toEqual(['src/b.ts', 'src/c.ts']);
+    // A change the engine marked goes on waiting for the person.
+    shown[3]?.answer('refuse');
+    expect(await marked).toBe('refuse');
+  });
+
   it('does not let through a file that is not saved', async () => {
     const { decisions, shown, state } = setup('ask');
     const first = decisions.decide(question());
-    await settle();
     shown[0]?.answer('rest');
     await first;
     state.unsaved.add('src/b.ts');
@@ -132,15 +185,25 @@ describe('accepting the rest of a turn', () => {
     expect(await decisions.decide(question({}, 'src/b.ts'))).toBe('unsaved');
   });
 
+  it('is not given when the file of the answer is not saved by then', async () => {
+    const { decisions, shown, state } = setup('ask');
+    const first = decisions.decide(question());
+    state.unsaved.add('src/a.ts');
+    shown[0]?.answer('rest');
+    expect(await first).toBe('unsaved');
+
+    void decisions.decide(question({}, 'src/b.ts'));
+
+    expect(shown).toHaveLength(2);
+  });
+
   it('is not given with the answer to a change the engine marked', async () => {
     const { decisions, shown } = setup('ask');
-    const marked = decisions.decide(question({ ask: true }));
-    await settle();
+    const marked = decisions.decide(question({ mustAsk: true }));
     shown[0]?.answer('rest');
     expect(await marked).toBe('accept');
 
     void decisions.decide(question());
-    await settle();
 
     expect(shown).toHaveLength(2);
   });
@@ -148,29 +211,13 @@ describe('accepting the rest of a turn', () => {
   it('ends when the person switches the mode, also to the same one', async () => {
     const { decisions, shown } = setup('ask');
     const first = decisions.decide(question());
-    await settle();
     shown[0]?.answer('rest');
     await first;
 
     decisions.modeChanged();
     void decisions.decide(question());
-    await settle();
 
     expect(shown).toHaveLength(2);
-  });
-
-  it('is of its turn alone', async () => {
-    const { decisions, shown } = setup('ask');
-    const first = decisions.decide(question());
-    await settle();
-    shown[0]?.answer('rest');
-    await first;
-    const next = setup('ask');
-
-    void next.decisions.decide(question());
-    await settle();
-
-    expect(next.shown).toHaveLength(1);
   });
 });
 
@@ -178,8 +225,7 @@ describe('a switch of the mode while a change waits', () => {
   it('lets an ordinary change through when it is to the mode that does not ask', async () => {
     const { decisions, shown, stopped, state } = setup('ask');
     const ordinary = decisions.decide(question());
-    const marked = decisions.decide(question({ ask: true }, 'src/b.ts'));
-    await settle();
+    const marked = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
 
     state.mode = 'auto';
     decisions.modeChanged();
@@ -192,10 +238,44 @@ describe('a switch of the mode while a change waits', () => {
     expect(await marked).toBe('refuse');
   });
 
+  it('lets nothing through when it is to the mode that asks', async () => {
+    const { decisions, shown, stopped } = setup('ask');
+    const ordinary = decisions.decide(question());
+
+    decisions.modeChanged();
+    await settle();
+
+    expect(stopped).toEqual([]);
+    shown[0]?.answer('refuse');
+    expect(await ordinary).toBe('refuse');
+  });
+
+  it('counts before what taking the question away does, even a refusal', async () => {
+    const { decisions, shown, state } = setup('ask');
+    const ordinary = decisions.decide(question());
+    // A panel that answers a question it closes as refused.
+    state.onStop = () => shown[0]?.answer('refuse');
+
+    state.mode = 'auto';
+    decisions.modeChanged();
+
+    expect(await ordinary).toBe('accept');
+  });
+
+  it('does not undo what the person said just before it', async () => {
+    const { decisions, shown, state } = setup('ask');
+    const ordinary = decisions.decide(question());
+
+    shown[0]?.answer('refuse');
+    state.mode = 'auto';
+    decisions.modeChanged();
+
+    expect(await ordinary).toBe('refuse');
+  });
+
   it('still leaves a file alone that is not saved by then', async () => {
     const { decisions, state } = setup('ask');
     const ordinary = decisions.decide(question());
-    await settle();
     state.unsaved.add('src/a.ts');
 
     state.mode = 'auto';
@@ -211,7 +291,6 @@ describe('a switch of the mode while a change waits', () => {
     state.mode = 'ask';
     decisions.modeChanged();
     void decisions.decide(question());
-    await settle();
 
     expect(shown).toHaveLength(1);
   });
@@ -221,8 +300,7 @@ describe('the end of a turn', () => {
   it('refuses every change that still waits, and takes the questions from the person', async () => {
     const { decisions, shown, stopped } = setup('ask');
     const ordinary = decisions.decide(question());
-    const marked = decisions.decide(question({ ask: true }, 'src/b.ts'));
-    await settle();
+    const marked = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
 
     decisions.end();
 
@@ -231,6 +309,21 @@ describe('the end of a turn', () => {
     expect(stopped).toEqual(['src/a.ts', 'src/b.ts']);
     // An answer that comes after the end changes nothing.
     shown[0]?.answer('accept');
+  });
+
+  it('refuses them all when a question cannot be taken away', async () => {
+    const { decisions, state, stopped } = setup('ask');
+    const first = decisions.decide(question());
+    const second = decisions.decide(question({}, 'src/b.ts'));
+    state.onStop = () => {
+      throw new Error('the panel is gone');
+    };
+
+    decisions.end();
+
+    expect(await first).toBe('refuse');
+    expect(await second).toBe('refuse');
+    expect(stopped).toEqual(['src/a.ts', 'src/b.ts']);
   });
 
   it('refuses every change that comes after it, in either mode', async () => {
@@ -246,7 +339,6 @@ describe('the end of a turn', () => {
   it('refuses a change the person accepted in the moment the turn ended', async () => {
     const { decisions, shown } = setup('ask');
     const waiting = decisions.decide(question());
-    await settle();
 
     shown[0]?.answer('accept');
     decisions.end();

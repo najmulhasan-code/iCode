@@ -401,7 +401,7 @@ describe('ChatSession.cancel', () => {
         approval: APPROVAL,
         name: 'edit_file',
         change: CHANGE,
-        ask: false,
+        mustAsk: false,
         ...more,
       },
     });
@@ -428,7 +428,7 @@ describe('ChatSession.cancel', () => {
       context.fromCore(asking(id));
       await settle();
 
-      expect(asked).toEqual([{ call: 0, name: 'edit_file', change: CHANGE, ask: false }]);
+      expect(asked).toEqual([{ call: 0, name: 'edit_file', change: CHANGE, mustAsk: false }]);
       expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'accept' }]);
       context.fromCore({ id, result: { stopReason: 'end' } });
       await reply;
@@ -479,13 +479,92 @@ describe('ChatSession.cancel', () => {
       context.fromCore(asking(999));
       context.fromCore(asking(id, { approval: 'short' }));
       context.fromCore(asking(id, { change: { ...CHANGE, path: '../a.ts' } }));
-      context.fromCore(asking(id, { ask: 'yes' }));
+      context.fromCore(asking(id, { mustAsk: 'yes' }));
       await settle();
 
       expect(asked).toEqual([]);
       expect(answers(context)).toEqual([]);
       context.fromCore({ id, result: { stopReason: 'end' } });
       await reply;
+    });
+
+    it('passes on that the person must be asked', async () => {
+      const context = setup();
+      const asked: { mustAsk: boolean }[] = [];
+      const reply = context.chat.send(
+        'hi',
+        () => undefined,
+        undefined,
+        undefined,
+        (question) => {
+          asked.push(question);
+          return Promise.resolve('refuse');
+        },
+      );
+      const id = await prepare(context);
+
+      context.fromCore(asking(id, { mustAsk: true }));
+      await settle();
+
+      expect(asked.map((question) => question.mustAsk)).toEqual([true]);
+      context.fromCore({ id, result: { stopReason: 'end' } });
+      await reply;
+    });
+
+    it('is refused when what was decided is none of the answers the core takes', async () => {
+      const context = setup();
+      const reply = context.chat.send(
+        'hi',
+        () => undefined,
+        undefined,
+        undefined,
+        () => Promise.resolve('rest' as never),
+      );
+      const id = await prepare(context);
+
+      context.fromCore(asking(id));
+      await settle();
+
+      expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'refuse' }]);
+      context.fromCore({ id, result: { stopReason: 'end' } });
+      await reply;
+    });
+
+    it('is ignored once its request was answered, and deciding late harms nothing', async () => {
+      const context = setup();
+      const asked: unknown[] = [];
+      let decide: (answer: 'accept') => void = () => undefined;
+      const reply = context.chat.send(
+        'hi',
+        () => undefined,
+        undefined,
+        undefined,
+        (question) => {
+          asked.push(question);
+          return new Promise((resolve) => {
+            decide = resolve;
+          });
+        },
+      );
+      const id = await prepare(context);
+      context.fromCore(asking(id));
+      await settle();
+
+      // The reply ends while the change is still being decided, and a
+      // second change arrives in the same piece, right behind the answer.
+      context.fromCoreTogether([{ id, result: { stopReason: 'end' } }, asking(id)]);
+      expect(await reply).toMatchObject({ stopReason: 'end' });
+      expect(asked).toHaveLength(1);
+
+      decide('accept');
+      await settle();
+      const late = context.sent.at(-1);
+      if (late === undefined || !('id' in late)) {
+        throw new Error('the core was not answered');
+      }
+      context.fromCore({ id: late.id, error: { code: -32008, message: 'no such change waits' } });
+      await settle();
+      expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'accept' }]);
     });
 
     it('does not fail the reply when the core no longer knows the change', async () => {

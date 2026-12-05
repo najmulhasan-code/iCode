@@ -744,7 +744,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           // The person must be asked when the change cannot be taken
           // back, or the file is one through which a change runs. For any
           // other change the client knows what the person chose.
-          ask: !shown.undoable || shown.guarded,
+          mustAsk: !shown.undoable || shown.guarded,
         };
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });

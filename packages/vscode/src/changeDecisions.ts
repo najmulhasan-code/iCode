@@ -12,7 +12,7 @@ export interface ChangeQuestion {
   readonly name: string;
   readonly change: ProposedChange;
   /** Whether the engine holds that the person must be asked, whatever they chose. */
-  readonly ask: boolean;
+  readonly mustAsk: boolean;
 }
 
 /**
@@ -28,36 +28,43 @@ export interface ChangeDecisionDependencies {
   /** Whether a file is open in the editor with changes that are not saved. */
   readonly unsaved: (root: string, path: string) => boolean;
   /**
-   * Shows a change to the person and resolves with what they said. `stop`
-   * is called when the question is no longer theirs to answer, because the
-   * turn ended or the mode they switched to answers it.
+   * Shows a change to the person. `answer` is called with what they said,
+   * in the moment they say it. Returns the way to take the question away
+   * from them, which is called when it is no longer theirs to answer: the
+   * turn ended, or the mode they switched to answers it. Only the first
+   * answer to a question counts, whoever gives it: what the person says
+   * after the question was taken away changes nothing.
    */
-  readonly askPerson: (
+  readonly showPerson: (
     question: ChangeQuestion,
-    onStop: (stop: () => void) => void,
-  ) => Promise<PersonAnswer>;
+    answer: (answer: PersonAnswer) => void,
+  ) => () => void;
 }
 
 interface Waiting {
-  readonly question: ChangeQuestion;
-  /** Ends the wait with an answer that is not the person's. */
-  readonly settle: (answer: 'accept' | 'refuse') => void;
+  /** Whether the person must be asked whatever they chose. */
+  readonly marked: boolean;
+  /** Ends the wait with an answer. Only the first call counts. */
+  readonly settle: (answer: PersonAnswer) => void;
   /** Takes the question away from the person. */
   stop: () => void;
 }
 
 /**
  * Decides for one turn of a chat what the engine is answered about each
- * change. The person's mode is held here, in the client: the engine knows
- * only which changes must be asked about whatever the mode.
+ * change. One of these is made for every turn, and `end` is called on
+ * every way a turn ends: with a reply, a failure, a stop, a closed panel.
+ * The person's mode is held here, in the client: the engine knows only
+ * which changes must be asked about whatever the mode.
  *
  * A file that is open with changes that are not saved is never changed and
- * never asked about. A change the engine marks is always the person's to
- * decide. Any other change is made at once in the mode `auto`, and in the
- * mode `ask` once the person has accepted the rest of the turn. A switch
- * of mode counts for every change that is not decided yet: to `auto`, the
- * ordinary changes that wait are let through; to anything, an acceptance
- * of the rest of the turn ends.
+ * never asked about. A change the engine marks, or that cannot be taken
+ * back, or that is to a file through which a change runs by itself, is
+ * always the person's to accept. Any other change is made at once in the
+ * mode `auto`, and in the mode `ask` once the person has accepted the rest
+ * of the turn. A switch of mode counts for every change that is not
+ * answered yet: to `auto`, the ordinary changes that wait are let through;
+ * to anything, an acceptance of the rest of the turn ends.
  */
 export class TurnChangeDecisions {
   readonly #dependencies: ChangeDecisionDependencies;
@@ -71,32 +78,29 @@ export class TurnChangeDecisions {
 
   /** What the engine is answered about a change. */
   async decide(question: ChangeQuestion): Promise<ApprovalAnswer> {
-    const { mode, unsaved, askPerson } = this.#dependencies;
-    const { root, path } = question.change;
+    const { mode, unsaved, showPerson } = this.#dependencies;
+    const { root, path, undoable, guarded } = question.change;
     if (this.#ended) {
       return 'refuse';
     }
     if (unsaved(root, path)) {
       return 'unsaved';
     }
-    const ordinary = !question.ask;
-    if (ordinary && (mode() === 'auto' || this.#rest)) {
+    // Judged here as well, so that this does not rest on the engine's word alone.
+    const marked = question.mustAsk || !undoable || guarded;
+    if (!marked && (mode() === 'auto' || this.#rest)) {
       return 'accept';
     }
-    let settle!: (answer: 'accept' | 'refuse') => void;
+    let settle!: (answer: PersonAnswer) => void;
     const settled = new Promise<PersonAnswer>((resolve) => {
       settle = resolve;
     });
-    const waiting: Waiting = { question, settle, stop: () => undefined };
+    const waiting: Waiting = { marked, settle, stop: () => undefined };
     this.#waiting.add(waiting);
     let answer: PersonAnswer;
     try {
-      answer = await Promise.race([
-        askPerson(question, (stop) => {
-          waiting.stop = stop;
-        }),
-        settled,
-      ]);
+      waiting.stop = showPerson(question, settle);
+      answer = await settled;
     } finally {
       this.#waiting.delete(waiting);
     }
@@ -108,8 +112,8 @@ export class TurnChangeDecisions {
       return 'unsaved';
     }
     // The rest of the turn is accepted only with an ordinary change: a
-    // change the engine marked is answered for itself alone.
-    if (answer === 'rest' && ordinary) {
+    // change that is always theirs to accept is answered for itself alone.
+    if (answer === 'rest' && !marked) {
       this.#rest = true;
       this.#letOrdinaryThrough();
     }
@@ -124,7 +128,7 @@ export class TurnChangeDecisions {
     return this.#ended;
   }
 
-  /** Says that the person switched the mode. */
+  /** Says that the person switched the mode. To be said on every switch. */
   modeChanged(): void {
     this.#rest = false;
     if (this.#dependencies.mode() === 'auto') {
@@ -135,20 +139,32 @@ export class TurnChangeDecisions {
   /** Says that the turn has ended or was stopped: nothing more is accepted for it. */
   end(): void {
     this.#ended = true;
-    this.#rest = false;
     for (const waiting of [...this.#waiting]) {
-      waiting.stop();
-      waiting.settle('refuse');
+      this.#answerFor(waiting, 'refuse');
     }
   }
 
-  /** Ends the wait of every change the engine did not mark, as accepted. */
+  /** Ends the wait of every ordinary change, as accepted. */
   #letOrdinaryThrough(): void {
     for (const waiting of [...this.#waiting]) {
-      if (!waiting.question.ask) {
-        waiting.stop();
-        waiting.settle('accept');
+      if (!waiting.marked) {
+        this.#answerFor(waiting, 'accept');
       }
+    }
+  }
+
+  /**
+   * Answers a question in the place of the person, and takes it away from
+   * them. Answered first, so that nothing the taking away does can answer
+   * it otherwise; and a taking away that fails stops nothing else.
+   */
+  #answerFor(waiting: Waiting, answer: 'accept' | 'refuse'): void {
+    waiting.settle(answer);
+    this.#waiting.delete(waiting);
+    try {
+      waiting.stop();
+    } catch {
+      // The panel may be gone. The answer stands.
     }
   }
 }

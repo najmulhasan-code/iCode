@@ -1,4 +1,5 @@
 import {
+  APPROVAL_ANSWERS,
   type ApprovalAnswer,
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
@@ -209,7 +210,7 @@ export class ChatSession {
       if (listener === undefined) {
         return;
       }
-      const { call, name, change, ask, approval } = asked;
+      const { call, name, change, mustAsk, approval } = asked;
       // The core waits for an answer to every change it asks about. Where
       // nothing decides, or deciding fails, the answer is that it is not made.
       const refuse = (): ApprovalAnswer => 'refuse';
@@ -217,10 +218,15 @@ export class ChatSession {
         listener.onChange === undefined
           ? Promise.resolve(refuse())
           : Promise.resolve()
-              .then(() => listener.onChange?.({ call, name, change, ask }) ?? refuse())
+              .then(() => listener.onChange?.({ call, name, change, mustAsk }) ?? refuse())
               .catch(refuse);
       void deciding.then((decision) => {
-        listener.answer({ approval, decision });
+        // Whatever was decided, the core is given one of its own answers:
+        // any other would be turned away, and the change would go on waiting.
+        listener.answer({
+          approval,
+          decision: APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
+        });
       });
       return;
     }
@@ -249,7 +255,9 @@ export class ChatSession {
    * nothing is sent.
    *
    * @param onChange Decides what the core is answered about a change it
-   *   wants to make. Without it every change is refused.
+   *   wants to make. Without it every change is refused. It is not told
+   *   when the reply ends: the caller ends its own waiting on every way
+   *   this method returns or throws.
    * @throws ChatError with a message for the person using the editor.
    */
   async send(
