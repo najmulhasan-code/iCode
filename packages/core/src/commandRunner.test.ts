@@ -1,0 +1,234 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
+
+// Real programs are run here: small scripts for Node, written to a folder
+// of the test, so that the same commands work in every system's shell.
+
+const folder = mkdtempSync(join(tmpdir(), 'icode-run-'));
+afterAll(() => {
+  rmSync(folder, { recursive: true, force: true });
+});
+
+/** Writes a script and returns the command that runs it. */
+function script(name: string, code: string): string {
+  writeFileSync(join(folder, name), code);
+  return `"${process.execPath}" ${name}`;
+}
+
+function run(command: string, more: Partial<CommandRun> = {}) {
+  return runCommand({
+    command,
+    cwd: folder,
+    env: process.env,
+    timeoutMs: 20_000,
+    maxOutputBytes: 64_000,
+    signal: new AbortController().signal,
+    ...more,
+  });
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('a command', () => {
+  it('runs in its folder, and what it wrote and how it exited are told', async () => {
+    const command = script(
+      'hello.js',
+      "console.log('out ' + require('fs').existsSync('hello.js')); console.error('err');",
+    );
+
+    const result = await run(command);
+
+    expect(result.ended).toBe('exited');
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('out true');
+    expect(result.output).toContain('err');
+    expect(result.truncated).toBe(false);
+  });
+
+  it('tells the code a failing command exited with', async () => {
+    const result = await run(script('fail.js', "console.log('before'); process.exit(3);"));
+
+    expect(result).toMatchObject({ ended: 'exited', exitCode: 3 });
+    expect(result.output).toContain('before');
+  });
+
+  it('sees the environment it is given, and no other', async () => {
+    const command = script(
+      'env.js',
+      'console.log(process.env.ICODE_TEST_SEEN, process.env.ICODE_TEST_HIDDEN);',
+    );
+    const env = { ...process.env, ICODE_TEST_SEEN: 'yes' };
+    // Set for this process only after the copy: the command must not inherit it.
+    process.env.ICODE_TEST_HIDDEN = 'secret';
+
+    const result = await run(command, { env }).finally(() => {
+      delete process.env.ICODE_TEST_HIDDEN;
+    });
+
+    expect(result.output).toContain('yes undefined');
+  });
+
+  it('cannot wait for typing: it reads the end of input at once', async () => {
+    const command = script(
+      'ask.js',
+      "process.stdin.on('data', () => {}); process.stdin.on('end', () => console.log('no input'));",
+    );
+
+    const result = await run(command, { timeoutMs: 10_000 });
+
+    expect(result.ended).toBe('exited');
+    expect(result.output).toContain('no input');
+  });
+
+  it('is ended at the time limit, and says so', async () => {
+    const command = script('hang.js', "console.log('started'); setInterval(() => {}, 1000);");
+    const before = Date.now();
+
+    const result = await run(command, { timeoutMs: 3000 });
+
+    expect(result.ended).toBe('timeout');
+    expect(result.exitCode).toBeUndefined();
+    expect(result.output).toContain('started');
+    expect(Date.now() - before).toBeLessThan(15_000);
+  });
+
+  it('is ended by a stop, together with what it started', async () => {
+    // The command starts a second program, which would write a file later.
+    writeFileSync(
+      join(folder, 'late.js'),
+      "require('fs').writeFileSync('late-started.txt', 'x'); setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 2500);",
+    );
+    const command = script(
+      'parent.js',
+      "require('child_process').spawn(process.execPath, ['late.js'], { stdio: 'inherit' }); console.log('up'); setInterval(() => {}, 1000);",
+    );
+    const stopper = new AbortController();
+
+    const running = run(command, { signal: stopper.signal });
+    // Stopped only once the second program is known to run.
+    for (let tries = 0; tries < 100 && !existsSync(join(folder, 'late-started.txt')); tries += 1) {
+      await wait(100);
+    }
+    expect(existsSync(join(folder, 'late-started.txt'))).toBe(true);
+    stopper.abort();
+    const result = await running;
+    await wait(3500);
+
+    expect(result.ended).toBe('stopped');
+    expect(result.output).toContain('up');
+    expect(existsSync(join(folder, 'late.txt'))).toBe(false);
+  }, 30_000);
+
+  it('does not start once it was stopped', async () => {
+    const stopper = new AbortController();
+    stopper.abort();
+
+    const result = await run(script('never.js', "require('fs').writeFileSync('never.txt', 'x');"), {
+      signal: stopper.signal,
+    });
+
+    expect(result).toEqual({ ended: 'stopped', output: '', truncated: false });
+    expect(existsSync(join(folder, 'never.txt'))).toBe(false);
+  });
+
+  it('keeps the start and the end of a long output, and says that the middle was left out', async () => {
+    const command = script(
+      'long.js',
+      "console.log('FIRST'); for (let i = 0; i < 4000; i += 1) console.log('line ' + i + ' ' + 'x'.repeat(40)); console.log('LAST');",
+    );
+
+    const result = await run(command, { maxOutputBytes: 4000 });
+
+    expect(result.truncated).toBe(true);
+    expect(result.output.startsWith('FIRST')).toBe(true);
+    expect(result.output.trimEnd().endsWith('LAST')).toBe(true);
+    expect(result.output).toContain('[... output left out here ...]');
+    expect(Buffer.byteLength(result.output)).toBeLessThan(4200);
+  });
+
+  it('that cannot be started is told as a result, and nothing is thrown', async () => {
+    const result = await run('anything', { cwd: join(folder, 'no-such-folder') });
+
+    expect(result.ended).toBe('not-started');
+    expect(result.output).toMatch(/could not be started/);
+  });
+
+  it('that the shell does not know exits with a failure', async () => {
+    const result = await run('icode-no-such-program-xyz');
+
+    expect(result.ended).toBe('exited');
+    expect(result.exitCode).not.toBe(0);
+  });
+});
+
+describe('a command that cannot be run as asked', () => {
+  it.each([
+    ['holds a zero byte', { command: 'echo a\0b' }],
+    ['is empty', { command: '' }],
+    ['has a time limit that is no number', { timeoutMs: Number.NaN }],
+    ['has a time limit of nothing', { timeoutMs: 0 }],
+    ['has no room for output', { maxOutputBytes: 0 }],
+    ['has a cap that is no number', { maxOutputBytes: Number.NaN }],
+  ])('is not started when it %s, and nothing is thrown', async (_, more) => {
+    const result = await run('echo fine', more);
+
+    expect(result.ended).toBe('not-started');
+    expect(result.truncated).toBe(false);
+  });
+
+  it('accepts a time limit longer than a timer can wait', async () => {
+    const result = await run(script('quick.js', "console.log('quick');"), {
+      timeoutMs: Number.MAX_SAFE_INTEGER,
+    });
+
+    expect(result).toMatchObject({ ended: 'exited', exitCode: 0 });
+  });
+});
+
+describe('the kept output', () => {
+  const REPLACEMENT = '�';
+
+  it('is whole when it fits, also where a character lies across its middle', () => {
+    const kept = new CappedOutput(16);
+    // Seven bytes, then a character of two bytes across the eighth and ninth.
+    kept.add(Buffer.from('1234567é89', 'utf8'));
+
+    expect(kept.truncated).toBe(false);
+    expect(kept.text()).toBe('1234567é89');
+  });
+
+  it('leaves out a character that the gap cuts, on either side, and never shows half of one', () => {
+    const kept = new CappedOutput(16);
+    kept.add(Buffer.from(`1234567é${'x'.repeat(40)}é1234567`, 'utf8'));
+
+    const text = kept.text();
+    expect(kept.truncated).toBe(true);
+    expect(text).not.toContain(REPLACEMENT);
+    expect(text.startsWith('1234567\n[')).toBe(true);
+    expect(text.endsWith(']\n1234567')).toBe(true);
+  });
+
+  it('keeps a character that ends exactly at the gap', () => {
+    const kept = new CappedOutput(16);
+    kept.add(Buffer.from(`123456é${'x'.repeat(40)}`, 'utf8'));
+
+    expect(kept.text().startsWith('123456é\n[')).toBe(true);
+  });
+
+  it('arrives in pieces of any size and is kept the same', () => {
+    const whole = Buffer.from(`START ${'m'.repeat(500)} END`, 'utf8');
+    const once = new CappedOutput(64);
+    once.add(whole);
+    const pieces = new CappedOutput(64);
+    for (let at = 0; at < whole.length; at += 7) {
+      pieces.add(whole.subarray(at, at + 7));
+    }
+
+    expect(pieces.text()).toBe(once.text());
+    expect(once.text().startsWith('START ')).toBe(true);
+    expect(once.text().endsWith(' END')).toBe(true);
+  });
+});
