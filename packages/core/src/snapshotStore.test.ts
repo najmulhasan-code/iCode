@@ -449,7 +449,14 @@ describe('a folder that is a link', SLOW, () => {
     work.write('a.txt', 'ONE\n');
     const after = await work.store.take();
 
-    expect(before.leftOut).toContain('link');
+    // Where the git program sees through such a link, the folder is left out.
+    // Elsewhere it records the link itself, and never what lies behind it.
+    if (process.platform === 'win32') {
+      expect(before.leftOut).toContain('link');
+    }
+    expect((await work.store.changed(before.id, after.id)).map((one) => one.path)).toEqual([
+      'a.txt',
+    ]);
     expect(await work.store.restore(before, after)).toEqual([{ path: 'a.txt', state: 'restored' }]);
     expect(readFileSync(join(outside, 'o.txt'), 'utf8')).toBe('changed outside\n');
     expect(existsSync(join(outside, 'n.txt'))).toBe(true);
