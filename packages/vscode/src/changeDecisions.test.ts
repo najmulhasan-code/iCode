@@ -1,11 +1,6 @@
 import type { ProposedChange } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import {
-  type ChangeMode,
-  type ChangeQuestion,
-  type PersonAnswer,
-  TurnChangeDecisions,
-} from './changeDecisions';
+import { type ChangeMode, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 
 const CHANGE: ProposedChange = {
   kind: 'edit',
@@ -39,7 +34,7 @@ function setup(mode: ChangeMode = 'ask') {
     onStop: (() => undefined) as (path: string) => void,
   };
   /** The questions the person has before them, each with the way to answer it. */
-  const shown: { question: ChangeQuestion; answer: (answer: PersonAnswer) => void }[] = [];
+  const shown: { question: ChangeQuestion; answer: (answer: unknown) => void }[] = [];
   const stopped: string[] = [];
   const decisions = new TurnChangeDecisions({
     mode: () => state.mode,
@@ -123,8 +118,7 @@ describe('what the engine is answered about a change', () => {
     expect(await waiting).toBe('refuse');
   });
 
-  it('is not given when the change cannot be shown, and nothing is left waiting', async () => {
-    const stopped: string[] = [];
+  it('is not given when the change cannot be shown', async () => {
     const decisions = new TurnChangeDecisions({
       mode: () => 'ask',
       unsaved: () => false,
@@ -134,9 +128,50 @@ describe('what the engine is answered about a change', () => {
     });
 
     await expect(decisions.decide(question())).rejects.toThrow('the panel is gone');
-    // Nothing waits, so the end of the turn has nothing to take away.
-    decisions.end();
-    expect(stopped).toEqual([]);
+  });
+
+  it.each([undefined, 'cancel', 'unsaved', 'ACCEPT', { then: () => undefined }])(
+    'is a refusal when what was said is %s, which is none of the answers',
+    async (said) => {
+      for (const asked of [question(), question({ mustAsk: true })]) {
+        const { decisions, shown } = setup('ask');
+
+        const waiting = decisions.decide(asked);
+        shown[0]?.answer(said);
+
+        expect(await waiting).toBe('refuse');
+      }
+    },
+  );
+
+  it('is what the person says when they say it while the change is being shown', async () => {
+    const decisions = new TurnChangeDecisions({
+      mode: () => 'ask',
+      unsaved: () => false,
+      showPerson: (_asked, answer) => {
+        answer('accept');
+        return () => undefined;
+      },
+    });
+
+    expect(await decisions.decide(question())).toBe('accept');
+  });
+
+  it('takes a question away once, when the turn ends while it is being shown', async () => {
+    let stops = 0;
+    const decisions: TurnChangeDecisions = new TurnChangeDecisions({
+      mode: () => 'ask',
+      unsaved: () => false,
+      showPerson: () => {
+        decisions.end();
+        return () => {
+          stops += 1;
+        };
+      },
+    });
+
+    expect(await decisions.decide(question())).toBe('refuse');
+    expect(stops).toBe(1);
   });
 });
 
@@ -203,6 +238,30 @@ describe('accepting the rest of a turn', () => {
     shown[0]?.answer('rest');
     expect(await marked).toBe('accept');
 
+    void decisions.decide(question());
+
+    expect(shown).toHaveLength(2);
+  });
+
+  it('is not given by a second answer to a change that was refused', async () => {
+    const { decisions, shown } = setup('ask');
+    const first = decisions.decide(question());
+
+    shown[0]?.answer('refuse');
+    shown[0]?.answer('rest');
+    expect(await first).toBe('refuse');
+    void decisions.decide(question({}, 'src/b.ts'));
+
+    expect(shown).toHaveLength(2);
+  });
+
+  it('ends with a switch of the mode that comes in the same moment as the answer', async () => {
+    const { decisions, shown } = setup('ask');
+    const first = decisions.decide(question());
+
+    shown[0]?.answer('rest');
+    decisions.modeChanged();
+    expect(await first).toBe('accept');
     void decisions.decide(question());
 
     expect(shown).toHaveLength(2);
@@ -298,7 +357,7 @@ describe('a switch of the mode while a change waits', () => {
 
 describe('the end of a turn', () => {
   it('refuses every change that still waits, and takes the questions from the person', async () => {
-    const { decisions, shown, stopped } = setup('ask');
+    const { decisions, stopped } = setup('ask');
     const ordinary = decisions.decide(question());
     const marked = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
 
@@ -307,8 +366,22 @@ describe('the end of a turn', () => {
     expect(await ordinary).toBe('refuse');
     expect(await marked).toBe('refuse');
     expect(stopped).toEqual(['src/a.ts', 'src/b.ts']);
-    // An answer that comes after the end changes nothing.
-    shown[0]?.answer('accept');
+  });
+
+  it('takes each question away once, also when taking one away ends the turn', async () => {
+    const { decisions, state, stopped } = setup('ask');
+    const first = decisions.decide(question());
+    const second = decisions.decide(question({}, 'src/b.ts'));
+    state.onStop = () => {
+      decisions.end();
+    };
+
+    state.mode = 'auto';
+    decisions.modeChanged();
+
+    expect(await first).toBe('refuse');
+    expect(await second).toBe('refuse');
+    expect(stopped).toEqual(['src/a.ts', 'src/b.ts']);
   });
 
   it('refuses them all when a question cannot be taken away', async () => {
