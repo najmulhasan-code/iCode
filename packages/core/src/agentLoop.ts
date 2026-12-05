@@ -59,9 +59,11 @@ export interface Proposal {
   /**
    * Makes exactly the change that was shown, or nothing. Once it has begun
    * it is not left behind when the turn is stopped: the loop waits for it,
-   * so that what is told about it is what happened.
+   * so that what is told about it is what happened. `stop` aborts when
+   * the turn is stopped: work that can be ended then, such as a command
+   * that runs, ends it and tells what happened until then.
    */
-  apply(): Promise<ToolOutcome>;
+  apply(stop?: AbortSignal): Promise<ToolOutcome>;
 }
 
 /** What the person decided about a change. */
@@ -843,7 +845,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           return Promise.resolve(undefined);
         }
         begun.yes = true;
-        return apply();
+        return apply(signal);
       });
       if (!begun.yes) {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);

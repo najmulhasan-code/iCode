@@ -65,3 +65,12 @@ describe('isSupportedVersion', () => {
     expect(isSupportedVersion(0)).toBe(false);
   });
 });
+
+describe('a client that shows commands', () => {
+  it('says so with a yes or a no, and nothing else', () => {
+    const whole = { protocolVersion: 1, client: { name: 'vscode', version: '0.0.0' } };
+    expect(isInitializeParams({ ...whole, approvals: true, commands: true })).toBe(true);
+    expect(isInitializeParams({ ...whole, commands: false })).toBe(true);
+    expect(isInitializeParams({ ...whole, commands: 'yes' })).toBe(false);
+  });
+});
