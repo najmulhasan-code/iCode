@@ -1,0 +1,441 @@
+import {
+  type Message,
+  PROTOCOL_VERSION,
+  isChatCommandApprovalParams,
+  wholeCommand,
+  isResponse,
+  parseMessage,
+} from '@icode/protocol';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
+import { instructionsFor, openBuiltinTools } from './builtinTools.js';
+import type { CommandResult, CommandRun } from './commandRunner.js';
+import { COMMAND_LIMITS, commandEnv, commandOutcome, runCommandTool } from './commandTools.js';
+import { serve } from './server.js';
+import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
+
+const folder = mkdtempSync(join(tmpdir(), 'icode-tool-'));
+afterAll(() => {
+  rmSync(folder, { recursive: true, force: true });
+});
+
+const WORK = { root: '/work' };
+const EXITED: CommandResult = { ended: 'exited', exitCode: 0, output: 'fine\n', truncated: false };
+
+/** The tool with a runner that notes what it was asked to run. */
+function tool(result: CommandResult | ((run: CommandRun) => Promise<CommandResult>) = EXITED) {
+  const runs: CommandRun[] = [];
+  const made = runCommandTool(WORK, {
+    shell: 'posix',
+    env: () => ({ SEEN: 'yes' }),
+    run: (run) => {
+      runs.push(run);
+      return typeof result === 'function' ? result(run) : Promise.resolve(result);
+    },
+  });
+  return { made, runs };
+}
+
+async function proposal(made: Tool, input: Record<string, unknown>): Promise<Proposal> {
+  const prepared = await made.prepare?.(input, new AbortController().signal);
+  if (prepared === undefined || !('apply' in prepared)) {
+    throw new Error('no proposal');
+  }
+  return prepared;
+}
+
+describe('the tool that runs a command', () => {
+  it('asks about the command and runs nothing until the answer', async () => {
+    const { made, runs } = tool();
+
+    const asked = await proposal(made, { command: 'npm test && ls' });
+
+    expect(asked.ask).toEqual({
+      kind: 'command',
+      command: 'npm test && ls',
+      root: '/work',
+      toAllow: [['npm', 'test']],
+    });
+    expect(runs).toEqual([]);
+  });
+
+  it('names nothing to allow for a command that only looks, and leaves the list out for one that can never be allowed for good', async () => {
+    const { made } = tool();
+
+    expect((await proposal(made, { command: 'ls -la src' })).ask).toMatchObject({ toAllow: [] });
+    for (const command of ['npm test > out.txt', 'cd sub && npm test', 'echo $HOME']) {
+      expect((await proposal(made, { command })).ask).not.toHaveProperty('toAllow');
+    }
+  });
+
+  it('names no parts for a command with more of them than a question holds', async () => {
+    const { made } = tool();
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, at) => `a${String(at)}`).join(';');
+
+    expect((await proposal(made, { command: many(64) })).ask).toHaveProperty('toAllow.length', 64);
+    const over = (await proposal(made, { command: many(65) })).ask;
+    expect(over).not.toHaveProperty('toAllow');
+    expect(wholeCommand(over)).toEqual(over);
+  });
+
+  it('runs the command in the folder of the workspace, within its limits, and tells how it ended', async () => {
+    const { made, runs } = tool();
+    const stop = new AbortController();
+
+    const asked = await proposal(made, { command: 'npm test', timeout_seconds: 30 });
+    const outcome = await asked.apply(stop.signal);
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      command: 'npm test',
+      cwd: '/work',
+      env: { SEEN: 'yes' },
+      timeoutMs: 30_000,
+      maxOutputBytes: COMMAND_LIMITS.outputBytes,
+    });
+    // The stop of the turn is what ends the command.
+    expect(runs[0]?.signal).toBe(stop.signal);
+    expect(outcome).toEqual({
+      content: 'Exit code 0.\nfine\n',
+      failed: false,
+      summary: 'exit code 0',
+    });
+  });
+
+  it('gives a command two minutes when the model names no time', async () => {
+    const { made, runs } = tool();
+
+    await (await proposal(made, { command: 'npm test' })).apply();
+
+    expect(runs[0]?.timeoutMs).toBe(120_000);
+  });
+
+  it.each([
+    ['no command', {}],
+    ['a command that is no text', { command: 7 }],
+    ['an empty command', { command: '   ' }],
+    ['a command that is too long', { command: 'a'.repeat(8001) }],
+    ['a command with a zero byte', { command: 'ls\0' }],
+    ['a time that is no whole number', { command: 'ls', timeout_seconds: 1.5 }],
+    ['a time of nothing', { command: 'ls', timeout_seconds: 0 }],
+    ['a time above the most', { command: 'ls', timeout_seconds: 601 }],
+    ['a time given as text', { command: 'ls', timeout_seconds: '30' }],
+  ])('proposes nothing for %s, and says what is wrong', async (_, input) => {
+    const { made, runs } = tool();
+
+    expect(made.check?.(input)).toEqual(expect.any(String));
+    const prepared = await made.prepare?.(input, new AbortController().signal);
+
+    expect(prepared).toMatchObject({ failed: true });
+    expect(prepared).not.toHaveProperty('apply');
+    expect(runs).toEqual([]);
+  });
+
+  it('never runs a command without the question', async () => {
+    const { made, runs } = tool();
+
+    const outcome = await made.run({ command: 'ls' }, new AbortController().signal);
+
+    expect(outcome.failed).toBe(true);
+    expect(runs).toEqual([]);
+  });
+
+  it('really runs a command of the system', async () => {
+    const real = runCommandTool({ root: folder });
+
+    const asked = await proposal(real, { command: 'echo it-ran' });
+    const outcome = await asked.apply(new AbortController().signal);
+
+    expect(outcome.failed).toBe(false);
+    expect(outcome.content).toMatch(/^Exit code 0\.\nit-ran/);
+  });
+});
+
+describe('what the model is told of a command', () => {
+  it.each<[string, CommandResult, Partial<ToolOutcome>]>([
+    [
+      'that failed',
+      { ended: 'exited', exitCode: 2, output: 'bad\n', truncated: false },
+      { content: 'Exit code 2.\nbad\n', failed: true, summary: 'exit code 2' },
+    ],
+    [
+      'that wrote nothing',
+      { ended: 'exited', exitCode: 0, output: '', truncated: false },
+      { content: 'Exit code 0.\nIt wrote nothing.', failed: false },
+    ],
+    [
+      'that ran into its time limit',
+      { ended: 'timeout', output: 'part\n', truncated: false },
+      {
+        content:
+          'The command was ended after 30 seconds, its time limit. What it did until then stays done.\npart\n',
+        failed: true,
+        summary: 'ended at its time limit',
+      },
+    ],
+    [
+      'that the person stopped',
+      { ended: 'stopped', output: '', truncated: false },
+      { failed: true, summary: 'stopped' },
+    ],
+    [
+      'that could not be started',
+      { ended: 'not-started', output: 'The command could not be started: x', truncated: false },
+      { content: 'The command could not be started: x', failed: true, summary: 'not started' },
+    ],
+    [
+      'that the system ended',
+      { ended: 'exited', output: '', truncated: false },
+      { failed: true, summary: 'ended by the system' },
+    ],
+  ])('says so for one %s', (_, result, expected) => {
+    expect(commandOutcome(result, 30)).toMatchObject(expected);
+  });
+});
+
+describe('what a command sees of the environment', () => {
+  it('is everything but what holds a secret by its name', () => {
+    expect(
+      commandEnv({
+        PATH: '/bin',
+        LANG: 'C',
+        ANTHROPIC_API_KEY: 'k',
+        OPENAI_API_KEY: 'k',
+        GITHUB_TOKEN: 't',
+        gh_token: 't',
+        NPM_CONFIG_PASSWORD: 'p',
+        AWS_SECRET_ACCESS_KEY: 's',
+        CLIENT_SECRET: 's',
+        GOOGLE_APPLICATION_CREDENTIALS: 'c',
+        ELECTRON_RUN_AS_NODE: '1',
+        GIT_ASKPASS: 'a',
+        SSH_ASKPASS: 'a',
+        VSCODE_GIT_ASKPASS_NODE: 'a',
+        VSCODE_GIT_IPC_HANDLE: 'a',
+        AZURE_DEVOPS_PAT: 'p',
+        SENTRY_DSN: 'd',
+        KEYBOARD_LAYOUT: 'us',
+        GONE: undefined,
+      }),
+    ).toEqual({ PATH: '/bin', LANG: 'C', KEYBOARD_LAYOUT: 'us' });
+  });
+});
+
+describe('the tools of a workspace', () => {
+  it('hold the one that runs a command only for a client that shows changes and commands', async () => {
+    const names = async (offer: { changes: boolean; commands?: boolean }) =>
+      (await openBuiltinTools({ folders: [folder] }, undefined, offer)).names;
+
+    expect(await names({ changes: true, commands: true })).toEqual([
+      'read_file',
+      'edit_file',
+      'create_file',
+      'run_command',
+    ]);
+    expect(await names({ changes: true })).not.toContain('run_command');
+    expect(await names({ changes: false, commands: true })).toEqual(['read_file']);
+  });
+
+  it('come with instructions that say a command can be run only when it can', () => {
+    const files = ['read_file', 'edit_file', 'create_file'];
+    const without = instructionsFor(files, true);
+    const withIt = instructionsFor([...files, 'run_command'], true);
+
+    expect(without).toContain('You cannot run a command');
+    expect(withIt).not.toContain('You cannot run a command');
+    expect(withIt).toContain('run_command runs a command line');
+    expect(withIt).toContain('never start one that waits for typing or keeps running');
+    expect(() => instructionsFor(['read_file', 'run_command'])).toThrow();
+  });
+});
+
+/** A client of a core in this process, whose model asks for one command. */
+function connect(made: Tool, command: string) {
+  const replies: ScriptedReply[] = [
+    { steps: [{ tool: 'run_command', input: { command } }] },
+    { steps: [{ text: 'Done.' }] },
+  ];
+  const model = createScriptedModel(replies);
+  const received: Message[] = [];
+  const waiters: (() => void)[] = [];
+  const queue: (string | null)[] = [];
+  let wake: (() => void) | undefined;
+  async function* input(): AsyncIterable<string> {
+    for (;;) {
+      const next = queue.shift();
+      if (next === undefined) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      } else if (next === null) {
+        return;
+      } else {
+        yield next;
+      }
+    }
+  }
+  const send = (message: unknown): void => {
+    queue.push(message === null ? null : `${JSON.stringify(message)}\n`);
+    wake?.();
+  };
+  const closed = serve({
+    input: input(),
+    write: (text) => {
+      for (const line of text.split('\n')) {
+        if (line !== '') {
+          received.push(parseMessage(line));
+        }
+      }
+      for (const waiter of waiters.splice(0)) {
+        waiter();
+      }
+    },
+    model,
+    tools: [made],
+    createConversationId: () => 'c1',
+    info: { name: 'test-core', version: '0' },
+  });
+  const until = async (fits: (message: Message) => boolean): Promise<Message> => {
+    for (;;) {
+      const found = received.find(fits);
+      if (found) {
+        return found;
+      }
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: PROTOCOL_VERSION,
+      client: { name: 'test', version: '0' },
+      approvals: true,
+      commands: true,
+    },
+  });
+  send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
+  send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'chat/send',
+    params: { conversationId: 'c1', text: 'Go.' },
+  });
+  return {
+    send,
+    question: async () => {
+      const message = await until((one) => 'method' in one && one.method === 'chat/approval');
+      return (message as { params: { approval: string } }).params;
+    },
+    ended: () => until((one) => isResponse(one) && one.id === 3),
+    result: () => {
+      const part = model.asked.at(-1)?.messages.at(-1)?.parts[0];
+      return part?.kind === 'tool-result' ? part.result : undefined;
+    },
+    end: async () => {
+      send(null);
+      await closed;
+    },
+  };
+}
+
+describe('a command that waits for the person', () => {
+  it('is shown to the client whole, and runs when the person accepts', async () => {
+    const { made, runs } = tool();
+    const client = connect(made, 'npm test');
+
+    const question = await client.question();
+    expect(question).toStrictEqual({
+      requestId: 3,
+      call: 0,
+      approval: expect.stringMatching(/^[0-9a-f]{32}$/) as string,
+      name: 'run_command',
+      command: { kind: 'command', command: 'npm test', root: '/work', toAllow: [['npm', 'test']] },
+      mustAsk: false,
+    });
+    expect(isChatCommandApprovalParams(question)).toBe(true);
+    expect(runs).toEqual([]);
+
+    client.send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'chat/approve',
+      params: { approval: question.approval, decision: 'accept' },
+    });
+    await client.ended();
+
+    expect(runs).toHaveLength(1);
+    expect(client.result()).toMatchObject({ content: 'Exit code 0.\nfine\n', failed: false });
+    await client.end();
+  });
+
+  it('always waits for the person when it can never be allowed for good', async () => {
+    const { made } = tool();
+    const client = connect(made, 'npm test > out.txt');
+
+    const question = await client.question();
+
+    expect(question).toMatchObject({ mustAsk: true });
+    expect(question).not.toHaveProperty('command.toAllow');
+    expect(isChatCommandApprovalParams(question)).toBe(true);
+    await client.end();
+  });
+
+  it('does not run when the person refuses, and the model is told', async () => {
+    const { made, runs } = tool();
+    const client = connect(made, 'npm test');
+
+    client.send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'chat/approve',
+      params: { approval: (await client.question()).approval, decision: 'refuse' },
+    });
+    await client.ended();
+
+    expect(runs).toEqual([]);
+    expect(client.result()).toMatchObject({ failed: true });
+    expect(client.result()?.content).toContain('the person refused');
+    await client.end();
+  });
+
+  it('is ended when the person stops the turn while it runs, and the turn waits for it', async () => {
+    let started: (() => void) | undefined;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let gone = false;
+    const { made } = tool(
+      (run) =>
+        new Promise<CommandResult>((resolve) => {
+          run.signal.addEventListener('abort', () => {
+            // The command takes a while to be gone after it was told to end.
+            setTimeout(() => {
+              gone = true;
+              resolve({ ended: 'stopped', output: 'half\n', truncated: false });
+            }, 150);
+          });
+          started?.();
+        }),
+    );
+    const client = connect(made, 'npm test');
+    client.send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'chat/approve',
+      params: { approval: (await client.question()).approval, decision: 'accept' },
+    });
+    await running;
+
+    client.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 3 } });
+    await client.ended();
+
+    expect(gone).toBe(true);
+    await client.end();
+  });
+});

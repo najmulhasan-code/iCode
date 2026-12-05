@@ -295,6 +295,48 @@ export interface ChatApprovalParams {
   readonly mustAsk: boolean;
 }
 
+/** The most characters a command line may have. */
+export const MAX_COMMAND_CHARS = 8000;
+
+/**
+ * A command the model wants to run, as the person is shown it. `command`
+ * is the whole command line, and `root` the folder it runs in.
+ *
+ * `toAllow` holds the plain commands the line is made of that the engine
+ * does not know as ones that only look, each as its words. It is empty
+ * when every part only looks. It is left out when the line cannot be
+ * allowed for good: it could not be read with certainty, or a part of it
+ * changes where or how the other parts run.
+ */
+export interface ProposedCommand {
+  readonly kind: 'command';
+  readonly command: string;
+  readonly root: string;
+  readonly toAllow?: readonly (readonly string[])[];
+}
+
+/**
+ * A command the core asks the client about, under `chat/approval` like a
+ * change, and answered the same way. Sent only to a client that said at
+ * `initialize` that it shows commands.
+ *
+ * `mustAsk` is true when `toAllow` is left out: the client never accepts
+ * such a command for the person. Any other command the client accepts
+ * without asking only when every part in `toAllow` is, word for word, on
+ * the list of commands the person allowed for this folder. That list is
+ * the person's own and the client keeps it: never in a setting of the
+ * workspace, which a project they open could carry. An answer of "always"
+ * adds the parts of `toAllow` to it.
+ */
+export interface ChatCommandApprovalParams {
+  readonly requestId: RequestId;
+  readonly call: number;
+  readonly approval: string;
+  readonly name: string;
+  readonly command: ProposedCommand;
+  readonly mustAsk: boolean;
+}
+
 /**
  * The answer to a change. `unsaved` is the client's own answer when the
  * file is open with changes that are not saved: the change is then not
@@ -560,7 +602,8 @@ export function isApprovalId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
-export function isChatApprovalParams(value: unknown): value is ChatApprovalParams {
+/** What a question about a change and one about a command have in common. */
+function isApprovalBase(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value) || !('requestId' in value)) {
     return false;
   }
@@ -573,8 +616,68 @@ export function isChatApprovalParams(value: unknown): value is ChatApprovalParam
     isApprovalId(value.approval) &&
     typeof value.name === 'string' &&
     /^[A-Za-z0-9_]{1,64}$/.test(value.name) &&
-    typeof value.mustAsk === 'boolean' &&
-    isProposedChange(value.change)
+    typeof value.mustAsk === 'boolean'
+  );
+}
+
+export function isChatApprovalParams(value: unknown): value is ChatApprovalParams {
+  return isApprovalBase(value) && isProposedChange(value.change);
+}
+
+/** The most parts of a command that are named to be allowed. */
+export const MAX_COMMAND_PARTS = 64;
+
+function isCommandPart(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((word) => typeof word === 'string' && !/[\r\n\0]/.test(word))
+  );
+}
+
+export function isProposedCommand(value: unknown): value is ProposedCommand {
+  return (
+    isRecord(value) &&
+    value.kind === 'command' &&
+    typeof value.command === 'string' &&
+    value.command.trim() !== '' &&
+    value.command.length <= MAX_COMMAND_CHARS &&
+    !value.command.includes('\0') &&
+    typeof value.root === 'string' &&
+    value.root !== '' &&
+    value.root.length <= MAX_CHANGE_PATH &&
+    !/[\r\n\0]/.test(value.root) &&
+    (value.toAllow === undefined ||
+      (Array.isArray(value.toAllow) &&
+        value.toAllow.length <= MAX_COMMAND_PARTS &&
+        value.toAllow.every(isCommandPart)))
+  );
+}
+
+/**
+ * A copy of a command with nothing but what a command holds, or nothing
+ * for what is no command: what was checked is then what is sent on.
+ */
+export function wholeCommand(value: unknown): ProposedCommand | undefined {
+  if (!isProposedCommand(value)) {
+    return undefined;
+  }
+  const command: ProposedCommand = {
+    kind: 'command',
+    command: value.command,
+    root: value.root,
+    ...(value.toAllow === undefined ? {} : { toAllow: value.toAllow.map((part) => [...part]) }),
+  };
+  // Asked again of the copy: a value can answer differently each time it is read.
+  return isProposedCommand(command) ? command : undefined;
+}
+
+export function isChatCommandApprovalParams(value: unknown): value is ChatCommandApprovalParams {
+  return (
+    isApprovalBase(value) &&
+    isProposedCommand(value.command) &&
+    // A command that cannot be allowed for good always waits for the person.
+    (value.command.toAllow !== undefined || value.mustAsk === true)
   );
 }
 

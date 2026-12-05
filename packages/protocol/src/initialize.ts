@@ -4,7 +4,7 @@
  * A client and a core exchange this number before any other message and
  * refuse to continue when they disagree.
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 /** Name of the first request a client sends. */
 export const INITIALIZE_METHOD = 'initialize';
@@ -75,6 +75,12 @@ export interface InitializeParams {
    * approval of the person is ever done.
    */
   readonly approvals?: boolean;
+  /**
+   * Whether this client also shows a command to the person before it runs,
+   * and answers for them. Counts only together with `approvals`. Without
+   * it the model is offered no tool that runs a command.
+   */
+  readonly commands?: boolean;
 }
 
 export interface InitializeResult {
@@ -104,7 +110,8 @@ export function isInitializeParams(value: unknown): value is InitializeParams {
     isPeerInfo(params.client) &&
     (params.storage === undefined || isStorageConfig(params.storage)) &&
     (params.workspace === undefined || isWorkspaceConfig(params.workspace)) &&
-    (params.approvals === undefined || typeof params.approvals === 'boolean')
+    (params.approvals === undefined || typeof params.approvals === 'boolean') &&
+    (params.commands === undefined || typeof params.commands === 'boolean')
   );
 }
 

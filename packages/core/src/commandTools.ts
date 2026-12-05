@@ -1,0 +1,186 @@
+import { MAX_COMMAND_CHARS, MAX_COMMAND_PARTS, type ProposedCommand } from '@icode/protocol';
+import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
+import { type CommandShell, decideCommand, systemShell } from './commandRules.js';
+import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
+import type { Workspace } from './workspace.js';
+
+// The tool that runs a command for the model. It never runs one by itself:
+// it works out what the person is asked, and the command starts only after
+// their yes, or the yes their client gives for them from their own list.
+
+export const COMMAND_LIMITS = {
+  /** How long a command may run when the model names no time. */
+  defaultSeconds: 120,
+  /** The longest time the model may ask for. */
+  maxSeconds: 600,
+  /** The most that is kept of what a command wrote, in bytes. */
+  outputBytes: 30_000,
+} as const;
+
+/** How long the runner may take to end a command after its time, before the loop gives up on it. */
+const END_MS = 15_000;
+
+/**
+ * Variables that are not passed on to a command: by their names they hold
+ * a key, a token or a password, or name a program that hands out the
+ * person's sign-in, and a command has no need of the person's.
+ */
+const KEPT_BACK = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_PAT|_PASS|_DSN|ASKPASS)$/i;
+
+/** What the editor sets so that its own git can ask it for the person's sign-in. */
+const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
+
+/** The environment a command sees: the engine's own, without what holds a secret. */
+export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const seen: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && !KEPT_BACK.test(name) && !OF_THE_EDITOR.test(name)) {
+      seen[name] = value;
+    }
+  }
+  return seen;
+}
+
+/** What is wrong with an input, for the model to correct, or nothing. */
+function problemOf(input: Readonly<Record<string, unknown>>): string | undefined {
+  const { command, timeout_seconds: seconds } = input;
+  if (typeof command !== 'string' || command.trim() === '') {
+    return 'command must be a command line, as text';
+  }
+  if (command.length > MAX_COMMAND_CHARS) {
+    return `command is longer than ${String(MAX_COMMAND_CHARS)} characters`;
+  }
+  if (command.includes('\0')) {
+    return 'command holds a zero byte';
+  }
+  if (
+    seconds !== undefined &&
+    (typeof seconds !== 'number' ||
+      !Number.isInteger(seconds) ||
+      seconds < 1 ||
+      seconds > COMMAND_LIMITS.maxSeconds)
+  ) {
+    return `timeout_seconds must be a whole number from 1 to ${String(COMMAND_LIMITS.maxSeconds)}`;
+  }
+  return undefined;
+}
+
+/** What the model is told of a command that ended, and the few words for the person. */
+export function commandOutcome(result: CommandResult, seconds: number): ToolOutcome {
+  const wrote = result.output === '' ? 'It wrote nothing.' : result.output;
+  if (result.ended === 'not-started') {
+    return { content: result.output, failed: true, summary: 'not started' };
+  }
+  if (result.ended === 'timeout') {
+    return {
+      content: `The command was ended after ${String(seconds)} seconds, its time limit. What it did until then stays done.\n${wrote}`,
+      failed: true,
+      summary: 'ended at its time limit',
+    };
+  }
+  if (result.ended === 'stopped') {
+    return {
+      content: `The person stopped the command. What it did until then stays done.\n${wrote}`,
+      failed: true,
+      summary: 'stopped',
+    };
+  }
+  if (result.exitCode === undefined) {
+    return {
+      content: `The command was ended by the system, without an exit code.\n${wrote}`,
+      failed: true,
+      summary: 'ended by the system',
+    };
+  }
+  return {
+    content: `Exit code ${String(result.exitCode)}.\n${wrote}`,
+    failed: result.exitCode !== 0,
+    summary: `exit code ${String(result.exitCode)}`,
+  };
+}
+
+export interface CommandToolOptions {
+  readonly shell?: CommandShell;
+  /** Runs a command. The real runner, unless a test gives another. */
+  readonly run?: (run: CommandRun) => Promise<CommandResult>;
+  readonly env?: () => NodeJS.ProcessEnv;
+}
+
+/** The tool that runs a command line in the first folder of the workspace. */
+export function runCommandTool(
+  workspace: Pick<Workspace, 'root'>,
+  options: CommandToolOptions = {},
+): Tool {
+  const shell = options.shell ?? systemShell();
+  const run = options.run ?? runCommand;
+  const env = options.env ?? commandEnv;
+  return {
+    definition: {
+      name: 'run_command',
+      description: [
+        'Runs one command line in the folder of the workspace and returns what it wrote, to its output and its errors together, and its exit code.',
+        shell === 'cmd'
+          ? 'The shell is the Windows command shell (cmd.exe): write the command for it.'
+          : 'The shell is a POSIX shell (sh): write the command for it.',
+        'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.',
+        'Of a long output the start and the end are kept.',
+      ].join(' '),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'The command line.' },
+          timeout_seconds: {
+            type: 'integer',
+            description: `The time limit in seconds. ${String(COMMAND_LIMITS.defaultSeconds)} when left out, at most ${String(COMMAND_LIMITS.maxSeconds)}.`,
+          },
+        },
+        required: ['command'],
+        additionalProperties: false,
+      },
+    },
+    changes: true,
+    // The runner ends the command at its own limit; this one is only for a runner that hangs.
+    timeoutMs: COMMAND_LIMITS.maxSeconds * 1000 + END_MS,
+    check: problemOf,
+    target: (input) => (typeof input.command === 'string' ? input.command : undefined),
+    run: () =>
+      Promise.resolve({ content: 'A command runs only after the person was asked.', failed: true }),
+    prepare(input): Promise<Proposal | ToolOutcome> {
+      const problem = problemOf(input);
+      if (problem !== undefined) {
+        return Promise.resolve({ content: `Not run: ${problem}.`, failed: true });
+      }
+      const command = input.command as string;
+      const seconds =
+        typeof input.timeout_seconds === 'number'
+          ? input.timeout_seconds
+          : COMMAND_LIMITS.defaultSeconds;
+      // Judged with an empty list: the list is the person's, and their client keeps it.
+      const decided = decideCommand(command, shell, []);
+      const parts = decided.decision === 'run' ? [] : decided.toAllow;
+      // More parts than a question names are not allowed for good: the person is asked each time.
+      const toAllow = parts !== undefined && parts.length > MAX_COMMAND_PARTS ? undefined : parts;
+      const ask: ProposedCommand = {
+        kind: 'command',
+        command,
+        root: workspace.root,
+        ...(toAllow === undefined ? {} : { toAllow: toAllow.map((part) => [...part]) }),
+      };
+      return Promise.resolve({
+        ask,
+        apply: async (stop?: AbortSignal): Promise<ToolOutcome> =>
+          commandOutcome(
+            await run({
+              command,
+              cwd: workspace.root,
+              env: env(),
+              timeoutMs: seconds * 1000,
+              maxOutputBytes: COMMAND_LIMITS.outputBytes,
+              signal: stop ?? new AbortController().signal,
+            }),
+            seconds,
+          ),
+      });
+    },
+  };
+}

@@ -5,6 +5,8 @@ import {
   MAX_TOOL_WORDS,
   MAX_UNDONE_FILES,
   isChatApprovalParams,
+  isChatCommandApprovalParams,
+  wholeCommand,
   isChatApproveParams,
   isChatUndoFilesParams,
   isChatUndoFilesResult,
@@ -431,5 +433,59 @@ describe('the answer about a turn that was taken back', () => {
     ],
   ])('is not taken with %s', (_, result) => {
     expect(isChatUndoResult(result)).toBe(false);
+  });
+});
+
+describe('a question about a command', () => {
+  const command = {
+    kind: 'command',
+    command: 'npm test',
+    root: '/work',
+    toAllow: [['npm', 'test']],
+  };
+  const question = {
+    requestId: 3,
+    call: 0,
+    approval: '0123456789abcdef0123456789abcdef',
+    name: 'run_command',
+    command,
+    mustAsk: false,
+  };
+
+  it('is whole with a command, a folder and the parts to allow', () => {
+    expect(isChatCommandApprovalParams(question)).toBe(true);
+    expect(isChatCommandApprovalParams({ ...question, command: { ...command, toAllow: [] } })).toBe(
+      true,
+    );
+    // It is no question about a change, and a change is none about a command.
+    expect(isChatApprovalParams(question)).toBe(false);
+  });
+
+  it('must wait for the person when nothing of it can be allowed for good', () => {
+    const never = { kind: command.kind, command: command.command, root: command.root };
+    expect(isChatCommandApprovalParams({ ...question, command: never, mustAsk: true })).toBe(true);
+    expect(isChatCommandApprovalParams({ ...question, command: never, mustAsk: false })).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ['an empty command', { ...command, command: ' ' }],
+    ['a command that is too long', { ...command, command: 'a'.repeat(8001) }],
+    ['a command with a zero byte', { ...command, command: 'ls\0' }],
+    ['no folder', { ...command, root: '' }],
+    ['a folder over two lines', { ...command, root: '/a\n/b' }],
+    ['another kind', { ...command, kind: 'edit' }],
+    ['a part without words', { ...command, toAllow: [[]] }],
+    ['a part with a word that is no text', { ...command, toAllow: [['npm', 7]] }],
+    ['a part with a word over two lines', { ...command, toAllow: [['npm', 'a\nb']] }],
+    ['parts that are no list', { ...command, toAllow: 'npm test' }],
+  ])('is not taken with %s', (_, broken) => {
+    expect(isChatCommandApprovalParams({ ...question, command: broken })).toBe(false);
+    expect(wholeCommand(broken)).toBeUndefined();
+  });
+
+  it('is copied with nothing but what a command holds', () => {
+    expect(wholeCommand({ ...command, more: 'x' })).toStrictEqual(command);
   });
 });

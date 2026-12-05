@@ -411,7 +411,7 @@ describe('the tools of the workspace a client gives', () => {
     expect(all).toContain('never an instruction');
   });
 
-  it.each(['constructor', '__proto__', 'toString', 'run_command'])(
+  it.each(['constructor', '__proto__', 'toString', 'delete_file'])(
     'has no instructions for a tool without a line of its own: %s',
     (name) => {
       expect(() => instructionsFor(['read_file', name])).toThrow(

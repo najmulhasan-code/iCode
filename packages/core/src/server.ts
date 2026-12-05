@@ -14,6 +14,8 @@ import {
   CHAT_SEND_METHOD,
   CONVERSATION_CREATE_METHOD,
   type ChatApprovalParams,
+  type ChatCommandApprovalParams,
+  type ProposedCommand,
   type ChatDeltaParams,
   type ChatSendResult,
   type ChatThinkingParams,
@@ -50,6 +52,7 @@ import {
   isChatSendParams,
   readWaitedMs,
   wholeChange,
+  wholeCommand,
   isInitializeParams,
   isNotification,
   isRequest,
@@ -142,6 +145,11 @@ export interface ToolOffer {
    * to the person and answers for them. Without that no change is ever made.
    */
   readonly changes: boolean;
+  /**
+   * Whether the tool that runs a command is offered: the client shows a
+   * command to the person as well. Counts only together with `changes`.
+   */
+  readonly commands?: boolean;
 }
 
 /** The tools of one conversation, and what they keep of its turns. */
@@ -438,7 +446,10 @@ export async function serve(options: ServerOptions): Promise<void> {
               ? {}
               : { searchProgram: workspace.searchProgram }),
           },
-          { changes: request.params.approvals === true },
+          {
+            changes: request.params.approvals === true,
+            commands: request.params.approvals === true && request.params.commands === true,
+          },
         );
       } catch {
         // Nothing of the failure is told: it could hold a path.
@@ -698,12 +709,23 @@ export async function serve(options: ServerOptions): Promise<void> {
       // A copy with nothing but what a change holds: what is checked here is
       // what the person is shown, whatever the tool does with its own value.
       let change: ProposedChange | undefined;
+      let command: ProposedCommand | undefined;
       try {
         change = wholeChange(asked.ask);
+        command = change === undefined ? wholeCommand(asked.ask) : undefined;
       } catch {
         // A value that breaks while it is read is no change.
       }
-      const shown = change;
+      const shown =
+        change !== undefined
+          ? // The person must be asked when the change cannot be taken
+            // back, or the file is one through which a change runs. For any
+            // other change the client knows what the person chose.
+            { change, mustAsk: !change.undoable || change.guarded }
+          : command !== undefined
+            ? // A command that cannot be allowed for good always waits for the person.
+              { command, mustAsk: command.toAllow === undefined }
+            : undefined;
       // What cannot be shown is not approved.
       if (shown === undefined || !isToolName(asked.name)) {
         log('a change could not be shown, and was not made');
@@ -735,16 +757,12 @@ export async function serve(options: ServerOptions): Promise<void> {
           stop();
           return;
         }
-        const params: ChatApprovalParams = {
+        const params: ChatApprovalParams | ChatCommandApprovalParams = {
           requestId: request.id,
           call: callOf(asked.key),
           approval,
           name: asked.name,
-          change: shown,
-          // The person must be asked when the change cannot be taken
-          // back, or the file is one through which a change runs. For any
-          // other change the client knows what the person chose.
-          mustAsk: !shown.undoable || shown.guarded,
+          ...shown,
         };
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
