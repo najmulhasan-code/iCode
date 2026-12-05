@@ -42,6 +42,40 @@ jobs:
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 
+  other-systems:
+    name: Unit tests on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      # One system failing says nothing about the other.
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            ripgrep: choco install ripgrep --yes --no-progress
+          - name: macOS
+            os: macos-latest
+            ripgrep: brew install ripgrep
+    steps:
+      # The files are checked out as they are in the repository, on every system.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install chromium
+      - run: ${{ matrix.ripgrep }}
+      - run: npm test
+        env:
+          ICODE_REQUIRE_SQLITE: '1'
+          ICODE_RG: rg
+          ICODE_REQUIRE_RG: '1'
+
   e2e:
     name: End-to-end tests
     runs-on: ubuntu-latest
