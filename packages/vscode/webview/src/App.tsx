@@ -10,6 +10,7 @@ import {
 import {
   type ChangeAnswer,
   type ChangeNote,
+  type ChangesNote,
   type ChatEntry,
   type ReplyPart,
   type ThinkingNote,
@@ -238,6 +239,7 @@ function Entry({
       parts={entry.parts}
       thinking={entry.thinking ?? []}
       note={endNote(entry.stopReason, entry.elapsedMs)}
+      changes={entry.changes}
       store={store}
       shownRef={shownRef}
     />
@@ -256,9 +258,12 @@ export function Reply({
   thinking,
   startedAt,
   note,
+  changes,
   store,
   shownRef,
 }: {
+  /** What the reply changed in the files, once it has ended. */
+  changes?: ChangesNote | undefined;
   text: string;
   /** The reply in order, when it is known so. Without a tool request in it, the text is drawn. */
   parts?: readonly ReplyPart[] | undefined;
@@ -317,6 +322,14 @@ export function Reply({
       {live && (text === '' || active !== undefined || afterTool) && (
         <Working startedAt={startedAt} thinking={active?.summary} />
       )}
+      {changes !== undefined && (
+        <ChangesLine
+          changes={changes}
+          onDiscard={() => {
+            store.discard(changes.key);
+          }}
+        />
+      )}
       {note !== undefined && <EndNote text={note} />}
       {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
@@ -350,6 +363,42 @@ function ToolStepLine({
     <div className="flex flex-col gap-1">
       {words}
       <Change note={note.change} asking={live && note.change.waiting} onDecide={onDecide} />
+    </div>
+  );
+}
+
+/**
+ * What a reply changed in the files, in one line, with the way to discard
+ * it: every file is put back as it was before the message.
+ */
+function ChangesLine({
+  changes,
+  onDiscard,
+}: {
+  changes: ChangesNote;
+  onDiscard: () => void;
+}): ReactNode {
+  const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
+  const words =
+    changes.state === 'discarded'
+      ? `${count} changed, discarded`
+      : changes.state === 'partly'
+        ? `${count} changed, not all could be put back`
+        : `${count} changed`;
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
+      <div className="flex items-center gap-1.5">
+        <Icon name="diff" className="text-[12px]" />
+        <span>{words}</span>
+        {changes.state !== 'discarded' && (
+          <IconButton
+            label="Discard these changes: put the files back as they were before this message"
+            icon="discard"
+            onClick={onDiscard}
+          />
+        )}
+      </div>
+      {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
     </div>
   );
 }

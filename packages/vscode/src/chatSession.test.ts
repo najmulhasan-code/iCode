@@ -130,7 +130,7 @@ describe('ChatSession', () => {
     fromCore({ method: 'chat/delta', params: { requestId: 3, text: ' there' } });
     fromCore({ id: 3, result: { stopReason: 'end' } });
 
-    await expect(reply).resolves.toEqual({ stopReason: 'end' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'end' });
     expect(pieces).toEqual(['Hi', ' there']);
   });
 
@@ -182,7 +182,7 @@ describe('ChatSession', () => {
     await chat.setAside();
     const fresh = chat.send('a new start', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await expect(fresh).resolves.toEqual({ stopReason: 'end' });
+    await expect(fresh).resolves.toMatchObject({ stopReason: 'end' });
     expect(methods().slice(-2)).toEqual(['conversation/create', 'chat/send']);
   });
 
@@ -202,11 +202,11 @@ describe('ChatSession', () => {
 
     await expect(chat.send('second', () => undefined)).rejects.toThrow('still being written');
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await expect(first).resolves.toEqual({ stopReason: 'end' });
+    await expect(first).resolves.toMatchObject({ stopReason: 'end' });
     // The session is free again afterwards.
     const third = chat.send('third', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await expect(third).resolves.toEqual({ stopReason: 'end' });
+    await expect(third).resolves.toMatchObject({ stopReason: 'end' });
   });
 
   it('turns a failed model request into a sentence about its cause', async () => {
@@ -240,7 +240,7 @@ describe('ChatSession.cancel', () => {
     chat.cancel();
     key.resolve(KEY);
 
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(sent).toEqual([]);
   });
 
@@ -251,7 +251,7 @@ describe('ChatSession.cancel', () => {
     chat.cancel();
     core.resolve(undefined);
 
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(sent).toEqual([]);
   });
 
@@ -262,7 +262,7 @@ describe('ChatSession.cancel', () => {
     chat.cancel();
     fromCore({ id: 1, result: {} });
 
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(methods()).toEqual(['model/set']);
   });
 
@@ -276,12 +276,12 @@ describe('ChatSession.cancel', () => {
     chat.cancel();
     fromCore({ id: 2, result: { conversationId: 'c1' } });
 
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(methods()).toEqual(['model/set', 'conversation/create']);
 
     const next = chat.send('again', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await expect(next).resolves.toEqual({ stopReason: 'end' });
+    await expect(next).resolves.toMatchObject({ stopReason: 'end' });
     expect(methods()).toEqual(['model/set', 'conversation/create', 'chat/send']);
   });
 
@@ -294,7 +294,7 @@ describe('ChatSession.cancel', () => {
 
     expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', method: '$/cancel', params: { id } });
     fromCore({ id, result: { stopReason: 'cancelled' } });
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
   });
 
   it.each<[string, unknown, object]>([
@@ -319,7 +319,7 @@ describe('ChatSession.cancel', () => {
       result: { stopReason: 'end', context: told },
     });
 
-    await expect(reply).resolves.toEqual({ stopReason: 'end', ...expected });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'end', ...expected });
   });
 
   it('passes the steps of the thinking on to the request they belong to, and ignores malformed ones', async () => {
@@ -634,7 +634,7 @@ describe('ChatSession.cancel', () => {
       id: await prepare(context),
       result: { stopReason: 'end', elapsedMs: 14_000, thinking },
     });
-    await expect(first).resolves.toEqual({ stopReason: 'end', elapsedMs: 14_000, thinking });
+    await expect(first).resolves.toMatchObject({ stopReason: 'end', elapsedMs: 14_000, thinking });
 
     const second = context.chat.send('again', () => undefined);
     await settle();
@@ -717,7 +717,7 @@ describe('ChatSession.cancel', () => {
     const reply = chat.send('hi', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
 
-    await expect(reply).resolves.toEqual({ stopReason: 'end' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'end' });
     expect(sent.some((message) => 'method' in message && message.method === '$/cancel')).toBe(
       false,
     );
@@ -767,7 +767,7 @@ describe('ChatSession.setAside and resume', () => {
     expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', method: '$/cancel', params: { id } });
     expect(setAside).toBe(false);
     fromCore({ id, result: { stopReason: 'cancelled' } });
-    await expect(reply).resolves.toEqual({ stopReason: 'cancelled' });
+    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
     await expect(aside).resolves.toEqual({ generation: 1, id: 'c1' });
   });
 
@@ -813,5 +813,109 @@ describe('ChatSession.setAside and resume', () => {
     await chat.resume({ generation: 1, id: 'c1' });
     await chat.resume(undefined);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('the files a reply changed', () => {
+  const CHECKPOINT = 'a'.repeat(24);
+  const FILES = [
+    { root: '/work', path: 'a.ts' },
+    { root: '/work', path: 'b.ts' },
+  ];
+
+  async function replied(context: ReturnType<typeof setup>) {
+    const reply = context.chat.send('hi', () => undefined);
+    const id = await prepare(context);
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    const { turn } = await reply;
+    if (turn === undefined) {
+      throw new Error('the reply names no turn');
+    }
+    return { id, turn };
+  }
+  const last = (context: ReturnType<typeof setup>) => {
+    const message = context.sent.at(-1);
+    if (message === undefined || !('id' in message) || !('method' in message)) {
+      throw new Error('nothing was asked');
+    }
+    return message as { id: number; method: string; params: unknown };
+  };
+
+  it('are named by the turn of the reply, also when the reply failed', async () => {
+    const context = setup();
+    const { id, turn } = await replied(context);
+    expect(turn).toEqual({ generation: 1, conversationId: 'c1', requestId: id });
+
+    const failing = context.chat.send('again', () => undefined);
+    await settle();
+    const second = last(context).id;
+    context.fromCore({ id: second, error: { code: -32000, message: 'It broke.' } });
+    await expect(failing).rejects.toMatchObject({
+      turn: { generation: 1, conversationId: 'c1', requestId: second },
+    });
+  });
+
+  it('are put back by asking the core which they are, and then for all but the unsaved', async () => {
+    const context = setup();
+    const { id, turn } = await replied(context);
+
+    const discarding = context.chat.discard(turn, (_root, path) => path === 'b.ts');
+    await settle();
+    const first = last(context);
+    expect(first).toMatchObject({
+      method: 'chat/undoFiles',
+      params: { conversationId: 'c1', requestId: id },
+    });
+    context.fromCore({ id: first.id, result: { checkpoint: CHECKPOINT, files: FILES } });
+    await settle();
+    const second = last(context);
+    expect(second).toMatchObject({
+      method: 'chat/undo',
+      params: {
+        conversationId: 'c1',
+        requestId: id,
+        checkpoint: CHECKPOINT,
+        unsaved: [{ root: '/work', path: 'b.ts' }],
+      },
+    });
+    const result = {
+      files: [
+        { root: '/work', path: 'a.ts', state: 'restored' },
+        { root: '/work', path: 'b.ts', state: 'left', why: 'it has unsaved changes in the editor' },
+      ],
+      again: false,
+    };
+    context.fromCore({ id: second.id, result });
+
+    expect(await discarding).toEqual(result);
+  });
+
+  it('are not asked about once the core was started again', async () => {
+    const context = setup();
+    const { turn } = await replied(context);
+    const before = context.sent.length;
+    context.state.generation = 2;
+
+    await expect(context.chat.discard(turn, () => false)).rejects.toThrow(/restarted/);
+    expect(context.sent).toHaveLength(before);
+  });
+
+  it('are not put back while a reply is being written, and a refusal of the core is passed on', async () => {
+    const context = setup();
+    const { turn } = await replied(context);
+
+    const writing = context.chat.send('more', () => undefined);
+    await settle();
+    await expect(context.chat.discard(turn, () => false)).rejects.toThrow(/still being written/);
+    context.fromCore({ id: last(context).id, result: { stopReason: 'end' } });
+    await writing;
+
+    const discarding = context.chat.discard(turn, () => false);
+    await settle();
+    context.fromCore({
+      id: last(context).id,
+      error: { code: -32009, message: 'Nothing is kept of this turn.' },
+    });
+    await expect(discarding).rejects.toThrow('Nothing is kept of this turn.');
   });
 });

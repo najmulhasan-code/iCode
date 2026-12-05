@@ -731,3 +731,34 @@ describe('how changes are made', () => {
     expect(page.state().mode).toBe('ask');
   });
 });
+
+describe('what a reply changed in the files', () => {
+  const changes = { key: 4, files: 2, state: 'kept' };
+
+  it('is kept with the reply, is asked to be discarded by its key, and is updated by the extension', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'end', id, stopReason: 'end', changes });
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', changes });
+
+    page.store.discard(4);
+    expect(page.posted.at(-1)).toEqual({ type: 'discard', chat: 1, key: 4 });
+
+    page.store.receive({ type: 'changes', chat: 2, changes: { ...changes, state: 'discarded' } });
+    expect(page.state().entries.at(-1)).toMatchObject({ changes });
+    page.store.receive({ type: 'changes', chat: 1, changes: { ...changes, state: 'discarded' } });
+    expect(page.state().entries.at(-1)).toMatchObject({ changes: { state: 'discarded' } });
+  });
+
+  it('is not asked to be discarded while a reply is being written', () => {
+    const page = open();
+    page.show(1);
+    page.send('hello');
+    const before = page.posted.length;
+
+    page.store.discard(4);
+
+    expect(page.posted).toHaveLength(before);
+  });
+});

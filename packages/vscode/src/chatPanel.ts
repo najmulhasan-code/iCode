@@ -1,4 +1,4 @@
-import type { ApprovalAnswer, StopReason } from '@icode/protocol';
+import type { ApprovalAnswer, ChatUndoResult, StopReason } from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
@@ -6,6 +6,8 @@ import {
   CHANGE_MODES,
   type ChangeAnswer,
   type ChangeMode,
+  type ChangesNote,
+  changedFiles,
   type ChatEntry,
   type ContextState,
   type PanelMessage,
@@ -23,6 +25,7 @@ import {
   type ConversationRef,
   type ReplyEnd,
   type ThinkingStep,
+  type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
 
@@ -52,6 +55,11 @@ export interface ChatBackend {
     onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd>;
   cancel(): void;
+  /** Puts back the files a turn changed, and says what became of each. */
+  discard?(
+    turn: TurnRef,
+    unsaved: (root: string, path: string) => boolean,
+  ): Promise<ChatUndoResult>;
   setAside(): Promise<ConversationRef | undefined>;
   resume(conversation: ConversationRef | undefined): Promise<void>;
 }
@@ -131,6 +139,20 @@ interface ChatRecord {
   lost: boolean;
   /** How full the context is, once a reply has ended. */
   context: ContextState | undefined;
+  /** The turns of the core whose changes can be discarded, by the key of their note. */
+  readonly turns: Map<number, TurnRef>;
+}
+
+/** What became of the files, in words for the person. */
+function discardWords(undone: ChatUndoResult): Pick<ChangesNote, 'state' | 'note'> {
+  const left = undone.files.filter((file) => file.state === 'left');
+  if (left.length === 0) {
+    return { state: 'discarded' };
+  }
+  return {
+    state: 'partly',
+    note: left.map((file) => `${file.path}: ${file.why ?? 'it was left as it is'}`).join('\n'),
+  };
 }
 
 /** A `show` message that the page has not confirmed yet. */
@@ -230,6 +252,9 @@ export class ChatPanelController {
   readonly #displayTimeout: number;
   readonly #waiting = new Map<number, (result: SubmitResult) => void>();
   #nextToken = 1;
+  #nextChanges = 1;
+  /** Changes are being put back. Nothing is sent meanwhile. */
+  #discarding = false;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
@@ -353,6 +378,8 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode);
       }
+    } else if (message.type === 'discard' && typeof message.key === 'number') {
+      void this.#discard(port, message.chat, message.key);
     } else if (message.type === 'send') {
       this.#handleSend(port, message);
     } else if (message.type === 'draft') {
@@ -397,6 +424,55 @@ export class ChatPanelController {
     this.#mode = mode;
     this.#active?.modeChanged();
     this.#port?.post({ type: 'mode', mode });
+  }
+
+  /**
+   * Puts back the files a reply of the current chat changed, and tells the
+   * page what became of them. Only while nothing else runs: no reply, no
+   * switch, no other discard.
+   */
+  async #discard(port: PanelPort, chat: unknown, key: number): Promise<void> {
+    const record = this.#current;
+    const turn = record.turns.get(key);
+    const at = record.entries.findIndex(
+      (entry) => entry.kind === 'reply' && entry.changes?.key === key,
+    );
+    const entry = record.entries[at];
+    if (
+      chat !== record.key ||
+      chat !== this.#pageKey ||
+      turn === undefined ||
+      entry?.kind !== 'reply' ||
+      entry.changes === undefined ||
+      entry.changes.state === 'discarded' ||
+      this.#active !== undefined ||
+      this.#switching > 0 ||
+      this.#discarding ||
+      this.#chat.discard === undefined
+    ) {
+      return;
+    }
+    this.#discarding = true;
+    let changes: ChangesNote;
+    try {
+      const undone = await this.#chat.discard(
+        turn,
+        (root, path) => this.#changes?.unsaved(root, path) ?? false,
+      );
+      changes = { key, files: entry.changes.files, ...discardWords(undone) };
+      if (changes.state === 'discarded') {
+        record.turns.delete(key);
+      }
+    } catch (error) {
+      const note = error instanceof Error ? error.message : 'The changes could not be put back.';
+      changes = { ...entry.changes, note };
+    } finally {
+      this.#discarding = false;
+    }
+    record.entries[at] = { ...entry, changes };
+    if (this.#port === port) {
+      port.post({ type: 'changes', chat: record.key, changes });
+    }
   }
 
   /** Stops the running request. Its waiting changes are refused first. */
@@ -561,6 +637,7 @@ export class ChatPanelController {
       lastUsed: this.#now(),
       lost: false,
       context: undefined,
+      turns: new Map(),
     };
     this.#nextKey += 1;
     this.#records.set(record.key, record);
@@ -698,6 +775,8 @@ export class ChatPanelController {
       refuse('A reply is still being written. Wait for it or stop it first.');
     } else if (this.#switching > 0) {
       refuse('The chat is being switched. Send the message again in a moment.');
+    } else if (this.#discarding) {
+      refuse('Changes are being put back. Send the message again in a moment.');
     } else if (chat !== this.#current.key || chat !== this.#pageKey) {
       refuse('The chat was switched before this message arrived. Send it again.');
     } else if (this.#current.lost) {
@@ -795,6 +874,18 @@ export class ChatPanelController {
     let reply = '';
     /** The parts, for a reply in which a tool was asked for. */
     const steps = (): { parts?: readonly ReplyPart[] } => (usedTools(parts) ? { parts } : {});
+    /** The note of what the reply changed in the files, kept with the turn it can be discarded by. */
+    const changed = (turn: TurnRef | undefined): { changes?: ChangesNote } => {
+      const files = changedFiles(parts);
+      if (files === 0 || turn === undefined) {
+        return {};
+      }
+      const key = this.#nextChanges;
+      this.#nextChanges += 1;
+      record.turns.set(key, turn);
+      return { changes: { key, files, state: 'kept' } };
+    };
+    let kept: { changes?: ChangesNote } = {};
     let outcome: ChatOutcome;
     let lost = false;
     /** The time the request took, kept with the chat so that a reopened chat shows it again. */
@@ -877,6 +968,7 @@ export class ChatPanelController {
       notes = thought();
       useTiming(ended);
       outcome = { text: reply, stopReason };
+      kept = changed(ended.turn);
       record.entries.push({
         kind: 'reply',
         text: reply,
@@ -884,6 +976,7 @@ export class ChatPanelController {
         elapsedMs,
         ...notes,
         ...steps(),
+        ...kept,
       });
       // An old size is never kept: the model or its limit may have changed
       // since it was counted, and nothing here can tell.
@@ -916,7 +1009,8 @@ export class ChatPanelController {
       } else {
         // What was written, thought and done before the failure stays readable.
         if (reply !== '' || notes.thinking !== undefined || usedTools(parts)) {
-          record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps() });
+          kept = changed(error instanceof ChatError ? error.turn : undefined);
+          record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps(), ...kept });
         }
         record.entries.push({ kind: 'error', text: message, elapsedMs });
       }
@@ -940,6 +1034,7 @@ export class ChatPanelController {
               ...notes,
               ...steps(),
               ...known,
+              ...kept,
             },
       );
     } else {
@@ -951,6 +1046,7 @@ export class ChatPanelController {
         ...notes,
         ...steps(),
         ...known,
+        ...kept,
       });
     }
   }

@@ -43,7 +43,7 @@ export function readModelSettings(): ModelSettings {
  */
 export function readChangeMode(): ChangeMode {
   const chosen = vscode.workspace.getConfiguration('icode').inspect<unknown>('edits')?.globalValue;
-  return CHANGE_MODES.find((mode) => mode === chosen) ?? 'ask';
+  return CHANGE_MODES.find((mode) => mode === chosen) ?? 'auto';
 }
 
 /** Keeps the mode the person chose in the panel, in their own settings. */

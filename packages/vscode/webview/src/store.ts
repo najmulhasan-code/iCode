@@ -2,6 +2,7 @@ import {
   CHANGE_MODES,
   type ChangeAnswer,
   type ChangeMode,
+  type ChangesNote,
   type ChatEntry,
   type ChatListItem,
   type ContextState,
@@ -271,6 +272,9 @@ export class ChatStore {
           this.#set({ mode: data.mode });
         }
         return;
+      case 'changes':
+        this.#noteChanges(data);
+        return;
       case 'text':
       case 'end':
       case 'error':
@@ -309,6 +313,28 @@ export class ChatStore {
     if (pending !== null) {
       this.#post({ type: 'decide', id: pending.id, call, answer });
     }
+  }
+
+  /** The person asked to discard what a reply changed in the files. */
+  discard(key: number): void {
+    const { chatKey, pending } = this.#state;
+    if (chatKey !== null && pending === null) {
+      this.#post({ type: 'discard', chat: chatKey, key });
+    }
+  }
+
+  /** What became of the changes of a reply, as the extension says. */
+  #noteChanges(data: Extract<PanelMessage, { type: 'changes' }>): void {
+    if (data.chat !== this.#state.chatKey || typeof data.changes.key !== 'number') {
+      return;
+    }
+    this.#set({
+      entries: this.#state.entries.map((entry) =>
+        entry.kind === 'reply' && entry.changes?.key === data.changes.key
+          ? { ...entry, changes: data.changes }
+          : entry,
+      ),
+    });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */
@@ -465,6 +491,8 @@ export class ChatStore {
     // With them, the text is theirs too: a step that never arrived here
     // must not leave the text and the parts of one reply apart.
     const text = data.parts === undefined ? pending.reply : textOf(data.parts);
+    const changed: { changes?: ChangesNote } =
+      data.changes === undefined ? {} : { changes: data.changes };
     // The extension's own record of the thinking, with every block ended.
     const thought: { thinking?: readonly ThinkingNote[] } =
       data.thinking === undefined ? {} : { thinking: data.thinking };
@@ -479,6 +507,7 @@ export class ChatStore {
           ...(data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs }),
           ...thought,
           ...steps,
+          ...changed,
         },
       ];
       this.#set({
@@ -509,7 +538,7 @@ export class ChatStore {
     }
     const entries: ChatEntry[] = [...this.#state.entries, { kind: 'user', text: pending.text }];
     if (text !== '' || data.thinking !== undefined || data.parts !== undefined) {
-      entries.push({ kind: 'reply', text, ...thought, ...steps });
+      entries.push({ kind: 'reply', text, ...thought, ...steps, ...changed });
     }
     entries.push({
       kind: 'error',
