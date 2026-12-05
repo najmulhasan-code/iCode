@@ -60,7 +60,9 @@ export function commandParts(
       endWord();
     } else if (char === '"' || (char === "'" && shell === 'posix')) {
       const close = command.indexOf(char, at + 1);
-      if (close < 0) {
+      // The Windows shell does not take a quoted name for a command of its
+      // own: it looks for a program of that name.
+      if (close < 0 || (shell === 'cmd' && words.length === 0)) {
         return undefined;
       }
       const inside = command.slice(at + 1, close);
@@ -122,34 +124,47 @@ const either =
     tests.some((test) => test(word));
 
 /**
- * The commands that only look, each with the arguments it may have. A
- * command is on this list only when no argument it may have writes a file,
- * starts a program of the project, or reaches outside the folder.
+ * The commands that only look, each with the arguments it may have, and
+ * how many when that is fixed. A command is on this list only when no
+ * argument it may have writes a file, starts a program of the project, or
+ * reaches outside the folder. No command of git is on it: git runs
+ * programs that the settings of a repository name, also to show a status.
  */
-const LOOKING: readonly (readonly [readonly string[], (word: string) => boolean])[] = [
-  [['git', 'status'], among('-s', '--short', '-b', '--branch')],
-  [
-    ['git', 'diff'],
-    either(among('--stat', '--staged', '--cached', '--name-only', '--name-status'), inside),
-  ],
-  [
-    ['git', 'log'],
-    either(among('--oneline', '--stat', '--graph'), (word) => /^-\d{1,4}$/.test(word)),
-  ],
-  [['git', 'branch'], among('--show-current')],
-  [['ls'], either(among('-l', '-a', '-la', '-al'), inside)],
-  [['dir'], inside],
-  [['pwd'], () => false],
-  // Moving into a folder below changes nothing, and the next part runs there.
-  [['cd'], inside],
+const LOOKING: readonly (readonly [string, (word: string) => boolean, number?])[] = [
+  ['ls', either(among('-l', '-a', '-la', '-al'), inside)],
+  ['dir', inside],
+  ['pwd', () => false],
+  // Into one folder below. Without a folder, a POSIX shell moves to the home folder.
+  ['cd', inside, 1],
 ];
 
 /** Whether a plain command only looks: it is on the fixed list, with arguments the list allows. */
 export function onlyLooks(words: CommandWords): boolean {
+  const rest = words.slice(1);
   return LOOKING.some(
-    ([start, allowed]) =>
-      start.every((word, at) => words[at] === word) && words.slice(start.length).every(allowed),
+    ([name, allowed, count]) =>
+      words[0] === name && (count === undefined || rest.length === count) && rest.every(allowed),
   );
+}
+
+/** Commands that move the parts after them to another folder. */
+const MOVING = new Set(['cd', 'chdir', 'pushd', 'popd']);
+
+/**
+ * Words of a shell that change what the parts after them mean, or that run
+ * what follows them in a way of their own. A part that starts with one is
+ * never allowed for good.
+ */
+const CHANGING = new Set([
+  ...['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac'],
+  ...['in', 'function', 'time', 'exec', 'eval', 'command', 'builtin', 'export', 'set', 'unset'],
+  ...['alias', 'unalias', 'source', '.', ':', 'trap', 'readonly', 'local', 'declare', 'typeset'],
+  ...['hash', 'enable', 'path', 'call', 'start', 'setlocal', 'endlocal', 'goto', 'rem'],
+]);
+
+/** The first word of a part as a shell compares it: the Windows shell ignores case. */
+function first(part: CommandWords): string {
+  return (part[0] ?? '').toLowerCase();
 }
 
 function same(a: CommandWords, b: CommandWords): boolean {
@@ -159,9 +174,10 @@ function same(a: CommandWords, b: CommandWords): boolean {
 /**
  * What is decided about a command. `run`: every part only looks or is
  * allowed. `ask`: the person is shown it; `toAllow` holds the parts that an
- * answer of "always" would add to their list. `ask` without `toAllow`: the
- * command could not be read with certainty, so it can be run once and
- * never be allowed for good.
+ * answer of "always" would add to their list. `ask` without `toAllow`: it
+ * can be run once and never be allowed for good, because the command could
+ * not be read with certainty, or a part of it changes where or how the
+ * other parts run.
  */
 export type CommandDecision =
   | { readonly decision: 'run' }
@@ -181,11 +197,22 @@ export function decideCommand(
     return { decision: 'ask' };
   }
   const toAllow: CommandWords[] = [];
+  let looking = true;
   for (const part of parts) {
-    const known = onlyLooks(part) || allowed.some((rule) => same(rule, part));
+    const looks = onlyLooks(part);
+    looking &&= looks;
+    const known = looks || allowed.some((rule) => same(rule, part));
     if (!known && !toAllow.some((other) => same(other, part))) {
       toAllow.push(part);
     }
+  }
+  // What the person allowed, they allowed for the folder of the project:
+  // after a move, only a command that looks runs without a question.
+  if (!looking && parts.some((part) => MOVING.has(first(part)))) {
+    return { decision: 'ask' };
+  }
+  if (toAllow.some((part) => CHANGING.has(first(part)) || first(part).includes('='))) {
+    return { decision: 'ask' };
   }
   return toAllow.length === 0 ? { decision: 'run' } : { decision: 'ask', toAllow };
 }

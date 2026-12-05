@@ -90,33 +90,16 @@ describe('the parts of a command line', () => {
 });
 
 describe('a command that only looks', () => {
-  it.each([
-    'git status',
-    'git status -s',
-    'git diff',
-    'git diff --stat src/a.ts',
-    'git diff --staged',
-    'git log --oneline -20',
-    'git branch --show-current',
-    'ls',
-    'ls -la src',
-    'dir src',
-    'pwd',
-    'cd packages/core',
-  ])('is %s', (command) => {
+  it.each(['ls', 'ls -la src', 'dir src', 'pwd', 'cd packages/core'])('is %s', (command) => {
     expect(onlyLooks(command.split(' '))).toBe(true);
   });
 
   it.each([
-    ['writes a file', 'git diff --output=a.txt'],
-    ['writes a file by a short option', 'git diff -o a.txt'],
-    ['compares files outside the repository', 'git diff --no-index a b'],
-    ['sets a program to run', 'git -c core.pager=evil status'],
-    ['makes a branch', 'git branch new'],
-    ['deletes a branch', 'git branch -D main'],
-    ['runs a program for each commit', 'git log --ext-diff'],
-    ['is another command of git', 'git push'],
-    ['is git alone', 'git'],
+    // The settings of a repository can name programs that git then runs.
+    ['is a command of git', 'git status'],
+    ['is another command of git', 'git diff --stat'],
+    ['moves to the home folder', 'cd'],
+    ['moves by two words', 'cd a b'],
     ['looks above the folder', 'ls ..'],
     ['looks above the folder further down', 'ls src/../..'],
     ['looks above the folder with a backslash', 'dir src\\..\\..'],
@@ -128,9 +111,9 @@ describe('a command that only looks', () => {
     ['moves to the folder before', 'cd -'],
     ['moves to a full path', 'cd /tmp'],
     ['has an argument', 'pwd -P'],
-    ['is written in other case', 'GIT status'],
-    ['is named by a path', './git status'],
-    ['sets a variable first', 'A=1 git status'],
+    ['is written in other case', 'LS src'],
+    ['is named by a path', './ls src'],
+    ['sets a variable first', 'A=1 ls'],
     ['is a program that changes things', 'rm -rf src'],
     ['is nothing', ''],
   ])('is not one that %s', (_, command) => {
@@ -146,12 +129,50 @@ describe('what is decided about a command', () => {
 
   it('is to run it when every part only looks or is allowed word for word', () => {
     for (const shell of BOTH) {
-      expect(decideCommand('git status', shell, [])).toEqual({ decision: 'run' });
+      expect(decideCommand('ls -la src', shell, [])).toEqual({ decision: 'run' });
       expect(decideCommand('npm test', shell, allowed)).toEqual({ decision: 'run' });
-      expect(decideCommand('cd packages/core && npm test | git diff', shell, allowed)).toEqual({
+      expect(decideCommand('npm run lint && npm test | ls', shell, allowed)).toEqual({
         decision: 'run',
       });
-      expect(decideCommand('"npm" "test"', shell, allowed)).toEqual({ decision: 'run' });
+      expect(decideCommand('cd packages/core && ls -la', shell, allowed)).toEqual({
+        decision: 'run',
+      });
+    }
+    expect(decideCommand('"npm" "test"', 'posix', allowed)).toEqual({ decision: 'run' });
+  });
+
+  it('is to ask about a quoted name in the Windows shell, which runs a program in the place of its own command', () => {
+    expect(decideCommand('"dir" src', 'cmd', [])).toEqual({ decision: 'ask' });
+    expect(decideCommand('di""r src', 'cmd', [])).toEqual({ decision: 'ask' });
+    expect(decideCommand('ls && "npm" test', 'cmd', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('npm "test"', 'cmd', allowed)).toEqual({ decision: 'run' });
+  });
+
+  it('is to ask, with nothing to allow for good, when an allowed command would run in another folder', () => {
+    for (const shell of BOTH) {
+      expect(decideCommand('cd packages/core && npm test', shell, allowed)).toEqual({
+        decision: 'ask',
+      });
+      expect(decideCommand('cd sub && npm run build', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('npm test && cd sub', shell, allowed)).toEqual({ decision: 'ask' });
+    }
+    expect(decideCommand('cd; ls -la', 'posix', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('CD sub & npm test', 'cmd', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('pushd sub && npm test', 'posix', allowed)).toEqual({ decision: 'ask' });
+  });
+
+  it.each([
+    ['sets a variable', 'PATH=sub; ls'],
+    ['sets a variable for one command', 'PATH=sub npm test'],
+    ['moves out of the project', 'cd /tmp'],
+    ['is a word of the shell language', 'if ls; then npm test; fi'],
+    ['runs its words as a command', 'eval npm test'],
+    ['replaces the shell', 'exec npm test'],
+    ['sets a variable in the Windows shell', 'SET PATH=sub & ls'],
+    ['sets where the Windows shell looks for programs', 'path sub & ls'],
+  ])('offers nothing to allow for good when a part %s', (_, command) => {
+    for (const shell of BOTH) {
+      expect(decideCommand(command, shell, allowed)).toEqual({ decision: 'ask' });
     }
   });
 
