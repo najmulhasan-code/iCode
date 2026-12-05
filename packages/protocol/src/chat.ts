@@ -31,6 +31,14 @@ export const CHAT_APPROVAL_METHOD = 'chat/approval';
 /** Request from a client: what the person decided about a change that waits. */
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
+/**
+ * Request from a client: which files are kept of one turn of a
+ * conversation, so that it can be taken back. Nothing is changed. A client
+ * asks this first, looks which of the files are open with changes that are
+ * not saved, and says so with `chat/undo`.
+ */
+export const CHAT_UNDO_FILES_METHOD = 'chat/undoFiles';
+
 /** Request from a client: take back what one turn of a conversation changed in files. */
 export const CHAT_UNDO_METHOD = 'chat/undo';
 
@@ -293,10 +301,36 @@ export interface ChatApproveParams {
   readonly decision: ApprovalAnswer;
 }
 
+export interface ChatUndoFilesParams {
+  readonly conversationId: string;
+  /** The id of the chat request whose turn is asked about. */
+  readonly requestId: string | number;
+}
+
+/** A file of the workspace, named as the engine names it. */
+export interface TurnFile {
+  /** The folder of the workspace the file is in, as the client gave it. */
+  readonly root: string;
+  /** The path of the file from that folder, with forward slashes. */
+  readonly path: string;
+}
+
+export interface ChatUndoFilesResult {
+  /** Every file kept of the turn, in the order the turn first changed them. */
+  readonly files: readonly TurnFile[];
+}
+
 export interface ChatUndoParams {
   readonly conversationId: string;
   /** The id of the chat request whose turn is taken back. */
   readonly requestId: string | number;
+  /**
+   * The files of the turn, named as `chat/undoFiles` named them, that are
+   * open with changes that are not saved. They are left as they are. The
+   * list is always given, also when it is empty: taking a turn back is
+   * never asked for without having looked.
+   */
+  readonly unsaved: readonly TurnFile[];
 }
 
 /** What became of a file when a turn was taken back. */
@@ -536,7 +570,7 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
   );
 }
 
-export function isChatUndoParams(value: unknown): value is ChatUndoParams {
+export function isChatUndoFilesParams(value: unknown): value is ChatUndoFilesParams {
   return (
     isRecord(value) &&
     typeof value.conversationId === 'string' &&
@@ -548,6 +582,38 @@ export function isChatUndoParams(value: unknown): value is ChatUndoParams {
 
 /** The most files one answer about a turn that was taken back names. */
 export const MAX_UNDONE_FILES = 10_000;
+
+function isTurnFile(value: unknown): value is TurnFile {
+  return (
+    isRecord(value) &&
+    typeof value.root === 'string' &&
+    value.root !== '' &&
+    value.root.length <= MAX_CHANGE_PATH &&
+    isPathFromFolder(value.path)
+  );
+}
+
+/** Whether a value is a list of files of a turn, of a length that is allowed. */
+function isTurnFiles(value: unknown): value is readonly TurnFile[] {
+  if (!Array.isArray(value) || value.length > MAX_UNDONE_FILES) {
+    return false;
+  }
+  // Walked one by one: a gap in the list is then met as what is no file.
+  for (const file of value as unknown[]) {
+    if (!isTurnFile(file)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isChatUndoFilesResult(value: unknown): value is ChatUndoFilesResult {
+  return isRecord(value) && isTurnFiles(value.files);
+}
+
+export function isChatUndoParams(value: unknown): value is ChatUndoParams {
+  return isChatUndoFilesParams(value) && isTurnFiles((value as { unsaved?: unknown }).unsaved);
+}
 
 function isUndoneFile(value: unknown): value is UndoneFile {
   return (

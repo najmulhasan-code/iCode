@@ -3,8 +3,11 @@ import {
   MAX_CHANGE_CHARS,
   MAX_CHANGE_PATH,
   MAX_TOOL_WORDS,
+  MAX_UNDONE_FILES,
   isChatApprovalParams,
   isChatApproveParams,
+  isChatUndoFilesParams,
+  isChatUndoFilesResult,
   isChatUndoParams,
   isChatUndoResult,
   isChatThinkingParams,
@@ -304,22 +307,62 @@ describe('a change as it is sent on', () => {
 });
 
 describe('a request to take a turn back', () => {
+  const file = { root: '/work', path: 'src/a.ts' };
+
   it.each([
-    ['a number as the turn', { conversationId: 'c1', requestId: 3 }],
-    ['a text as the turn', { conversationId: 'c1', requestId: 'r3' }],
+    ['a number as the turn', { conversationId: 'c1', requestId: 3, unsaved: [] }],
+    ['a text as the turn', { conversationId: 'c1', requestId: 'r3', unsaved: [] }],
+    ['files that are not saved', { conversationId: 'c1', requestId: 3, unsaved: [file] }],
   ])('is whole with %s', (_, params) => {
     expect(isChatUndoParams(params)).toBe(true);
   });
 
   it.each([
     ['nothing', undefined],
-    ['no conversation', { requestId: 3 }],
-    ['an empty conversation', { conversationId: '', requestId: 3 }],
-    ['no turn', { conversationId: 'c1' }],
-    ['a turn that is no id', { conversationId: 'c1', requestId: null }],
-    ['a turn that is no number', { conversationId: 'c1', requestId: Number.NaN }],
+    ['no conversation', { requestId: 3, unsaved: [] }],
+    ['an empty conversation', { conversationId: '', requestId: 3, unsaved: [] }],
+    ['no turn', { conversationId: 'c1', unsaved: [] }],
+    ['a turn that is no id', { conversationId: 'c1', requestId: null, unsaved: [] }],
+    ['a turn that is no number', { conversationId: 'c1', requestId: Number.NaN, unsaved: [] }],
+    // Never asked for without having looked which files are not saved.
+    ['no word about what is not saved', { conversationId: 'c1', requestId: 3 }],
+    ['what is not saved as no list', { conversationId: 'c1', requestId: 3, unsaved: file }],
+    ['a file without a folder', { conversationId: 'c1', requestId: 3, unsaved: [{ path: 'a' }] }],
+    [
+      'a file whose path leaves the folder',
+      { conversationId: 'c1', requestId: 3, unsaved: [{ root: '/work', path: '../a' }] },
+    ],
+    ['a gap in the list', { conversationId: 'c1', requestId: 3, unsaved: new Array<unknown>(1) }],
+    [
+      'more files than a turn is answered with',
+      {
+        conversationId: 'c1',
+        requestId: 3,
+        unsaved: new Array<unknown>(MAX_UNDONE_FILES + 1).fill(file),
+      },
+    ],
   ])('is not whole with %s', (_, params) => {
     expect(isChatUndoParams(params)).toBe(false);
+  });
+});
+
+describe('asking which files are kept of a turn', () => {
+  it('names a conversation and a turn, and nothing else is needed', () => {
+    expect(isChatUndoFilesParams({ conversationId: 'c1', requestId: 3 })).toBe(true);
+    expect(isChatUndoFilesParams({ conversationId: 'c1', requestId: 'r3' })).toBe(true);
+    expect(isChatUndoFilesParams({ conversationId: 'c1' })).toBe(false);
+    expect(isChatUndoFilesParams({ requestId: 3 })).toBe(false);
+    expect(isChatUndoFilesParams(undefined)).toBe(false);
+  });
+
+  it('is answered with the files, each by its folder and its path', () => {
+    const file = { root: '/work', path: 'src/a.ts' };
+    expect(isChatUndoFilesResult({ files: [file] })).toBe(true);
+    expect(isChatUndoFilesResult({ files: [] })).toBe(true);
+    expect(isChatUndoFilesResult({})).toBe(false);
+    expect(isChatUndoFilesResult({ files: [{ root: '', path: 'src/a.ts' }] })).toBe(false);
+    expect(isChatUndoFilesResult({ files: [{ root: '/work', path: '/src/a.ts' }] })).toBe(false);
+    expect(isChatUndoFilesResult({ files: [file, 'src/b.ts'] })).toBe(false);
   });
 });
 
