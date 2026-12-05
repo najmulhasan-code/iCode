@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type ApprovalDecision,
+  type ApprovalRequest,
   type Invocation,
   type LoopEvent,
   type Tool,
@@ -1249,5 +1251,325 @@ describe('a model that goes silent', () => {
 
     expect(outcome.end).toStrictEqual({ kind: 'stopped' });
     expect(model.seen.givenUp).toBe(1);
+  });
+});
+
+describe('a change the person approves first', () => {
+  /** A tool that works out a change, and notes when it was worked out and when it was made. */
+  function editing(
+    more: {
+      prepare?: (signal: AbortSignal) => Promise<unknown>;
+      apply?: () => Promise<ToolOutcome>;
+      timeoutMs?: number;
+    } = {},
+  ) {
+    const log: string[] = [];
+    const made: Tool = {
+      definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
+      changes: true,
+      ...(more.timeoutMs === undefined ? {} : { timeoutMs: more.timeoutMs }),
+      run: () => {
+        log.push('run');
+        return Promise.resolve({ content: 'never' });
+      },
+      prepare: async (input, signal) => {
+        log.push('prepared');
+        if (more.prepare !== undefined) {
+          return (await more.prepare(signal)) as ToolOutcome;
+        }
+        return {
+          ask: { path: 'a.ts', input },
+          apply: async () => {
+            log.push('applied');
+            return more.apply === undefined ? { content: 'Edited a.ts.' } : more.apply();
+          },
+        };
+      },
+    };
+    return Object.assign(made, { log });
+  }
+  const ASKS: readonly ScriptedReply[] = [
+    { steps: [{ tool: 'edit_file', input: { path: 'a.ts' } }] },
+    { steps: [{ text: 'Done.' }] },
+  ];
+  const answering = (decision: ApprovalDecision) => {
+    const asked: ApprovalRequest[] = [];
+    const approve = (request: ApprovalRequest): Promise<ApprovalDecision> => {
+      asked.push(request);
+      return Promise.resolve(decision);
+    };
+    return Object.assign(approve, { asked });
+  };
+
+  it('is worked out, shown to the person, and made after their yes', async () => {
+    const edit = editing();
+    const approve = answering({ accept: true });
+
+    const { outcome } = await turn(ASKS, [edit], { approve });
+
+    expect(edit.log).toEqual(['prepared', 'applied']);
+    expect(approve.asked).toEqual([
+      { key: 'r0-0', name: 'edit_file', step: 0, ask: { path: 'a.ts', input: { path: 'a.ts' } } },
+    ]);
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      { requestKey: 'r0-0', content: 'Edited a.ts.', failed: false },
+    ]);
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+  });
+
+  it('is not made when the person refuses, and the model is told so', async () => {
+    const edit = editing();
+
+    const { outcome, events } = await turn(ASKS, [edit], {
+      approve: answering({ accept: false }),
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      {
+        requestKey: 'r0-0',
+        content: 'Not applied: the person refused this change. Nothing was changed.',
+        failed: true,
+      },
+    ]);
+    expect(states(outcome.invocations)).toEqual(['edit_file refused']);
+    expect(events.find((event) => event.type === 'tool-ended')).toMatchObject({
+      summary: 'refused',
+    });
+    // The model goes on after a refusal.
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+  });
+
+  it('gives the model the reason when one comes with the refusal', async () => {
+    const edit = editing();
+
+    const { outcome } = await turn(ASKS, [edit], {
+      approve: answering({ accept: false, why: 'the file has unsaved changes in the editor' }),
+    });
+
+    expect(resultsOf(outcome.messages[1])[0]?.content).toBe(
+      'Not applied: the file has unsaved changes in the editor. Nothing was changed.',
+    );
+    expect(edit.log).toEqual(['prepared']);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['a word', 'accept'],
+    ['a yes that is no plain yes', { accept: 'true' }],
+    ['a number', { accept: 1 }],
+  ])('takes %s for an answer as no yes', async (_, answer) => {
+    const edit = editing();
+
+    const { outcome } = await turn(ASKS, [edit], {
+      approve: () => Promise.resolve(answer as unknown as ApprovalDecision),
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(states(outcome.invocations)).toEqual(['edit_file refused']);
+  });
+
+  it('makes nothing where nobody can be asked', async () => {
+    const edit = editing();
+
+    const { outcome } = await turn(ASKS, [edit]);
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(resultsOf(outcome.messages[1])[0]).toMatchObject({
+      content:
+        'Not applied: a change needs the approval of the person, and nobody can be asked here.',
+      failed: true,
+    });
+  });
+
+  it('makes nothing when asking breaks', async () => {
+    const edit = editing();
+
+    const { outcome } = await turn(ASKS, [edit], {
+      approve: () => {
+        throw new Error('C:\\secret\\path');
+      },
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(resultsOf(outcome.messages[1])[0]?.content).toBe(
+      'Not applied: the person could not be asked. Nothing was changed.',
+    );
+  });
+
+  it('asks nobody when the tool finds the change cannot be made', async () => {
+    const edit = editing({
+      prepare: () => Promise.resolve({ content: 'Not edited: read it again.', failed: true }),
+    });
+    const approve = answering({ accept: true });
+
+    const { outcome } = await turn(ASKS, [edit], { approve });
+
+    expect(approve.asked).toEqual([]);
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      { requestKey: 'r0-0', content: 'Not edited: read it again.', failed: true },
+    ]);
+    expect(states(outcome.invocations)).toEqual(['edit_file failed']);
+  });
+
+  it('waits for the person longer than a tool may take', async () => {
+    const edit = editing({ timeoutMs: 30 });
+
+    const { outcome } = await turn(ASKS, [edit], {
+      approve: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return { accept: true };
+      },
+    });
+
+    expect(edit.log).toEqual(['prepared', 'applied']);
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+  });
+
+  it('is not made when the turn is stopped while the person is asked, whatever is answered then', async () => {
+    const edit = editing();
+    const stop = new AbortController();
+    const seen: boolean[] = [];
+
+    const { outcome } = await turn(ASKS, [edit], {
+      signal: stop.signal,
+      approve: async (_, signal) => {
+        signal.addEventListener('abort', () => seen.push(true), { once: true });
+        stop.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { accept: true };
+      },
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(seen).toEqual([true]);
+    expect(states(outcome.invocations)).toEqual(['edit_file cancelled']);
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('is not made when the stop and the yes come together', async () => {
+    const edit = editing();
+    const stop = new AbortController();
+
+    const { outcome } = await turn(ASKS, [edit], {
+      signal: stop.signal,
+      approve: () => {
+        stop.abort();
+        return Promise.resolve({ accept: true });
+      },
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(states(outcome.invocations)).toEqual(['edit_file cancelled']);
+  });
+
+  it('is told as it really ended when the turn is stopped while it is made', async () => {
+    const stop = new AbortController();
+    const edit = editing({
+      apply: async () => {
+        stop.abort();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { content: 'Edited a.ts.' };
+      },
+    });
+
+    const { outcome } = await turn(ASKS, [edit], {
+      signal: stop.signal,
+      approve: answering({ accept: true }),
+    });
+
+    // The change was made, and that is what is kept: no "outcome not known".
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      { requestKey: 'r0-0', content: 'Edited a.ts.', failed: false },
+    ]);
+    expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+  });
+
+  it('is told as not known when making it takes longer than it may', async () => {
+    const edit = editing({
+      timeoutMs: 30,
+      apply: () => new Promise<ToolOutcome>(() => undefined),
+    });
+
+    const { outcome } = await turn(ASKS, [edit], { approve: answering({ accept: true }) });
+
+    expect(states(outcome.invocations)).toEqual(['edit_file interrupted']);
+    expect(resultsOf(outcome.messages[1])[0]?.content).toContain('is not known');
+  });
+
+  it('is told as not known when making it breaks', async () => {
+    const edit = editing({
+      apply: () => Promise.reject(new Error('C:\\secret\\path')),
+    });
+
+    const { outcome } = await turn(ASKS, [edit], { approve: answering({ accept: true }) });
+
+    expect(resultsOf(outcome.messages[1])[0]).toStrictEqual({
+      requestKey: 'r0-0',
+      content:
+        'The tool failed while it made the change. What it had done until then is not known.',
+      failed: true,
+    });
+  });
+
+  it('says that nothing was changed when working it out breaks or takes too long', async () => {
+    const breaking = editing({ prepare: () => Promise.reject(new Error('broken')) });
+    const slow = editing({
+      timeoutMs: 30,
+      prepare: () => new Promise(() => undefined),
+    });
+
+    const first = await turn(ASKS, [breaking], { approve: answering({ accept: true }) });
+    const second = await turn(ASKS, [slow], { approve: answering({ accept: true }) });
+
+    expect(resultsOf(first.outcome.messages[1])[0]?.content).toBe(
+      'The tool failed. Nothing was changed.',
+    );
+    expect(resultsOf(second.outcome.messages[1])[0]?.content).toBe(
+      'Not applied: working out the change took longer than it may. Nothing was changed.',
+    );
+  });
+
+  it('asks about one change at a time, in the order the model asked, after the reads before it', async () => {
+    const order: string[] = [];
+    const read = tool('read_file', {
+      run: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('read');
+        return { content: 'ok' };
+      },
+    });
+    const edit = editing();
+    let open = 0;
+
+    await turn(
+      [
+        { steps: [{ tool: 'read_file' }, { tool: 'edit_file' }, { tool: 'edit_file' }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [read, edit],
+      {
+        approve: async (asked) => {
+          open += 1;
+          order.push(`asked ${asked.key} with ${String(open)} open`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          open -= 1;
+          return { accept: true };
+        },
+      },
+    );
+
+    expect(order).toEqual(['read', 'asked r0-1 with 1 open', 'asked r0-2 with 1 open']);
+    expect(edit.log).toEqual(['prepared', 'applied', 'prepared', 'applied']);
+  });
+
+  it('never runs such a tool by its plain run', async () => {
+    const edit = editing();
+
+    await turn(ASKS, [edit], { approve: answering({ accept: true }) });
+
+    expect(edit.log).not.toContain('run');
   });
 });
