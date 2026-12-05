@@ -29,12 +29,16 @@ describe('the extension manifest', () => {
   // settings.
   // The same holds for how changes are made: a project must not be able to
   // choose that its changes are made without being shown.
-  it.each(['icode.provider', 'icode.model', 'icode.baseUrl', 'icode.edits'])(
-    'does not let a workspace set %s',
-    (name) => {
-      expect(manifest.contributes.configuration.properties[name]?.scope).toBe('application');
-    },
-  );
+  // And for the commands that run without a question.
+  it.each([
+    'icode.provider',
+    'icode.model',
+    'icode.baseUrl',
+    'icode.edits',
+    'icode.allowedCommands',
+  ])('does not let a workspace set %s', (name) => {
+    expect(manifest.contributes.configuration.properties[name]?.scope).toBe('application');
+  });
 
   it('declares a scope for every setting, so a new one cannot be added without a decision', () => {
     for (const [name, property] of Object.entries(manifest.contributes.configuration.properties)) {

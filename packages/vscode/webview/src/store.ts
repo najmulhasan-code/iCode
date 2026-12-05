@@ -1,6 +1,7 @@
 import {
   CHANGE_MODES,
   type ChangeAnswer,
+  type CommandAnswer,
   type ChangeMode,
   type ChangesNote,
   type ChatEntry,
@@ -162,6 +163,8 @@ function isToolStep(data: {
   readonly change?: unknown;
   readonly waiting?: unknown;
   readonly must?: unknown;
+  readonly command?: unknown;
+  readonly always?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
   if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
@@ -173,6 +176,13 @@ function isToolStep(data: {
   if (data.step === 'change') {
     return (
       typeof data.waiting === 'boolean' && typeof data.must === 'boolean' && isChange(data.change)
+    );
+  }
+  if (data.step === 'command') {
+    return (
+      typeof data.waiting === 'boolean' &&
+      typeof data.always === 'boolean' &&
+      typeof data.command === 'string'
     );
   }
   return data.step === 'end' && TOOL_STATES.includes(data.state) && words(data.summary);
@@ -307,8 +317,8 @@ export class ChatStore {
     this.#post({ type: 'cancel' });
   }
 
-  /** The person answered the change that a tool request of the running reply waits with. */
-  decide(call: number, answer: ChangeAnswer): void {
+  /** The person answered the change or the command that a tool request of the running reply waits with. */
+  decide(call: number, answer: ChangeAnswer | CommandAnswer): void {
     const { pending } = this.#state;
     if (pending !== null) {
       this.#post({ type: 'decide', id: pending.id, call, answer });

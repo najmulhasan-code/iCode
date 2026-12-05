@@ -14,7 +14,15 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
   ['list_files', ['Listing files', 'Listed files', 'Could not list files']],
   ['edit_file', ['Editing', 'Edited', 'Did not edit']],
   ['create_file', ['Creating', 'Created', 'Did not create']],
+  ['run_command', ['Running', 'Ran', 'Did not run']],
 ]);
+
+/**
+ * How a command that ran is said to have ended when it failed, by the
+ * start of the engine's words. A failure with other words is of a command
+ * that never ran.
+ */
+const RAN = /^(exit code|ended|stopped)/;
 
 /** One of the editor's own icons for each tool. */
 const ICONS: ReadonlyMap<string, string> = new Map([
@@ -23,6 +31,7 @@ const ICONS: ReadonlyMap<string, string> = new Map([
   ['list_files', 'list-tree'],
   ['edit_file', 'edit'],
   ['create_file', 'new-file'],
+  ['run_command', 'terminal'],
 ]);
 
 /** What a request that was never run, or not to its end, is said to be. */
@@ -56,6 +65,10 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     .trim();
   const say = (verb: string): string => (about === '' ? verb : `${verb} ${about}`);
   const icon = ICONS.get(note.name) ?? 'tools';
+  if (note.state === undefined && live && note.command?.waiting === true) {
+    // Nothing runs while the person is asked.
+    return { icon, label: 'Wants to run a command', running: false };
+  }
   if (note.state === undefined) {
     return live
       ? { icon, label: say(doing), running: true }
@@ -74,9 +87,12 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     note.state === 'failed' || (note.state === 'refused' && note.summary !== undefined)
       ? note.summary
       : NOT_DONE.get(note.state);
+  const ran =
+    note.name === 'run_command' &&
+    (note.state === 'interrupted' || (note.state === 'failed' && RAN.test(note.summary ?? '')));
   return {
     icon: 'error',
-    label: say(failed),
+    label: say(ran ? done : failed),
     ...(detail === undefined ? {} : { detail }),
     running: false,
   };

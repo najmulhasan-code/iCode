@@ -10,6 +10,8 @@ import {
 import {
   type ChangeAnswer,
   type ChangeNote,
+  type CommandAnswer,
+  type CommandNote,
   type ChangesNote,
   type ChatEntry,
   type ReplyPart,
@@ -344,7 +346,7 @@ function ToolStepLine({
 }: {
   note: ToolNote;
   live: boolean;
-  onDecide: (answer: ChangeAnswer) => void;
+  onDecide: (answer: ChangeAnswer | CommandAnswer) => void;
 }): ReactNode {
   const line = toolLine(note, live);
   const words = (
@@ -356,6 +358,14 @@ function ToolStepLine({
       </span>
     </p>
   );
+  if (note.command !== undefined) {
+    return (
+      <div className="flex flex-col gap-1">
+        {words}
+        <Command note={note.command} asking={live && note.command.waiting} onDecide={onDecide} />
+      </div>
+    );
+  }
   if (note.change === undefined) {
     return words;
   }
@@ -399,6 +409,81 @@ function ChangesLine({
         )}
       </div>
       {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
+    </div>
+  );
+}
+
+/**
+ * The command a tool request would run, whole, with every character that
+ * would not be seen named by its number. While the person is asked about
+ * it, it is open and has its answers under it. Afterwards it folds.
+ */
+function Command({
+  note,
+  asking,
+  onDecide,
+}: {
+  note: CommandNote;
+  asking: boolean;
+  onDecide: (answer: CommandAnswer) => void;
+}): ReactNode {
+  const [opened, setOpened] = useState(false);
+  const open = asking || opened;
+  return (
+    <div className="change flex flex-col gap-1 text-[12px]">
+      {!asking && (
+        <button
+          type="button"
+          aria-expanded={open}
+          className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
+          onClick={() => {
+            setOpened(!opened);
+          }}
+        >
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
+          Command
+        </button>
+      )}
+      {open && (
+        <div className="diff" role="group" aria-label="Command">
+          <div className="command-text" dir="ltr">
+            <Pieces pieces={linePieces(note.command)} />
+          </div>
+        </div>
+      )}
+      {asking && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AnswerButton
+            label="Run once"
+            icon="play"
+            primary
+            onClick={() => {
+              onDecide('accept');
+            }}
+          />
+          {note.always && (
+            <AnswerButton
+              label="Run, and always allow in this project"
+              icon="check-all"
+              onClick={() => {
+                onDecide('always');
+              }}
+            />
+          )}
+          <AnswerButton
+            label="Refuse"
+            icon="close"
+            onClick={() => {
+              onDecide('refuse');
+            }}
+          />
+          {!note.always && (
+            <span className="text-[var(--vscode-descriptionForeground)]">
+              This command is always shown first.
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

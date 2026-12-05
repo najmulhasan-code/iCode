@@ -2,12 +2,20 @@ import type { ApprovalAnswer, ChatUndoResult, StopReason } from '@icode/protocol
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
+  type AllowedCommand,
+  type CommandQuestion,
+  partsToAllow,
+  TurnCommandDecisions,
+} from './commandDecisions';
+import {
   CHANGE_ANSWERS,
   CHANGE_MODES,
   type ChangeAnswer,
   type ChangeMode,
   type ChangesNote,
   changedFiles,
+  COMMAND_ANSWERS,
+  type CommandAnswer,
   type ChatEntry,
   type ContextState,
   type PanelMessage,
@@ -53,6 +61,7 @@ export interface ChatBackend {
     onThinking?: (step: ThinkingStep) => void,
     onTool?: (step: ToolStep) => void,
     onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
+    onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd>;
   cancel(): void;
   /** Puts back the files a turn changed, and says what became of each. */
@@ -103,14 +112,23 @@ export interface ChangeSettings {
   readonly keepMode: (mode: ChangeMode) => void;
   /** Whether a file is open in the editor with changes that are not saved. */
   readonly unsaved: (root: string, path: string) => boolean;
+  /**
+   * The commands the person allowed to run without a question, for each
+   * folder, and the way to add to them. Without it every command that does
+   * more than look is asked about.
+   */
+  readonly commands?: {
+    readonly allowed: (root: string) => readonly AllowedCommand[];
+    readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
+  };
 }
 
 /** The request that is running: who asked, and the way to its waiting changes. */
 interface ActiveRequest {
   readonly port: PanelPort;
   readonly id: number;
-  /** The person's answer to the change of one tool request. */
-  readonly answer: (call: number, answer: ChangeAnswer) => void;
+  /** The person's answer to the change or the command of one tool request. */
+  readonly answer: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
   /** The person switched the mode. */
   readonly modeChanged: () => void;
   /** Nothing more is accepted for this request. */
@@ -387,7 +405,7 @@ export class ChatPanelController {
       // from the page it runs for. Any other is too late or not the person's.
       const { id, call, answer } = message;
       const active = this.#active;
-      const known = CHANGE_ANSWERS.find((one) => one === answer);
+      const known = [...CHANGE_ANSWERS, ...COMMAND_ANSWERS].find((one) => one === answer);
       if (
         active?.port === port &&
         active.id === id &&
@@ -918,21 +936,68 @@ export class ChatPanelController {
       }
       return decision;
     };
+    // The commands the person is asked about now, by tool request.
+    const askedCommands = new Map<
+      number,
+      { readonly question: CommandQuestion; readonly give: (answer: CommandAnswer) => void }
+    >();
+    const noteCommand = (question: CommandQuestion, waiting: boolean): void => {
+      const step: ToolStep = {
+        call: question.call,
+        step: 'command',
+        name: question.name,
+        command: question.command.command,
+        waiting,
+        always: (partsToAllow(question)?.length ?? 0) > 0,
+      };
+      parts = withTool(parts, step);
+      post({ type: 'tool', id, ...step });
+    };
+    const commandDecisions = new TurnCommandDecisions({
+      allowed: (root) => this.#changes?.commands?.allowed(root) ?? [],
+      allow: (root, allowed) => this.#changes?.commands?.allow(root, allowed),
+      showPerson: (question, answer) => {
+        // One tool request runs one command, and is asked about once.
+        if (askedCommands.has(question.call) || asked.has(question.call)) {
+          throw new Error('this tool request waits already');
+        }
+        askedCommands.set(question.call, { question, give: answer });
+        noteCommand(question, true);
+        return () => {
+          askedCommands.delete(question.call);
+          noteCommand(question, false);
+        };
+      },
+    });
+    const onCommand = (question: CommandQuestion): Promise<ApprovalAnswer> =>
+      commandDecisions.decide(question);
     const end = (): void => {
       over = true;
       decisions.end();
+      commandDecisions.end();
     };
     this.#active = {
       port,
       id,
       answer: (call, answer) => {
         const waits = asked.get(call);
-        if (waits === undefined) {
+        if (waits !== undefined) {
+          // An answer that is none for a change is none: the change goes on waiting.
+          const known = CHANGE_ANSWERS.find((one) => one === answer);
+          if (known !== undefined) {
+            asked.delete(call);
+            waits.give(known);
+            noteChange(waits.question, false);
+          }
           return;
         }
-        asked.delete(call);
-        waits.give(answer);
-        noteChange(waits.question, false);
+        const command = askedCommands.get(call);
+        const known = COMMAND_ANSWERS.find((one) => one === answer);
+        if (command !== undefined && known !== undefined) {
+          askedCommands.delete(call);
+          command.give(known);
+          noteCommand(command.question, false);
+        }
       },
       modeChanged: () => {
         decisions.modeChanged();
@@ -1027,6 +1092,7 @@ export class ChatPanelController {
             post({ type: 'tool', id, ...step });
           },
           onChange,
+          onCommand,
         );
       } finally {
         // On every way the request ends, no change waits any longer.

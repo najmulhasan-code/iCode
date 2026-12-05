@@ -1,0 +1,172 @@
+import type { ProposedCommand } from '@icode/protocol';
+import type { CommandAnswer } from './panelProtocol';
+
+/** A command the engine wants to run, as it asks the client about it. */
+export interface CommandQuestion {
+  /** The number of the tool call within its reply. */
+  readonly call: number;
+  /** The tool that would run it. */
+  readonly name: string;
+  readonly command: ProposedCommand;
+  /** Whether the engine holds that the person must be asked each time. */
+  readonly mustAsk: boolean;
+}
+
+/** One plain command the person allowed, as its words. */
+export type AllowedCommand = readonly string[];
+
+function same(a: AllowedCommand, b: AllowedCommand): boolean {
+  return a.length === b.length && a.every((word, at) => word === b[at]);
+}
+
+/**
+ * The parts of a command an answer of "always" would add to the person's
+ * list, or nothing when the command can never be allowed for good. Judged
+ * here as well, so that this does not rest on the engine's mark alone.
+ */
+export function partsToAllow(question: CommandQuestion): readonly AllowedCommand[] | undefined {
+  const { toAllow } = question.command;
+  return question.mustAsk || toAllow === undefined ? undefined : toAllow;
+}
+
+/**
+ * Whether a command runs without the person being asked: every part of it
+ * that does more than look is on their list, word for word.
+ */
+export function onTheList(question: CommandQuestion, list: readonly AllowedCommand[]): boolean {
+  const parts = partsToAllow(question);
+  return parts?.every((part) => list.some((rule) => same(rule, part))) ?? false;
+}
+
+/** The commands a value of the setting holds for a folder. */
+export function allowedCommandsOf(all: unknown, root: string): readonly (readonly string[])[] {
+  if (typeof all !== 'object' || all === null || Array.isArray(all) || !Object.hasOwn(all, root)) {
+    return [];
+  }
+  const list: unknown = (all as Record<string, unknown>)[root];
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  return list.filter(
+    (part): part is string[] =>
+      Array.isArray(part) && part.length > 0 && part.every((word) => typeof word === 'string'),
+  );
+}
+
+/** The value of the setting with commands added for a folder, each once. */
+export function withAllowedCommands(
+  all: unknown,
+  root: string,
+  parts: readonly (readonly string[])[],
+): Record<string, unknown> {
+  const kept =
+    typeof all === 'object' && all !== null && !Array.isArray(all)
+      ? (all as Record<string, unknown>)
+      : {};
+  const list = allowedCommandsOf(kept, root).map((part) => [...part]);
+  for (const part of parts) {
+    if (!list.some((one) => one.length === part.length && one.every((w, at) => w === part[at]))) {
+      list.push([...part]);
+    }
+  }
+  return { ...kept, [root]: list };
+}
+
+/** What the decisions need from the person's settings and the panel. */
+export interface CommandDecisionDependencies {
+  /** The commands the person allowed for a folder, as they are now. */
+  readonly allowed: (root: string) => readonly AllowedCommand[];
+  /** Adds commands to the person's list for a folder. */
+  readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
+  /**
+   * Shows a command to the person. `answer` is called with what they said.
+   * Anything said that is none of the answers counts as a refusal. Returns
+   * the way to take the question away from them, which is called at most
+   * once, when the turn ended before they answered. Only the first answer
+   * to a question counts.
+   */
+  readonly showPerson: (question: CommandQuestion, answer: (answer: unknown) => void) => () => void;
+}
+
+/**
+ * Decides for one turn of a chat what the engine is answered about each
+ * command. Its user makes one for every turn and calls `end` on every way
+ * the turn ends. A command runs without a question only when it is on the
+ * person's list, which is read each time. Any other is shown to them, in
+ * whatever mode changes to files are made: a command is not taken back by
+ * a discard.
+ */
+export class TurnCommandDecisions {
+  readonly #dependencies: CommandDecisionDependencies;
+  readonly #waiting = new Set<() => void>();
+  #ended = false;
+
+  constructor(dependencies: CommandDecisionDependencies) {
+    this.#dependencies = dependencies;
+  }
+
+  /** What the engine is answered about a command. */
+  async decide(question: CommandQuestion): Promise<'accept' | 'refuse'> {
+    const { allowed, allow, showPerson } = this.#dependencies;
+    const { root } = question.command;
+    if (this.#ended) {
+      return 'refuse';
+    }
+    if (onTheList(question, allowed(root))) {
+      return 'accept';
+    }
+    const said = await new Promise<CommandAnswer>((resolve) => {
+      let open = true;
+      const taking: { stop?: () => void } = {};
+      const end = (): void => {
+        // The turn ended first: the question is answered in their place and taken away.
+        if (!open) {
+          return;
+        }
+        open = false;
+        this.#waiting.delete(end);
+        resolve('refuse');
+        try {
+          taking.stop?.();
+        } catch {
+          // The panel may be gone. The answer stands.
+        }
+      };
+      this.#waiting.add(end);
+      taking.stop = showPerson(question, (answer) => {
+        // Only the first answer counts.
+        if (!open) {
+          return;
+        }
+        open = false;
+        this.#waiting.delete(end);
+        // Only a plain yes is a yes.
+        resolve(answer === 'accept' || answer === 'always' ? answer : 'refuse');
+      });
+    });
+    if (this.#hasEnded() || said === 'refuse') {
+      return 'refuse';
+    }
+    if (said === 'always') {
+      // A command that can never be allowed for good runs this once.
+      const parts = partsToAllow(question);
+      if (parts !== undefined && parts.length > 0) {
+        allow(root, parts);
+      }
+    }
+    return 'accept';
+  }
+
+  /** Read through a method because it changes while `decide` waits. */
+  #hasEnded(): boolean {
+    return this.#ended;
+  }
+
+  /** Says that the turn has ended or was stopped: no command is accepted for it any more. */
+  end(): void {
+    this.#ended = true;
+    for (const end of [...this.#waiting]) {
+      end();
+    }
+  }
+}

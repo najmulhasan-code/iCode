@@ -120,6 +120,8 @@ export class CoreProcess {
       client: { name: 'icode-vscode', version: clientVersion },
       // This client answers the core about every change to a file.
       approvals: true,
+      // And about every command, before it runs.
+      commands: true,
       ...(workspace === undefined ? {} : { workspace }),
     };
     try {

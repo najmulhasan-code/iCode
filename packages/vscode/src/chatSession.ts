@@ -27,6 +27,7 @@ import {
   type RequestId,
   RpcError,
   isChatApprovalParams,
+  isChatCommandApprovalParams,
   SET_MODEL_METHOD,
   type SetModelParams,
   type StopReason,
@@ -38,6 +39,7 @@ import {
   readRequestTiming,
 } from '@icode/protocol';
 import type { ChangeQuestion } from './changeDecisions';
+import type { CommandQuestion } from './commandDecisions';
 import type { CoreSession } from './coreProcess';
 import type { ToolStep } from './panelProtocol';
 import type { ModelSettings } from './settings';
@@ -123,6 +125,7 @@ interface ReplyListener {
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
   readonly onTool: ((step: ToolStep) => void) | undefined;
   readonly onChange: ((question: ChangeQuestion) => Promise<ApprovalAnswer>) | undefined;
+  readonly onCommand: ((question: CommandQuestion) => Promise<ApprovalAnswer>) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -224,23 +227,28 @@ export class ChatSession {
     }
     if (notification.method === CHAT_APPROVAL_METHOD) {
       const asked = notification.params;
-      if (!isChatApprovalParams(asked)) {
+      // A change to a file, or a command: whoever decides about it is asked.
+      let decide: (listener: ReplyListener) => Promise<ApprovalAnswer> | undefined;
+      if (isChatApprovalParams(asked)) {
+        const { call, name, change, mustAsk } = asked;
+        decide = (listener) => listener.onChange?.({ call, name, change, mustAsk });
+      } else if (isChatCommandApprovalParams(asked)) {
+        const { call, name, command, mustAsk } = asked;
+        decide = (listener) => listener.onCommand?.({ call, name, command, mustAsk });
+      } else {
         return;
       }
       const listener = this.#listenerOf(asked.requestId);
       if (listener === undefined) {
         return;
       }
-      const { call, name, change, mustAsk, approval } = asked;
-      // The core waits for an answer to every change it asks about. Where
-      // nothing decides, or deciding fails, the answer is that it is not made.
+      const { approval } = asked;
+      // The core waits for an answer to everything it asks about. Where
+      // nothing decides, or deciding fails, the answer is that it is not done.
       const refuse = (): ApprovalAnswer => 'refuse';
-      const deciding =
-        listener.onChange === undefined
-          ? Promise.resolve(refuse())
-          : Promise.resolve()
-              .then(() => listener.onChange?.({ call, name, change, mustAsk }) ?? refuse())
-              .catch(refuse);
+      const deciding = Promise.resolve()
+        .then(() => decide(listener) ?? refuse())
+        .catch(refuse);
       void deciding.then((decision) => {
         // Whatever was decided, the core is given one of its own answers:
         // any other would be turned away, and the change would go on waiting.
@@ -280,6 +288,8 @@ export class ChatSession {
    *   wants to make. Without it every change is refused. It is not told
    *   when the reply ends: the caller ends its own waiting on every way
    *   this method returns or throws.
+   * @param onCommand Decides the same about a command the core wants to
+   *   run. Without it every command is refused.
    * @throws ChatError with a message for the person using the editor.
    */
   async send(
@@ -288,6 +298,7 @@ export class ChatSession {
     onThinking?: (step: ThinkingStep) => void,
     onTool?: (step: ToolStep) => void,
     onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
+    onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd> {
     // One reply at a time: the settings sent to the core and the reply that
     // follows must belong to the same request.
@@ -361,6 +372,7 @@ export class ChatSession {
         onThinking,
         onTool,
         onChange,
+        onCommand,
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.

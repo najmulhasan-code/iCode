@@ -41,6 +41,22 @@ export interface ChangeNote {
   readonly must: boolean;
 }
 
+/** What the person can say about a command they are shown. */
+export const COMMAND_ANSWERS = ['accept', 'always', 'refuse'] as const;
+export type CommandAnswer = (typeof COMMAND_ANSWERS)[number];
+
+/**
+ * A command a tool request would run, as a chat shows it. While `waiting`,
+ * the person is asked about it. `always` says that they can allow it for
+ * good for this project; a command that cannot be read with certainty, or
+ * that changes how its own parts run, is asked about each time.
+ */
+export interface CommandNote {
+  readonly command: string;
+  readonly waiting: boolean;
+  readonly always: boolean;
+}
+
 /**
  * One request of the model for a tool, as a chat shows it. `call` tells the
  * requests of one reply apart. `target` and `summary` are short words of the
@@ -55,6 +71,8 @@ export interface ToolNote {
   readonly summary?: string;
   /** The change the request would make to a file, when it is one that changes a file. */
   readonly change?: ChangeNote;
+  /** The command the request would run, when the person was asked about it. */
+  readonly command?: CommandNote;
 }
 
 /** One step of a tool during a reply, as the engine tells it. */
@@ -65,6 +83,12 @@ export type ToolStep =
       readonly step: 'change';
       readonly name: string;
     } & ChangeNote)
+  /** The command the request would run, and whether the person is asked about it now. */
+  | ({
+      readonly call: number;
+      readonly step: 'command';
+      readonly name: string;
+    } & CommandNote)
   | {
       readonly call: number;
       readonly step: 'start';
@@ -143,6 +167,20 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     }
     return parts.map((part) => (part === known ? { ...known, change } : part));
   }
+  if (step.step === 'command') {
+    const command: CommandNote = {
+      command: step.command,
+      waiting: step.waiting,
+      always: step.always,
+    };
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, command }];
+    }
+    if (known.kind !== 'tool' || (known.state !== undefined && step.waiting)) {
+      return parts;
+    }
+    return parts.map((part) => (part === known ? { ...known, command } : part));
+  }
   if (step.step === 'start') {
     const target = step.target === undefined ? {} : { target: step.target };
     if (known === undefined) {
@@ -165,7 +203,10 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     return parts;
   }
   // With its end, a request is asked about no longer.
-  const settled = known.change === undefined ? {} : { change: { ...known.change, waiting: false } };
+  const settled = {
+    ...(known.change === undefined ? {} : { change: { ...known.change, waiting: false } }),
+    ...(known.command === undefined ? {} : { command: { ...known.command, waiting: false } }),
+  };
   return parts.map((part) => (part === known ? { ...known, ...settled, ...ended } : part));
 }
 
@@ -244,7 +285,7 @@ export type PanelMessage =
       readonly step: 'end';
       readonly elapsedMs: number;
     }
-  /** A tool the model asked for started, would change a file, or ended. */
+  /** A tool the model asked for started, would change a file or run a command, or ended. */
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }

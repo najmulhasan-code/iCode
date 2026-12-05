@@ -87,3 +87,44 @@ describe('the change of a tool request', () => {
     expect(withTool(parts, { ...asked, waiting: true })).toBe(parts);
   });
 });
+
+describe('the command of a tool request', () => {
+  const asked = {
+    call: 0,
+    step: 'command',
+    name: 'run_command',
+    command: 'npm test',
+    waiting: true,
+    always: true,
+  } as const;
+
+  it('is kept with the request, and waits no longer once the request ended', () => {
+    const waiting = withTool([], asked);
+    expect(waiting).toEqual([
+      {
+        kind: 'tool',
+        call: 0,
+        name: 'run_command',
+        command: { command: 'npm test', waiting: true, always: true },
+      },
+    ]);
+
+    const started = withTool(waiting, {
+      call: 0,
+      step: 'start',
+      name: 'run_command',
+      target: 'npm test',
+    });
+    const ended = withTool(started, {
+      call: 0,
+      step: 'end',
+      name: 'run_command',
+      state: 'succeeded',
+    });
+    expect(ended).toMatchObject([
+      { target: 'npm test', state: 'succeeded', command: { waiting: false } },
+    ]);
+    // Nothing that comes late makes it wait again.
+    expect(withTool(ended, asked)).toBe(ended);
+  });
+});

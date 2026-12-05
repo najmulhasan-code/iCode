@@ -1,5 +1,6 @@
 import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
 import * as vscode from 'vscode';
+import { allowedCommandsOf, withAllowedCommands } from './commandDecisions';
 import { CHANGE_MODES, type ChangeMode } from './panelProtocol';
 
 /** The model the user has chosen in the settings. The key is not a setting. */
@@ -51,6 +52,33 @@ export async function keepChangeMode(mode: ChangeMode): Promise<void> {
   await vscode.workspace
     .getConfiguration('icode')
     .update('edits', mode, vscode.ConfigurationTarget.Global);
+}
+
+/**
+ * The commands the person allowed to run without a question in a folder,
+ * each as its words, from their own settings only: a project they open
+ * must not be able to allow its own commands. Anything in the setting that
+ * is not a list of commands, each a list of words, is left out.
+ */
+export function readAllowedCommands(root: string): readonly (readonly string[])[] {
+  const all = vscode.workspace
+    .getConfiguration('icode')
+    .inspect<unknown>('allowedCommands')?.globalValue;
+  return allowedCommandsOf(all, root);
+}
+
+/** Adds commands to the person's list for a folder, in their own settings. */
+export async function keepAllowedCommands(
+  root: string,
+  parts: readonly (readonly string[])[],
+): Promise<void> {
+  const config = vscode.workspace.getConfiguration('icode');
+  const all = config.inspect<unknown>('allowedCommands')?.globalValue;
+  await config.update(
+    'allowedCommands',
+    withAllowedCommands(all, root, parts),
+    vscode.ConfigurationTarget.Global,
+  );
 }
 
 /** Name under which the key of a provider is kept in VS Code's secret storage. */

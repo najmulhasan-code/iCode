@@ -16,6 +16,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
+import type { CommandQuestion } from './commandDecisions';
 import type { ChangeMode, ToolStep } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
@@ -34,6 +35,8 @@ function fakeChat() {
     tool: (step: ToolStep) => void;
     /** Asks about a change, as the engine does. Resolves with what it is answered. */
     change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
+    /** Asks about a command, as the engine does. */
+    command: (question: CommandQuestion) => Promise<ApprovalAnswer>;
     end: (stopReason: StopReason, context?: ContextSize, timing?: Partial<RequestTiming>) => void;
     fail: (message: string, timing?: Partial<RequestTiming>) => void;
   }[] = [];
@@ -52,7 +55,7 @@ function fakeChat() {
     hold?: Promise<void> | undefined;
   } = { current: undefined, lost: new Set() };
   const backend: ChatBackend = {
-    send: (text, onText, onThinking, onTool, onChange) => {
+    send: (text, onText, onThinking, onTool, onChange, onCommand) => {
       if (state.current !== undefined && state.lost.has(state.current.id)) {
         return Promise.reject(new ConversationLostError());
       }
@@ -70,6 +73,7 @@ function fakeChat() {
           think: (step) => onThinking?.(step),
           tool: (step) => onTool?.(step),
           change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
+          command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
           end: (stopReason, context, timing) => {
             resolve({
               stopReason,
@@ -214,7 +218,11 @@ async function setup(mode: ChangeMode = 'ask') {
   const chat = fakeChat();
   const clock = { now: 1_000_000, elapsed: 5_000 };
   /** What the person's settings and editor hold. */
-  const editor = { kept: [] as ChangeMode[], unsaved: new Set<string>() };
+  const editor = {
+    kept: [] as ChangeMode[],
+    unsaved: new Set<string>(),
+    allowed: [] as (readonly string[])[],
+  };
   const controller = new ChatPanelController(chat.backend, {
     now: () => clock.now,
     elapsed: () => clock.elapsed,
@@ -224,6 +232,12 @@ async function setup(mode: ChangeMode = 'ask') {
         editor.kept.push(chosen);
       },
       unsaved: (_root, path) => editor.unsaved.has(path),
+      commands: {
+        allowed: (folder) => (folder === '/work' ? editor.allowed : []),
+        allow: (_folder, parts) => {
+          editor.allowed.push(...parts);
+        },
+      },
     },
   });
   const port = page(controller);
@@ -2047,5 +2061,170 @@ describe('what a reply changed in the files', () => {
     finish({ files: [], again: false });
     await settle();
     expect(noted(context).at(-1)?.changes.state).toBe('discarded');
+  });
+});
+
+describe('a command the model wants to run', () => {
+  const question = (
+    command = 'npm test',
+    // With null, the command can never be allowed for good.
+    toAllow: string[][] | null = [['npm', 'test']],
+  ): CommandQuestion => ({
+    call: 0,
+    name: 'run_command',
+    command: { kind: 'command', command, root: '/work', ...(toAllow === null ? {} : { toAllow }) },
+    mustAsk: toAllow === null,
+  });
+  const begin = (context: Context) => {
+    context.port.send(1, 'hi');
+    const send = context.sends.at(-1);
+    if (send === undefined) {
+      throw new Error('nothing was sent');
+    }
+    return send;
+  };
+  const steps = (context: Context) =>
+    context.port.posted.flatMap((message) =>
+      message.type === 'tool' && message.step === 'command' ? [message] : [],
+    );
+
+  it.each(['ask', 'auto'] as const)(
+    'is shown to the person in the mode %s, and runs once they say so',
+    async (mode) => {
+      const context = await setup(mode);
+      const answered = begin(context).command(question());
+      await settle();
+
+      expect(steps(context)).toMatchObject([
+        { id: 1, call: 0, name: 'run_command', command: 'npm test', waiting: true, always: true },
+      ]);
+      context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+
+      expect(await answered).toBe('accept');
+      expect(steps(context).map((step) => step.waiting)).toEqual([true, false]);
+      // Run once: nothing was added to the person's list.
+      expect(context.editor.allowed).toEqual([]);
+    },
+  );
+
+  it('does not run when the person refuses it', async () => {
+    const context = await setup();
+    const answered = begin(context).command(question());
+    await settle();
+
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+
+    expect(await answered).toBe('refuse');
+  });
+
+  it('is added to the list of the person with "always", and then runs without a question', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const first = send.command(question('npm test && ls', [['npm', 'test']]));
+    await settle();
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
+    expect(await first).toBe('accept');
+    expect(context.editor.allowed).toEqual([['npm', 'test']]);
+
+    expect(await send.command({ ...question(), call: 1 })).toBe('accept');
+    // The second was never shown as waiting.
+    expect(steps(context).filter((step) => step.call === 1)).toEqual([]);
+  });
+
+  it('runs without a question when every part of it only looks', async () => {
+    const context = await setup();
+
+    expect(await begin(context).command(question('ls -la', []))).toBe('accept');
+    expect(steps(context)).toEqual([]);
+  });
+
+  it('is asked about each time when it can never be allowed for good, whatever the list holds', async () => {
+    const context = await setup();
+    context.editor.allowed.push(['npm', 'test']);
+    const answered = begin(context).command(question('npm test > out.txt', null));
+    await settle();
+
+    expect(steps(context)).toMatchObject([{ waiting: true, always: false }]);
+    // An "always" for it runs it this once and adds nothing.
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
+    expect(await answered).toBe('accept');
+    expect(context.editor.allowed).toEqual([['npm', 'test']]);
+  });
+
+  it('is asked about when one of its parts is not on the list, word for word', async () => {
+    const context = await setup();
+    context.editor.allowed.push(['npm', 'test']);
+    const answered = begin(context).command(
+      question('npm test -- -u', [['npm', 'test', '--', '-u']]),
+    );
+    await settle();
+
+    expect(steps(context)).toMatchObject([{ waiting: true }]);
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+    expect(await answered).toBe('refuse');
+  });
+
+  it.each([
+    ['of another request', { type: 'decide', id: 2, call: 0, answer: 'accept' }],
+    ['that is one for a change only', { type: 'decide', id: 1, call: 0, answer: 'rest' }],
+    ['that is none of the answers', { type: 'decide', id: 1, call: 0, answer: 'yes' }],
+  ])('goes on waiting after an answer %s', async (_, message) => {
+    const context = await setup();
+    const answered = begin(context).command(question());
+    await settle();
+
+    context.controller.handle(context.port, message);
+    await settle();
+    expect(steps(context).map((step) => step.waiting)).toEqual([true]);
+
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+    expect(await answered).toBe('refuse');
+  });
+
+  it('is refused and no longer asked about when the person stops the reply', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const answered = send.command(question());
+    await settle();
+
+    context.controller.handle(context.port, { type: 'cancel' });
+    send.end('cancelled');
+
+    expect(await answered).toBe('refuse');
+    expect(steps(context).at(-1)).toMatchObject({ waiting: false });
+  });
+
+  it('is kept with the reply as a command that no longer waits', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const answered = send.command(question());
+    await settle();
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+    await answered;
+    send.tool({ call: 0, step: 'start', name: 'run_command', target: 'npm test' });
+    send.tool({
+      call: 0,
+      step: 'end',
+      name: 'run_command',
+      state: 'succeeded',
+      summary: 'exit code 0',
+    });
+    send.end('end');
+    await settle();
+
+    expect(context.port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      parts: [
+        {
+          kind: 'tool',
+          call: 0,
+          name: 'run_command',
+          target: 'npm test',
+          state: 'succeeded',
+          summary: 'exit code 0',
+          command: { command: 'npm test', waiting: false, always: true },
+        },
+      ],
+    });
   });
 });
