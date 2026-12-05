@@ -35,6 +35,8 @@ export interface Located {
   readonly exists: boolean;
   /** The folder of the workspace it is in, as the disk resolves it. */
   readonly root: string;
+  /** The same folder as the client gave it: the name the client knows it by. */
+  readonly folder: string;
 }
 
 /** Why a path is not used. Written for the model to read and act on. */
@@ -306,6 +308,7 @@ export class Workspace {
         return { refused: kept };
       }
     }
-    return { real, relative: names.join('/'), exists, root: inside.root };
+    const folder = this.#given[this.#roots.indexOf(inside.root)] ?? inside.root;
+    return { real, relative: names.join('/'), exists, root: inside.root, folder };
   }
 }

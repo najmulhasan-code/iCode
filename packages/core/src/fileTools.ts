@@ -33,17 +33,40 @@ export interface ReadReceipt {
 /** What a conversation has been shown of the files it read. */
 export class ReadLedger {
   readonly #receipts = new Map<string, ReadReceipt>();
+  readonly #writes = new Map<string, number>();
 
   /** The receipt of a file, by its real path, when it was read. */
   get(real: string): ReadReceipt | undefined {
     return this.#receipts.get(real);
   }
 
+  /** How often a tool of this conversation has written a file. Taken before a read, and given to `note`. */
+  written(real: string): number {
+    return this.#writes.get(real) ?? 0;
+  }
+
+  /**
+   * Puts the receipt of a file a tool of this conversation has just written
+   * in the place of the one it had: what the conversation knows of the file
+   * is now what was written.
+   */
+  replace(real: string, receipt: ReadReceipt): void {
+    this.#receipts.set(real, receipt);
+    this.#writes.set(real, this.written(real) + 1);
+  }
+
   /**
    * Notes lines that were given whole. Lines of the same version add up.
    * Lines of another version replace what was noted: the file changed.
+   *
+   * @param since What `written` said when the file was read. A read from
+   *   before a write that reaches the model after it is not noted: it showed
+   *   the file as it no longer is, and the newer receipt stays.
    */
-  note(real: string, hash: string, lines: readonly number[]): void {
+  note(real: string, hash: string, lines: readonly number[], since = this.written(real)): void {
+    if (since !== this.written(real)) {
+      return;
+    }
     const before = this.#receipts.get(real);
     const seen = new Set<number>(lines);
     if (before?.hash === hash) {
@@ -143,6 +166,7 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       if (!located.exists) {
         return failed(`Not read: there is no file ${name}.`);
       }
+      const since = ledger.written(located.real);
       // Opened once: what is judged is what is read, whatever becomes of
       // the name in between.
       let handle;
@@ -199,7 +223,7 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
           content: `${name} is empty.`,
           summary: 'empty',
           delivered: () => {
-            ledger.note(located.real, hash, []);
+            ledger.note(located.real, hash, [], since);
           },
         };
       }
@@ -247,7 +271,7 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
         // result that was cut or left out for want of room showed nothing
         // that an edit may rest on.
         delivered: () => {
-          ledger.note(located.real, hash, whole);
+          ledger.note(located.real, hash, whole, since);
         },
       };
     },
