@@ -53,3 +53,37 @@ describe('the parts of a reply', () => {
     expect(before).toEqual([{ kind: 'text', text: 'One' }]);
   });
 });
+
+describe('the change of a tool request', () => {
+  const change = {
+    kind: 'edit',
+    root: '/work',
+    path: 'a.ts',
+    line: 1,
+    before: [],
+    removed: ['one'],
+    added: ['two'],
+    after: [],
+    undoable: true,
+    guarded: false,
+  } as const;
+  const asked = { call: 0, step: 'change', name: 'edit_file', change, must: false } as const;
+  const begun = { call: 0, step: 'start', name: 'edit_file', target: 'a.ts' } as const;
+  const made = { call: 0, step: 'end', name: 'edit_file', state: 'succeeded' } as const;
+
+  it('joins its request, whichever of the two is told first', () => {
+    const note = { change, waiting: true, must: false };
+    const whole = [{ kind: 'tool', call: 0, name: 'edit_file', target: 'a.ts', change: note }];
+
+    expect(withTool(withTool([], begun), { ...asked, waiting: true })).toEqual(whole);
+    expect(withTool(withTool([], { ...asked, waiting: true }), begun)).toEqual(whole);
+  });
+
+  it('waits no longer once its request has ended, whatever is told late', () => {
+    let parts = withTool(withTool([], begun), { ...asked, waiting: true });
+    parts = withTool(parts, made);
+    expect(parts).toMatchObject([{ state: 'succeeded', change: { waiting: false } }]);
+
+    expect(withTool(parts, { ...asked, waiting: true })).toBe(parts);
+  });
+});

@@ -1,8 +1,7 @@
 import type { ApprovalAnswer, ProposedChange } from '@icode/protocol';
+import type { ChangeAnswer, ChangeMode } from './panelProtocol';
 
-/** How the person wants changes to their files made. */
-export const CHANGE_MODES = ['auto', 'ask'] as const;
-export type ChangeMode = (typeof CHANGE_MODES)[number];
+export { CHANGE_MODES, type ChangeMode } from './panelProtocol';
 
 /** A change the engine wants to make, as it asks the client about it. */
 export interface ChangeQuestion {
@@ -21,7 +20,17 @@ export interface ChangeQuestion {
  * also accepts the ordinary changes of the same turn, those that wait and
  * those that follow, until the mode is switched or the turn ends.
  */
-export type PersonAnswer = 'accept' | 'rest' | 'refuse';
+export type PersonAnswer = ChangeAnswer;
+
+/**
+ * Whether a change is always the person's to accept: the engine marks it,
+ * or it cannot be taken back, or it is to a file through which a change
+ * runs by itself. Judged here as well, so that this does not rest on the
+ * engine's word alone.
+ */
+export function alwaysAsked(question: ChangeQuestion): boolean {
+  return question.mustAsk || !question.change.undoable || question.change.guarded;
+}
 
 /** What the decisions need from the editor and the panel. */
 export interface ChangeDecisionDependencies {
@@ -85,15 +94,14 @@ export class TurnChangeDecisions {
   /** What the engine is answered about a change. */
   async decide(question: ChangeQuestion): Promise<ApprovalAnswer> {
     const { mode, unsaved, showPerson } = this.#dependencies;
-    const { root, path, undoable, guarded } = question.change;
+    const { root, path } = question.change;
     if (this.#ended) {
       return 'refuse';
     }
     if (unsaved(root, path)) {
       return 'unsaved';
     }
-    // Judged here as well, so that this does not rest on the engine's word alone.
-    const marked = question.mustAsk || !undoable || guarded;
+    const marked = alwaysAsked(question);
     if (!marked && (mode() === 'auto' || this.#rest)) {
       return 'accept';
     }

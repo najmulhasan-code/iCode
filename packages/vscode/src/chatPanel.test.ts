@@ -1,4 +1,10 @@
-import type { ContextSize, RequestTiming, StopReason } from '@icode/protocol';
+import type {
+  ApprovalAnswer,
+  ContextSize,
+  ProposedChange,
+  RequestTiming,
+  StopReason,
+} from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type ChatBackend, ChatPanelController, type PanelMessage } from './chatPanel';
 import {
@@ -7,7 +13,8 @@ import {
   type ConversationRef,
   type ThinkingStep,
 } from './chatSession';
-import type { ToolStep } from './panelProtocol';
+import type { ChangeQuestion } from './changeDecisions';
+import type { ChangeMode, ToolStep } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -23,6 +30,8 @@ function fakeChat() {
     piece: (text: string) => void;
     think: (step: ThinkingStep) => void;
     tool: (step: ToolStep) => void;
+    /** Asks about a change, as the engine does. Resolves with what it is answered. */
+    change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
     end: (stopReason: StopReason, context?: ContextSize, timing?: Partial<RequestTiming>) => void;
     fail: (message: string, timing?: Partial<RequestTiming>) => void;
   }[] = [];
@@ -36,7 +45,7 @@ function fakeChat() {
     hold?: Promise<void> | undefined;
   } = { current: undefined, lost: new Set() };
   const backend: ChatBackend = {
-    send: (text, onText, onThinking, onTool) => {
+    send: (text, onText, onThinking, onTool, onChange) => {
       if (state.current !== undefined && state.lost.has(state.current.id)) {
         return Promise.reject(new ConversationLostError());
       }
@@ -51,6 +60,7 @@ function fakeChat() {
           piece: onText,
           think: (step) => onThinking?.(step),
           tool: (step) => onTool?.(step),
+          change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
           end: (stopReason, context, timing) => {
             resolve({ stopReason, ...timing, ...(context === undefined ? {} : { context }) });
           },
@@ -111,9 +121,12 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       state.returned.push(id);
     }
   };
+  /** The modes the page was told, in order. */
+  const modes: ChangeMode[] = [];
   const port = {
     posted,
     shows,
+    modes,
     get key() {
       return state.key;
     },
@@ -127,6 +140,10 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
         } else {
           confirm(message);
         }
+        return;
+      }
+      if (message.type === 'mode') {
+        modes.push(message.mode);
         return;
       }
       posted.push(message);
@@ -175,17 +192,26 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
   return port;
 }
 
-async function setup() {
+async function setup(mode: ChangeMode = 'ask') {
   const chat = fakeChat();
   const clock = { now: 1_000_000, elapsed: 5_000 };
+  /** What the person's settings and editor hold. */
+  const editor = { kept: [] as ChangeMode[], unsaved: new Set<string>() };
   const controller = new ChatPanelController(chat.backend, {
     now: () => clock.now,
     elapsed: () => clock.elapsed,
+    changes: {
+      mode: () => mode,
+      keepMode: (chosen) => {
+        editor.kept.push(chosen);
+      },
+      unsaved: (_root, path) => editor.unsaved.has(path),
+    },
   });
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port };
+  return { ...chat, clock, controller, port, editor };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -1553,5 +1579,234 @@ describe('the tools of the model', () => {
       { kind: 'reply', text: '', parts: done },
       { kind: 'error' },
     ]);
+  });
+});
+
+describe('a change to a file', () => {
+  const CHANGE: ProposedChange = {
+    kind: 'edit',
+    root: '/work',
+    path: 'src/a.ts',
+    line: 1,
+    before: [],
+    removed: ['one'],
+    added: ['two'],
+    after: [],
+    undoable: true,
+    guarded: false,
+  };
+  const question = (more: Partial<ChangeQuestion> = {}): ChangeQuestion => ({
+    call: 0,
+    name: 'edit_file',
+    change: CHANGE,
+    mustAsk: false,
+    ...more,
+  });
+  /** The steps the page was told about the change of a tool request: whether it waits. */
+  const waits = (context: Context): boolean[] =>
+    context.port.posted.flatMap((message) =>
+      message.type === 'tool' && message.step === 'change' ? [message.waiting] : [],
+    );
+  const begin = (context: Context) => {
+    context.port.send(1, 'hi');
+    const send = context.sends.at(-1);
+    if (send === undefined) {
+      throw new Error('nothing was sent');
+    }
+    return send;
+  };
+
+  it('tells a page that opens how changes are made', async () => {
+    expect((await setup('auto')).port.modes).toEqual(['auto']);
+    expect((await setup()).port.modes).toEqual(['ask']);
+  });
+
+  it('is shown to the person and made once they accept it, in the mode that asks', async () => {
+    const context = await setup();
+    const send = begin(context);
+
+    const answered = send.change(question());
+    await settle();
+    expect(context.port.posted.at(-1)).toMatchObject({
+      type: 'tool',
+      id: 1,
+      call: 0,
+      step: 'change',
+      name: 'edit_file',
+      change: CHANGE,
+      waiting: true,
+      must: false,
+    });
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+
+    expect(await answered).toBe('accept');
+    expect(waits(context)).toEqual([true, false]);
+  });
+
+  it('is not made when the person refuses it', async () => {
+    const context = await setup();
+    const answered = begin(context).change(question());
+    await settle();
+
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+
+    expect(await answered).toBe('refuse');
+  });
+
+  it('is made at once and shown as made, in the mode that does not ask', async () => {
+    const context = await setup('auto');
+
+    expect(await begin(context).change(question())).toBe('accept');
+    expect(waits(context)).toEqual([false]);
+  });
+
+  it('waits for the person in either mode when it is one that is always shown first', async () => {
+    const context = await setup('auto');
+    const answered = begin(context).change(question({ change: { ...CHANGE, undoable: false } }));
+    await settle();
+
+    expect(context.port.posted.at(-1)).toMatchObject({ step: 'change', waiting: true, must: true });
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+    expect(await answered).toBe('accept');
+  });
+
+  it('is not made to a file that is open with changes that are not saved', async () => {
+    const context = await setup('auto');
+    context.editor.unsaved.add('src/a.ts');
+
+    expect(await begin(context).change(question())).toBe('unsaved');
+    expect(waits(context)).toEqual([false]);
+  });
+
+  it.each([
+    ['of another request', { type: 'decide', id: 2, call: 0, answer: 'accept' }],
+    ['of another tool request', { type: 'decide', id: 1, call: 1, answer: 'accept' }],
+    ['that is none of the answers', { type: 'decide', id: 1, call: 0, answer: 'yes' }],
+    ['without a tool request', { type: 'decide', id: 1, answer: 'accept' }],
+  ])('goes on waiting after an answer %s', async (_, message) => {
+    const context = await setup();
+    const answered = begin(context).change(question());
+    await settle();
+
+    context.controller.handle(context.port, message);
+    await settle();
+    expect(waits(context)).toEqual([true]);
+
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+    expect(await answered).toBe('refuse');
+  });
+
+  it('is refused, and asked about no longer, when the person stops the reply', async () => {
+    const context = await setup();
+    const answered = begin(context).change(question());
+    await settle();
+
+    context.controller.handle(context.port, { type: 'cancel' });
+
+    expect(await answered).toBe('refuse');
+    expect(waits(context)).toEqual([true, false]);
+    expect(context.cancels()).toBe(1);
+  });
+
+  it('is refused when the reply ends while it waits, and is kept with the chat as not waiting', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const answered = send.change(question());
+    await settle();
+
+    send.end('end');
+    await settle();
+
+    expect(await answered).toBe('refuse');
+    const reply = context.port.posted.at(-1);
+    expect(reply).toMatchObject({
+      type: 'end',
+      parts: [{ kind: 'tool', call: 0, change: { change: CHANGE, waiting: false, must: false } }],
+    });
+    // An answer that comes after the end reaches nothing.
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+  });
+
+  it('is refused when it comes after the reply was stopped', async () => {
+    const context = await setup('auto');
+    const send = begin(context);
+    context.controller.handle(context.port, { type: 'cancel' });
+
+    expect(await send.change(question())).toBe('refuse');
+  });
+
+  it('accepts the rest of the turn with one answer, and asks again in the next turn', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const first = send.change(question());
+    await settle();
+    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'rest' });
+    expect(await first).toBe('accept');
+
+    expect(await send.change(question({ call: 1 }))).toBe('accept');
+    send.end('end');
+    await settle();
+
+    context.port.send(2, 'more');
+    const next = context.sends.at(-1)?.change(question());
+    await settle();
+    expect(context.port.posted.at(-1)).toMatchObject({ id: 2, step: 'change', waiting: true });
+    context.sends.at(-1)?.end('end');
+    expect(await next).toBe('refuse');
+  });
+
+  describe('and a switch of the mode', () => {
+    it('from the page is kept, told back, and lets the change that waits through', async () => {
+      const context = await setup();
+      const answered = begin(context).change(question());
+      await settle();
+
+      context.controller.handle(context.port, { type: 'mode', mode: 'auto' });
+
+      expect(await answered).toBe('accept');
+      expect(context.editor.kept).toEqual(['auto']);
+      expect(context.port.modes).toEqual(['ask', 'auto']);
+      expect(waits(context)).toEqual([true, false]);
+    });
+
+    it('from the page to no known mode changes nothing', async () => {
+      const context = await setup();
+
+      context.controller.handle(context.port, { type: 'mode', mode: 'always' });
+      context.controller.handle(context.port, { type: 'mode' });
+
+      expect(context.editor.kept).toEqual([]);
+      expect(context.port.modes).toEqual(['ask']);
+    });
+
+    it('from the settings counts at once, and the same mode again changes nothing', async () => {
+      const context = await setup();
+      const send = begin(context);
+      const first = send.change(question());
+      await settle();
+      context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'rest' });
+      await first;
+
+      // The settings saying what the panel was told: the rest of the turn stays accepted.
+      context.controller.setMode('ask');
+      expect(await send.change(question({ call: 1 }))).toBe('accept');
+      expect(context.port.modes).toEqual(['ask']);
+
+      context.controller.setMode('auto');
+      expect(context.port.modes).toEqual(['ask', 'auto']);
+      expect(context.editor.kept).toEqual([]);
+      expect(await send.change(question({ call: 2 }))).toBe('accept');
+    });
+
+    it('to the mode that asks is asked about the next change', async () => {
+      const context = await setup('auto');
+      const send = begin(context);
+
+      context.controller.setMode('ask');
+      void send.change(question());
+      await settle();
+
+      expect(waits(context)).toEqual([true]);
+    });
   });
 });

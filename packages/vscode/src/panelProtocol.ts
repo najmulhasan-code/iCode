@@ -115,17 +115,15 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     return parts.map((part) => (part === known ? { ...known, change } : part));
   }
   if (step.step === 'start') {
-    return known === undefined
-      ? [
-          ...parts,
-          {
-            kind: 'tool',
-            call: step.call,
-            name: step.name,
-            ...(step.target === undefined ? {} : { target: step.target }),
-          },
-        ]
-      : parts;
+    const target = step.target === undefined ? {} : { target: step.target };
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, ...target }];
+    }
+    // A request known only by its change so far learns what it works on.
+    if (known.kind !== 'tool' || known.state !== undefined || known.target !== undefined) {
+      return parts;
+    }
+    return parts.map((part) => (part === known ? { ...known, ...target } : part));
   }
   const ended = {
     state: step.state,

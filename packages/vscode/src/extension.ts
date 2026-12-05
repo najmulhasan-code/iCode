@@ -11,7 +11,8 @@ import {
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
 import { CoreProcess } from './coreProcess';
-import { readModelSettings, secretName } from './settings';
+import { keepChangeMode, readChangeMode, readModelSettings, secretName } from './settings';
+import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
@@ -104,6 +105,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   });
   routes.chat = session;
   const panel = new ChatPanelController(session, {
+    changes: {
+      mode: readChangeMode,
+      keepMode: (mode) => {
+        // A mode that could not be kept still counts in this window.
+        keepChangeMode(mode).catch(() => undefined);
+      },
+      unsaved: (root, path) =>
+        isOpenUnsaved(
+          vscode.workspace.textDocuments
+            .filter((document) => document.isDirty && document.uri.scheme === 'file')
+            .map((document) => document.uri.fsPath),
+          root,
+          path,
+        ),
+    },
     actions: {
       copy: async (text) => {
         await vscode.env.clipboard.writeText(text);
@@ -126,6 +142,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     // The panel keeps its conversation while the view is hidden.
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatView, {
       webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.workspace.onDidChangeConfiguration((changed) => {
+      if (changed.affectsConfiguration('icode.edits')) {
+        panel.setMode(readChangeMode());
+      }
     }),
     vscode.commands.registerCommand('icode.setApiKey', () => setApiKey(context.secrets)),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
