@@ -40,6 +40,7 @@ const CHANGED_SINCE = 'it was changed since the turn';
 const TOO_LARGE = 'what it held before was too large to keep';
 const NOT_READ = 'it cannot be read as it is now';
 const UNSAVED = 'it has unsaved changes in the editor';
+const FAILED = 'it could not be taken back for now';
 
 interface KeptFile {
   readonly real: string;
@@ -270,110 +271,126 @@ export class TurnChanges implements ChangeRecorder {
       if ([...open].some((name) => !ofTurn.has(name))) {
         return 'out-of-date';
       }
+      // From here on files may leave what is kept, however this ends: the
+      // name of the list that was looked at counts no longer.
+      kept.stamp = newStamp();
       const done: UndoneFile[] = [];
       for (const file of [...kept.files.values()]) {
-        const { real, folder, path } = file;
-        /** Left for good: nothing of it is kept any longer. */
-        const left = (why: string): void => {
-          kept.files.delete(real);
-          done.push({ folder, path, state: 'left', why });
-        };
-        /** Left for now: it stays kept, and can be asked for again. */
-        const leftForNow = (why: string): void => {
-          done.push({ folder, path, state: 'left', why });
-        };
-        if (file.broken !== undefined) {
-          left(file.broken);
-          continue;
-        }
-        if (open.has(nameOf(folder, path))) {
-          leftForNow(UNSAVED);
-          continue;
-        }
-        /** What the file holds now: still what the turn left, something else, or not to be read. */
-        const look = async (): Promise<{ mode: number } | 'changed' | 'unread'> => {
-          const now = await readForChange(real, path);
-          if ('content' in now) {
-            return 'unread';
-          }
-          return hashOf(now.bytes) === file.last ? { mode: now.mode } : 'changed';
-        };
-        // Gone: a file the turn made is then as taking it back would leave
-        // it, and a file that was there is not made anew over the person's
-        // own taking it away.
-        const gone = await lstat(real).then(
-          () => false,
-          (error: unknown) => (error as { code?: string }).code === 'ENOENT',
-        );
-        if (gone) {
-          if (file.existed) {
-            left('it is no longer there');
-          } else {
-            kept.files.delete(real);
-            this.#ledger.forget(real);
-            done.push({ folder, path, state: 'removed' });
-          }
-          continue;
-        }
-        const now = await look();
-        if (now === 'changed') {
-          left(CHANGED_SINCE);
-          continue;
-        }
-        if (now === 'unread') {
-          leftForNow(NOT_READ);
-          continue;
-        }
-        if (!file.existed) {
-          const taken = await removed(real, look);
-          if (taken === 'changed') {
-            left(CHANGED_SINCE);
-            continue;
-          }
-          if (taken !== 'removed') {
-            leftForNow(taken === 'unread' ? NOT_READ : 'another program holds the file');
-            continue;
-          }
-          kept.files.delete(real);
-          this.#ledger.forget(real);
-          done.push({ folder, path, state: 'removed' });
-          continue;
-        }
-        if (file.before === undefined) {
-          // Never the case for a file that was there and is not marked:
-          // said all the same, so that nothing is ever put back as empty.
-          left(TOO_LARGE);
-          continue;
-        }
+        const { folder, path } = file;
+        const told = done.length;
         try {
-          // A file the person has since kept from being written stays as it is.
-          await access(real, constants.W_OK);
+          await this.#back(kept, file, open.has(nameOf(folder, path)), done);
         } catch {
-          leftForNow('it may not be written');
-          continue;
+          // Whatever failed, the files before this one are answered for.
+          // This one stays kept, unless what became of it was said already.
+          if (done.length === told) {
+            done.push({ folder, path, state: 'left', why: FAILED });
+          }
         }
-        const problem = await putInPlace(
-          real,
-          file.before,
-          now.mode,
-          async () => typeof (await look()) === 'object',
-          () => false,
-        );
-        if (problem !== undefined) {
-          leftForNow(problem);
-          continue;
-        }
-        kept.files.delete(real);
-        this.#ledger.forget(real);
-        done.push({ folder, path, state: 'restored' });
       }
       if (this.#kept === kept && kept.files.size === 0) {
         this.#kept = undefined;
       }
-      // What is left is another list than the one that was looked at.
-      kept.stamp = newStamp();
       return done;
     });
+  }
+
+  /** Takes one file of a turn back, and adds what became of it to `done`. */
+  async #back(kept: KeptTurn, file: KeptFile, unsaved: boolean, done: UndoneFile[]): Promise<void> {
+    const { real, folder, path } = file;
+    /** Left for good: nothing of it is kept any longer. */
+    const left = (why: string): void => {
+      kept.files.delete(real);
+      done.push({ folder, path, state: 'left', why });
+    };
+    /** Left for now: it stays kept, and can be asked for again. */
+    const leftForNow = (why: string): void => {
+      done.push({ folder, path, state: 'left', why });
+    };
+    if (file.broken !== undefined) {
+      left(file.broken);
+      return;
+    }
+    if (unsaved) {
+      leftForNow(UNSAVED);
+      return;
+    }
+    /** What the file holds now: still what the turn left, something else, or not to be read. */
+    const look = async (): Promise<{ mode: number } | 'changed' | 'unread'> => {
+      const now = await readForChange(real, path);
+      if ('content' in now) {
+        return 'unread';
+      }
+      return hashOf(now.bytes) === file.last ? { mode: now.mode } : 'changed';
+    };
+    // Gone: a file the turn made is then as taking it back would leave
+    // it, and a file that was there is not made anew over the person's
+    // own taking it away.
+    const gone = await lstat(real).then(
+      () => false,
+      (error: unknown) => (error as { code?: string }).code === 'ENOENT',
+    );
+    if (gone) {
+      if (file.existed) {
+        left('it is no longer there');
+      } else {
+        kept.files.delete(real);
+        this.#ledger.forget(real);
+        done.push({ folder, path, state: 'removed' });
+      }
+      return;
+    }
+    const now = await look();
+    if (now === 'changed') {
+      left(CHANGED_SINCE);
+      return;
+    }
+    if (now === 'unread') {
+      leftForNow(NOT_READ);
+      return;
+    }
+    if (!file.existed) {
+      const taken = await removed(real, look);
+      if (taken === 'changed') {
+        left(CHANGED_SINCE);
+        return;
+      }
+      if (taken !== 'removed') {
+        leftForNow(taken === 'unread' ? NOT_READ : 'another program holds the file');
+        return;
+      }
+      kept.files.delete(real);
+      this.#ledger.forget(real);
+      done.push({ folder, path, state: 'removed' });
+      return;
+    }
+    if (file.before === undefined) {
+      // Never the case for a file that was there and is not marked:
+      // said all the same, so that nothing is ever put back as empty.
+      left(TOO_LARGE);
+      return;
+    }
+    try {
+      // A file the person has since kept from being written stays as it is.
+      await access(real, constants.W_OK);
+    } catch {
+      leftForNow('it may not be written');
+      return;
+    }
+    const problem = await putInPlace(
+      real,
+      file.before,
+      now.mode,
+      async () => typeof (await look()) === 'object',
+      () => false,
+    );
+    if (problem !== undefined) {
+      leftForNow(problem);
+      return;
+    }
+    kept.files.delete(real);
+    this.#ledger.forget(real);
+    done.push({ folder, path, state: 'restored' });
   }
 }
 

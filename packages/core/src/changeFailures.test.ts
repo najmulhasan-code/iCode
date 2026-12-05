@@ -25,6 +25,10 @@ const hooks = vi.hoisted(() => ({
   /** Called in the place of writing the content of a new file, with the real writing. */
   write: undefined as
     ((path: string, real: (bytes: Uint8Array) => Promise<void>) => Promise<void>) | undefined,
+  /** Called before a name is looked at on the disk, with its path. */
+  looking: undefined as ((path: string) => void) | undefined,
+  /** Whether closing a file that was opened to be read fails, once it is closed. */
+  closeFails: false,
   renames: 0,
 }));
 
@@ -38,9 +42,20 @@ vi.mock('node:fs/promises', async (original) => {
       hooks.renames += 1;
       return real.rename(from, to);
     },
+    lstat: ((path: string, options?: { bigint: true }) => {
+      hooks.looking?.(path);
+      return real.lstat(path, options);
+    }) as Disk['lstat'],
     open: async (path: string, flags: string, mode?: number) => {
       hooks.opening?.(path, flags);
       const handle = await real.open(path, flags, mode);
+      if (hooks.closeFails && flags === 'r') {
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          await close();
+          throw new Error('closing failed');
+        };
+      }
       const sync = hooks.sync;
       if (sync !== undefined && flags === 'wx') {
         handle.sync = () => sync(path);
@@ -74,6 +89,8 @@ afterEach(async () => {
   hooks.unlink = undefined;
   hooks.opening = undefined;
   hooks.sync = undefined;
+  hooks.looking = undefined;
+  hooks.closeFails = false;
   hooks.write = undefined;
   hooks.renames = 0;
   vi.restoreAllMocks();
@@ -166,6 +183,71 @@ describe('taking back a file a turn made, while another program holds it', () =>
     expect(await text('src/new.ts')).toBe('mine\n');
     // Changed for good: nothing of it is kept any longer.
     expect(changes.turn).toBe(undefined);
+  });
+});
+
+describe('taking a turn back when the disk fails part of the way', () => {
+  const twoFiles = async () => {
+    const made = await project({});
+    made.changes.begin('t1');
+    await (await made.proposeCreate('src/a.ts', 'x\n')).apply();
+    await (await made.proposeCreate('src/b.ts', 'x\n')).apply();
+    made.changes.end('t1');
+    const kept = made.changes.files('t1');
+    if (typeof kept !== 'object') {
+      throw new Error('nothing is kept');
+    }
+    return { ...made, stamp: kept.stamp };
+  };
+
+  it('answers for the files before the failure, and keeps the one it failed on', async () => {
+    const { root, changes, stamp } = await twoFiles();
+    hooks.looking = (path) => {
+      if (path.endsWith('b.ts')) {
+        throw new Error('the disk failed');
+      }
+    };
+
+    const done = await changes.undo('t1', stamp, []);
+
+    expect(done).toEqual([
+      { folder: root, path: 'src/a.ts', state: 'removed' },
+      { folder: root, path: 'src/b.ts', state: 'left', why: 'it could not be taken back for now' },
+    ]);
+    // The list that was looked at is no longer what is kept: its name counts no more.
+    hooks.looking = undefined;
+    expect(await changes.undo('t1', stamp, [])).toBe('out-of-date');
+    expect(await readdir(join(root, 'src'))).toEqual(['b.ts']);
+    // Looked at again, the rest is taken back.
+    expect(await back(changes, 't1')).toEqual([
+      { folder: root, path: 'src/b.ts', state: 'removed' },
+    ]);
+  });
+
+  it('is not stopped by a file that was read and then fails to close', async () => {
+    const { root, changes, stamp } = await twoFiles();
+    hooks.closeFails = true;
+
+    const done = await changes.undo('t1', stamp, []);
+
+    expect(done).toEqual([
+      { folder: root, path: 'src/a.ts', state: 'removed' },
+      { folder: root, path: 'src/b.ts', state: 'removed' },
+    ]);
+    expect(await readdir(join(root, 'src'))).toEqual([]);
+  });
+
+  it('lets the name of the list go before any file is touched', async () => {
+    const { root, changes, stamp } = await twoFiles();
+    const unsaved = [
+      { folder: root, path: 'src/a.ts' },
+      { folder: root, path: 'src/b.ts' },
+    ];
+    // Nothing leaves the list, and it is still another undo than the one looked at for.
+    await changes.undo('t1', stamp, unsaved);
+
+    expect(await changes.undo('t1', stamp, [])).toBe('out-of-date');
+    expect(await readdir(join(root, 'src'))).toEqual(['a.ts', 'b.ts']);
   });
 });
 
