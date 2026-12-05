@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { runTurn } from './agentLoop.js';
 import { READ_LIMITS, ReadLedger, readFileTool } from './fileTools.js';
+import { textMessage } from './model.js';
+import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 import { Workspace } from './workspace.js';
 
 const folders: string[] = [];
@@ -23,12 +26,35 @@ async function project(files: Readonly<Record<string, string | Uint8Array>>) {
   const workspace = await Workspace.open([root]);
   const ledger = new ReadLedger();
   const tool = readFileTool(workspace, ledger);
-  const read = (input: Record<string, unknown>) => tool.run(input, new AbortController().signal);
+  /** Runs the tool without telling it that the result reached a model. */
+  const ask = (input: Record<string, unknown>) => tool.run(input, new AbortController().signal);
+  /** Runs the tool as a turn does when the result goes to the model whole. */
+  const read = async (input: Record<string, unknown>) => {
+    const { delivered, ...result } = await ask(input);
+    delivered?.();
+    return result;
+  };
+  /** Runs the tool in a turn of a model that asks for it once. */
+  const inTurn = (
+    input: Record<string, unknown>,
+    more: Partial<Parameters<typeof runTurn>[0]> = {},
+    replies: readonly ScriptedReply[] = [
+      { steps: [{ tool: 'read_file', input }] },
+      { steps: [{ text: 'Done.' }] },
+    ],
+  ) =>
+    runTurn({
+      model: createScriptedModel(replies),
+      tools: [tool],
+      messages: [textMessage('user', 'Read it.')],
+      signal: new AbortController().signal,
+      ...more,
+    });
   const receipt = async (name: string) => {
     const located = await workspace.locate(name, 'read');
     return 'real' in located ? ledger.get(located.real) : undefined;
   };
-  return { root, tool, read, receipt };
+  return { root, tool, ask, read, inTurn, receipt };
 }
 const numbered = (count: number) =>
   Array.from({ length: count }, (_, index) => `line ${String(index + 1)}`).join('\n');
@@ -218,5 +244,71 @@ describe('read_file', () => {
     );
     expect(tool.changes).toBe(false);
     expect(tool.target?.({ path: 'src/a.ts' })).toBe('src/a.ts');
+  });
+});
+
+describe('what a conversation is noted to have been shown', () => {
+  const text = `${numbered(200)}\n`;
+  const hash = createHash('sha256').update(text).digest('hex');
+
+  it('is nothing while the result has not reached the model', async () => {
+    const { ask, receipt } = await project({ 'src/a.ts': text });
+
+    const result = await ask({ path: 'src/a.ts' });
+
+    expect(result.content).toContain('lines 1 to 200 of 200');
+    expect(await receipt('src/a.ts')).toBeUndefined();
+  });
+
+  it('is the lines of a result a turn gave to the model whole', async () => {
+    const { inTurn, receipt } = await project({ 'src/a.ts': text });
+
+    await inTurn({ path: 'src/a.ts' });
+
+    expect(await receipt('src/a.ts')).toStrictEqual({ hash, ranges: [[1, 200]] });
+  });
+
+  it('is nothing when the turn cut the result to the room of a step', async () => {
+    const { inTurn, receipt } = await project({ 'src/a.ts': text });
+
+    const outcome = await inTurn({ path: 'src/a.ts' }, { bounds: { maxStepResultBytes: 1200 } });
+
+    expect(JSON.stringify(outcome.messages)).toContain('[The result was cut here');
+    expect(await receipt('src/a.ts')).toBeUndefined();
+  });
+
+  it('is nothing when the turn left the result out for want of room', async () => {
+    const { inTurn, receipt } = await project({ 'src/a.ts': text });
+
+    const outcome = await inTurn(
+      { path: 'src/a.ts' },
+      { contextTokens: 3000, bounds: { replyReserveTokens: 500 } },
+      [
+        {
+          steps: [{ tool: 'read_file', input: { path: 'src/a.ts' } }],
+          usage: { inputTokens: 2600, outputTokens: 10 },
+        },
+        { steps: [{ text: 'never asked' }] },
+      ],
+    );
+
+    expect(JSON.stringify(outcome.messages)).toContain('Its result is left out');
+    expect(await receipt('src/a.ts')).toBeUndefined();
+  });
+
+  it('is nothing when the reply was stopped while the file was read', async () => {
+    const { inTurn, receipt, tool } = await project({ 'src/a.ts': text });
+    const stop = new AbortController();
+    const run = tool.run.bind(tool);
+    tool.run = async (input, signal) => {
+      const result = await run(input, signal);
+      stop.abort();
+      return result;
+    };
+
+    const outcome = await inTurn({ path: 'src/a.ts' }, { signal: stop.signal });
+
+    expect(outcome.invocations.map((invocation) => invocation.state)).toEqual(['interrupted']);
+    expect(await receipt('src/a.ts')).toBeUndefined();
   });
 });
