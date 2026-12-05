@@ -22,13 +22,13 @@ export const CHAT_THINKING_METHOD = 'chat/thinking';
 export const CHAT_TOOL_METHOD = 'chat/tool';
 
 /**
- * Notification from the core: a change waits for the person. The client
- * shows it and answers with `chat/approve`. Sent only to a client that
- * said at `initialize` that it does this.
+ * Notification from the core: a change waits for an answer. The client
+ * answers with `chat/approve`, for the person or with what they said.
+ * Sent only to a client that said at `initialize` that it does this.
  */
 export const CHAT_APPROVAL_METHOD = 'chat/approval';
 
-/** Request from a client: what the person decided about a change that waits. */
+/** Request from a client: the answer to a change that waits. */
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
 /**
@@ -281,25 +281,24 @@ export interface ChatApprovalParams {
    * chose: the change cannot be taken back, or it is to a file through
    * which a change runs by itself. A client never accepts such a change
    * for the person. It may still answer that the file is not saved, or
-   * refuse it when the request has ended.
+   * refuse it without asking.
    *
    * For every other change the client decides. Whether the person wants
    * to be asked about each change is theirs to choose, and the client
-   * keeps that choice: the engine does not know it. The choice counts for
-   * every change that is not answered yet. It is the person's own, taken
-   * from their own settings and never from a setting of the workspace,
-   * which a project they open could carry. A client that answers for the
-   * person answers `unsaved` when the file is open with changes that are
-   * not saved, and `accept` otherwise, and shows the change as one that
-   * was made.
+   * keeps that choice: the engine does not know it. The choice is to
+   * count for every change that is not answered yet, and is to be the
+   * person's own: never taken from a setting of the workspace, which a
+   * project they open could carry. A client that accepts for the person
+   * first answers `unsaved` when the file is open with changes that are
+   * not saved.
    */
   readonly mustAsk: boolean;
 }
 
 /**
- * What the person decided. `unsaved` is the client's own answer when the
+ * The answer to a change. `unsaved` is the client's own answer when the
  * file is open with changes that are not saved: the change is then not
- * made, and the person was not asked.
+ * made, whatever the person said.
  */
 export type ApprovalAnswer = 'accept' | 'refuse' | 'unsaved';
 

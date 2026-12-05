@@ -223,9 +223,10 @@ export class ChatSession {
       void deciding.then((decision) => {
         // Whatever was decided, the core is given one of its own answers:
         // any other would be turned away, and the change would go on waiting.
+        // A change decided after its request ended is not made.
         listener.answer({
           approval,
-          decision: APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
+          decision: listener.waiting() && APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
         });
       });
       return;

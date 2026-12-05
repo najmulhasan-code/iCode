@@ -530,7 +530,7 @@ describe('ChatSession.cancel', () => {
       await reply;
     });
 
-    it('is ignored once its request was answered, and deciding late harms nothing', async () => {
+    it('is ignored once its request was answered, and one decided late is refused', async () => {
       const context = setup();
       const asked: unknown[] = [];
       let decide: (answer: 'accept') => void = () => undefined;
@@ -564,7 +564,7 @@ describe('ChatSession.cancel', () => {
       }
       context.fromCore({ id: late.id, error: { code: -32008, message: 'no such change waits' } });
       await settle();
-      expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'accept' }]);
+      expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'refuse' }]);
     });
 
     it('does not fail the reply when the core no longer knows the change', async () => {
