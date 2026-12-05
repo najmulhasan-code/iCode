@@ -191,7 +191,8 @@ export async function readForChange(
   } catch {
     return failed(`Not edited: ${name} cannot be read.`);
   } finally {
-    await handle.close();
+    // What was read is whole or it is not: closing changes nothing about it.
+    await handle.close().catch(() => undefined);
   }
 }
 
