@@ -5,6 +5,7 @@ import {
   allowedCommandsOf,
   onTheList,
   partsToAllow,
+  partWords,
   withAllowedCommands,
 } from './commandDecisions';
 
@@ -55,6 +56,15 @@ describe('whether a command is on the list of the person', () => {
     expect(onTheList(question(undefined), list)).toBe(false);
     expect(onTheList(question([['npm', 'test']], true), list)).toBe(false);
     expect(partsToAllow(question([['npm', 'test']], true))).toBeUndefined();
+  });
+});
+
+describe('an allowed command as the person reads it', () => {
+  it('is its words, with quotes around one that is empty or holds more than plain characters', () => {
+    expect(partWords(['npm', 'run', 'lint'])).toBe('npm run lint');
+    expect(partWords(['npm', 'run', 'test all'])).toBe('npm run "test all"');
+    expect(partWords(['echo', 'x, rm -rf .'])).toBe('echo "x, rm -rf ."');
+    expect(partWords(['echo', ''])).toBe('echo ""');
   });
 });
 

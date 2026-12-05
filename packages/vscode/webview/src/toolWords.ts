@@ -48,7 +48,7 @@ const NOT_DONE: ReadonlyMap<string, string> = new Map([
  */
 export function plainOutput(output: string): string {
   // The escape character, then a bracket, numbers and a final letter.
-  const marks = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+  const marks = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
   return output.replace(marks, '').replace(/\r\n/g, '\n');
 }
 

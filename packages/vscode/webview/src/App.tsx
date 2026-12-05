@@ -513,9 +513,14 @@ function Command({
             </span>
           )}
           {note.always && note.parts !== undefined && (
-            <span className="text-[var(--vscode-descriptionForeground)]" dir="ltr">
-              {`Always allows, each by itself: ${note.parts.join(', ')}`}
-            </span>
+            <div className="basis-full text-[var(--vscode-descriptionForeground)]">
+              <div>Always allows, each by itself:</div>
+              {note.parts.map((part, index) => (
+                <div key={index} className="font-mono whitespace-pre-wrap" dir="ltr">
+                  {part}
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}

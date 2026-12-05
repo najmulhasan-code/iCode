@@ -58,7 +58,8 @@ export interface CommandNote {
   /**
    * What an answer of "always" allows from then on: each plain command of
    * the line that does more than look, as its words with a space between.
-   * Each is allowed by itself, also outside this line.
+   * Each is allowed by itself, also outside this line, and is drawn on a
+   * line of its own.
    */
   readonly parts?: readonly string[];
 }

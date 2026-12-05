@@ -5,6 +5,7 @@ import {
   type AllowedCommand,
   type CommandQuestion,
   partsToAllow,
+  partWords,
   TurnCommandDecisions,
 } from './commandDecisions';
 import {
@@ -950,7 +951,7 @@ export class ChatPanelController {
         command: question.command.command,
         waiting,
         always: allowing.length > 0,
-        ...(allowing.length === 0 ? {} : { parts: allowing.map((part) => part.join(' ')) }),
+        ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
       };
       parts = withTool(parts, step);
       post({ type: 'tool', id, ...step });
