@@ -72,7 +72,13 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             model: options.model,
             // This API takes text and tool calls; provider blocks from another
             // adapter are left out.
-            messages: toChatMessages(request.messages),
+            messages: [
+              // The standing instructions come first, as this API takes them.
+              ...(request.system === undefined || request.system === ''
+                ? []
+                : [{ role: 'system' as const, content: request.system }]),
+              ...toChatMessages(request.messages),
+            ],
             // In the order given, which stays the same from request to request.
             ...(offered.length === 0
               ? {}

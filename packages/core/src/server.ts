@@ -66,6 +66,11 @@ export interface ToolSet {
   /** Their names, in the order they are offered. */
   readonly names: readonly string[];
   /**
+   * Standing instructions for a model that is offered these tools: where
+   * it works, and how the tools are meant. The same for every conversation.
+   */
+  readonly system?: string;
+  /**
    * The tools for one conversation. Each conversation has its own, since a
    * tool can keep what that conversation was shown.
    */
@@ -603,6 +608,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       const outcome = await runTurn({
         model,
         tools,
+        ...(toolSet.system === undefined ? {} : { system: toolSet.system }),
         messages: turn.messages,
         signal: controller.signal,
         memory: conversation.memory,

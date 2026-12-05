@@ -58,6 +58,12 @@ export function messageText(message: ChatMessage): string {
 }
 
 export interface ModelRequest {
+  /**
+   * Standing instructions for the model, apart from the conversation. They
+   * stay the same from request to request of a conversation: a changed
+   * text would undo the provider's cache. Left out or empty, none are sent.
+   */
+  readonly system?: string;
   readonly messages: readonly ChatMessage[];
   /**
    * The tools the model may ask for, in an order that stays the same from

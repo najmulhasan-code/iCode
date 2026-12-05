@@ -340,6 +340,9 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               // one. A request only ever grows, so each one reads what the one
               // before it stored.
               ...(options.cache === false ? {} : { cache_control: { type: 'ephemeral' } }),
+              ...(request.system === undefined || request.system === ''
+                ? {}
+                : { system: request.system }),
               ...(adaptive || recover
                 ? {
                     thinking: {

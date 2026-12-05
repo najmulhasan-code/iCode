@@ -118,6 +118,37 @@ describe('OpenAI-compatible adapter', () => {
     });
   });
 
+  it('sends the standing instructions as the first message, and none when there are none', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'stop');
+    });
+    const ask = async (system?: string): Promise<void> => {
+      const request = {
+        ...(system === undefined ? {} : { system }),
+        messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }] as const,
+        signal: new AbortController().signal,
+      };
+      const events: unknown[] = [];
+      for await (const event of modelFor(api.url).stream(request)) {
+        events.push(event);
+      }
+    };
+    await ask('Work in the workspace.');
+    await ask();
+    await ask('');
+
+    expect((api.requests[0]?.body as { messages: unknown }).messages).toEqual([
+      { role: 'system', content: 'Work in the workspace.' },
+      { role: 'user', content: 'hi' },
+    ]);
+    expect((api.requests[1]?.body as { messages: unknown }).messages).toEqual([
+      { role: 'user', content: 'hi' },
+    ]);
+    expect((api.requests[2]?.body as { messages: unknown }).messages).toEqual([
+      { role: 'user', content: 'hi' },
+    ]);
+  });
+
   it('reports the tokens used and the model that answered', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'stop');
