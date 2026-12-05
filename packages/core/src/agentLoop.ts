@@ -37,7 +37,7 @@ export interface ToolOutcome {
   readonly failed?: boolean;
   /**
    * How it went, in a few words for the person, such as the number of
-   * lines read. Never what a file contains.
+   * lines read. Never what the tool returns to the model.
    */
   readonly summary?: string;
 }

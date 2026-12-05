@@ -187,7 +187,11 @@ export const MAX_TOOL_WORDS = 200;
  *
  * `target` and `summary` are short words for a person, on one line: what
  * the tool works on, such as a path, and how it went, such as the number of
- * lines read. They never hold what a file contains.
+ * lines read. What a tool returned to the model is never in them. A target
+ * is a path or a pattern that the model wrote, cut short: a client draws it
+ * as plain text, and does not take it as free of anything the model has
+ * seen. `call` is the order in which requests are first told, which is not
+ * always the order the model asked in.
  */
 export type ChatToolParams =
   | {
