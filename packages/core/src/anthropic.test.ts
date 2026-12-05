@@ -212,6 +212,33 @@ describe('a reply', () => {
     });
   });
 
+  it('sends the standing instructions apart from the conversation, and none when there are none', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    const ask = async (system?: string): Promise<void> => {
+      const request = {
+        ...(system === undefined ? {} : { system }),
+        messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }] as const,
+        signal: new AbortController().signal,
+      };
+      const events: unknown[] = [];
+      for await (const event of modelFor(api.url).stream(request)) {
+        events.push(event);
+      }
+    };
+    await ask('Work in the workspace.');
+    await ask();
+    await ask('');
+
+    expect(api.requests[0]?.body).toMatchObject({
+      system: 'Work in the workspace.',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(api.requests[1]?.body).not.toHaveProperty('system');
+    expect(api.requests[2]?.body).not.toHaveProperty('system');
+  });
+
   it('counts cached input into the whole input and reports the cached parts', async () => {
     const api = await standIn((response) => {
       const events = replyEvents(['ok'], 'end_turn');

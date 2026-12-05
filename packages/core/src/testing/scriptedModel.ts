@@ -40,6 +40,7 @@ export interface ScriptedReply {
 export interface ScriptedAsk {
   readonly messages: ModelRequest['messages'];
   readonly tools: readonly ToolDefinition[];
+  readonly system?: string;
 }
 
 /**
@@ -57,7 +58,13 @@ export function createScriptedModel(
       const number = asked.length;
       const tools = request.tools ?? [];
       // A copy of what was asked, so that nothing done later changes it.
-      asked.push(structuredClone({ messages: request.messages, tools }));
+      asked.push(
+        structuredClone({
+          messages: request.messages,
+          tools,
+          ...(request.system === undefined ? {} : { system: request.system }),
+        }),
+      );
       const reply = replies[number];
       if (reply === undefined) {
         throw new Error(`the script holds no reply number ${String(number + 1)}`);

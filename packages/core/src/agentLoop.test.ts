@@ -83,6 +83,27 @@ describe('a turn without tools', () => {
   });
 });
 
+describe('the standing instructions of a turn', () => {
+  it('go with every request to the model, unchanged, and are left out when there are none', async () => {
+    const read = tool('read_file');
+    const model = createScriptedModel([
+      { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+      { steps: [{ text: 'Done.' }] },
+      { steps: [{ text: 'Hello.' }] },
+    ]);
+    const signal = new AbortController().signal;
+
+    await runTurn({ model, tools: [read], system: 'Look first.', messages: [QUESTION], signal });
+    await runTurn({ model, tools: [], messages: [QUESTION], signal });
+
+    expect(model.asked.map((asked) => asked.system)).toEqual([
+      'Look first.',
+      'Look first.',
+      undefined,
+    ]);
+  });
+});
+
 describe('a turn with tools', () => {
   it('runs what the model asks for, sends the result back, and goes on until the model is done', async () => {
     const read = tool('read_file', { run: () => Promise.resolve({ content: '1: x' }) });

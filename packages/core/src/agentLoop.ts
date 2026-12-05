@@ -220,6 +220,8 @@ export interface TurnOutcome {
 export interface TurnOptions {
   readonly model: Model;
   readonly tools: readonly Tool[];
+  /** Standing instructions for the model, the same in every request of the turn. */
+  readonly system?: string;
   /** The conversation up to and including the person's new message. */
   readonly messages: readonly ChatMessage[];
   /** Aborted when the person stops the turn. */
@@ -383,6 +385,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       signal.addEventListener('abort', forward, { once: true });
       try {
         const stream = model.stream({
+          ...(options.system === undefined ? {} : { system: options.system }),
           messages: [...options.messages, ...added],
           signal: request.signal,
           ...(definitions.length === 0 ? {} : { tools: definitions }),
