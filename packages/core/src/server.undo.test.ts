@@ -3,6 +3,7 @@ import {
   ErrorCode,
   type Message,
   PROTOCOL_VERSION,
+  isChatUndoFilesResult,
   isChatUndoResult,
   isResponse,
   parseMessage,
@@ -186,8 +187,18 @@ async function connect(replies: readonly ScriptedReply[], hold = false, edits?: 
     begin: (id: number, conversationId = 'c1') => {
       send({ jsonrpc: '2.0', id, method: 'chat/send', params: { conversationId, text: 'Go.' } });
     },
-    undo: async (id: number, params: unknown) => {
-      send({ jsonrpc: '2.0', id, method: 'chat/undo', params });
+    /** Asks for a turn to be taken back. Where a turn is named, the files that are not saved are added. */
+    undo: async (id: number, params: unknown, unsaved: readonly unknown[] = []) => {
+      const whole =
+        typeof params === 'object' && params !== null && 'requestId' in params
+          ? { ...params, unsaved }
+          : params;
+      send({ jsonrpc: '2.0', id, method: 'chat/undo', params: whole });
+      return response(id);
+    },
+    /** Sends a request as it is given. */
+    ask: async (id: number, method: string, params: unknown) => {
+      send({ jsonrpc: '2.0', id, method, params });
       return response(id);
     },
     end: async () => {
@@ -273,6 +284,69 @@ describe('taking a turn back at the request of the client', () => {
     expect(await client.text()).toBe('two\nmine\n');
     await client.chat(5);
     expect(client.model.asked.at(-1)?.messages.at(-1)?.parts).toHaveLength(1);
+    await client.end();
+  });
+
+  it('names the files kept of a turn, and changes nothing by that', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    const turn = { conversationId: 'c1', requestId: 3 };
+
+    const answer = await client.ask(4, 'chat/undoFiles', turn);
+
+    expect(answer.result).toStrictEqual({ files: [{ root: client.root, path: 'src/a.ts' }] });
+    expect(isChatUndoFilesResult(answer.result)).toBe(true);
+    expect(await client.text()).toBe('two\n');
+    // Still kept: the turn can be taken back afterwards.
+    expect((await client.undo(5, turn)).result).toMatchObject({ files: [{ state: 'restored' }] });
+    await client.end();
+  });
+
+  it('names no files of a turn that is not kept, of no conversation, or asked for badly', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    const code = async (id: number, params: unknown) =>
+      (await client.ask(id, 'chat/undoFiles', params)).error?.code;
+
+    expect(await code(4, { conversationId: 'c1', requestId: 9 })).toBe(CoreErrorCode.NothingToUndo);
+    expect(await code(5, { conversationId: 'c9', requestId: 3 })).toBe(
+      CoreErrorCode.UnknownConversation,
+    );
+    expect(await code(6, { conversationId: 'c1' })).toBe(ErrorCode.InvalidParams);
+    await client.end();
+  });
+
+  it('leaves a file that is open with changes that are not saved, and keeps it', async () => {
+    const client = await connect([...CHANGES, ENDS]);
+    await client.chat(3);
+    const turn = { conversationId: 'c1', requestId: 3 };
+    const file = { root: client.root, path: 'src/a.ts' };
+
+    const first = await client.undo(4, turn, [file]);
+
+    expect(first.result).toStrictEqual({
+      files: [{ ...file, state: 'left', why: 'it has unsaved changes in the editor' }],
+      again: true,
+    });
+    expect(await client.text()).toBe('two\n');
+    // Nothing was put back, so the model is told nothing.
+    await client.chat(5);
+    expect(JSON.stringify(client.model.asked.at(-1)?.messages)).not.toContain('took back');
+    // Asked again once nothing is unsaved, it is put back.
+    const second = await client.undo(6, turn);
+    expect(second.result).toMatchObject({ files: [{ state: 'restored' }], again: false });
+    expect(await client.text()).toBe('one\n');
+    await client.end();
+  });
+
+  it('takes nothing back when it is not said which files are not saved', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+
+    const answer = await client.ask(4, 'chat/undo', { conversationId: 'c1', requestId: 3 });
+
+    expect(answer.error?.code).toBe(ErrorCode.InvalidParams);
+    expect(await client.text()).toBe('two\n');
     await client.end();
   });
 

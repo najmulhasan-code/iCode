@@ -48,6 +48,9 @@ vi.mock('node:fs/promises', async (original) => {
   return { ...mocked, default: mocked };
 });
 
+/** No file is open with changes that are not saved. */
+const saved = (): boolean => false;
+
 const folders: string[] = [];
 afterEach(async () => {
   hooks.unlink = undefined;
@@ -114,7 +117,7 @@ describe('taking back a file a turn made, while another program holds it', () =>
       return tries === 1 ? Promise.reject(held()) : real(path);
     };
 
-    expect(await changes.undo('t1')).toEqual([
+    expect(await changes.undo('t1', saved)).toEqual([
       { folder: root, path: 'src/new.ts', state: 'removed' },
     ]);
     expect(tries).toBe(2);
@@ -137,7 +140,7 @@ describe('taking back a file a turn made, while another program holds it', () =>
       await real(path);
     };
 
-    expect(await changes.undo('t1')).toEqual([
+    expect(await changes.undo('t1', saved)).toEqual([
       { folder: root, path: 'src/new.ts', state: 'left', why: 'it was changed since the turn' },
     ]);
     expect(tries).toBe(1);
@@ -166,7 +169,7 @@ describe('a change that is made after its turn has ended', () => {
     // Made, and of no turn: the next turn cannot take back what it did not do.
     expect(await text('src/a.ts')).toBe('two\n');
     expect(changes.turn).toBe(undefined);
-    expect(await changes.undo('t2')).toBe('nothing-kept');
+    expect(await changes.undo('t2', saved)).toBe('nothing-kept');
     expect(await readdir(join(root, 'src'))).toEqual(['a.ts', 'new.ts']);
   });
 

@@ -38,6 +38,7 @@ const CHANGED_DURING = 'it was changed by something else during the turn';
 const CHANGED_SINCE = 'it was changed since the turn';
 const TOO_LARGE = 'what it held before was too large to keep';
 const NOT_READ = 'it cannot be read as it is now';
+const UNSAVED = 'it has unsaved changes in the editor';
 
 interface KeptFile {
   readonly real: string;
@@ -185,6 +186,17 @@ export class TurnChanges implements ChangeRecorder {
   }
 
   /**
+   * The files kept of a turn, in the order the turn first changed them, or
+   * nothing when that turn's changes are not kept. Nothing is changed.
+   */
+  files(turn: string): readonly { readonly folder: string; readonly path: string }[] | undefined {
+    if (this.#kept?.turn !== turn) {
+      return undefined;
+    }
+    return [...this.#kept.files.values()].map(({ folder, path }) => ({ folder, path }));
+  }
+
+  /**
    * Takes the changes of a turn back, file by file. A file is put back only
    * when it still holds what the turn left in it. Every other file is left
    * as it is and named with the reason.
@@ -196,10 +208,16 @@ export class TurnChanges implements ChangeRecorder {
    *
    * Afterwards `turn` says whether anything of it is still kept.
    *
+   * @param unsaved Whether a file is open in the editor with changes that
+   *   are not saved. Such a file is left for now: what is on the disk is
+   *   not what the person is working on.
    * @returns What became of each file. `running` while a turn of the
    *   conversation runs, and `nothing-kept` when that turn's changes are not kept.
    */
-  undo(turn: string): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept'> {
+  undo(
+    turn: string,
+    unsaved: (folder: string, path: string) => boolean,
+  ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept'> {
     return alone(async () => {
       if (this.#running !== undefined) {
         return 'running';
@@ -222,6 +240,10 @@ export class TurnChanges implements ChangeRecorder {
         };
         if (file.broken !== undefined) {
           left(file.broken);
+          continue;
+        }
+        if (unsaved(folder, path)) {
+          leftForNow(UNSAVED);
           continue;
         }
         /** What the file holds now: still what the turn left, something else, or not to be read. */
