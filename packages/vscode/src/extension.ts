@@ -115,8 +115,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // being written, what the settings say is an older choice, and is not
   // taken for a new one.
   const modeWrites = { last: Promise.resolve(), pending: 0 };
-  // What the person allowed in this window counts at once, also while it
-  // is being written to their settings, and when that fails.
+  // What the person allowed in this window counts at once, while it is
+  // being written to their settings, and when that fails. Once it is
+  // written, the settings alone say what is allowed, so that taking a
+  // command out of them takes it back.
   const allowedHere = new Map<string, (readonly string[])[]>();
   let commandWrites = Promise.resolve();
   const panel = new ChatPanelController(session, {
@@ -142,6 +144,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           allowedHere.set(root, [...(allowedHere.get(root) ?? []), ...parts]);
           commandWrites = commandWrites
             .then(() => keepAllowedCommands(root, parts))
+            .then(() => {
+              const left = (allowedHere.get(root) ?? []).filter((part) => !parts.includes(part));
+              allowedHere.set(root, left);
+            })
             .catch(() => {
               void vscode.window.showWarningMessage(
                 'iCode could not save the allowed command to your settings. It is allowed until this window closes.',

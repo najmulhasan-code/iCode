@@ -125,6 +125,15 @@ describe('the line of a command', () => {
       detail: 'exit code 1',
       running: false,
     });
+    for (const summary of ['ended at its time limit', 'stopped', 'ended by the system']) {
+      expect(toolLine({ ...ran, state: 'failed', summary }, false).label).toBe('Ran npm test');
+    }
+    expect(toolLine({ ...ran, state: 'interrupted' }, false).label).toBe('Ran npm test');
+    // A failure before anything ran.
+    for (const summary of ['not started', undefined]) {
+      const failed = { ...ran, state: 'failed' as const, ...(summary ? { summary } : {}) };
+      expect(toolLine(failed, false).label).toBe('Did not run npm test');
+    }
     expect(toolLine({ call: 0, name: 'run_command', state: 'refused' }, false)).toMatchObject({
       icon: 'error',
       label: 'Did not run',

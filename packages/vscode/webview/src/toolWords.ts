@@ -17,8 +17,12 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
   ['run_command', ['Running', 'Ran', 'Did not run']],
 ]);
 
-/** Tools whose failure is an outcome of work that was done: a command that ran and failed. */
-const DONE_THOUGH_FAILED: ReadonlySet<string> = new Set(['run_command']);
+/**
+ * How a command that ran is said to have ended when it failed, by the
+ * start of the engine's words. A failure with other words is of a command
+ * that never ran.
+ */
+const RAN = /^(exit code|ended|stopped)/;
 
 /** One of the editor's own icons for each tool. */
 const ICONS: ReadonlyMap<string, string> = new Map([
@@ -84,7 +88,8 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
       ? note.summary
       : NOT_DONE.get(note.state);
   const ran =
-    DONE_THOUGH_FAILED.has(note.name) && (note.state === 'failed' || note.state === 'interrupted');
+    note.name === 'run_command' &&
+    (note.state === 'interrupted' || (note.state === 'failed' && RAN.test(note.summary ?? '')));
   return {
     icon: 'error',
     label: say(ran ? done : failed),
