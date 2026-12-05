@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type CommandQuestion,
+  TurnCommandDecisions,
+  allowedCommandsOf,
+  onTheList,
+  partsToAllow,
+  withAllowedCommands,
+} from './commandDecisions';
+
+const question = (toAllow: string[][] | undefined, mustAsk = toAllow === undefined) =>
+  ({
+    call: 0,
+    name: 'run_command',
+    command: { kind: 'command', command: 'x', root: '/work', ...(toAllow ? { toAllow } : {}) },
+    mustAsk,
+  }) satisfies CommandQuestion;
+
+describe('whether a command is on the list of the person', () => {
+  const list = [
+    ['npm', 'test'],
+    ['npm', 'run', 'lint'],
+  ];
+
+  it('is so when every part to allow is there word for word, and when there is no such part', () => {
+    expect(onTheList(question([['npm', 'test']]), list)).toBe(true);
+    expect(
+      onTheList(
+        question([
+          ['npm', 'run', 'lint'],
+          ['npm', 'test'],
+        ]),
+        list,
+      ),
+    ).toBe(true);
+    expect(onTheList(question([]), [])).toBe(true);
+  });
+
+  it.each([
+    [
+      'one part is missing',
+      [
+        ['npm', 'test'],
+        ['git', 'push'],
+      ],
+    ],
+    ['a part has more words', [['npm', 'test', '-u']]],
+    ['a part has fewer words', [['npm']]],
+    ['a word is in other case', [['npm', 'Test']]],
+  ])('is not so when %s', (_, toAllow) => {
+    expect(onTheList(question(toAllow), list)).toBe(false);
+  });
+
+  it('is never so for a command that cannot be allowed for good, or that the engine marks', () => {
+    expect(onTheList(question(undefined), list)).toBe(false);
+    expect(onTheList(question([['npm', 'test']], true), list)).toBe(false);
+    expect(partsToAllow(question([['npm', 'test']], true))).toBeUndefined();
+  });
+});
+
+describe('the list as the settings hold it', () => {
+  it('is read for one folder, leaving out what is no command', () => {
+    const all = {
+      '/work': [['npm', 'test'], [], 'npm test', ['npm', 7], ['ls']],
+      '/other': [['rm', '-rf', '.']],
+    };
+
+    expect(allowedCommandsOf(all, '/work')).toEqual([['npm', 'test'], ['ls']]);
+    expect(allowedCommandsOf(all, '/none')).toEqual([]);
+  });
+
+  it.each([undefined, null, 'x', 7, [], { '/work': 'npm test' }])(
+    'is empty for a value that is no list of folders: %j',
+    (all) => {
+      expect(allowedCommandsOf(all, '/work')).toEqual([]);
+    },
+  );
+
+  it('is not read from a name every value has', () => {
+    expect(allowedCommandsOf({}, 'constructor')).toEqual([]);
+    expect(allowedCommandsOf({}, '__proto__')).toEqual([]);
+  });
+
+  it('gets commands added for a folder, each once, and keeps the other folders', () => {
+    const all = { '/work': [['npm', 'test']], '/other': [['ls']] };
+
+    expect(
+      withAllowedCommands(all, '/work', [
+        ['npm', 'test'],
+        ['git', 'push'],
+        ['git', 'push'],
+      ]),
+    ).toEqual({
+      '/work': [
+        ['npm', 'test'],
+        ['git', 'push'],
+      ],
+      '/other': [['ls']],
+    });
+    expect(withAllowedCommands('broken', '/work', [['ls']])).toEqual({ '/work': [['ls']] });
+  });
+});
+
+describe('the decisions about the commands of a turn', () => {
+  function decisions(list: string[][] = []) {
+    const shown: { answer: (answer: unknown) => void; taken: number }[] = [];
+    const made = new TurnCommandDecisions({
+      allowed: () => list,
+      allow: (_root, parts) => {
+        list.push(...parts.map((part) => [...part]));
+      },
+      showPerson: (_question, answer) => {
+        const one = { answer, taken: 0 };
+        shown.push(one);
+        return () => {
+          one.taken += 1;
+        };
+      },
+    });
+    return { made, shown, list };
+  }
+
+  it('take the first answer only', async () => {
+    const { made, shown } = decisions();
+    const decided = made.decide(question([['npm', 'test']]));
+
+    shown[0]?.answer('refuse');
+    shown[0]?.answer('accept');
+
+    expect(await decided).toBe('refuse');
+  });
+
+  it('take anything that is no yes as a refusal', async () => {
+    const { made, shown } = decisions();
+    const decided = made.decide(question([['npm', 'test']]));
+
+    shown[0]?.answer({ accept: true });
+
+    expect(await decided).toBe('refuse');
+  });
+
+  it('refuse what waits when the turn ends, take the question away once, and accept nothing after', async () => {
+    const { made, shown, list } = decisions();
+    const decided = made.decide(question([['npm', 'test']]));
+
+    made.end();
+    made.end();
+    shown[0]?.answer('always');
+
+    expect(await decided).toBe('refuse');
+    expect(shown[0]?.taken).toBe(1);
+    expect(list).toEqual([]);
+    expect(await made.decide(question([]))).toBe('refuse');
+  });
+
+  it('do not run a command the person accepted in the moment the turn ended', async () => {
+    const { made, shown } = decisions();
+    const decided = made.decide(question([['npm', 'test']]));
+
+    shown[0]?.answer('accept');
+    made.end();
+
+    expect(await decided).toBe('refuse');
+  });
+});

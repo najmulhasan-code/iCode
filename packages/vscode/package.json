@@ -122,6 +122,21 @@
           ],
           "default": "auto",
           "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. The changes of the latest reply can be discarded under it."
+        },
+        "icode.allowedCommands": {
+          "type": "object",
+          "scope": "application",
+          "default": {},
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "The commands iCode may run without asking, for each project folder. Each command is a list of its words and is matched word for word. Answering a command with \"always in this project\" adds it here. Any other command is shown to you first."
         }
       }
     }

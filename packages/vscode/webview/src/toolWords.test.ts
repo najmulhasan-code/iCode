@@ -62,9 +62,9 @@ describe('the line of a tool request', () => {
   });
 
   it('names a tool it has no words for as it is', () => {
-    expect(toolLine({ call: 0, name: 'run_command', target: 'npm test' }, true)).toEqual({
+    expect(toolLine({ call: 0, name: 'deploy', target: 'now' }, true)).toEqual({
       icon: 'tools',
-      label: 'Running run_command npm test',
+      label: 'Running deploy now',
       running: true,
     });
     expect(toolLine({ call: 0, name: 'unknown', state: 'refused' }, false).label).toBe(
@@ -90,4 +90,45 @@ describe('a tool whose name is also a name every object has', () => {
       });
     },
   );
+});
+
+describe('the line of a command', () => {
+  const ran = { call: 0, name: 'run_command', target: 'npm test' };
+
+  it('says that the model wants to run one while the person is asked, and shows nothing as running', () => {
+    const waiting = { command: 'npm test', waiting: true, always: true };
+    expect(toolLine({ call: 0, name: 'run_command', command: waiting }, true)).toEqual({
+      icon: 'terminal',
+      label: 'Wants to run a command',
+      running: false,
+    });
+  });
+
+  it('names the command while it runs and once it ran, with how it exited', () => {
+    expect(toolLine(ran, true)).toEqual({
+      icon: 'terminal',
+      label: 'Running npm test',
+      running: true,
+    });
+    expect(toolLine({ ...ran, state: 'succeeded', summary: 'exit code 0' }, false)).toEqual({
+      icon: 'terminal',
+      label: 'Ran npm test',
+      detail: 'exit code 0',
+      running: false,
+    });
+  });
+
+  it('says of a command that failed that it ran, and of one that was refused that it did not', () => {
+    expect(toolLine({ ...ran, state: 'failed', summary: 'exit code 1' }, false)).toEqual({
+      icon: 'error',
+      label: 'Ran npm test',
+      detail: 'exit code 1',
+      running: false,
+    });
+    expect(toolLine({ call: 0, name: 'run_command', state: 'refused' }, false)).toMatchObject({
+      icon: 'error',
+      label: 'Did not run',
+      detail: 'not run',
+    });
+  });
 });

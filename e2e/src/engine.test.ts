@@ -338,6 +338,7 @@ export const engineTests: readonly TestCase[] = [
               'create_file',
               'search_text',
               'list_files',
+              'run_command',
             ]);
             // What the engine read went back to the model as the result of its request.
             const sent = second?.body.messages as { role: string; content?: string }[];
