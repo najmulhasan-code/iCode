@@ -79,6 +79,35 @@ export type ToolStep =
       readonly summary?: string;
     };
 
+/**
+ * What a reply changed in the person's files, as a chat shows it under the
+ * reply. `key` names it when the person asks to discard the changes.
+ * `kept`: the files hold the changes. `discarded`: every file was put back.
+ * `partly`: some were put back, and `note` says which were not and why.
+ * With `final`, the changes can no longer be discarded: the engine keeps
+ * what is needed for the latest reply that changed files only, and gives
+ * up a file it cannot put back.
+ */
+export interface ChangesNote {
+  readonly key: number;
+  /** How many files the reply changed. */
+  readonly files: number;
+  readonly state: 'kept' | 'discarded' | 'partly';
+  readonly note?: string;
+  readonly final?: true;
+}
+
+/** The files a reply changed: those of its tool requests that made their change. */
+export function changedFiles(parts: readonly ReplyPart[]): number {
+  const names = new Set<string>();
+  for (const part of parts) {
+    if (part.kind === 'tool' && part.state === 'succeeded' && part.change !== undefined) {
+      names.add(`${part.change.change.root}\n${part.change.change.path}`);
+    }
+  }
+  return names.size;
+}
+
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */
 export type ReplyPart =
   { readonly kind: 'text'; readonly text: string } | ({ readonly kind: 'tool' } & ToolNote);
@@ -171,6 +200,8 @@ export type ChatEntry =
        * parts together. Left out for a reply without tools.
        */
       readonly parts?: readonly ReplyPart[];
+      /** What the reply changed in the files, when it changed any. */
+      readonly changes?: ChangesNote;
     }
   | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number };
 
@@ -229,6 +260,8 @@ export type PanelMessage =
       readonly thinking?: readonly ThinkingNote[];
       /** Where the chat's context stands after this reply. */
       readonly context?: ContextState;
+      /** What the reply changed in the files, when it changed any. */
+      readonly changes?: ChangesNote;
     }
   /**
    * With `withdraw`, the message was not sent: it was refused, or the chat
@@ -247,6 +280,8 @@ export type PanelMessage =
       readonly parts?: readonly ReplyPart[];
       /** Where the chat's context stands now, when the failure changed that. */
       readonly context?: ContextState;
+      /** What was changed in the files before the failure, when anything was. */
+      readonly changes?: ChangesNote;
     }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**
@@ -264,6 +299,8 @@ export type PanelMessage =
       /** Left out for a chat without a reply. */
       readonly context?: ContextState;
     }
+  /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
+  | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
   /** Show the chat list in the panel, in place of the chat. */
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
   /** Move the cursor to the composer. */

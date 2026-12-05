@@ -120,8 +120,8 @@
             "Each change to a file is shown first, and made once you accept it.",
             "Changes to files are made at once. A change that cannot be undone, or that could run by itself, is still shown first."
           ],
-          "default": "ask",
-          "description": "How iCode makes changes to your files. The switch in the chat panel sets the same."
+          "default": "auto",
+          "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. The changes of the latest reply can be discarded under it."
         }
       }
     }

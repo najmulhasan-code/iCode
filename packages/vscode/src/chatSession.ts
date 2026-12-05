@@ -8,12 +8,17 @@ import {
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_TOOL_METHOD,
+  CHAT_UNDO_FILES_METHOD,
+  CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChatApproveParams,
   type ChatDeltaParams,
   type ChatSendParams,
   type ChatSendResult,
+  type ChatUndoFilesParams,
+  type ChatUndoParams,
+  type ChatUndoResult,
   type ContextSize,
   CoreErrorCode,
   type ModelProvider,
@@ -27,6 +32,8 @@ import {
   type StopReason,
   isChatThinkingParams,
   isChatToolParams,
+  isChatUndoFilesResult,
+  isChatUndoResult,
   isConversationCreateResult,
   readRequestTiming,
 } from '@icode/protocol';
@@ -39,6 +46,8 @@ import type { ModelSettings } from './settings';
 export class ChatError extends Error {
   /** What the core measured about the request, when the failure came from it. */
   readonly timing: Partial<RequestTiming>;
+  /** The turn the request was in the core, when it had reached the core. */
+  turn: TurnRef | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -58,6 +67,16 @@ export class ConversationLostError extends ChatError {
     );
     this.name = 'ConversationLostError';
   }
+}
+
+/**
+ * One turn of a conversation in the core: what is needed to ask the core
+ * to put back the files the turn changed.
+ */
+export interface TurnRef {
+  readonly generation: number;
+  readonly conversationId: string;
+  readonly requestId: string | number;
 }
 
 /** A conversation in the core: the id the core gave it, and the core process that holds it. */
@@ -114,6 +133,8 @@ interface ReplyListener {
 export interface ReplyEnd extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
   readonly context?: ContextSize;
+  /** The turn in the core. Left out when the message never reached it. */
+  readonly turn?: TurnRef;
 }
 
 function isCount(value: unknown): value is number {
@@ -283,6 +304,7 @@ export class ChatSession {
     this.#sendDone = new Promise((resolve) => {
       ended = resolve;
     });
+    let turn: TurnRef | undefined;
     try {
       const { core, readSettings, readKey } = this.#dependencies;
       const settings = readSettings();
@@ -347,6 +369,15 @@ export class ChatSession {
         waiting: () => session.connection.isWaiting(sent.id),
       });
       this.#active = { session, id: sent.id };
+      const made: TurnRef | undefined =
+        sent.id === null
+          ? undefined
+          : {
+              generation: session.generation,
+              conversationId: this.#conversation.id,
+              requestId: sent.id,
+            };
+      turn = made;
       try {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
@@ -354,16 +385,64 @@ export class ChatSession {
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),
+          ...(made === undefined ? {} : { turn: made }),
         };
       } finally {
         this.#listeners.delete(sent.id);
         this.#active = undefined;
       }
     } catch (error) {
-      throw toChatError(error);
+      const failure = toChatError(error);
+      failure.turn = turn;
+      throw failure;
     } finally {
       this.#sending = false;
       ended();
+    }
+  }
+
+  /**
+   * Asks the core to put back the files a turn changed. A file that is open
+   * with changes that are not saved is left as it is, and so is a file that
+   * was changed again since: the core says which, and why.
+   *
+   * @throws ChatError when a reply is being written, or the core that knew
+   *   the turn has stopped since.
+   */
+  async discard(
+    turn: TurnRef,
+    unsaved: (root: string, path: string) => boolean,
+  ): Promise<ChatUndoResult> {
+    if (this.#sending) {
+      throw new ChatError('A reply is still being written. Wait for it or stop it first.');
+    }
+    try {
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== turn.generation) {
+        throw new ChatError(
+          "iCode's engine restarted since, and no longer knows what this reply changed.",
+        );
+      }
+      const about: ChatUndoFilesParams = {
+        conversationId: turn.conversationId,
+        requestId: turn.requestId,
+      };
+      const kept = await session.connection.request(CHAT_UNDO_FILES_METHOD, about);
+      if (!isChatUndoFilesResult(kept)) {
+        throw new ChatError('The core did not say which files the reply changed.');
+      }
+      const params: ChatUndoParams = {
+        ...about,
+        checkpoint: kept.checkpoint,
+        unsaved: kept.files.filter((file) => unsaved(file.root, file.path)),
+      };
+      const undone = await session.connection.request(CHAT_UNDO_METHOD, params);
+      if (!isChatUndoResult(undone)) {
+        throw new ChatError('The core did not say what became of the files.');
+      }
+      return undone;
+    } catch (error) {
+      throw toChatError(error);
     }
   }
 
