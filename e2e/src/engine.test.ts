@@ -274,9 +274,15 @@ export const engineTests: readonly TestCase[] = [
 
             // The new chat carries nothing from the old one.
             await extension.submitInChatView('a new topic');
-            assert.deepEqual(server.requests.at(-1)?.body.messages, [
-              { role: 'user', content: 'a new topic' },
-            ]);
+            // What the model is told about its work comes first, and is not
+            // part of the conversation.
+            const fresh = server.requests.at(-1)?.body.messages as {
+              role: string;
+              content: string;
+            }[];
+            assert.equal(fresh[0]?.role, 'system');
+            assert.ok(fresh[0]?.content.startsWith('You are iCode, a coding agent.'));
+            assert.deepEqual(fresh.slice(1), [{ role: 'user', content: 'a new topic' }]);
 
             const old = extension.chats().find((chat) => chat.text === 'the word is apple');
             assert.ok(old !== undefined && !old.current);
