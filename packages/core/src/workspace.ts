@@ -9,7 +9,14 @@ import { posix, win32 } from 'node:path';
 // that a link inside the workspace cannot lead a tool out of it. Files that
 // usually hold secrets are recognised by their names and are not handed to
 // a model without the person's word. Nothing of a repository's own
-// bookkeeping is written by a tool.
+// bookkeeping is read or written by a tool.
+//
+// A name that is kept from tools is kept under every name it has: the one a
+// model wrote, and the one the disk resolves it to. So a link named like a
+// file of secrets is not read, wherever it points, and a file of secrets is
+// not read through a link with a harmless name. Where the folders of a
+// workspace lie inside one another, a path is judged from each of them, and
+// what one of them refuses is refused.
 //
 // This protects files that can be recognised by name. It does not find a
 // secret written inside an ordinary source file. And it is about the
@@ -98,6 +105,26 @@ export function holdsSecrets(name: string): boolean {
   return !NOT_SECRET.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
 }
 
+/** Why the names of a path keep it from tools, or nothing. The names are from a folder of the workspace. */
+function keptFrom(names: readonly string[], access: Access): string | undefined {
+  const lower = names.map((name) => name.toLowerCase());
+  // The bookkeeping of the repository is left alone altogether: nothing in
+  // it is changed, and what it holds, such as the address of a remote with
+  // a token in it, is not read either.
+  if (lower.includes('.git')) {
+    return access === 'write'
+      ? 'nothing inside .git is changed by a tool'
+      : 'nothing inside .git is read by a tool';
+  }
+  if (
+    lower.some((name) => SECRET_FOLDERS.has(name)) ||
+    (names.length > 0 && holdsSecrets(names[names.length - 1] ?? ''))
+  ) {
+    return 'the file is one that usually holds secrets, and is not used without the approval of the person';
+  }
+  return undefined;
+}
+
 function codeOf(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : undefined;
@@ -106,6 +133,8 @@ function codeOf(error: unknown): string | undefined {
 export class Workspace {
   /** The folders of the workspace, as the disk resolves them. The first is where a relative path starts. */
   readonly #roots: readonly string[];
+  /** The same folders as they were given, which can be links to those above. */
+  readonly #given: readonly string[];
   readonly #path: typeof posix;
 
   /** The first folder of the workspace, as the disk resolves it: where a relative path starts. */
@@ -113,8 +142,9 @@ export class Workspace {
     return this.#roots[0] ?? '';
   }
 
-  private constructor(roots: readonly string[], path: typeof posix) {
+  private constructor(roots: readonly string[], given: readonly string[], path: typeof posix) {
     this.#roots = roots;
+    this.#given = given;
     this.#path = path;
   }
 
@@ -122,7 +152,11 @@ export class Workspace {
    * Opens a workspace on its folders. Each must be a whole path to a folder
    * that is there.
    *
-   * @throws Error when no folder is given or one is not a folder. The message names no path.
+   * A folder that is itself kept from tools, or lies in one, such as `.ssh`
+   * or `.git`, is no workspace: opened as one, what is in it would lose
+   * the name it is kept by.
+   *
+   * @throws Error when no folder is given, one is not a folder, or one is kept from tools. The message names no path.
    */
   static async open(folders: readonly string[], platform = process.platform): Promise<Workspace> {
     const path = platform === 'win32' ? win32 : posix;
@@ -130,6 +164,7 @@ export class Workspace {
       throw new Error('a workspace needs a folder');
     }
     const roots: string[] = [];
+    const given: string[] = [];
     for (const folder of folders) {
       if (typeof folder !== 'string' || !path.isAbsolute(folder)) {
         throw new Error('a folder of the workspace is not a whole path');
@@ -143,24 +178,40 @@ export class Workspace {
       } catch {
         throw new Error('a folder of the workspace is not there, or is no folder');
       }
+      const written = path.resolve(folder);
+      for (const way of [real, written]) {
+        const kept = way
+          .split(/[\\/]/)
+          .some((name) => name.toLowerCase() === '.git' || SECRET_FOLDERS.has(name.toLowerCase()));
+        if (kept) {
+          throw new Error('a folder of the workspace is one that is kept from tools');
+        }
+      }
       roots.push(real);
+      given.push(written);
     }
-    return new Workspace(roots, path);
+    return new Workspace(roots, given, path);
   }
 
-  /** The folder of the workspace a real path is in, with the path from it, or nothing. */
-  #inside(real: string): { root: string; relative: string } | undefined {
-    for (const root of this.#roots) {
-      const relative = this.#path.relative(root, real);
+  /** Every one of some folders that a path is in, with the path from it, in the order of the folders. */
+  #within(folders: readonly string[], way: string): { root: string; relative: string }[] {
+    const found: { root: string; relative: string }[] = [];
+    for (const root of folders) {
+      const relative = this.#path.relative(root, way);
       if (
         relative !== '..' &&
         !relative.startsWith(`..${this.#path.sep}`) &&
         !this.#path.isAbsolute(relative)
       ) {
-        return { root, relative };
+        found.push({ root, relative });
       }
     }
-    return undefined;
+    return found;
+  }
+
+  /** The first folder of the workspace a real path is in, with the path from it, or nothing. */
+  #inside(real: string): { root: string; relative: string } | undefined {
+    return this.#within(this.#roots, real)[0];
   }
 
   /**
@@ -227,40 +278,33 @@ export class Workspace {
         ? OUTSIDE
         : { refused: 'the path leads outside the workspace through a link' };
     }
-    const names = inside.relative.split(path.sep).filter((name) => name !== '');
-    const lower = names.map((name) => name.toLowerCase());
+    const split = (relative: string): string[] =>
+      relative.split(path.sep).filter((name) => name !== '');
+    const names = split(inside.relative);
+    // The path under every name it has: as the disk resolves it and as it
+    // is written, from every folder of the workspace it is in, the folders
+    // as they were given included.
+    const views = [
+      ...this.#within(this.#roots, real),
+      ...this.#within(this.#roots, written),
+      ...this.#within(this.#given, written),
+    ].map((found) => split(found.relative));
     // Forms that name a device or a stream of a file, and names Windows
     // changes on the way to the disk. Judged on the part inside the
-    // workspace, as it is written and as the disk resolves it: where the
-    // workspace itself is does not count.
-    const asWritten = this.#inside(written)?.relative.split(path.sep) ?? [];
+    // workspace: where the workspace itself is does not count.
     if (
       path === win32 &&
-      [...names, ...asWritten].some(
-        (name) => name.includes(':') || /[. ]$/.test(name) || DEVICE_NAME.test(name),
+      views.some((view) =>
+        view.some((name) => name.includes(':') || /[. ]$/.test(name) || DEVICE_NAME.test(name)),
       )
     ) {
       return { refused: 'the path has a form that is not used' };
     }
-    // The bookkeeping of the repository is left alone altogether: nothing
-    // in it is changed, and what it holds, such as the address of a remote
-    // with a token in it, is not read either.
-    if (lower.includes('.git')) {
-      return {
-        refused:
-          access === 'write'
-            ? 'nothing inside .git is changed by a tool'
-            : 'nothing inside .git is read by a tool',
-      };
-    }
-    if (
-      lower.some((name) => SECRET_FOLDERS.has(name)) ||
-      (names.length > 0 && holdsSecrets(names[names.length - 1] ?? ''))
-    ) {
-      return {
-        refused:
-          'the file is one that usually holds secrets, and is not used without the approval of the person',
-      };
+    for (const view of views) {
+      const kept = keptFrom(view, access);
+      if (kept !== undefined) {
+        return { refused: kept };
+      }
     }
     return { real, relative: names.join('/'), exists, root: inside.root };
   }
