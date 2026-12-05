@@ -277,12 +277,19 @@ export interface ChatApprovalParams {
   readonly name: string;
   readonly change: ProposedChange;
   /**
-   * Whether the change waits for the person. It is as the person had
-   * chosen when the connection began: a client whose person has since
-   * chosen that changes wait asks them all the same. When it does not, the client
-   * answers at once and by itself: `unsaved` when the file is open with
-   * changes that are not saved, and `accept` otherwise. The change is then
-   * shown as one that was made.
+   * Whether the engine holds that the person must be asked, whatever they
+   * chose: the change cannot be taken back, or it is to a file through
+   * which a change runs by itself. A client never answers such a change
+   * for the person.
+   *
+   * For every other change the client decides. Whether the person wants
+   * to be asked about each change is theirs to choose, and the client
+   * keeps that choice: the engine does not know it. The choice counts as
+   * it is when the change arrives. It is the person's own, taken from
+   * their own settings and never from a setting of the workspace, which a
+   * project they open could carry. A client that answers for the person
+   * answers `unsaved` when the file is open with changes that are not
+   * saved, and `accept` otherwise, and shows the change as one that was made.
    */
   readonly ask: boolean;
 }

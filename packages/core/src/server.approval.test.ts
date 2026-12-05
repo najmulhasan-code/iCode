@@ -53,7 +53,6 @@ function connect(
   replies: readonly ScriptedReply[],
   tools: readonly Tool[],
   approvals: boolean | 'unsaid' = true,
-  edits?: string,
 ) {
   const model = createScriptedModel(replies);
   let made = 0;
@@ -143,7 +142,6 @@ function connect(
       protocolVersion: PROTOCOL_VERSION,
       client: { name: 'test', version: '0' },
       ...(approvals === 'unsaid' ? {} : { approvals }),
-      ...(edits === undefined ? {} : { edits }),
     },
   });
   send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
@@ -199,7 +197,8 @@ describe('a change that waits for the person', () => {
       approval: expect.stringMatching(/^[0-9a-f]{32}$/) as string,
       name: 'edit_file',
       change: CHANGE,
-      ask: true,
+      // An ordinary change: whether the person is asked is the client's to know.
+      ask: false,
     });
     // Nothing is made while the person has not answered.
     expect(edit.applied).toBe(0);
@@ -440,9 +439,9 @@ describe('a change that waits for the person', () => {
   });
 });
 
-describe('whether a change waits for the person', () => {
-  const asks = async (change: ProposedChange, edits?: string) => {
-    const client = connect(EDITS, [editing(change)], true, edits);
+describe('whether the person must be asked about a change', () => {
+  const asks = async (change: ProposedChange) => {
+    const client = connect(EDITS, [editing(change)], true);
     client.chat(3);
     const question = await client.question();
     client.decide(4, question.approval, 'accept');
@@ -451,23 +450,21 @@ describe('whether a change waits for the person', () => {
     return (question as { ask?: unknown }).ask;
   };
 
-  it('does, unless the person chose that changes are made at once', async () => {
-    expect(await asks(CHANGE)).toBe(true);
-    expect(await asks(CHANGE, 'ask')).toBe(true);
-    expect(await asks(CHANGE, 'auto')).toBe(false);
+  it('is left to the client for an ordinary change, which knows what the person chose', async () => {
+    expect(await asks(CHANGE)).toBe(false);
   });
 
-  it('does all the same for a change that cannot be taken back', async () => {
-    expect(await asks({ ...CHANGE, undoable: false }, 'auto')).toBe(true);
+  it('is so for a change that cannot be taken back', async () => {
+    expect(await asks({ ...CHANGE, undoable: false })).toBe(true);
   });
 
-  it('does all the same for a file through which a change runs by itself', async () => {
-    expect(await asks({ ...CHANGE, guarded: true }, 'auto')).toBe(true);
+  it('is so for a file through which a change runs by itself', async () => {
+    expect(await asks({ ...CHANGE, guarded: true })).toBe(true);
   });
 
-  it('is still made only after the client answered, when it does not wait for the person', async () => {
+  it('is made only after the client answered, also when the person need not be asked', async () => {
     const edit = editing();
-    const client = connect(EDITS, [edit], true, 'auto');
+    const client = connect(EDITS, [edit], true);
     client.chat(3);
 
     const question = await client.question();
