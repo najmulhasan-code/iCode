@@ -2,8 +2,11 @@ import {
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
+  CHAT_UNDO_FILES_METHOD,
   CHAT_UNDO_METHOD,
+  type ChatUndoFilesResult,
   type ChatUndoResult,
+  isChatUndoFilesParams,
   isChatUndoParams,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
@@ -149,7 +152,7 @@ export interface ConversationTools {
    * change files: told when a turn begins and ends, and asked to take a
    * turn back.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn'>;
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn' | 'files'>;
 }
 
 export interface ServerOptions {
@@ -847,12 +850,63 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
   };
 
+  /** Answers which files are kept of a turn. Nothing is changed. */
+  const undoFiles = async (request: RequestMessage): Promise<void> => {
+    if (!isChatUndoFilesParams(request.params)) {
+      await fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'chat/undoFiles needs a conversation and a turn',
+      );
+      return;
+    }
+    const conversation = conversations.get(request.params.conversationId);
+    if (conversation === undefined) {
+      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
+      return;
+    }
+    // As for taking the turn back: what is kept is still changing while a
+    // reply runs, a stopped tool still writes, or a turn is being taken back.
+    if (conversation.busy || undoing.has(conversation) || conversation.unsettled.size > 0) {
+      await fail(
+        request.id,
+        CoreErrorCode.ConversationBusy,
+        'the last reply in this conversation has not ended',
+      );
+      return;
+    }
+    const kept = toolsOf.get(conversation)?.changes?.files(turnKey(request.params.requestId));
+    if (kept === 'running') {
+      await fail(
+        request.id,
+        CoreErrorCode.ConversationBusy,
+        'the last reply in this conversation has not ended',
+      );
+      return;
+    }
+    if (kept === undefined || kept === 'nothing-kept') {
+      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
+      return;
+    }
+    const result: ChatUndoFilesResult = {
+      checkpoint: kept.stamp,
+      files: kept.files.map(({ folder, path }) => ({ root: folder, path })),
+    };
+    await reply(request.id, result);
+  };
+
   /** Takes back what a turn changed in files, and answers what became of each. */
   const undo = async (request: RequestMessage): Promise<void> => {
     if (!isChatUndoParams(request.params)) {
-      await fail(request.id, ErrorCode.InvalidParams, 'chat/undo needs a conversation and a turn');
+      await fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'chat/undo needs a conversation, a turn, the name of the list of its files, and the files that are not saved',
+      );
       return;
     }
+    const { checkpoint } = request.params;
+    const unsaved = request.params.unsaved.map(({ root, path }) => ({ folder: root, path }));
     const conversation = conversations.get(request.params.conversationId);
     if (conversation === undefined) {
       await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
@@ -878,7 +932,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     // No turn of the conversation begins while one is taken back.
     undoing.add(conversation);
     try {
-      const done = await changes.undo(turnKey(request.params.requestId));
+      const done = await changes.undo(turnKey(request.params.requestId), checkpoint, unsaved);
+      if (done === 'out-of-date') {
+        await fail(
+          request.id,
+          CoreErrorCode.UndoOutOfDate,
+          'the files of this turn are no longer the ones that were looked at: ask for them again',
+        );
+        return;
+      }
       if (done === 'running') {
         await fail(
           request.id,
@@ -968,6 +1030,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CHAT_APPROVE_METHOD) {
       answerApproval(request);
+      return;
+    }
+    if (request.method === CHAT_UNDO_FILES_METHOD) {
+      const task = undoFiles(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
       return;
     }
     if (request.method === CHAT_UNDO_METHOD) {
