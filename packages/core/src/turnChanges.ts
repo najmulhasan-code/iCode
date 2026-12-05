@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, unlink } from 'node:fs/promises';
+import { access, lstat, unlink } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
   type ChangeRecorder,
@@ -77,12 +77,23 @@ export class TurnChanges implements ChangeRecorder {
 
   /** Says that a turn begins: the changes made from now on are its changes. */
   begin(turn: string): void {
+    // A name that is used again names the new turn: what was kept under
+    // it is of a turn that can no longer be asked for.
+    if (this.#kept?.turn === turn) {
+      this.#kept = undefined;
+    }
     this.#running = turn;
   }
 
-  /** Says that the turn has ended: a change made from now on belongs to no turn, and is not kept. */
-  end(): void {
-    this.#running = undefined;
+  /**
+   * Says that the turn has ended: a change made from now on belongs to no
+   * turn, and is not kept. With the name of a turn, only that turn is
+   * ended: said late, after the next turn began, it ends nothing.
+   */
+  end(turn?: string): void {
+    if (turn === undefined || this.#running === turn) {
+      this.#running = undefined;
+    }
   }
 
   /** Lets go of everything that is kept, as when the conversation is closed. */
@@ -172,6 +183,8 @@ export class TurnChanges implements ChangeRecorder {
    * another program held it, stays kept: the turn can be taken back again
    * for what is left of it.
    *
+   * Afterwards `turn` says whether anything of it is still kept.
+   *
    * @returns What became of each file. `running` while a turn of the
    *   conversation runs, and `nothing-kept` when that turn's changes are not kept.
    */
@@ -208,6 +221,23 @@ export class TurnChanges implements ChangeRecorder {
           }
           return hashOf(now.bytes) === file.last ? { mode: now.mode } : 'changed';
         };
+        // Gone: a file the turn made is then as taking it back would leave
+        // it, and a file that was there is not made anew over the person's
+        // own taking it away.
+        const gone = await lstat(real).then(
+          () => false,
+          (error: unknown) => (error as { code?: string }).code === 'ENOENT',
+        );
+        if (gone) {
+          if (file.existed) {
+            left('it is no longer there');
+          } else {
+            kept.files.delete(real);
+            this.#ledger.forget(real);
+            done.push({ folder, path, state: 'removed' });
+          }
+          continue;
+        }
         const now = await look();
         if (now === 'changed') {
           left(CHANGED_SINCE);
