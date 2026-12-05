@@ -1,5 +1,6 @@
 import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
 import * as vscode from 'vscode';
+import { CHANGE_MODES, type ChangeMode } from './panelProtocol';
 
 /** The model the user has chosen in the settings. The key is not a setting. */
 export interface ModelSettings {
@@ -33,6 +34,23 @@ export function readModelSettings(): ModelSettings {
     ...(model === undefined ? {} : { model }),
     ...(baseUrl === undefined ? {} : { baseUrl }),
   };
+}
+
+/**
+ * How the person wants changes to their files made, from their own
+ * settings only: a project they open must not be able to choose for them
+ * that its changes are made without being shown.
+ */
+export function readChangeMode(): ChangeMode {
+  const chosen = vscode.workspace.getConfiguration('icode').inspect<unknown>('edits')?.globalValue;
+  return CHANGE_MODES.find((mode) => mode === chosen) ?? 'ask';
+}
+
+/** Keeps the mode the person chose in the panel, in their own settings. */
+export async function keepChangeMode(mode: ChangeMode): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('icode')
+    .update('edits', mode, vscode.ConfigurationTarget.Global);
 }
 
 /** Name under which the key of a provider is kept in VS Code's secret storage. */

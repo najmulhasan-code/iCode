@@ -1,4 +1,7 @@
 import {
+  CHANGE_MODES,
+  type ChangeAnswer,
+  type ChangeMode,
   type ChatEntry,
   type ChatListItem,
   type ContextState,
@@ -51,6 +54,8 @@ export interface ChatState {
   /** How full the chat's context is. Null until a reply has ended. */
   readonly context: ContextState | null;
   readonly history: HistoryState | null;
+  /** How changes to files are made, as the extension last said. Null until then. */
+  readonly mode: ChangeMode | null;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -84,6 +89,7 @@ const INITIAL: ChatState = {
   draft: '',
   context: null,
   history: null,
+  mode: null,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -123,6 +129,26 @@ const TOOL_STATES: readonly unknown[] = [
   'interrupted',
 ];
 
+/** Whether a value has what is drawn of a change to a file. */
+function isChange(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const change = value as Record<string, unknown>;
+  const lines = (list: unknown): boolean =>
+    Array.isArray(list) && list.every((line) => typeof line === 'string');
+  return (
+    typeof change.path === 'string' &&
+    isCount(change.line) &&
+    typeof change.undoable === 'boolean' &&
+    typeof change.guarded === 'boolean' &&
+    lines(change.before) &&
+    lines(change.removed) &&
+    lines(change.added) &&
+    lines(change.after)
+  );
+}
+
 /** Whether a message is a step of a tool of the expected shape. Anything else changes nothing. */
 function isToolStep(data: {
   readonly id?: unknown;
@@ -132,6 +158,9 @@ function isToolStep(data: {
   readonly target?: unknown;
   readonly state?: unknown;
   readonly summary?: unknown;
+  readonly change?: unknown;
+  readonly waiting?: unknown;
+  readonly must?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
   if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
@@ -139,6 +168,11 @@ function isToolStep(data: {
   }
   if (data.step === 'start') {
     return words(data.target);
+  }
+  if (data.step === 'change') {
+    return (
+      typeof data.waiting === 'boolean' && typeof data.must === 'boolean' && isChange(data.change)
+    );
   }
   return data.step === 'end' && TOOL_STATES.includes(data.state) && words(data.summary);
 }
@@ -232,6 +266,11 @@ export class ChatStore {
           this.#useTool(data);
         }
         return;
+      case 'mode':
+        if (CHANGE_MODES.includes(data.mode)) {
+          this.#set({ mode: data.mode });
+        }
+        return;
       case 'text':
       case 'end':
       case 'error':
@@ -262,6 +301,19 @@ export class ChatStore {
   /** The person pressed Stop. */
   stop(): void {
     this.#post({ type: 'cancel' });
+  }
+
+  /** The person answered the change that a tool request of the running reply waits with. */
+  decide(call: number, answer: ChangeAnswer): void {
+    const { pending } = this.#state;
+    if (pending !== null) {
+      this.#post({ type: 'decide', id: pending.id, call, answer });
+    }
+  }
+
+  /** The person chose how changes to files are made. The extension says back what holds. */
+  setMode(mode: ChangeMode): void {
+    this.#post({ type: 'mode', mode });
   }
 
   /**

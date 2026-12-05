@@ -8,6 +8,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 import {
+  type ChangeAnswer,
+  type ChangeNote,
   type ChatEntry,
   type ReplyPart,
   type ThinkingNote,
@@ -15,6 +17,7 @@ import {
   usedTools,
 } from '../../src/panelProtocol';
 import { CopyButton } from './copy';
+import { type LinePiece, diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
 import type { ChatState, ChatStore, PendingThinking } from './store';
@@ -299,7 +302,14 @@ export function Reply({
                 // Only the last piece can still be growing.
                 write(part.text, live && index === ordered.length - 1, index)
               ) : (
-                <ToolStepLine key={index} note={part} live={live} />
+                <ToolStepLine
+                  key={index}
+                  note={part}
+                  live={live}
+                  onDecide={(answer) => {
+                    store.decide(part.call, answer);
+                  }}
+                />
               ),
             )}
       </div>
@@ -314,9 +324,17 @@ export function Reply({
 }
 
 /** One tool request of a reply: a quiet line with what was done and how it went. */
-function ToolStepLine({ note, live }: { note: ToolNote; live: boolean }): ReactNode {
+function ToolStepLine({
+  note,
+  live,
+  onDecide,
+}: {
+  note: ToolNote;
+  live: boolean;
+  onDecide: (answer: ChangeAnswer) => void;
+}): ReactNode {
   const line = toolLine(note, live);
-  return (
+  const words = (
     <p className="tool-step flex items-baseline gap-1.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
       <Icon name={line.icon} className="flex-none translate-y-[2px] text-[12px]" />
       <span className="min-w-0 break-words">
@@ -324,6 +342,157 @@ function ToolStepLine({ note, live }: { note: ToolNote; live: boolean }): ReactN
         {line.detail !== undefined && <span className="opacity-80">{`, ${line.detail}`}</span>}
       </span>
     </p>
+  );
+  if (note.change === undefined) {
+    return words;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      {words}
+      <Change note={note.change} asking={live && note.change.waiting} onDecide={onDecide} />
+    </div>
+  );
+}
+
+/** Why a change is shown to the person whatever they chose. */
+function mustWords(note: ChangeNote): string | undefined {
+  if (!note.must) {
+    return undefined;
+  }
+  if (note.change.guarded) {
+    return 'A change to this file can run by itself, so it is always shown first.';
+  }
+  return note.change.undoable
+    ? 'This change is always shown first.'
+    : 'iCode cannot undo this change, so it is always shown first.';
+}
+
+/**
+ * The change a tool request makes to a file: the lines it takes away and
+ * puts in, with the lines around them. While the person is asked about it,
+ * it is open and has its answers under it. Afterwards it folds, and opens
+ * on a click or a key.
+ */
+function Change({
+  note,
+  asking,
+  onDecide,
+}: {
+  note: ChangeNote;
+  asking: boolean;
+  onDecide: (answer: ChangeAnswer) => void;
+}): ReactNode {
+  const [opened, setOpened] = useState(false);
+  const open = asking || opened;
+  const { change } = note;
+  const must = mustWords(note);
+  return (
+    <div className="change flex flex-col gap-1 text-[12px]">
+      {!asking && (
+        <button
+          type="button"
+          aria-expanded={open}
+          className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
+          onClick={() => {
+            setOpened(!opened);
+          }}
+        >
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
+          {change.kind === 'create' ? 'New file' : 'Change'}
+        </button>
+      )}
+      {open && (
+        <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
+          <div className="diff-path" dir="ltr">
+            <Pieces pieces={linePieces(change.path)} />
+          </div>
+          <div className="diff-lines">
+            {diffRows(change).map((row, index) => (
+              <div key={index} className={`diff-row ${row.kind}`}>
+                <span className="diff-number" aria-hidden="true">
+                  {row.number}
+                </span>
+                <span className="diff-sign">
+                  {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
+                </span>
+                <span className="diff-text" dir="ltr">
+                  <Pieces pieces={row.pieces} />
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {asking && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AnswerButton
+            label="Accept"
+            icon="check"
+            primary
+            onClick={() => {
+              onDecide('accept');
+            }}
+          />
+          {/* The rest of a turn is never accepted with a change that is always shown first. */}
+          {!note.must && (
+            <AnswerButton
+              label="Accept this and the rest of this turn"
+              icon="check-all"
+              onClick={() => {
+                onDecide('rest');
+              }}
+            />
+          )}
+          <AnswerButton
+            label="Refuse"
+            icon="close"
+            onClick={() => {
+              onDecide('refuse');
+            }}
+          />
+          {must !== undefined && (
+            <span className="text-[var(--vscode-descriptionForeground)]">{must}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Text of a change, with every character that would not be seen named by its number. */
+function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {
+  return pieces.map((piece, at) =>
+    piece.odd ? (
+      <span key={at} className="diff-odd" title="A character that is not seen">
+        {piece.text}
+      </span>
+    ) : (
+      piece.text
+    ),
+  );
+}
+
+function AnswerButton({
+  label,
+  icon,
+  primary = false,
+  onClick,
+}: {
+  label: string;
+  icon: string;
+  primary?: boolean;
+  onClick: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={`answer-button flex h-6 w-7 items-center justify-center rounded-md ${primary ? 'primary' : ''}`}
+    >
+      <Icon name={icon} />
+    </button>
   );
 }
 
@@ -509,6 +678,21 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           className="max-h-[200px] w-full resize-none bg-transparent leading-[1.45] text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)]"
         />
         <div className="flex items-center justify-end gap-2">
+          {state.mode !== null && (
+            <span className="mr-auto">
+              <IconButton
+                label={
+                  state.mode === 'ask'
+                    ? 'Each change to a file is shown first. Click to have changes made at once.'
+                    : 'Changes to files are made at once. Click to be shown each change first.'
+                }
+                icon={state.mode === 'ask' ? 'eye' : 'zap'}
+                onClick={() => {
+                  store.setMode(state.mode === 'ask' ? 'auto' : 'ask');
+                }}
+              />
+            </span>
+          )}
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {working ? (

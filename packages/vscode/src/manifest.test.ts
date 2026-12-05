@@ -27,7 +27,9 @@ describe('the extension manifest', () => {
   // application scope VS Code accepts them from the user's own settings
   // only, so a cloned repository cannot change them through its workspace
   // settings.
-  it.each(['icode.provider', 'icode.model', 'icode.baseUrl'])(
+  // The same holds for how changes are made: a project must not be able to
+  // choose that its changes are made without being shown.
+  it.each(['icode.provider', 'icode.model', 'icode.baseUrl', 'icode.edits'])(
     'does not let a workspace set %s',
     (name) => {
       expect(manifest.contributes.configuration.properties[name]?.scope).toBe('application');

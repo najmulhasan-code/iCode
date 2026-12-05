@@ -1,6 +1,11 @@
-import type { StopReason } from '@icode/protocol';
+import type { ApprovalAnswer, StopReason } from '@icode/protocol';
+import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
+  CHANGE_ANSWERS,
+  CHANGE_MODES,
+  type ChangeAnswer,
+  type ChangeMode,
   type ChatEntry,
   type ContextState,
   type PanelMessage,
@@ -44,6 +49,7 @@ export interface ChatBackend {
     onText: (text: string) => void,
     onThinking?: (step: ThinkingStep) => void,
     onTool?: (step: ToolStep) => void,
+    onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd>;
   cancel(): void;
   setAside(): Promise<ConversationRef | undefined>;
@@ -79,6 +85,28 @@ export interface PanelActions {
   copy(text: string): Promise<void>;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
+}
+
+/** What the controller needs to decide about changes to the person's files. */
+export interface ChangeSettings {
+  /** The mode the person has chosen, read once when the controller is made. */
+  readonly mode: () => ChangeMode;
+  /** Keeps a mode the person chose in the panel. */
+  readonly keepMode: (mode: ChangeMode) => void;
+  /** Whether a file is open in the editor with changes that are not saved. */
+  readonly unsaved: (root: string, path: string) => boolean;
+}
+
+/** The request that is running: who asked, and the way to its waiting changes. */
+interface ActiveRequest {
+  readonly port: PanelPort;
+  readonly id: number;
+  /** The person's answer to the change of one tool request. */
+  readonly answer: (call: number, answer: ChangeAnswer) => void;
+  /** The person switched the mode. */
+  readonly modeChanged: () => void;
+  /** Nothing more is accepted for this request. */
+  readonly end: () => void;
 }
 
 /** How long a page has to confirm a switch before it is loaded again. */
@@ -175,7 +203,13 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * The page is not trusted. Only a well-formed request is acted on, and all a
  * page can ask for is to send a message, to stop the reply, to keep the
  * unsent text of the chat it shows, to open a chat from the list, to copy
- * text, and to open a link that passes the link check.
+ * text, to open a link that passes the link check, to answer a change that
+ * waits in the reply being written, and to switch the mode in which changes
+ * are made.
+ *
+ * Changes to files are decided here, one set of decisions for each request,
+ * which ends with the request on every way it ends. Until changes are set
+ * up, the mode is the one that asks, and no file counts as unsaved.
  */
 export class ChatPanelController {
   readonly #chat: ChatBackend;
@@ -184,7 +218,9 @@ export class ChatPanelController {
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
   #port: PanelPort | undefined;
-  #active: { readonly port: PanelPort; readonly id: number } | undefined;
+  #active: ActiveRequest | undefined;
+  readonly #changes: ChangeSettings | undefined;
+  #mode: ChangeMode;
   /** Settles when the running request has ended and been recorded. */
   #activeDone: Promise<void> = Promise.resolve();
   readonly #outcomes = new Map<number, ChatOutcome>();
@@ -218,6 +254,7 @@ export class ChatPanelController {
       readonly confirmTimeout?: number;
       readonly displayTimeout?: number;
       readonly actions?: PanelActions;
+      readonly changes?: ChangeSettings;
     } = {},
   ) {
     this.#chat = chat;
@@ -226,6 +263,8 @@ export class ChatPanelController {
     this.#confirmTimeout = options.confirmTimeout ?? CONFIRM_TIMEOUT_MS;
     this.#displayTimeout = options.displayTimeout ?? DISPLAY_TIMEOUT_MS;
     this.#actions = options.actions;
+    this.#changes = options.changes;
+    this.#mode = options.changes?.mode() ?? 'ask';
     this.#current = this.#create();
   }
 
@@ -242,6 +281,7 @@ export class ChatPanelController {
   attach(port: PanelPort): void {
     this.detach();
     this.#port = port;
+    port.post({ type: 'mode', mode: this.#mode });
     void this.#serialize(async () => {
       await this.#activeDone;
       if (this.#port === port) {
@@ -259,9 +299,7 @@ export class ChatPanelController {
     if (port !== undefined && port !== this.#port) {
       return;
     }
-    if (this.#active !== undefined) {
-      this.#chat.cancel();
-    }
+    this.#stop();
     this.#port = undefined;
     this.#pageKey = undefined;
     // A switch waiting for this page goes on without it.
@@ -293,7 +331,27 @@ export class ChatPanelController {
     }
     if (message.type === 'cancel') {
       if (this.#active?.port === port) {
-        this.#chat.cancel();
+        this.#stop();
+      }
+    } else if (message.type === 'decide') {
+      // The answer to a change counts only for the request that is running,
+      // from the page it runs for. Any other is too late or not the person's.
+      const { id, call, answer } = message;
+      const active = this.#active;
+      const known = CHANGE_ANSWERS.find((one) => one === answer);
+      if (
+        active?.port === port &&
+        active.id === id &&
+        typeof call === 'number' &&
+        known !== undefined
+      ) {
+        active.answer(call, known);
+      }
+    } else if (message.type === 'mode') {
+      const mode = CHANGE_MODES.find((one) => one === message.mode);
+      if (mode !== undefined) {
+        this.#changes?.keepMode(mode);
+        this.#switchMode(mode);
       }
     } else if (message.type === 'send') {
       this.#handleSend(port, message);
@@ -321,6 +379,31 @@ export class ChatPanelController {
       this.#handleShown(message);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(message.token, { error: 'The chat panel did not accept the message.' });
+    }
+  }
+
+  /**
+   * The person's settings name another mode. A mode that is the same as
+   * now changes nothing: it is the settings saying what the panel was told.
+   */
+  setMode(mode: ChangeMode): void {
+    if (mode !== this.#mode) {
+      this.#switchMode(mode);
+    }
+  }
+
+  /** A switch of the mode counts at once, also for the changes that wait. */
+  #switchMode(mode: ChangeMode): void {
+    this.#mode = mode;
+    this.#active?.modeChanged();
+    this.#port?.post({ type: 'mode', mode });
+  }
+
+  /** Stops the running request. Its waiting changes are refused first. */
+  #stop(): void {
+    if (this.#active !== undefined) {
+      this.#active.end();
+      this.#chat.cancel();
     }
   }
 
@@ -580,9 +663,7 @@ export class ChatPanelController {
 
   /** Stops the running request, if any, and waits until it has been recorded. */
   async #stopActive(): Promise<void> {
-    if (this.#active !== undefined) {
-      this.#chat.cancel();
-    }
+    this.#stop();
     await this.#activeDone;
   }
 
@@ -637,7 +718,6 @@ export class ChatPanelController {
     record: ChatRecord,
     started: number,
   ): Promise<void> {
-    this.#active = { port, id };
     // Pieces and the outcome go only to the page that asked, while it is still open.
     const post = (message: PanelMessage): void => {
       if (this.#port === port) {
@@ -646,6 +726,72 @@ export class ChatPanelController {
     };
     // The reply in the order things happened: its text and its tool requests.
     let parts: readonly ReplyPart[] = [];
+    // The changes the person is asked about now, by tool request.
+    const asked = new Map<
+      number,
+      { readonly question: ChangeQuestion; readonly give: (answer: ChangeAnswer) => void }
+    >();
+    /** Whether a change was shown as one that waits. */
+    const shown = new Set<number>();
+    let over = false;
+    const noteChange = (question: ChangeQuestion, waiting: boolean): void => {
+      const step: ToolStep = {
+        call: question.call,
+        step: 'change',
+        name: question.name,
+        change: question.change,
+        waiting,
+        must: alwaysAsked(question),
+      };
+      parts = withTool(parts, step);
+      post({ type: 'tool', id, ...step });
+    };
+    const decisions = new TurnChangeDecisions({
+      mode: () => this.#mode,
+      unsaved: (root, path) => this.#changes?.unsaved(root, path) ?? false,
+      showPerson: (question, answer) => {
+        // One tool request makes one change, and is asked about once.
+        if (asked.has(question.call)) {
+          throw new Error('a change of this tool request waits already');
+        }
+        asked.set(question.call, { question, give: answer });
+        shown.add(question.call);
+        noteChange(question, true);
+        return () => {
+          asked.delete(question.call);
+          noteChange(question, false);
+        };
+      },
+    });
+    const onChange = async (question: ChangeQuestion): Promise<ApprovalAnswer> => {
+      const decision = await decisions.decide(question);
+      // A change that was answered without the person is shown as well.
+      if (!shown.has(question.call) && !over) {
+        noteChange(question, false);
+      }
+      return decision;
+    };
+    const end = (): void => {
+      over = true;
+      decisions.end();
+    };
+    this.#active = {
+      port,
+      id,
+      answer: (call, answer) => {
+        const waits = asked.get(call);
+        if (waits === undefined) {
+          return;
+        }
+        asked.delete(call);
+        waits.give(answer);
+        noteChange(waits.question, false);
+      },
+      modeChanged: () => {
+        decisions.modeChanged();
+      },
+      end,
+    };
     let reply = '';
     /** The parts, for a reply in which a tool was asked for. */
     const steps = (): { parts?: readonly ReplyPart[] } => (usedTools(parts) ? { parts } : {});
@@ -706,23 +852,30 @@ export class ChatPanelController {
       }
     };
     try {
-      const end = await this.#chat.send(
-        text,
-        (piece) => {
-          parts = withText(parts, piece);
-          reply = textOf(parts);
-          post({ type: 'text', id, text: piece });
-        },
-        onThinking,
-        (step) => {
-          parts = withTool(parts, step);
-          post({ type: 'tool', id, ...step });
-        },
-      );
-      const { stopReason, context } = end;
+      let ended: ReplyEnd;
+      try {
+        ended = await this.#chat.send(
+          text,
+          (piece) => {
+            parts = withText(parts, piece);
+            reply = textOf(parts);
+            post({ type: 'text', id, text: piece });
+          },
+          onThinking,
+          (step) => {
+            parts = withTool(parts, step);
+            post({ type: 'tool', id, ...step });
+          },
+          onChange,
+        );
+      } finally {
+        // On every way the request ends, no change waits any longer.
+        end();
+      }
+      const { stopReason, context } = ended;
       measure();
       notes = thought();
-      useTiming(end);
+      useTiming(ended);
       outcome = { text: reply, stopReason };
       record.entries.push({
         kind: 'reply',

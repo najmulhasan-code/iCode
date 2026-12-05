@@ -332,7 +332,13 @@ export const engineTests: readonly TestCase[] = [
             // The model was offered the tools, with the search program of the editor.
             const [first, second] = server.requests;
             const offered = (first?.body.tools ?? []).map((tool) => tool.function?.name);
-            assert.deepEqual(offered, ['read_file', 'search_text', 'list_files']);
+            assert.deepEqual(offered, [
+              'read_file',
+              'edit_file',
+              'create_file',
+              'search_text',
+              'list_files',
+            ]);
             // What the engine read went back to the model as the result of its request.
             const sent = second?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
@@ -341,6 +347,57 @@ export const engineTests: readonly TestCase[] = [
         );
       } finally {
         await server.close();
+      }
+    },
+  },
+  {
+    name: 'chat panel: the model makes a new file, and the panel shows the change',
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          streamToolRequest(response, 'create_file', {
+            path: 'made-by-test.txt',
+            content: 'first line\nsecond line\n',
+          });
+        } else {
+          streamReply(response, ['The file is made.']);
+        }
+      });
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+      assert.ok(folder !== undefined);
+      const made = vscode.Uri.joinPath(folder, 'made-by-test.txt');
+      try {
+        const extension = await api();
+        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          // In the mode that does not ask: nobody is here to accept the change.
+          {
+            provider: 'openai-compatible',
+            model: 'e2e-model',
+            baseUrl: server.url,
+            edits: 'auto',
+          },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            const outcome = await extension.submitInChatView('Make the file.');
+
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'The file is made.');
+            const written = Buffer.from(await vscode.workspace.fs.readFile(made)).toString('utf8');
+            assert.equal(written, 'first line\nsecond line\n');
+            // The page drew the step of the tool with its change, and then the answer.
+            assert.match(outcome.shown ?? '', /Created made-by-test\.txt/);
+            assert.match(outcome.shown ?? '', /New file/);
+            assert.match(outcome.shown ?? '', /The file is made\./);
+          },
+        );
+      } finally {
+        await server.close();
+        // The file this test made, and nothing else.
+        await vscode.workspace.fs.delete(made).then(undefined, () => undefined);
       }
     },
   },

@@ -118,6 +118,8 @@ export class CoreProcess {
     const params: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,
       client: { name: 'icode-vscode', version: clientVersion },
+      // This client answers the core about every change to a file.
+      approvals: true,
       ...(workspace === undefined ? {} : { workspace }),
     };
     try {

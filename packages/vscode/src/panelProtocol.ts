@@ -1,4 +1,4 @@
-import type { StopReason, ToolState } from '@icode/protocol';
+import type { ProposedChange, StopReason, ToolState } from '@icode/protocol';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which
@@ -21,6 +21,26 @@ export interface ThinkingNote {
   readonly elapsedMs: number;
 }
 
+/** How the person wants changes to their files made: at once, or each one shown first. */
+export const CHANGE_MODES = ['auto', 'ask'] as const;
+export type ChangeMode = (typeof CHANGE_MODES)[number];
+
+/** What the person can say about a change they are shown. */
+export const CHANGE_ANSWERS = ['accept', 'rest', 'refuse'] as const;
+export type ChangeAnswer = (typeof CHANGE_ANSWERS)[number];
+
+/**
+ * A change to a file that a tool request would make, as a chat shows it.
+ * While `waiting`, the person is asked about it. `must` says that the
+ * engine holds they must be asked whatever they chose, so the answer is
+ * for this change alone and never for the rest of the turn.
+ */
+export interface ChangeNote {
+  readonly change: ProposedChange;
+  readonly waiting: boolean;
+  readonly must: boolean;
+}
+
 /**
  * One request of the model for a tool, as a chat shows it. `call` tells the
  * requests of one reply apart. `target` and `summary` are short words of the
@@ -33,10 +53,18 @@ export interface ToolNote {
   readonly target?: string;
   readonly state?: ToolState;
   readonly summary?: string;
+  /** The change the request would make to a file, when it is one that changes a file. */
+  readonly change?: ChangeNote;
 }
 
 /** One step of a tool during a reply, as the engine tells it. */
 export type ToolStep =
+  /** The change the request would make, and whether the person is asked about it now. */
+  | ({
+      readonly call: number;
+      readonly step: 'change';
+      readonly name: string;
+    } & ChangeNote)
   | {
       readonly call: number;
       readonly step: 'start';
@@ -75,18 +103,27 @@ export function withText(parts: readonly ReplyPart[], piece: string): readonly R
  */
 export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPart[] {
   const known = parts.find((part) => part.kind === 'tool' && part.call === step.call);
+  if (step.step === 'change') {
+    const change: ChangeNote = { change: step.change, waiting: step.waiting, must: step.must };
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, change }];
+    }
+    // A request that has ended is asked about no longer, whatever comes late.
+    if (known.kind !== 'tool' || (known.state !== undefined && step.waiting)) {
+      return parts;
+    }
+    return parts.map((part) => (part === known ? { ...known, change } : part));
+  }
   if (step.step === 'start') {
-    return known === undefined
-      ? [
-          ...parts,
-          {
-            kind: 'tool',
-            call: step.call,
-            name: step.name,
-            ...(step.target === undefined ? {} : { target: step.target }),
-          },
-        ]
-      : parts;
+    const target = step.target === undefined ? {} : { target: step.target };
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, ...target }];
+    }
+    // A request known only by its change so far learns what it works on.
+    if (known.kind !== 'tool' || known.state !== undefined || known.target !== undefined) {
+      return parts;
+    }
+    return parts.map((part) => (part === known ? { ...known, ...target } : part));
   }
   const ended = {
     state: step.state,
@@ -98,7 +135,9 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
   if (known.kind !== 'tool' || known.state !== undefined) {
     return parts;
   }
-  return parts.map((part) => (part === known ? { ...known, ...ended } : part));
+  // With its end, a request is asked about no longer.
+  const settled = known.change === undefined ? {} : { change: { ...known.change, waiting: false } };
+  return parts.map((part) => (part === known ? { ...known, ...settled, ...ended } : part));
 }
 
 /** The text of a reply: its pieces of text, each set apart from the next. */
@@ -174,8 +213,10 @@ export type PanelMessage =
       readonly step: 'end';
       readonly elapsedMs: number;
     }
-  /** A tool the model asked for started, or ended. */
+  /** A tool the model asked for started, would change a file, or ended. */
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
+  /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
+  | { readonly type: 'mode'; readonly mode: ChangeMode }
   | {
       readonly type: 'end';
       readonly id: number;

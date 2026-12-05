@@ -12,6 +12,8 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
   ['read_file', ['Reading', 'Read', 'Could not read']],
   ['search_text', ['Searching for', 'Searched for', 'Could not search for']],
   ['list_files', ['Listing files', 'Listed files', 'Could not list files']],
+  ['edit_file', ['Editing', 'Edited', 'Did not edit']],
+  ['create_file', ['Creating', 'Created', 'Did not create']],
 ]);
 
 /** One of the editor's own icons for each tool. */
@@ -19,6 +21,8 @@ const ICONS: ReadonlyMap<string, string> = new Map([
   ['read_file', 'file'],
   ['search_text', 'search'],
   ['list_files', 'list-tree'],
+  ['edit_file', 'edit'],
+  ['create_file', 'new-file'],
 ]);
 
 /** What a request that was never run, or not to its end, is said to be. */
@@ -65,7 +69,11 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
       running: false,
     };
   }
-  const detail = note.state === 'failed' ? note.summary : NOT_DONE.get(note.state);
+  // A refusal that came with a reason, as for a change to a file, is said with it.
+  const detail =
+    note.state === 'failed' || (note.state === 'refused' && note.summary !== undefined)
+      ? note.summary
+      : NOT_DONE.get(note.state);
   return {
     icon: 'error',
     label: say(failed),
