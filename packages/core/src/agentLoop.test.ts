@@ -1565,11 +1565,208 @@ describe('a change the person approves first', () => {
     expect(edit.log).toEqual(['prepared', 'applied', 'prepared', 'applied']);
   });
 
-  it('never runs such a tool by its plain run', async () => {
+  it('is not made when the stop comes after the yes and before the change begins', async () => {
+    const edit = editing();
+    const stop = new AbortController();
+
+    const { outcome } = await turn(ASKS, [edit], {
+      signal: stop.signal,
+      // The yes wins the wait, and the stop lands before it is acted on.
+      approve: () =>
+        ({
+          then: (resolve: (decision: ApprovalDecision) => void) => {
+            resolve({ accept: true });
+            queueMicrotask(() => {
+              stop.abort();
+            });
+          },
+        }) as unknown as Promise<ApprovalDecision>,
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(states(outcome.invocations)).toEqual(['edit_file cancelled']);
+  });
+
+  it.each([1, 2, 3, 4, 5, 6])(
+    'is never begun once the turn is stopped, however late the stop comes: %i steps after the yes',
+    async (hops) => {
+      const stop = new AbortController();
+      const seen: boolean[] = [];
+      const edit = editing({
+        apply: () => {
+          seen.push(stop.signal.aborted);
+          return Promise.resolve({ content: 'Edited a.ts.' });
+        },
+      });
+
+      await turn(ASKS, [edit], {
+        signal: stop.signal,
+        approve: () =>
+          ({
+            then: (resolve: (decision: ApprovalDecision) => void) => {
+              resolve({ accept: true });
+              let left = hops;
+              const hop = (): void => {
+                left -= 1;
+                if (left === 0) {
+                  stop.abort();
+                } else {
+                  queueMicrotask(hop);
+                }
+              };
+              queueMicrotask(hop);
+            },
+          }) as unknown as Promise<ApprovalDecision>,
+      });
+
+      // Either it was not begun, or it began before the stop.
+      expect(seen.every((stopped) => !stopped)).toBe(true);
+    },
+  );
+
+  it('ends the wait for the person at a stop, when no answer ever comes', async () => {
+    const edit = editing();
+    const stop = new AbortController();
+    setTimeout(() => {
+      stop.abort();
+    }, 20);
+
+    const { outcome } = await turn(ASKS, [edit], {
+      signal: stop.signal,
+      approve: () => new Promise<ApprovalDecision>(() => undefined),
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(states(outcome.invocations)).toEqual(['edit_file cancelled']);
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+  });
+
+  it('leaves the working out behind at a stop, and makes nothing of what it gives later', async () => {
+    const stop = new AbortController();
+    const edit = editing();
+    const late = editing({
+      prepare: async () => {
+        stop.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          ask: {},
+          apply: () => {
+            late.log.push('applied');
+            return Promise.resolve({ content: 'never' });
+          },
+        };
+      },
+    });
+    const approve = answering({ accept: true });
+
+    const { outcome } = await turn(ASKS, [late], { signal: stop.signal, approve });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(late.log).toEqual(['prepared']);
+    expect(approve.asked).toEqual([]);
+    expect(resultsOf(outcome.messages[1])[0]?.content).toBe(
+      'Not applied: the person stopped the turn first. Nothing was changed.',
+    );
+    expect(edit.log).toEqual([]);
+  });
+
+  it('starts no other change beside one that is still being made past its time', async () => {
+    let calls = 0;
+    const edit = editing({
+      timeoutMs: 30,
+      apply: () => {
+        calls += 1;
+        return calls === 1
+          ? new Promise<ToolOutcome>(() => undefined)
+          : Promise.resolve({ content: 'Edited a.ts.' });
+      },
+    });
+
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'edit_file' }, { tool: 'edit_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [edit],
+      { approve: answering({ accept: true }) },
+    );
+
+    expect(states(outcome.invocations)).toEqual(['edit_file interrupted', 'edit_file refused']);
+    expect(edit.log).toEqual(['prepared', 'applied']);
+  });
+
+  it('runs alone and in order also when the tool says it changes nothing', async () => {
+    const order: string[] = [];
+    const read = tool('read_file', {
+      run: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push('read');
+        return { content: 'ok' };
+      },
+    });
+    const edit = Object.assign(editing(), { changes: false });
+
+    await turn(
+      [{ steps: [{ tool: 'read_file' }, { tool: 'edit_file' }] }, { steps: [{ text: 'Done.' }] }],
+      [read, edit],
+      {
+        approve: () => {
+          order.push('asked');
+          return Promise.resolve({ accept: true });
+        },
+      },
+    );
+
+    expect(order).toEqual(['read', 'asked']);
+  });
+
+  it.each([
+    ['nothing', null],
+    ['a text', 'done'],
+    ['a function', () => undefined],
+    ['what is no function to make it with', { ask: {}, apply: 5 }],
+  ])('takes %s from the working out as a failure, and makes nothing', async (_, answer) => {
+    const edit = editing({ prepare: () => Promise.resolve(answer) });
+    const approve = answering({ accept: true });
+
+    const { outcome } = await turn(ASKS, [edit], { approve });
+
+    expect(approve.asked).toEqual([]);
+    expect(resultsOf(outcome.messages[1])[0]).toMatchObject({
+      content: 'The tool failed. Nothing was changed.',
+      failed: true,
+    });
+  });
+
+  it('does not say that nothing was changed when the making of it answers with nothing', async () => {
+    const edit = editing({ apply: () => Promise.resolve(undefined as unknown as ToolOutcome) });
+
+    const { outcome } = await turn(ASKS, [edit], { approve: answering({ accept: true }) });
+
+    expect(resultsOf(outcome.messages[1])[0]?.content).toBe(
+      'The tool failed while it made the change. What it had done until then is not known.',
+    );
+  });
+
+  it('takes an answer that is only a word as a refusal, also the word of a stop', async () => {
     const edit = editing();
 
-    await turn(ASKS, [edit], { approve: answering({ accept: true }) });
+    const { outcome } = await turn(ASKS, [edit], {
+      approve: () => Promise.resolve('aborted' as unknown as ApprovalDecision),
+    });
 
-    expect(edit.log).not.toContain('run');
+    expect(states(outcome.invocations)).toEqual(['edit_file refused']);
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+  });
+
+  it('ends the turn when the person refuses every change of several steps in a row', async () => {
+    const edit = editing();
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+
+    const { outcome } = await turn([asking, asking, asking, asking, asking, asking], [edit], {
+      approve: answering({ accept: false }),
+      bounds: { maxFailedSteps: 3 },
+    });
+
+    // A model that keeps proposing what the person refuses is stopped like one whose tools keep failing.
+    expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'failed-steps' });
+    expect(edit.log).toEqual(['prepared', 'prepared', 'prepared']);
   });
 });

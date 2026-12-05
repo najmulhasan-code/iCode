@@ -778,10 +778,20 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'failed', 'The tool failed. Nothing was changed.');
         return;
       }
-      const proposal = prepared.got as Partial<Proposal> & ToolOutcome;
-      if (typeof proposal.apply !== 'function') {
+      // A tool is code like any other, and may answer with anything.
+      const answered: unknown = prepared.got;
+      if (typeof answered !== 'object' || answered === null) {
+        await settle(request, 'failed', 'The tool failed. Nothing was changed.');
+        return;
+      }
+      if (!Object.hasOwn(answered, 'apply')) {
         // No proposal: the tool says why, as any tool says what it did.
-        await settleOutcome(request, proposal);
+        await settleOutcome(request, answered as ToolOutcome);
+        return;
+      }
+      const proposal = answered as Proposal;
+      if (typeof proposal.apply !== 'function') {
+        await settle(request, 'failed', 'The tool failed. Nothing was changed.');
         return;
       }
       if (options.approve === undefined) {
@@ -802,8 +812,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'refused', NOT_ASKED, 'not asked');
         return;
       }
-      // Asked again: an answer and a stop can come together, and the stop counts.
-      if (decision === 'aborted' || isStopped()) {
+      // The stop is what is asked, and not what came back: an answer and a
+      // stop can come together, and then the stop counts.
+      if (isStopped()) {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
         return;
       }
@@ -821,13 +832,25 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
       // From here it is not left behind: a stop waits for what really happened.
       const apply = proposal.apply.bind(proposal);
-      const applied = await within(tool, false, () => apply());
-      if (applied === 'late' || applied === 'stopped') {
+      const begun = { yes: false };
+      // What it answers is taken as anything: a tool is code like any other.
+      const applied = await within(tool, false, (): Promise<unknown> => {
+        // Asked a last time, in the very step in which it begins.
+        if (isStopped()) {
+          return Promise.resolve(undefined);
+        }
+        begun.yes = true;
+        return apply();
+      });
+      if (!begun.yes) {
+        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+      } else if (applied === 'late' || applied === 'stopped') {
         await settle(request, 'interrupted', TIMED_OUT);
-      } else if (applied === 'threw') {
+      } else if (applied === 'threw' || typeof applied.got !== 'object' || applied.got === null) {
+        // It began, so nothing is said about it that is not known.
         await settle(request, 'failed', BROKE_APPLYING);
       } else {
-        await settleOutcome(request, applied.got);
+        await settleOutcome(request, applied.got as ToolOutcome);
       }
     };
 
