@@ -1,10 +1,13 @@
 import {
   CANCEL_METHOD,
+  CHAT_APPROVAL_METHOD,
+  CHAT_APPROVE_METHOD,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_TOOL_METHOD,
   CHAT_SEND_METHOD,
   CONVERSATION_CREATE_METHOD,
+  type ChatApprovalParams,
   type ChatDeltaParams,
   type ChatSendResult,
   type ChatThinkingParams,
@@ -22,6 +25,7 @@ import {
   type NotificationMessage,
   PROTOCOL_VERSION,
   type PeerInfo,
+  type ProposedChange,
   ProtocolError,
   type RequestId,
   type RequestMessage,
@@ -36,8 +40,10 @@ import {
   type WorkspaceConfig,
   encodeMessage,
   isCancelParams,
+  isChatApproveParams,
   isChatSendParams,
   readWaitedMs,
+  wholeChange,
   isInitializeParams,
   isNotification,
   isRequest,
@@ -45,8 +51,15 @@ import {
   isSupportedVersion,
   parseMessage,
 } from '@icode/protocol';
-import { randomUUID } from 'node:crypto';
-import { type LoopBounds, type LoopEvent, type Tool, runTurn } from './agentLoop.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type LoopBounds,
+  type LoopEvent,
+  type Tool,
+  runTurn,
+} from './agentLoop.js';
 import { Conversation } from './conversation.js';
 import {
   type Model,
@@ -207,6 +220,14 @@ export async function serve(options: ServerOptions): Promise<void> {
   const decoder = new LineDecoder();
   const createConversationId = options.createConversationId ?? randomUUID;
   const running = new Map<RequestId, AbortController>();
+  /** Whether the client shows a change to the person and answers for them. */
+  let approvals = false;
+  /**
+   * The changes that wait for the person, each by the name it was asked
+   * under. A name is taken out the moment its wait ends, whatever ended it,
+   * so an answer that comes after finds nothing.
+   */
+  const waiting = new Map<string, (decision: ApprovalDecision) => void>();
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
@@ -355,6 +376,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         toolSet = { names: [], forConversation: () => [] };
       }
     }
+    approvals = request.params.approvals === true;
     // Only now is another request taken: the store is open or it is off.
     initialized = true;
     const result: InitializeResult = {
@@ -597,6 +619,63 @@ export async function serve(options: ServerOptions): Promise<void> {
         rerouted ||= event.rerouted === true;
       }
     };
+    /**
+     * Asks the person about a change, through the client, and waits for
+     * the answer. The wait ends as a refusal when the request is stopped,
+     * which a connection that fails does to every request.
+     */
+    const approve = (asked: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> => {
+      // A copy with nothing but what a change holds: what is checked here is
+      // what the person is shown, whatever the tool does with its own value.
+      let change: ProposedChange | undefined;
+      try {
+        change = wholeChange(asked.ask);
+      } catch {
+        // A value that breaks while it is read is no change.
+      }
+      const shown = change;
+      // What cannot be shown is not approved.
+      if (shown === undefined || !isToolName(asked.name)) {
+        log('a change could not be shown, and was not made');
+        return Promise.resolve({
+          accept: false,
+          why: 'the change could not be shown to the person',
+        });
+      }
+      return new Promise<ApprovalDecision>((resolve) => {
+        let approval = randomBytes(16).toString('hex');
+        while (waiting.has(approval)) {
+          approval = randomBytes(16).toString('hex');
+        }
+        const stop = (): void => {
+          done({ accept: false });
+        };
+        const done = (decision: ApprovalDecision): void => {
+          // Once, and the name is gone in the same step.
+          if (waiting.get(approval) !== done) {
+            return;
+          }
+          waiting.delete(approval);
+          signal.removeEventListener('abort', stop);
+          resolve(decision);
+        };
+        waiting.set(approval, done);
+        signal.addEventListener('abort', stop, { once: true });
+        if (signal.aborted) {
+          stop();
+          return;
+        }
+        const params: ChatApprovalParams = {
+          requestId: request.id,
+          call: callOf(asked.key),
+          approval,
+          name: asked.name,
+          change: shown,
+        };
+        // A write that fails ends the connection, and with it this wait.
+        void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
+      });
+    };
     askLimits(model);
     try {
       const contextTokens = limits.get(model)?.contextTokens;
@@ -616,6 +695,8 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(contextTokens === undefined ? {} : { contextTokens }),
         ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
         onEvent,
+        // Without a client that asks the person, nothing that needs them is done.
+        ...(approvals ? { approve } : {}),
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
@@ -688,6 +769,35 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
   };
 
+  /** Takes what the person decided about a change that waits. */
+  const answerApproval = (request: RequestMessage): void => {
+    if (!isChatApproveParams(request.params)) {
+      void fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'chat/approve needs an approval and a decision',
+      );
+      return;
+    }
+    const done = waiting.get(request.params.approval);
+    if (done === undefined) {
+      void fail(request.id, CoreErrorCode.UnknownApproval, 'no change waits under this approval');
+      return;
+    }
+    const decision = request.params.decision;
+    done(
+      decision === 'accept'
+        ? { accept: true }
+        : decision === 'unsaved'
+          ? {
+              accept: false,
+              why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
+            }
+          : { accept: false },
+    );
+    void reply(request.id, {});
+  };
+
   const handleRequest = (request: RequestMessage): void => {
     if (request.method === INITIALIZE_METHOD) {
       const task = initialize(request)
@@ -708,6 +818,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CONVERSATION_CREATE_METHOD) {
       createConversation(request);
+      return;
+    }
+    if (request.method === CHAT_APPROVE_METHOD) {
+      answerApproval(request);
       return;
     }
     if (request.method !== CHAT_SEND_METHOD) {
