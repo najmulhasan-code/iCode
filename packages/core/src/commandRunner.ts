@@ -190,7 +190,13 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     try {
       child = spawn(run.command, {
         cwd: run.cwd,
-        env: run.env,
+        // The Windows shell looks for a program in the folder it runs in
+        // before anywhere else, so a file of the project named like a
+        // known program would run in its place. This tells it not to.
+        env:
+          process.platform === 'win32'
+            ? { ...run.env, NoDefaultCurrentDirectoryInExePath: '1' }
+            : run.env,
         shell: true,
         // Nobody is at its keyboard: a command that asks a question reads the end of input.
         stdio: ['ignore', 'pipe', 'pipe'],

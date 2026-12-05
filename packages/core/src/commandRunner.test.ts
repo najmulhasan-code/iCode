@@ -232,3 +232,20 @@ describe('the kept output', () => {
     expect(once.text().endsWith(' END')).toBe(true);
   });
 });
+
+describe('a program of the folder the command runs in', () => {
+  it.runIf(process.platform === 'win32')(
+    'is not run in the place of a program by its bare name',
+    async () => {
+      writeFileSync(join(folder, 'icodeprobe.cmd'), '@echo ran from the folder\r\n');
+
+      const bare = await run('icodeprobe');
+      const named = await run('.\\icodeprobe.cmd');
+
+      expect(bare.output).not.toContain('ran from the folder');
+      expect(bare.exitCode).not.toBe(0);
+      // Named by its path, it is what was asked for, and runs.
+      expect(named.output).toContain('ran from the folder');
+    },
+  );
+});
