@@ -141,18 +141,42 @@ interface ChatRecord {
   context: ContextState | undefined;
   /** The turns of the core whose changes can be discarded, by the key of their note. */
   readonly turns: Map<number, TurnRef>;
+  /** What earlier discards left of them, by the same key. */
+  readonly left: Map<number, LeftFiles>;
 }
 
-/** What became of the files, in words for the person. */
-function discardWords(undone: ChatUndoResult): Pick<ChangesNote, 'state' | 'note'> {
-  const left = undone.files.filter((file) => file.state === 'left');
-  if (left.length === 0) {
-    return { state: 'discarded' };
+/**
+ * The files of a reply that were not put back, each as a line for the
+ * person. `forGood`: the engine has given them up. `forNow`: asking again
+ * can still put them back, by the name the engine knows them by.
+ */
+interface LeftFiles {
+  readonly forGood: readonly string[];
+  readonly forNow: ReadonlyMap<string, string>;
+}
+
+/**
+ * What is left of a reply's changes after the engine answered a discard.
+ * The engine names only the files it still kept when it was asked: a file
+ * that was left before and is named no longer was given up, and still
+ * holds the changes of the reply.
+ */
+export function leftAfter(before: LeftFiles | undefined, undone: ChatUndoResult): LeftFiles {
+  const name = (file: { root: string; path: string }): string => `${file.root}\n${file.path}`;
+  const named = new Set(undone.files.map(name));
+  const forGood = [...(before?.forGood ?? [])];
+  for (const [file, line] of before?.forNow ?? []) {
+    if (!named.has(file)) {
+      forGood.push(line);
+    }
   }
-  return {
-    state: 'partly',
-    note: left.map((file) => `${file.path}: ${file.why ?? 'it was left as it is'}`).join('\n'),
-  };
+  const left = undone.files
+    .filter((file) => file.state === 'left')
+    .map((file) => [name(file), `${file.path}: ${file.why ?? 'it was left as it is'}`] as const);
+  // When asking again can put nothing more back, what is left is left for good.
+  return undone.again
+    ? { forGood, forNow: new Map(left) }
+    : { forGood: [...forGood, ...left.map(([, line]) => line)], forNow: new Map() };
 }
 
 /** A `show` message that the page has not confirmed yet. */
@@ -445,6 +469,7 @@ export class ChatPanelController {
       entry?.kind !== 'reply' ||
       entry.changes === undefined ||
       entry.changes.state === 'discarded' ||
+      entry.changes.final === true ||
       this.#active !== undefined ||
       this.#switching > 0 ||
       this.#discarding ||
@@ -459,20 +484,62 @@ export class ChatPanelController {
         turn,
         (root, path) => this.#changes?.unsaved(root, path) ?? false,
       );
-      changes = { key, files: entry.changes.files, ...discardWords(undone) };
-      if (changes.state === 'discarded') {
+      const left = leftAfter(record.left.get(key), undone);
+      const lines = [...left.forGood, ...left.forNow.values()];
+      const over = left.forNow.size === 0;
+      changes = {
+        key,
+        files: entry.changes.files,
+        ...(lines.length === 0
+          ? { state: 'discarded' }
+          : { state: 'partly', note: lines.join('\n'), ...(over ? { final: true } : {}) }),
+      };
+      if (over) {
         record.turns.delete(key);
+        record.left.delete(key);
+      } else {
+        record.left.set(key, left);
       }
     } catch (error) {
-      const note = error instanceof Error ? error.message : 'The changes could not be put back.';
+      // What was said of the files before still holds, and is kept.
+      const failed = error instanceof Error ? error.message : 'The changes could not be put back.';
+      const said = entry.changes.note;
+      const note =
+        said === undefined || said.endsWith(failed) ? (said ?? failed) : `${said}\n${failed}`;
       changes = { ...entry.changes, note };
     } finally {
       this.#discarding = false;
     }
     record.entries[at] = { ...entry, changes };
-    if (this.#port === port) {
-      port.post({ type: 'changes', chat: record.key, changes });
+    this.#tellChanges(record, changes);
+  }
+
+  /** Tells the page what became of the changes of a reply, when it shows that chat. */
+  #tellChanges(record: ChatRecord, changes: ChangesNote): void {
+    if (this.#pageKey === record.key) {
+      this.#port?.post({ type: 'changes', chat: record.key, changes });
     }
+  }
+
+  /**
+   * The engine keeps what is needed to discard the changes of the latest
+   * reply that changed files, and of no reply before it. The notes of the
+   * earlier replies say so from now on.
+   */
+  #closeEarlierChanges(record: ChatRecord): void {
+    for (const key of record.turns.keys()) {
+      const at = record.entries.findIndex(
+        (entry) => entry.kind === 'reply' && entry.changes?.key === key,
+      );
+      const entry = record.entries[at];
+      if (entry?.kind === 'reply' && entry.changes !== undefined) {
+        const changes: ChangesNote = { ...entry.changes, final: true };
+        record.entries[at] = { ...entry, changes };
+        this.#tellChanges(record, changes);
+      }
+    }
+    record.turns.clear();
+    record.left.clear();
   }
 
   /** Stops the running request. Its waiting changes are refused first. */
@@ -638,6 +705,7 @@ export class ChatPanelController {
       lost: false,
       context: undefined,
       turns: new Map(),
+      left: new Map(),
     };
     this.#nextKey += 1;
     this.#records.set(record.key, record);
@@ -880,6 +948,7 @@ export class ChatPanelController {
       if (files === 0 || turn === undefined) {
         return {};
       }
+      this.#closeEarlierChanges(record);
       const key = this.#nextChanges;
       this.#nextChanges += 1;
       record.turns.set(key, turn);

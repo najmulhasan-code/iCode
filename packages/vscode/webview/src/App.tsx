@@ -390,7 +390,7 @@ function ChangesLine({
       <div className="flex items-center gap-1.5">
         <Icon name="diff" className="text-[12px]" />
         <span>{words}</span>
-        {changes.state !== 'discarded' && (
+        {changes.state !== 'discarded' && changes.final !== true && (
           <IconButton
             label="Discard these changes: put the files back as they were before this message"
             icon="discard"

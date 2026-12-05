@@ -84,6 +84,9 @@ export type ToolStep =
  * reply. `key` names it when the person asks to discard the changes.
  * `kept`: the files hold the changes. `discarded`: every file was put back.
  * `partly`: some were put back, and `note` says which were not and why.
+ * With `final`, the changes can no longer be discarded: the engine keeps
+ * what is needed for the latest reply that changed files only, and gives
+ * up a file it cannot put back.
  */
 export interface ChangesNote {
   readonly key: number;
@@ -91,6 +94,7 @@ export interface ChangesNote {
   readonly files: number;
   readonly state: 'kept' | 'discarded' | 'partly';
   readonly note?: string;
+  readonly final?: true;
 }
 
 /** The files a reply changed: those of its tool requests that made their change. */

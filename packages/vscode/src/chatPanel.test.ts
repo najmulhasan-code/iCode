@@ -1925,15 +1925,69 @@ describe('what a reply changed in the files', () => {
     context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
     await settle();
 
+    // Asking again can put nothing more back, so it cannot be asked for again.
     expect(noted(context).at(-1)?.changes).toEqual({
       key: 1,
       files: 1,
       state: 'partly',
       note: 'src/a.ts: it was changed since',
+      final: true,
     });
     context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
     await settle();
-    expect(context.discards).toHaveLength(2);
+    expect(context.discards).toHaveLength(1);
+  });
+
+  it('goes on saying which file was given up, when a second try puts the others back', async () => {
+    const context = await setup('auto');
+    await changed(context);
+    const a = { root: '/work', path: 'src/a.ts' };
+    const b = { root: '/work', path: 'src/b.ts' };
+    context.undo.answer = () =>
+      Promise.resolve({
+        files: [
+          { ...a, state: 'left', why: 'it has unsaved changes in the editor' },
+          { ...b, state: 'left', why: 'it was changed since' },
+        ],
+        again: true,
+      });
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+    await settle();
+    expect(noted(context).at(-1)?.changes).not.toHaveProperty('final');
+
+    // The engine names only what it still keeps: the file it gave up is named no longer.
+    context.undo.answer = () =>
+      Promise.resolve({ files: [{ ...a, state: 'restored' }], again: false });
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+    await settle();
+
+    expect(noted(context).at(-1)?.changes).toEqual({
+      key: 1,
+      files: 1,
+      state: 'partly',
+      note: 'src/b.ts: it was changed since',
+      final: true,
+    });
+  });
+
+  it('can no longer be discarded once a later reply changed files, and the page is told', async () => {
+    const context = await setup('auto');
+    await changed(context, 1);
+    await changed(context, 2);
+
+    expect(noted(context)).toEqual([
+      {
+        type: 'changes',
+        chat: context.port.key,
+        changes: { key: 1, files: 1, state: 'kept', final: true },
+      },
+    ]);
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+    await settle();
+    expect(context.discards).toEqual([]);
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 2 });
+    await settle();
+    expect(context.discards).toHaveLength(1);
   });
 
   it('stays kept, with the reason, when the engine cannot put the files back', async () => {
