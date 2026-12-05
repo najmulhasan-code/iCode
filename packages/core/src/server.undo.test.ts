@@ -189,10 +189,13 @@ async function connect(replies: readonly ScriptedReply[], hold = false, edits?: 
     },
     /** Asks for a turn to be taken back. Where a turn is named, the files that are not saved are added. */
     undo: async (id: number, params: unknown, unsaved: readonly unknown[] = []) => {
-      const whole =
-        typeof params === 'object' && params !== null && 'requestId' in params
-          ? { ...params, unsaved }
-          : params;
+      let whole = params;
+      if (typeof params === 'object' && params !== null && 'requestId' in params) {
+        // As a client does: the files are asked for first, and their name given back.
+        send({ jsonrpc: '2.0', id: `files-${String(id)}`, method: 'chat/undoFiles', params });
+        const kept = await response(`files-${String(id)}`);
+        whole = { ...params, checkpoint: kept.result?.checkpoint ?? 'none', unsaved };
+      }
       send({ jsonrpc: '2.0', id, method: 'chat/undo', params: whole });
       return response(id);
     },
@@ -294,7 +297,10 @@ describe('taking a turn back at the request of the client', () => {
 
     const answer = await client.ask(4, 'chat/undoFiles', turn);
 
-    expect(answer.result).toStrictEqual({ files: [{ root: client.root, path: 'src/a.ts' }] });
+    expect(answer.result).toStrictEqual({
+      checkpoint: expect.stringMatching(/^[0-9a-f]{24}$/) as unknown,
+      files: [{ root: client.root, path: 'src/a.ts' }],
+    });
     expect(isChatUndoFilesResult(answer.result)).toBe(true);
     expect(await client.text()).toBe('two\n');
     // Still kept: the turn can be taken back afterwards.
@@ -343,10 +349,36 @@ describe('taking a turn back at the request of the client', () => {
     const client = await connect(CHANGES);
     await client.chat(3);
 
-    const answer = await client.ask(4, 'chat/undo', { conversationId: 'c1', requestId: 3 });
+    const turn = { conversationId: 'c1', requestId: 3 };
+    const kept = await client.ask(4, 'chat/undoFiles', turn);
+    const checkpoint = kept.result?.checkpoint;
 
-    expect(answer.error?.code).toBe(ErrorCode.InvalidParams);
+    const unsaid = await client.ask(5, 'chat/undo', { ...turn, checkpoint });
+    const unnamed = await client.ask(6, 'chat/undo', { ...turn, unsaved: [] });
+
+    expect(unsaid.error?.code).toBe(ErrorCode.InvalidParams);
+    expect(unnamed.error?.code).toBe(ErrorCode.InvalidParams);
     expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it('takes nothing back with a list of files that was looked at before another undo', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    const turn = { conversationId: 'c1', requestId: 3 };
+    const file = { root: client.root, path: 'src/a.ts' };
+    const looked = (await client.ask(4, 'chat/undoFiles', turn)).result?.checkpoint;
+    // Taken back once with the file left as unsaved: what is kept has a new name.
+    await client.undo(5, turn, [file]);
+
+    const late = await client.ask(6, 'chat/undo', { ...turn, checkpoint: looked, unsaved: [] });
+    const wrong = await client.undo(7, turn, [{ root: client.root, path: 'src/other.ts' }]);
+
+    expect(late.error?.code).toBe(CoreErrorCode.UndoOutOfDate);
+    expect(wrong.error?.code).toBe(CoreErrorCode.UndoOutOfDate);
+    expect(await client.text()).toBe('two\n');
+    // Looked at again, it is taken back.
+    expect((await client.undo(8, turn)).result).toMatchObject({ files: [{ state: 'restored' }] });
     await client.end();
   });
 

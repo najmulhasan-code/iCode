@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, unlink } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -58,7 +59,14 @@ interface KeptTurn {
   readonly turn: string;
   readonly files: Map<string, KeptFile>;
   bytes: number;
+  /** A name for the files kept as they are now: a new one whenever a file joins or leaves. */
+  stamp: string;
 }
+
+const newStamp = (): string => randomBytes(12).toString('hex');
+
+/** One name for a folder and a path in it, which no other two give. */
+const nameOf = (folder: string, path: string): string => JSON.stringify([folder, path]);
 
 /**
  * The changes of the last turn of one conversation that changed files, and
@@ -153,10 +161,12 @@ export class TurnChanges implements ChangeRecorder {
       turn: this.#running,
       files: new Map<string, KeptFile>(),
       bytes: 0,
+      stamp: newStamp(),
     };
     this.#kept = kept;
     const file = kept.files.get(change.real);
     if (file === undefined) {
+      kept.stamp = newStamp();
       const size = change.before?.length ?? 0;
       const fits = kept.bytes + size <= this.#maxBytes;
       if (fits) {
@@ -186,14 +196,31 @@ export class TurnChanges implements ChangeRecorder {
   }
 
   /**
-   * The files kept of a turn, in the order the turn first changed them, or
-   * nothing when that turn's changes are not kept. Nothing is changed.
+   * The files kept of a turn, in the order the turn first changed them,
+   * with a name for exactly this list, which `undo` asks for. Nothing is
+   * changed.
+   *
+   * @returns `running` while a turn of the conversation runs, and
+   *   `nothing-kept` when that turn's changes are not kept.
    */
-  files(turn: string): readonly { readonly folder: string; readonly path: string }[] | undefined {
-    if (this.#kept?.turn !== turn) {
-      return undefined;
+  files(turn: string):
+    | {
+        readonly stamp: string;
+        readonly files: readonly { readonly folder: string; readonly path: string }[];
+      }
+    | 'running'
+    | 'nothing-kept' {
+    if (this.#running !== undefined) {
+      return 'running';
     }
-    return [...this.#kept.files.values()].map(({ folder, path }) => ({ folder, path }));
+    const kept = this.#kept;
+    if (kept?.turn !== turn) {
+      return 'nothing-kept';
+    }
+    return {
+      stamp: kept.stamp,
+      files: [...kept.files.values()].map(({ folder, path }) => ({ folder, path })),
+    };
   }
 
   /**
@@ -208,16 +235,21 @@ export class TurnChanges implements ChangeRecorder {
    *
    * Afterwards `turn` says whether anything of it is still kept.
    *
-   * @param unsaved Whether a file is open in the editor with changes that
-   *   are not saved. Such a file is left for now: what is on the disk is
-   *   not what the person is working on.
+   * @param stamp The name `files` gave the list that was looked at.
+   * @param unsaved The files of that list that are open in the editor with
+   *   changes that are not saved. Such a file is left for now: what is on
+   *   the disk is not what the person is working on.
    * @returns What became of each file. `running` while a turn of the
-   *   conversation runs, and `nothing-kept` when that turn's changes are not kept.
+   *   conversation runs, `nothing-kept` when that turn's changes are not
+   *   kept, and `out-of-date` when what is kept is no longer the list that
+   *   was looked at, or a file named as unsaved is not of it: nothing is
+   *   changed then.
    */
   undo(
     turn: string,
-    unsaved: (folder: string, path: string) => boolean,
-  ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept'> {
+    stamp: string,
+    unsaved: readonly { readonly folder: string; readonly path: string }[],
+  ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept' | 'out-of-date'> {
     return alone(async () => {
       if (this.#running !== undefined) {
         return 'running';
@@ -225,6 +257,18 @@ export class TurnChanges implements ChangeRecorder {
       const kept = this.#kept;
       if (kept?.turn !== turn) {
         return 'nothing-kept';
+      }
+      // Looked at here, once nothing else writes: the list that was looked
+      // at for unsaved changes must be the one that is taken back.
+      if (kept.stamp !== stamp) {
+        return 'out-of-date';
+      }
+      const ofTurn = new Set(
+        [...kept.files.values()].map((file) => nameOf(file.folder, file.path)),
+      );
+      const open = new Set(unsaved.map(({ folder, path }) => nameOf(folder, path)));
+      if ([...open].some((name) => !ofTurn.has(name))) {
+        return 'out-of-date';
       }
       const done: UndoneFile[] = [];
       for (const file of [...kept.files.values()]) {
@@ -242,7 +286,7 @@ export class TurnChanges implements ChangeRecorder {
           left(file.broken);
           continue;
         }
-        if (unsaved(folder, path)) {
+        if (open.has(nameOf(folder, path))) {
           leftForNow(UNSAVED);
           continue;
         }
@@ -326,6 +370,8 @@ export class TurnChanges implements ChangeRecorder {
       if (this.#kept === kept && kept.files.size === 0) {
         this.#kept = undefined;
       }
+      // What is left is another list than the one that was looked at.
+      kept.stamp = newStamp();
       return done;
     });
   }

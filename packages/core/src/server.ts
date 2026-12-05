@@ -865,13 +865,32 @@ export async function serve(options: ServerOptions): Promise<void> {
       await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
+    // As for taking the turn back: what is kept is still changing while a
+    // reply runs, a stopped tool still writes, or a turn is being taken back.
+    if (conversation.busy || undoing.has(conversation) || conversation.unsettled.size > 0) {
+      await fail(
+        request.id,
+        CoreErrorCode.ConversationBusy,
+        'the last reply in this conversation has not ended',
+      );
+      return;
+    }
     const kept = toolsOf.get(conversation)?.changes?.files(turnKey(request.params.requestId));
-    if (kept === undefined) {
+    if (kept === 'running') {
+      await fail(
+        request.id,
+        CoreErrorCode.ConversationBusy,
+        'the last reply in this conversation has not ended',
+      );
+      return;
+    }
+    if (kept === undefined || kept === 'nothing-kept') {
       await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
       return;
     }
     const result: ChatUndoFilesResult = {
-      files: kept.map(({ folder, path }) => ({ root: folder, path })),
+      checkpoint: kept.stamp,
+      files: kept.files.map(({ folder, path }) => ({ root: folder, path })),
     };
     await reply(request.id, result);
   };
@@ -882,12 +901,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       await fail(
         request.id,
         ErrorCode.InvalidParams,
-        'chat/undo needs a conversation, a turn, and the files that are not saved',
+        'chat/undo needs a conversation, a turn, the name of the list of its files, and the files that are not saved',
       );
       return;
     }
-    const nameOf = (folder: string, path: string): string => JSON.stringify([folder, path]);
-    const unsaved = new Set(request.params.unsaved.map(({ root, path }) => nameOf(root, path)));
+    const { checkpoint } = request.params;
+    const unsaved = request.params.unsaved.map(({ root, path }) => ({ folder: root, path }));
     const conversation = conversations.get(request.params.conversationId);
     if (conversation === undefined) {
       await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
@@ -913,9 +932,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     // No turn of the conversation begins while one is taken back.
     undoing.add(conversation);
     try {
-      const done = await changes.undo(turnKey(request.params.requestId), (folder, path) =>
-        unsaved.has(nameOf(folder, path)),
-      );
+      const done = await changes.undo(turnKey(request.params.requestId), checkpoint, unsaved);
+      if (done === 'out-of-date') {
+        await fail(
+          request.id,
+          CoreErrorCode.UndoOutOfDate,
+          'the files of this turn are no longer the ones that were looked at: ask for them again',
+        );
+        return;
+      }
       if (done === 'running') {
         await fail(
           request.id,
