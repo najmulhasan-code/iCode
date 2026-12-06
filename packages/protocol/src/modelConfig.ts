@@ -55,6 +55,22 @@ export interface ListedModel {
   readonly id: string;
   /** The name the provider gives the model for people, when it gives one. */
   readonly name?: string;
+  /**
+   * Where a model stands apart from the ones a person usually chooses:
+   * `older` is one its provider is retiring, or a dated copy of a model
+   * that is listed under its lasting name; `other` is one that is not made
+   * for a conversation in text. Every listed model can still be chosen.
+   */
+  readonly shelf?: ModelShelf;
+  /** The day the provider takes the model away, when it says: year, month, day. */
+  readonly retires?: string;
+}
+
+export type ModelShelf = 'older' | 'other';
+
+/** Whether a value is a day as `retires` gives it. */
+export function isModelDay(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
 export interface ListModelsResult {
@@ -85,7 +101,11 @@ export function isListModelsResult(value: unknown): value is ListModelsResult {
         typeof one === 'object' &&
         one !== null &&
         text((one as { id?: unknown }).id) &&
-        ((one as { name?: unknown }).name === undefined || text((one as { name?: unknown }).name)),
+        ((one as { name?: unknown }).name === undefined ||
+          text((one as { name?: unknown }).name)) &&
+        [undefined, 'older', 'other'].includes((one as { shelf?: unknown }).shelf as undefined) &&
+        ((one as { retires?: unknown }).retires === undefined ||
+          isModelDay((one as { retires?: unknown }).retires)),
     ) &&
     (result.default === undefined || text(result.default)) &&
     (result.more === undefined || result.more === true)

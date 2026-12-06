@@ -96,6 +96,8 @@ export function modelsNote(listed: ListModelsResult, current: string | undefined
       ...(model.name === undefined ? {} : { name: model.name }),
       ...(model.id === inUse ? { inUse: true as const } : {}),
       ...(model.id === listed.default ? { standard: true as const } : {}),
+      ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
+      ...(model.retires === undefined ? {} : { retires: model.retires }),
     })),
     ...(listed.more === true ? { more: true as const } : {}),
   };
@@ -153,6 +155,12 @@ export class ModelChoice {
   #open: Asked | undefined;
   /** A list that is asked for only to learn names, while it is. */
   #learning: AbortController | undefined;
+  /**
+   * The last list each saved key was answered with, while the editor is
+   * open. A list that is opened again is shown from it at once, and asked
+   * for again behind it.
+   */
+  readonly #lists = new Map<string, ListModelsResult>();
 
   constructor(host: ModelChoiceHost) {
     this.#host = host;
@@ -178,6 +186,7 @@ export class ModelChoice {
         { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
         stop.signal,
       );
+      this.#lists.set(source.id, listed);
       this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
     } catch {
       // The chat box then names the model by its id.
@@ -219,13 +228,22 @@ export class ModelChoice {
         return;
       }
       asked.of = { id: source.id };
+      const before = this.#lists.get(source.id);
+      if (before !== undefined) {
+        this.#host.show(modelsNote(before, source.model));
+      }
       const listed = await this.#host.list(
         { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
         asked.stop.signal,
       );
+      this.#lists.set(source.id, listed);
       this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
       note = modelsNote(listed, source.model);
     } catch (error) {
+      // A list that is shown stays as it is when it could not be asked for again.
+      if (this.#open === asked && asked.of !== undefined && this.#lists.has(asked.of.id)) {
+        return;
+      }
       note = {
         state: 'failed',
         words: sentence(error instanceof Error ? error.message : 'the models could not be listed'),

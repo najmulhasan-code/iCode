@@ -519,6 +519,38 @@ describe('the model, chosen above the message box', () => {
     await expect.element(row(/Model B.*in use/)).toBeVisible();
   });
 
+  it('shows the models usually chosen, and the others after one press or a search', async () => {
+    const { store } = await withKey();
+    await model().click();
+    store.receive({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: [
+          { id: 'model-c', name: 'Model C' },
+          { id: 'model-b', name: 'Model B', inUse: true },
+          { id: 'model-old', name: 'Model Old', shelf: 'older', retires: '2027-01-14' },
+          { id: 'model-pictures', shelf: 'other' },
+        ],
+      },
+    });
+    const more = page.getByRole('button', { name: 'Older and other models (2)' });
+
+    await expect.element(row(/Model C/)).toBeVisible();
+    await expect.element(row(/Model Old/)).not.toBeInTheDocument();
+
+    await more.click();
+    await expect.element(row(/Model Old.*retires 2027-01-14/)).toBeVisible();
+    await expect.element(row(/model-pictures.*not for chat/)).toBeVisible();
+    await expect.element(search()).toHaveFocus();
+
+    await page.getByRole('button', { name: 'Fewer models' }).click();
+    await expect.element(row(/Model Old/)).not.toBeInTheDocument();
+    // A search looks through all of them.
+    await search().fill('pictures');
+    await expect.element(row(/model-pictures/)).toBeVisible();
+  });
+
   it('picks with the keyboard, and the message is not sent', async () => {
     const { store, posted, sends, box } = await withKey();
     // With a message typed: Enter in the list must not send it.

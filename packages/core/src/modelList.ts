@@ -5,6 +5,8 @@ import {
   type ListModelsResult,
   MAX_LISTED_MODELS,
   MAX_MODEL_TEXT,
+  type ModelShelf,
+  isModelDay,
 } from '@icode/protocol';
 import OpenAI from 'openai';
 import { DEFAULT_ANTHROPIC_MODEL, anthropicEndpoint } from './anthropic.js';
@@ -89,11 +91,12 @@ function listed(data: unknown): unknown[] {
 }
 
 /** One entry of a provider's answer, of which nothing is taken for granted. */
-function entry(value: unknown): { id: string; name?: string; created: number } | undefined {
+function entry(value: unknown): Entry | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
   const { id, display_name: name, created } = value as Record<string, unknown>;
+  const said = value as Record<string, unknown>;
   // An id is given back to the provider as it is, so one that would not be
   // shown as it is cannot be offered.
   if (typeof id !== 'string' || id === '' || id.length > MAX_MODEL_TEXT || UNSEEN.test(id)) {
@@ -109,7 +112,61 @@ function entry(value: unknown): { id: string; name?: string; created: number } |
     id,
     created: typeof created === 'number' && Number.isFinite(created) ? created : 0,
     ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
+    // OpenAI names the day a model is shut down. Anthropic says where a
+    // model is in its life, and the day it retires.
+    retiring:
+      typeof said.shutdown_date === 'string' ||
+      typeof said.retires_at === 'string' ||
+      typeof said.deprecated_at === 'string' ||
+      (typeof said.lifecycle === 'string' && said.lifecycle !== 'active'),
+    ...(day(said.shutdown_date ?? said.retires_at) === undefined
+      ? {}
+      : { retires: day(said.shutdown_date ?? said.retires_at) }),
   };
+}
+
+/** One entry of a list, as far as it is used. */
+interface Entry {
+  readonly id: string;
+  readonly name?: string;
+  readonly created: number;
+  /** Whether the provider says that it takes the model away. */
+  readonly retiring: boolean;
+  readonly retires?: string | undefined;
+}
+
+/** The day at the start of a date a provider wrote, when it is one. */
+function day(value: unknown): string | undefined {
+  const start = typeof value === 'string' ? value.slice(0, 10) : undefined;
+  return isModelDay(start) ? start : undefined;
+}
+
+/**
+ * Words in the id of a model of OpenAI that is not made for a conversation
+ * in text: models for pictures, speech, live audio, search, embeddings and
+ * moderation. OpenAI's list says nothing of what a model is for, so its
+ * own naming is gone by. Such a model is still listed, and can be chosen.
+ */
+const NOT_FOR_CHAT =
+  /(^|[-.])(image|tts|transcribe|whisper|realtime|live|audio|embedding|moderation|search|translate)([-.]|$)/;
+
+/** A dated copy of a model: its id ends in a day. */
+const DATED = /-(\d{4}-\d{2}-\d{2}|\d{8})$/;
+
+/**
+ * The name of a model of OpenAI for people, made from its id, since
+ * OpenAI's list gives none: `gpt-6.2-astra` reads as GPT-6.2 Astra.
+ */
+function openaiName(id: string): string | undefined {
+  const parts = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(id);
+  if (parts === null) {
+    return undefined;
+  }
+  const words = (parts[2] ?? '')
+    .split('-')
+    .filter((word) => word !== '')
+    .map((word) => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`);
+  return [`GPT-${parts[1] ?? ''}`, ...words].join(' ');
 }
 
 /**
@@ -253,7 +310,7 @@ export async function listModels(
 
   // Each id once, and only entries that can be offered, before any is counted.
   const seen = new Set<string>();
-  const valid: { id: string; name?: string; created: number }[] = [];
+  const valid: Entry[] = [];
   for (const value of answer.found) {
     const one = entry(value);
     if (one !== undefined && !seen.has(one.id)) {
@@ -265,9 +322,25 @@ export async function listModels(
     // The newest first, as the other provider lists them.
     valid.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
-  const models: ListedModel[] = valid
-    .slice(0, MAX_LISTED_MODELS)
-    .map((one) => (one.name === undefined ? { id: one.id } : { id: one.id, name: one.name }));
+  // OpenAI's own list says less of a model than its naming does.
+  const ownOpenAI =
+    params.provider !== 'anthropic' &&
+    requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS;
+  const models: ListedModel[] = valid.slice(0, MAX_LISTED_MODELS).map((one) => {
+    const shelf: ModelShelf | undefined =
+      ownOpenAI && NOT_FOR_CHAT.test(one.id)
+        ? 'other'
+        : one.retiring || (DATED.test(one.id) && seen.has(one.id.replace(DATED, '')))
+          ? 'older'
+          : undefined;
+    const name = one.name ?? (ownOpenAI && shelf !== 'other' ? openaiName(one.id) : undefined);
+    return {
+      id: one.id,
+      ...(name === undefined ? {} : { name }),
+      ...(shelf === undefined ? {} : { shelf }),
+      ...(one.retires === undefined ? {} : { retires: one.retires }),
+    };
+  });
   return {
     models,
     ...(params.provider === 'anthropic' ? { default: DEFAULT_ANTHROPIC_MODEL } : {}),

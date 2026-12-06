@@ -1589,8 +1589,14 @@ function ModelList({
     search.current?.focus();
   }, []);
   const items = models.state === 'ready' ? models.items : [];
-  const found = matchingModels(items, query);
   const typed = query.trim();
+  // The models usually chosen come first and alone. The others are one
+  // press away, and a search looks through all of them.
+  const [all, setAll] = useState(false);
+  const apart = items.filter((item) => item.shelf !== undefined && item.inUse !== true).length;
+  const found = matchingModels(items, query).filter(
+    (line) => all || typed !== '' || line.shelf === undefined || line.inUse === true,
+  );
   const rows: readonly { id: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, line })),
     ...(typed !== '' && !items.some((item) => item.id === typed) ? [{ id: typed }] : []),
@@ -1695,6 +1701,8 @@ function ModelList({
                   {[
                     ...(row.line.name === undefined ? [] : [row.line.id]),
                     ...(row.line.standard === true ? ['default'] : []),
+                    ...(row.line.shelf === 'other' ? ['not for chat'] : []),
+                    ...(row.line.retires === undefined ? [] : [`retires ${row.line.retires}`]),
                   ].join(', ')}
                 </span>
               </>
@@ -1702,6 +1710,20 @@ function ModelList({
           </li>
         ))}
       </ul>
+      {apart > 0 && typed === '' && (
+        <button
+          type="button"
+          aria-expanded={all}
+          onClick={() => {
+            setAll(!all);
+            setMoved(null);
+            search.current?.focus();
+          }}
+          className="text-button mx-1.5 mb-1.5 rounded-md px-1.5 py-1 text-left text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+        >
+          {all ? 'Fewer models' : `Older and other models (${String(apart)})`}
+        </button>
+      )}
     </>
   );
 }
