@@ -351,6 +351,46 @@ export class SnapshotChanges implements ChangeRecorder {
           const changed = await store
             .changed(start[at]?.id ?? '', end[at]?.id ?? '')
             .catch(() => []);
+          // What a path held when the command started must be what the turn
+          // last knew of it: what the last tool left, what the snapshot
+          // after the command before holds, or what the one from before
+          // the turn holds. Otherwise something else wrote it in between,
+          // and it is left whatever is asked.
+          const startOf = start[at];
+          const byTool = running.lastId[at];
+          const known = new Map<Snapshot, string[]>();
+          for (const { path } of changed) {
+            const from = running.byCommand[at]?.get(path) ?? before?.[at];
+            if (byTool?.has(path) !== true && from !== undefined) {
+              known.set(from, [...(known.get(from) ?? []), path]);
+            }
+          }
+          try {
+            const expected = new Map<string, string | undefined>();
+            for (const [from, paths] of known) {
+              for (const [path, id] of await store.holds(from, paths)) {
+                expected.set(path, id);
+              }
+            }
+            const held =
+              startOf === undefined
+                ? undefined
+                : await store.holds(
+                    startOf,
+                    changed.map((one) => one.path),
+                  );
+            for (const { path } of changed) {
+              const was = byTool?.get(path) ?? expected.get(path);
+              if (held === undefined || held.get(path) !== was) {
+                running.foreign[at]?.add(path);
+              }
+            }
+          } catch {
+            // What cannot be looked up is not taken back.
+            for (const { path } of changed) {
+              running.foreign[at]?.add(path);
+            }
+          }
           for (const { path } of changed) {
             running.paths[at]?.add(path);
             running.uncertain[at]?.add(path);

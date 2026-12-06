@@ -29,6 +29,9 @@ const CHANGE = [
   "fs.rmSync('gone.txt');",
 ].join('\n');
 
+/** A program of the project that adds a line to the file it is given. */
+const APPEND = "require('node:fs').appendFileSync(process.argv[2], 'command\\n');";
+
 let made = 0;
 /** A project, and the tools of one conversation in it, with snapshots beside it. */
 async function project(files: Record<string, string> = {}) {
@@ -39,7 +42,11 @@ async function project(files: Record<string, string> = {}) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
-  for (const [path, content] of Object.entries({ 'change.js': CHANGE, ...files })) {
+  for (const [path, content] of Object.entries({
+    'change.js': CHANGE,
+    'append.js': APPEND,
+    ...files,
+  })) {
     write(path, content);
   }
   const set = await openBuiltinTools({ folders: [root] }, undefined, {
@@ -518,6 +525,66 @@ describe('what the person saved after a command of the turn had ended', SLOW, ()
       why: 'it was changed by something else during the turn',
     });
     expect(work.text('a.txt')).toBe('ONE\nand a line of the person\n');
+  });
+});
+
+describe('what the person saved before a command of the turn changed the same file', SLOW, () => {
+  const left = (path: string) => ({
+    path,
+    state: 'left',
+    why: 'it was changed by something else during the turn',
+  });
+
+  it('is never lost, between an edit and the command', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    work.write('a.txt', 'edited\nthe person\n');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([left('a.txt')]);
+    expect(work.text('a.txt')).toBe('edited\nthe person\ncommand\n');
+  });
+
+  it('is never lost, between two commands', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.run('node append.js a.txt');
+    work.write('a.txt', 'one\ncommand\nthe person\n');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([left('a.txt')]);
+    expect(work.text('a.txt')).toBe('one\ncommand\nthe person\ncommand\n');
+  });
+
+  it('is never lost, in a file the turn had not touched before the command', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    work.write('b.txt', 'the person\n');
+    await work.run('node append.js b.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      left('b.txt'),
+    ]);
+    expect(work.text('b.txt')).toBe('the person\ncommand\n');
+  });
+
+  it('does not keep the file from being taken back when nothing else wrote it', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    await work.run('node append.js a.txt');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+    expect(work.text('a.txt')).toBe('edited\ncommand\ncommand\n');
+
+    expect(await work.back('t1', [], true)).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(work.text('a.txt')).toBe('one\n');
   });
 });
 
