@@ -154,21 +154,30 @@ function adaptiveSupport(info: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+/**
+ * The address the Anthropic API is asked at, in its one written form. The
+ * SDK decides the address: the one given here, else one set by the
+ * environment, else its own. It is read from a first client, which sends
+ * nothing. A client that makes requests is then given this form, so what is
+ * compared and kept is exactly what is used.
+ *
+ * @throws ModelConfigError when the address is one no request may be sent to.
+ */
+export function anthropicEndpoint(apiKey: string, baseURL: string | undefined): string {
+  const configured = new Anthropic({
+    apiKey,
+    logLevel: 'off',
+    ...(baseURL === undefined ? {} : { baseURL }),
+  });
+  return endpointId(
+    configured.baseURL,
+    baseURL === undefined ? `the address in ${ADDRESS_VARIABLE}` : undefined,
+  );
+}
+
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
-  // The SDK decides the address: the one given here, else one set by the
-  // environment, else its own. It is read from a first client and put into
-  // its one written form. The client that makes the requests is then given
-  // that form, so what is compared and kept is exactly what is used.
-  const configured = new Anthropic({
-    apiKey: options.apiKey,
-    logLevel: 'off',
-    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
-  });
-  const endpoint = endpointId(
-    configured.baseURL,
-    options.baseURL === undefined ? `the address in ${ADDRESS_VARIABLE}` : undefined,
-  );
+  const endpoint = anthropicEndpoint(options.apiKey, options.baseURL);
   const client = new Anthropic({
     apiKey: options.apiKey,
     // The SDK's own logging would go to standard output, which carries the protocol.

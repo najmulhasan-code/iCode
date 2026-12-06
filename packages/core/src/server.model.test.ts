@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { createFixedModel } from './fixedModel.js';
 import { type Model, ModelConfigError } from './model.js';
+import { ModelListError } from './modelList.js';
 import { type ServerOptions, serve } from './server.js';
 
 const INITIALIZE = {
@@ -39,7 +40,7 @@ const KEY = 'the-test-credential';
  * answered, then disconnects.
  */
 async function exchange(
-  options: Pick<ServerOptions, 'model' | 'createModel'>,
+  options: Pick<ServerOptions, 'model' | 'createModel' | 'listModels'>,
   requests: readonly { readonly id: number; readonly [field: string]: unknown }[],
 ) {
   const received: Message[] = [];
@@ -212,5 +213,232 @@ describe('chat/send', () => {
     const run = await exchange(recordingFactory(), [INITIALIZE, CREATE, chat(2)]);
 
     expect(run.response(2)).toMatchObject({ error: { code: CoreErrorCode.ModelNotSet } });
+  });
+});
+
+describe('model/list', () => {
+  const list = (id: number, params: unknown) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'model/list',
+    params,
+  });
+
+  it('answers with what the provider lists, and writes the key nowhere', async () => {
+    const asked: unknown[] = [];
+    const { response, written, logged } = await exchange(
+      {
+        listModels: (params) => {
+          asked.push(params);
+          return Promise.resolve({ models: [{ id: 'm1', name: 'M one' }], default: 'm1' });
+        },
+      },
+      [INITIALIZE, list(2, { provider: 'anthropic', apiKey: KEY })],
+    );
+
+    expect(response(2)).toMatchObject({
+      result: { models: [{ id: 'm1', name: 'M one' }], default: 'm1' },
+    });
+    expect(asked).toEqual([{ provider: 'anthropic', apiKey: KEY }]);
+    expect(written).not.toContain(KEY);
+    expect(logged.join(' ')).not.toContain(KEY);
+  });
+
+  it('refuses parameters that are not a provider and a key, or that name a model', async () => {
+    const { response } = await exchange({ listModels: () => Promise.resolve({ models: [] }) }, [
+      INITIALIZE,
+      list(2, { provider: 'anthropic' }),
+      list(3, { provider: 'anthropic', apiKey: KEY, model: 'm' }),
+    ]);
+
+    expect(response(2)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
+    expect(response(3)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
+  });
+
+  it('passes on why the provider did not list, and nothing of any other failure', async () => {
+    let call = 0;
+    const { response, written } = await exchange(
+      {
+        listModels: () => {
+          call += 1;
+          return Promise.reject(
+            call === 1
+              ? new ModelListError('the provider rejected the API key')
+              : new Error(`failed with ${KEY}`),
+          );
+        },
+      },
+      [
+        INITIALIZE,
+        list(2, { provider: 'anthropic', apiKey: KEY }),
+        list(3, { provider: 'anthropic', apiKey: KEY }),
+      ],
+    );
+
+    expect(response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed, message: 'the provider rejected the API key' },
+    });
+    expect(response(3)).toMatchObject({ error: { code: ErrorCode.InternalError } });
+    expect(written).not.toContain(KEY);
+  });
+
+  it('is not offered by a core that cannot list', async () => {
+    const { response } = await exchange({}, [
+      INITIALIZE,
+      list(2, { provider: 'anthropic', apiKey: KEY }),
+    ]);
+
+    expect(response(2)).toMatchObject({ error: { code: ErrorCode.MethodNotFound } });
+  });
+
+  /** A core that is sent messages when the test says so, and is disconnected by it. */
+  function connect(listModels: NonNullable<ServerOptions['listModels']>) {
+    const received: Message[] = [];
+    const lines: string[] = [];
+    let closed = false;
+    let wakeInput: (() => void) | undefined;
+    let wakeTest: (() => void) | undefined;
+    async function* input(): AsyncGenerator<string> {
+      for (;;) {
+        const line = lines.shift();
+        if (line !== undefined) {
+          yield line;
+        } else if (closed) {
+          return;
+        } else {
+          await new Promise<void>((resolve) => {
+            wakeInput = resolve;
+          });
+        }
+      }
+    }
+    const done = serve({
+      listModels,
+      input: input(),
+      write: (text) => {
+        for (const line of text.split('\n')) {
+          if (line !== '') {
+            received.push(parseMessage(line));
+          }
+        }
+        wakeTest?.();
+      },
+      info: { name: 'test-core', version: '0' },
+      log: () => undefined,
+    });
+    const send = (message: unknown): void => {
+      lines.push(`${JSON.stringify(message)}\n`);
+      wakeInput?.();
+    };
+    const response = async (id: number): Promise<Message> => {
+      for (;;) {
+        const found = received.find((message) => isResponse(message) && message.id === id);
+        if (found !== undefined) {
+          return found;
+        }
+        await new Promise<void>((resolve) => {
+          wakeTest = resolve;
+        });
+      }
+    };
+    const close = (): Promise<void> => {
+      closed = true;
+      wakeInput?.();
+      return done;
+    };
+    return { send, response, close };
+  }
+
+  /** A list that ends only when it is told to, as a provider that never answers. */
+  function endless() {
+    const signals: AbortSignal[] = [];
+    let wake: (() => void) | undefined;
+    const listModels: NonNullable<ServerOptions['listModels']> = (_params, signal) => {
+      signals.push(signal);
+      wake?.();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new ModelListError('listing the models was stopped'));
+        });
+      });
+    };
+    const begun = async (count: number): Promise<void> => {
+      while (signals.length < count) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    };
+    return { listModels, signals, begun };
+  }
+
+  it('is stopped by a cancel of its request', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+    core.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 2 } });
+
+    expect(await core.response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed, message: 'listing the models was stopped' },
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    await core.close();
+  });
+
+  it('is ended by a list that is asked for after it', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+    core.send(list(3, { provider: 'anthropic', apiKey: KEY }));
+    await begun(2);
+
+    expect(await core.response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed },
+    });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    await core.close();
+    expect(signals[1]?.aborted).toBe(true);
+  });
+
+  it('is stopped when the client disconnects, and the core then ends', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+
+    const from = Date.now();
+    await core.close();
+
+    expect(signals[0]?.aborted).toBe(true);
+    // Well before the time the end would wait for work that does not stop.
+    expect(Date.now() - from).toBeLessThan(2500);
+  });
+
+  it('refuses the id of a list that is still running', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+
+    expect(await core.response(2)).toMatchObject({
+      error: { code: CoreErrorCode.RequestInProgress },
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+    await core.close();
   });
 });
