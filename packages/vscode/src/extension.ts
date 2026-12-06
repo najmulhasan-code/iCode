@@ -13,9 +13,11 @@ import {
 import { ChatViewProvider } from './chatView';
 import { askForApiKey, latestOnly, oneAtATime, PROVIDER_NAMES } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
+import { chooseModel, listModelsVia, type ModelItem } from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
+  keepModel,
   useProvider,
   readAllowedCommands,
   readChangeMode,
@@ -51,6 +53,53 @@ function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
     useProvider,
     tell: (message) => void vscode.window.showInformationMessage(message),
     warn: (message) => void vscode.window.showWarningMessage(message),
+  });
+}
+
+/** A list of the editor that is shown at once and fills when the models are there. */
+function pickModel(options: {
+  readonly title: string;
+  readonly placeHolder: string;
+  readonly loaded: Promise<{ readonly items: readonly ModelItem[]; readonly placeHolder: string }>;
+}): Promise<ModelItem | undefined> {
+  return new Promise((resolve) => {
+    const list = vscode.window.createQuickPick<
+      vscode.QuickPickItem & { readonly item: ModelItem }
+    >();
+    let open = true;
+    list.title = options.title;
+    list.placeholder = options.placeHolder;
+    list.matchOnDescription = true;
+    list.ignoreFocusOut = true;
+    list.busy = true;
+    void options.loaded.then((loaded) => {
+      if (!open) {
+        return;
+      }
+      list.items = loaded.items.map((item) => ({
+        label: item.label,
+        description: item.description,
+        // A name can always be typed, whatever the person filters by.
+        alwaysShow: item.kind === 'type',
+        item,
+      }));
+      list.placeholder = loaded.placeHolder;
+      list.busy = false;
+    });
+    list.onDidAccept(() => {
+      const picked = list.selectedItems[0];
+      if (picked !== undefined) {
+        resolve(picked.item);
+        list.hide();
+      }
+    });
+    list.onDidHide(() => {
+      open = false;
+      // Has no effect after a pick.
+      resolve(undefined);
+      list.dispose();
+    });
+    list.show();
   });
 }
 
@@ -197,6 +246,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       setKey: () => {
         void vscode.commands.executeCommand('icode.setApiKey');
       },
+      chooseModel: () => {
+        void vscode.commands.executeCommand('icode.chooseModel');
+      },
     },
   });
   // The panel is told whether a key is saved for the provider in use, at
@@ -204,9 +256,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
-      const { provider } = readModelSettings();
+      const { provider, model } = readModelSettings();
       const key = await context.secrets.get(secretName(provider));
-      return { provider: PROVIDER_NAMES[provider], hasKey: key !== undefined && key !== '' };
+      return {
+        provider: PROVIDER_NAMES[provider],
+        hasKey: key !== undefined && key !== '',
+        // Anthropic has a model that is used when none is chosen.
+        model: model ?? (provider === 'anthropic' ? 'Default model' : 'Choose a model'),
+      };
     },
     (access) => {
       panel.setAccess(access);
@@ -228,7 +285,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
     context.secrets.onDidChange(tellAccess),
     vscode.workspace.onDidChangeConfiguration((changed) => {
-      if (changed.affectsConfiguration('icode.provider')) {
+      if (
+        changed.affectsConfiguration('icode.provider') ||
+        changed.affectsConfiguration('icode.model')
+      ) {
         tellAccess();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
@@ -239,6 +299,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand(
       'icode.setApiKey',
       oneAtATime(() => setApiKey(context.secrets)),
+    ),
+    vscode.commands.registerCommand(
+      'icode.chooseModel',
+      oneAtATime(() =>
+        chooseModel({
+          settings: readModelSettings,
+          readKey: (provider) => context.secrets.get(secretName(provider)),
+          list: async (params, signal) =>
+            listModelsVia((await core.session()).connection, params, signal),
+          pick: pickModel,
+          askName: (options) => vscode.window.showInputBox({ ...options, ignoreFocusOut: true }),
+          keepModel,
+          askKey: () => {
+            void vscode.commands.executeCommand('icode.setApiKey');
+          },
+          warn: (message) => void vscode.window.showWarningMessage(message),
+        }),
+      ),
     ),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
     // One step to the chat from the title bar of an open editor, also while

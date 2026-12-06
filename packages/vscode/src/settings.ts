@@ -51,6 +51,13 @@ export async function useProvider(provider: ModelProvider): Promise<void> {
   await config.update('provider', provider, own);
 }
 
+/** Keeps the model the person chose, in their own settings. */
+export async function keepModel(model: string): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('icode')
+    .update('model', model, vscode.ConfigurationTarget.Global);
+}
+
 /**
  * How the person wants changes to their files made, from their own
  * settings only: a project they open must not be able to choose for them

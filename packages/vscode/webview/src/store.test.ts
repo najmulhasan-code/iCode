@@ -746,6 +746,25 @@ describe('whether a model can be reached', () => {
     page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });
   });
+
+  it('holds the model that is shown, and the model is chosen outside the page', () => {
+    const page = open();
+
+    page.store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 'model-a' },
+    });
+    expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true, model: 'model-a' });
+
+    page.store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 5 } as never,
+    });
+    expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });
+
+    page.store.chooseModel();
+    expect(page.posted.at(-1)).toEqual({ type: 'chooseModel' });
+  });
 });
 
 describe('what a reply changed in the files', () => {
