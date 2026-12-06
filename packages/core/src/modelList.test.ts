@@ -312,6 +312,30 @@ describe('the models a key can use', () => {
     expect(said).toBe('the provider did not answer in time');
   });
 
+  it('close an answer unread that comes after the time is up', async () => {
+    let cancelled = false;
+    const fake: typeof fetch = () =>
+      new Promise((resolve) => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  cancelled = true;
+                },
+              }),
+            ),
+          );
+        }, 60);
+      });
+
+    const said = await failure(listModels(COMPATIBLE, { fetch: fake, timeoutMs: 20 }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    expect(said).toBe('the provider did not answer in time');
+    expect(cancelled).toBe(true);
+  });
+
   it('fail when the answer is larger than may be read', async () => {
     const { fake } = network(() => ({
       body: { object: 'list', data: [made('m'.repeat(150))] },

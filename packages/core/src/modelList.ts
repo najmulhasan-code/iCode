@@ -156,8 +156,24 @@ export async function listModels(
    * body of any size.
    */
   const bounded: typeof fetch = async (input, init) => {
-    const response = await Promise.race([network(input, init), stopped]);
-    if (response.body === null) {
+    const asking = network(input, init);
+    let response: Response;
+    try {
+      response = await Promise.race([asking, stopped]);
+    } catch (error) {
+      // An answer that comes after the end is closed unread.
+      void asking.then((late) => late.body?.cancel()).catch(() => undefined);
+      throw error;
+    }
+    // Only an answer that can be built again with a body is read here.
+    if (
+      response.body === null ||
+      response.status < 200 ||
+      response.status > 599 ||
+      response.status === 204 ||
+      response.status === 205 ||
+      response.status === 304
+    ) {
       return response;
     }
     const reader = (response.body as ReadableStream<Uint8Array>).getReader();
