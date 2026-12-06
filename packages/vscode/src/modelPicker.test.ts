@@ -37,10 +37,13 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
   const asked: { params: ListModelsParams; signal: AbortSignal }[] = [];
   /** Answers the list that was asked for last. Without a call, a list never answers. */
   let answer: () => void = () => undefined;
-  const state = { settings, failKeep: false, hold: false };
+  const state = { settings, failKeep: false, hold: false, failKey: false };
   const made: ModelChoiceHost = {
     settings: () => state.settings,
-    readKey: () => Promise.resolve(answers.key),
+    readKey: () =>
+      state.failKey
+        ? Promise.reject(new Error('the keyring said k-secret'))
+        : Promise.resolve(answers.key),
     list: (params, signal) => {
       asked.push({ params, signal });
       const listed = answers.listed ?? LISTED;
@@ -190,6 +193,26 @@ describe('choosing the model', () => {
       words: 'No API key is saved for this provider.',
     });
     expect(keyless.asked).toEqual([]);
+  });
+
+  it('says nothing of asking when what shows the list already does', async () => {
+    const { made, shown } = host({ provider: 'anthropic' }, { key: 'k' });
+
+    await new ModelChoice(made).open(true);
+
+    expect(shown).toEqual([modelsNote(LISTED, undefined)]);
+  });
+
+  it('says in its own words that the key could not be read', async () => {
+    const { made, shown, state } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.failKey = true;
+
+    await new ModelChoice(made).open();
+
+    expect(shown.at(-1)).toEqual({
+      state: 'failed',
+      words: 'The saved API key could not be read.',
+    });
   });
 
   it('keeps the model that is picked, trimmed, and only once', async () => {

@@ -182,8 +182,12 @@ export class ModelChoice {
     }
   }
 
-  /** The person opened the list. One that was open before is closed. */
-  async open(): Promise<void> {
+  /**
+   * The person opened the list. One that was open before is closed.
+   *
+   * @param quiet Set when what shows the list already says that it is asked for.
+   */
+  async open(quiet = false): Promise<void> {
     this.close();
     // The core answers one list at a time.
     this.#learning?.abort();
@@ -195,10 +199,18 @@ export class ModelChoice {
       stop: new AbortController(),
     };
     this.#open = asked;
-    this.#host.show({ state: 'loading' });
+    if (!quiet) {
+      this.#host.show({ state: 'loading' });
+    }
     let note: ModelsNote;
     try {
-      const apiKey = await this.#host.readKey(settings.provider);
+      let apiKey: string | undefined;
+      try {
+        apiKey = await this.#host.readKey(settings.provider);
+      } catch (error) {
+        // Why it could not be read is the editor's to say, and not the list's.
+        throw new Error('the saved API key could not be read', { cause: error });
+      }
       if (apiKey === undefined || apiKey === '') {
         throw new Error('no API key is saved for this provider');
       }

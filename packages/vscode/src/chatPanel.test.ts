@@ -1487,6 +1487,74 @@ describe('whether a model can be reached', () => {
   });
 });
 
+describe('the list of models and the pages that come and go', () => {
+  function withModels() {
+    const done: string[] = [];
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        models: {
+          open: () => done.push('open'),
+          pick: (name) => done.push(`pick ${name}`),
+          close: () => done.push('close'),
+        },
+      },
+    });
+    const models = (port: ReturnType<typeof page>) =>
+      port.posted.flatMap((one) => (one.type === 'models' ? [one.models] : []));
+    return { controller, done, models };
+  }
+  const READY = { state: 'ready', items: [{ id: 'model-a' }] } as const;
+
+  it('is shown to a page that opens after the list was asked for, first as asked for and then as it is', async () => {
+    const { controller, done, models } = withModels();
+    controller.showModels({ state: 'loading' });
+    controller.showModels(READY);
+
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    expect(models(port)).toEqual([{ state: 'loading' }, READY]);
+    expect(done).toEqual([]);
+  });
+
+  it('is not shown again once it was picked from or left', async () => {
+    const { controller, models } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.showModels(READY);
+    controller.handle(first, { type: 'pickModel', id: 'model-a' });
+    controller.showModels(READY);
+    controller.handle(first, { type: 'modelsClosed' });
+
+    const second = page(controller);
+    controller.attach(second);
+    await settle();
+
+    expect(models(second)).toEqual([]);
+  });
+
+  it('is closed when the page that showed it goes away', async () => {
+    const { controller, done, models } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.showModels(READY);
+
+    controller.detach(first);
+    const second = page(controller);
+    controller.attach(second);
+    await settle();
+
+    expect(done).toEqual(['close']);
+    expect(models(second)).toEqual([]);
+  });
+});
+
 describe('copying and links asked for by the page', () => {
   async function withActions(copy: (text: string) => Promise<void> = () => Promise.resolve()) {
     const copied: string[] = [];

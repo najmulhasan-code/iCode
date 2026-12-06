@@ -518,7 +518,9 @@ describe('the model, chosen above the message box', () => {
   });
 
   it('picks with the keyboard, and the message is not sent', async () => {
-    const { store, posted, sends } = await withKey();
+    const { store, posted, sends, box } = await withKey();
+    // With a message typed: Enter in the list must not send it.
+    await box.fill('not to be sent');
     await model().click();
     store.receive(READY);
     await expect.element(row(/Model B/)).toBeVisible();

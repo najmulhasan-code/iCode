@@ -1172,7 +1172,7 @@ function ModelList({
             }}
           >
             {row.line === undefined ? (
-              <span className="truncate">Use the name “{row.id}”</span>
+              <span className="truncate">Use the name "{row.id}"</span>
             ) : (
               <>
                 <span className="truncate">{row.line.name ?? row.line.id}</span>

@@ -208,6 +208,10 @@ export type ModelsNote =
     }
   | { readonly state: 'failed'; readonly words: string };
 
+/** The bounds the core keeps for a list: how many models, and how long an id or a name. */
+const MOST_MODELS = 500;
+const LONGEST_MODEL_TEXT = 200;
+
 /** Whether a value from the extension is a list of models for the page. */
 export function isModelsNote(value: unknown): value is ModelsNote {
   if (typeof value !== 'object' || value === null) {
@@ -220,17 +224,20 @@ export function isModelsNote(value: unknown): value is ModelsNote {
   if (note.state === 'failed') {
     return typeof note.words === 'string';
   }
+  // No more, and no longer, than the core lists.
+  const text = (one: unknown): boolean =>
+    typeof one === 'string' && one !== '' && one.length <= LONGEST_MODEL_TEXT;
   return (
     note.state === 'ready' &&
     Array.isArray(note.items) &&
+    note.items.length <= MOST_MODELS &&
     note.items.every(
       (item: unknown) =>
         typeof item === 'object' &&
         item !== null &&
-        typeof (item as { id?: unknown }).id === 'string' &&
-        (item as { id: string }).id !== '' &&
+        text((item as { id?: unknown }).id) &&
         ((item as { name?: unknown }).name === undefined ||
-          typeof (item as { name?: unknown }).name === 'string'),
+          text((item as { name?: unknown }).name)),
     )
   );
 }
