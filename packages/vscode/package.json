@@ -75,13 +75,6 @@
         "icon": "$(history)"
       }
     ],
-    "keybindings": [
-      {
-        "command": "icode.open",
-        "key": "ctrl+alt+shift+i",
-        "mac": "cmd+alt+shift+i"
-      }
-    ],
     "menus": {
       "editor/title": [
         {
