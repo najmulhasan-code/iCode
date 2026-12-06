@@ -744,6 +744,15 @@ describe('what a reply changed in the files', () => {
 
     page.store.discard(4);
     expect(page.posted.at(-1)).toEqual({ type: 'discard', chat: 1, key: 4 });
+    page.store.confirmDiscard(4, true);
+    expect(page.posted.at(-1)).toEqual({
+      type: 'discardConfirm',
+      chat: 1,
+      key: 4,
+      uncertain: true,
+    });
+    page.store.cancelDiscard(4);
+    expect(page.posted.at(-1)).toEqual({ type: 'discardCancel', chat: 1, key: 4 });
 
     page.store.receive({ type: 'changes', chat: 2, changes: { ...changes, state: 'discarded' } });
     expect(page.state().entries.at(-1)).toMatchObject({ changes });
@@ -758,6 +767,7 @@ describe('what a reply changed in the files', () => {
     const before = page.posted.length;
 
     page.store.discard(4);
+    page.store.confirmDiscard(4, false);
 
     expect(page.posted).toHaveLength(before);
   });

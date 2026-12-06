@@ -859,7 +859,7 @@ describe('the files a reply changed', () => {
     const context = setup();
     const { id, turn } = await replied(context);
 
-    const discarding = context.chat.discard(turn, (_root, path) => path === 'b.ts');
+    const asking = context.chat.discardFiles(turn);
     await settle();
     const first = last(context);
     expect(first).toMatchObject({
@@ -867,6 +867,10 @@ describe('the files a reply changed', () => {
       params: { conversationId: 'c1', requestId: id },
     });
     context.fromCore({ id: first.id, result: { checkpoint: CHECKPOINT, files: FILES } });
+    const kept = await asking;
+    expect(kept).toEqual({ checkpoint: CHECKPOINT, files: FILES });
+
+    const discarding = context.chat.discard(turn, kept, (_root, path) => path === 'b.ts', false);
     await settle();
     const second = last(context);
     expect(second).toMatchObject({
@@ -878,6 +882,7 @@ describe('the files a reply changed', () => {
         unsaved: [{ root: '/work', path: 'b.ts' }],
       },
     });
+    expect(second.params).not.toHaveProperty('uncertain');
     const result = {
       files: [
         { root: '/work', path: 'a.ts', state: 'restored' },
@@ -890,13 +895,33 @@ describe('the files a reply changed', () => {
     expect(await discarding).toEqual(result);
   });
 
+  it('are put back also where a command changed them only when that is said', async () => {
+    const context = setup();
+    const { turn } = await replied(context);
+
+    const discarding = context.chat.discard(
+      turn,
+      { checkpoint: CHECKPOINT, files: FILES },
+      () => false,
+      true,
+    );
+    await settle();
+    const asked = last(context);
+    expect(asked).toMatchObject({ method: 'chat/undo', params: { uncertain: true } });
+    context.fromCore({ id: asked.id, result: { files: [], again: false } });
+    await discarding;
+  });
+
   it('are not asked about once the core was started again', async () => {
     const context = setup();
     const { turn } = await replied(context);
     const before = context.sent.length;
     context.state.generation = 2;
 
-    await expect(context.chat.discard(turn, () => false)).rejects.toThrow(/restarted/);
+    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/restarted/);
+    await expect(
+      context.chat.discard(turn, { checkpoint: CHECKPOINT, files: FILES }, () => false, false),
+    ).rejects.toThrow(/restarted/);
     expect(context.sent).toHaveLength(before);
   });
 
@@ -906,11 +931,11 @@ describe('the files a reply changed', () => {
 
     const writing = context.chat.send('more', () => undefined);
     await settle();
-    await expect(context.chat.discard(turn, () => false)).rejects.toThrow(/still being written/);
+    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
     context.fromCore({ id: last(context).id, result: { stopReason: 'end' } });
     await writing;
 
-    const discarding = context.chat.discard(turn, () => false);
+    const discarding = context.chat.discardFiles(turn);
     await settle();
     context.fromCore({
       id: last(context).id,

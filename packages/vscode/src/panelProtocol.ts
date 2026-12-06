@@ -128,6 +128,24 @@ export interface ChangesNote {
   readonly state: 'kept' | 'discarded' | 'partly';
   readonly note?: string;
   readonly final?: true;
+  /** Set while the person is asked whether to put the files back. */
+  readonly asking?: DiscardQuestion;
+}
+
+/** The most paths of one kind a question about a discard names. The counts say how many there are. */
+export const ASKED_PATHS = 20;
+
+/**
+ * What the person is shown before the files of a reply are put back.
+ * `sure`: files only the reply's own edits changed. `unsure`: files that
+ * changed while a command of the reply ran. The engine cannot tell whose
+ * change that was, so they are put back only when the person says so.
+ */
+export interface DiscardQuestion {
+  readonly sure: readonly string[];
+  readonly sureCount: number;
+  readonly unsure: readonly string[];
+  readonly unsureCount: number;
 }
 
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */

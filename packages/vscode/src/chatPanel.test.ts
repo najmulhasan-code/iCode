@@ -1,6 +1,7 @@
 import type {
   ApprovalAnswer,
   ChangedByTurn,
+  ChatUndoFilesResult,
   ChatUndoResult,
   ContextSize,
   ProposedChange,
@@ -8,7 +9,7 @@ import type {
   StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { type ChatBackend, ChatPanelController, type PanelMessage } from './chatPanel';
+import { type ChatBackend, ChatPanelController, type PanelMessage, questionOf } from './chatPanel';
 import {
   ChatError,
   ConversationLostError,
@@ -18,7 +19,7 @@ import {
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
 import type { CommandQuestion } from './commandDecisions';
-import type { ChangeMode, ToolStep } from './panelProtocol';
+import { ASKED_PATHS, type ChangeMode, type ToolStep } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -49,10 +50,18 @@ function fakeChat() {
   let cancels = 0;
   let created = 0;
   /** The turns asked to be discarded, and what the engine answers each time. */
-  const discards: { turn: TurnRef; unsaved: (root: string, path: string) => boolean }[] = [];
-  const undo: { answer: () => Promise<ChatUndoResult> } = {
-    answer: () => Promise.resolve({ files: [], again: false }),
-  };
+  const discards: {
+    turn: TurnRef;
+    kept: ChatUndoFilesResult;
+    unsaved: (root: string, path: string) => boolean;
+    uncertain: boolean;
+  }[] = [];
+  /** `kept`: what the engine keeps of a turn. Naming no file, it is asked to put back at once. */
+  const undo: { kept: () => Promise<ChatUndoFilesResult>; answer: () => Promise<ChatUndoResult> } =
+    {
+      kept: () => Promise.resolve({ checkpoint: 'k', files: [] }),
+      answer: () => Promise.resolve({ files: [], again: false }),
+    };
   const state: {
     current: ConversationRef | undefined;
     /** Conversations the engine has lost. */
@@ -100,8 +109,9 @@ function fakeChat() {
     cancel: () => {
       cancels += 1;
     },
-    discard: (turn, unsaved) => {
-      discards.push({ turn, unsaved });
+    discardFiles: () => undo.kept(),
+    discard: (turn, kept, unsaved, uncertain) => {
+      discards.push({ turn, kept, unsaved, uncertain });
       return undo.answer();
     },
     setAside: () => {
@@ -1937,6 +1947,135 @@ describe('what a reply changed in the files', () => {
     context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
     await settle();
     expect(context.discards).toHaveLength(1);
+  });
+
+  describe('before any file is put back', () => {
+    const KEPT: ChatUndoFilesResult = {
+      checkpoint: 'k1',
+      files: [
+        { root: '/work', path: 'src/a.ts' },
+        { root: '/work', path: 'out/b.js', uncertain: true },
+      ],
+    };
+    const asking = {
+      sure: ['src/a.ts'],
+      sureCount: 1,
+      unsure: ['out/b.js'],
+      unsureCount: 1,
+    };
+
+    async function asked(context: Context) {
+      await changed(context);
+      context.undo.kept = () => Promise.resolve(KEPT);
+      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+      await settle();
+    }
+
+    it('the page is shown the files the engine keeps, those a command changed apart', async () => {
+      const context = await setup('auto');
+      await asked(context);
+
+      expect(context.discards).toEqual([]);
+      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept', asking });
+    });
+
+    it('they are put back when the person says so, without the uncertain ones unless said', async () => {
+      const context = await setup('auto');
+      await asked(context);
+
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: false,
+      });
+      await settle();
+
+      expect(context.discards).toHaveLength(1);
+      expect(context.discards[0]).toMatchObject({ kept: KEPT, uncertain: false });
+      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'discarded' });
+    });
+
+    it('the uncertain ones are put back too when the person ticked them', async () => {
+      const context = await setup('auto');
+      await asked(context);
+
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: true,
+      });
+      await settle();
+
+      expect(context.discards[0]).toMatchObject({ kept: KEPT, uncertain: true });
+    });
+
+    it('nothing is put back when the person says to leave them, and a late yes counts no longer', async () => {
+      const context = await setup('auto');
+      await asked(context);
+
+      context.controller.handle(context.port, {
+        type: 'discardCancel',
+        chat: context.port.key,
+        key: 1,
+      });
+      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept' });
+
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: true,
+      });
+      await settle();
+      expect(context.discards).toEqual([]);
+    });
+
+    it('a yes without the question having been asked puts nothing back', async () => {
+      const context = await setup('auto');
+      await changed(context);
+
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: true,
+      });
+      await settle();
+
+      expect(context.discards).toEqual([]);
+    });
+
+    it('the question goes away with what the engine says when it cannot name the files', async () => {
+      const context = await setup('auto');
+      await changed(context);
+      context.undo.kept = () => Promise.reject(new Error('Nothing is kept of this turn.'));
+
+      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+      await settle();
+
+      expect(context.discards).toEqual([]);
+      expect(noted(context).at(-1)?.changes).toEqual({
+        key: 1,
+        files: 1,
+        state: 'kept',
+        note: 'Nothing is kept of this turn.',
+      });
+    });
+
+    it('names at most so many paths of a kind, and counts them all', () => {
+      const files = Array.from({ length: ASKED_PATHS + 3 }, (_, at) => ({
+        root: '/work',
+        path: `f${String(at)}.ts`,
+      }));
+
+      const question = questionOf({ checkpoint: 'k', files });
+
+      expect(question.sure).toHaveLength(ASKED_PATHS);
+      expect(question.sureCount).toBe(ASKED_PATHS + 3);
+      expect(question.unsureCount).toBe(0);
+    });
   });
 
   it('says which files were left and why, and can be asked for again', async () => {

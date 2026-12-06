@@ -13,6 +13,7 @@ import {
   type CommandAnswer,
   type CommandNote,
   type ChangesNote,
+  type DiscardQuestion,
   type ChatEntry,
   type ReplyPart,
   type ThinkingNote,
@@ -330,6 +331,12 @@ export function Reply({
           onDiscard={() => {
             store.discard(changes.key);
           }}
+          onConfirm={(uncertain) => {
+            store.confirmDiscard(changes.key, uncertain);
+          }}
+          onCancel={() => {
+            store.cancelDiscard(changes.key);
+          }}
         />
       )}
       {note !== undefined && <EndNote text={note} />}
@@ -382,14 +389,19 @@ function ToolStepLine({
 
 /**
  * What a reply changed in the files, in one line, with the way to discard
- * it: every file is put back as it was before the message.
+ * it: every file is put back as it was before the message. The person is
+ * shown the files first, and nothing is put back before they say so.
  */
 function ChangesLine({
   changes,
   onDiscard,
+  onConfirm,
+  onCancel,
 }: {
   changes: ChangesNote;
   onDiscard: () => void;
+  onConfirm: (uncertain: boolean) => void;
+  onCancel: () => void;
 }): ReactNode {
   const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
   const words =
@@ -403,15 +415,94 @@ function ChangesLine({
       <div className="flex items-center gap-1.5">
         <Icon name="diff" className="text-[12px]" />
         <span>{words}</span>
-        {changes.state !== 'discarded' && changes.final !== true && (
-          <IconButton
-            label="Discard these changes: put the files back as they were before this message"
-            icon="discard"
-            onClick={onDiscard}
-          />
-        )}
+        {changes.state !== 'discarded' &&
+          changes.final !== true &&
+          changes.asking === undefined && (
+            <IconButton
+              label="Discard these changes: put the files back as they were before this message"
+              icon="discard"
+              onClick={onDiscard}
+            />
+          )}
       </div>
       {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
+      {changes.asking !== undefined && (
+        <DiscardAsk asking={changes.asking} onConfirm={onConfirm} onCancel={onCancel} />
+      )}
+    </div>
+  );
+}
+
+/** Paths of files, one to a line, and how many more there are than are named. */
+function Paths({ paths, count }: { paths: readonly string[]; count: number }): ReactNode {
+  return (
+    <ul className="pl-4" dir="ltr">
+      {paths.map((path) => (
+        <li key={path}>{path}</li>
+      ))}
+      {count > paths.length && <li>and {String(count - paths.length)} more</li>}
+    </ul>
+  );
+}
+
+/**
+ * The files that would be put back, before any is. Files that changed
+ * while a command ran are put back only when the person ticks them: the
+ * engine cannot tell their own work in such a file from the command's.
+ */
+function DiscardAsk({
+  asking,
+  onConfirm,
+  onCancel,
+}: {
+  asking: DiscardQuestion;
+  onConfirm: (uncertain: boolean) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const [uncertain, setUncertain] = useState(false);
+  const files = (count: number): string => (count === 1 ? '1 file' : `${String(count)} files`);
+  return (
+    <div
+      className="flex flex-col gap-1"
+      role="group"
+      aria-label="Put the files back as they were before this message?"
+    >
+      {asking.sureCount > 0 && (
+        <>
+          <span>Will be put back: {files(asking.sureCount)}</span>
+          <Paths paths={asking.sure} count={asking.sureCount} />
+        </>
+      )}
+      {asking.unsureCount > 0 && (
+        <>
+          <label className="flex items-start gap-1.5">
+            <input
+              type="checkbox"
+              checked={uncertain}
+              onChange={(event) => {
+                setUncertain(event.target.checked);
+              }}
+            />
+            <span>
+              Also put back {files(asking.unsureCount)} that changed while a command ran. If you
+              saved one of them yourself in that time, your work in it is undone too.
+            </span>
+          </label>
+          <Paths paths={asking.unsure} count={asking.unsureCount} />
+        </>
+      )}
+      <div className="flex items-center gap-1">
+        {(asking.sureCount > 0 || uncertain) && (
+          <IconButton
+            label="Put these files back"
+            icon="check"
+            onClick={() => {
+              onConfirm(uncertain);
+            }}
+          />
+        )}
+        <IconButton label="Leave the files as they are" icon="close" onClick={onCancel} />
+      </div>
     </div>
   );
 }
