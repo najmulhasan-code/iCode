@@ -73,10 +73,8 @@ export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
 /** Whether a host is this computer itself. */
 function isThisComputer(host: string): boolean {
   return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '[::1]' ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+    // No name below it: who answers for such a name is the resolver's to say.
+    host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
   );
 }
 
@@ -110,3 +108,41 @@ export function requestAddress(given: string | undefined, own: string): string {
  * goes to no other that a server names.
  */
 export const REQUEST_OPTIONS = { redirect: 'error' } as const;
+
+/**
+ * What the provider libraries read from the environment when a client is
+ * made: an address, headers that are sent with every request and can take
+ * the place of the key, and names of an account.
+ */
+const LIBRARY_VARIABLES = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'ANTHROPIC_AUTH_TOKEN',
+  'OPENAI_BASE_URL',
+  'OPENAI_CUSTOM_HEADERS',
+  'OPENAI_ORG_ID',
+  'OPENAI_PROJECT_ID',
+] as const;
+
+/**
+ * Makes a client of a provider library with nothing taken from the
+ * environment: a request then carries the key it was made with, to the
+ * address it was made for, and nothing a variable of the computer adds.
+ * The variables are put back at once, for the commands the person runs.
+ */
+export function apartFromEnvironment<T>(make: () => T): T {
+  const kept = LIBRARY_VARIABLES.map((name) => [name, process.env[name]] as const);
+  for (const name of LIBRARY_VARIABLES) {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete process.env[name];
+  }
+  try {
+    return make();
+  } finally {
+    for (const [name, value] of kept) {
+      if (value !== undefined) {
+        process.env[name] = value;
+      }
+    }
+  }
+}

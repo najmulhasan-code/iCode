@@ -177,7 +177,6 @@ describe('the address requests are sent to', () => {
     'http://127.0.0.1:8080',
     'http://127.8.9.10/v1',
     'http://[::1]:8080/v1',
-    'http://models.localhost/v1',
   ])('may be without https for a server on this computer: %s', (address) => {
     expect(requestAddress(address, OPENAI_ADDRESS)).toBe(address);
   });
@@ -188,6 +187,9 @@ describe('the address requests are sent to', () => {
     'http://10.0.0.5/v1',
     'http://127.0.0.1.example/v1',
     'http://localhost.example/v1',
+    'http://models.localhost/v1',
+    'http://localhost./v1',
+    'http://0.0.0.0:8080/v1',
   ])('begins with https for any other computer: %s', (address) => {
     let error: unknown;
     try {

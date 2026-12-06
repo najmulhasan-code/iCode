@@ -10,7 +10,12 @@ import {
   checkedUsage,
   messageText,
 } from './model.js';
-import { OPENAI_ADDRESS, REQUEST_OPTIONS, requestAddress } from './endpoint.js';
+import {
+  OPENAI_ADDRESS,
+  REQUEST_OPTIONS,
+  apartFromEnvironment,
+  requestAddress,
+} from './endpoint.js';
 import { kindForStatus, redact } from './modelErrors.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -31,6 +36,8 @@ export interface OpenAICompatibleModelOptions {
   readonly baseURL?: string;
   /** How often a failed request is retried. The SDK's default is two. */
   readonly maxRetries?: number;
+  /** In place of the network, for tests. */
+  readonly fetch?: typeof fetch;
   /**
    * Whether to ask the server for token counts in the stream. On by default.
    * Turn it off for a server that rejects the `stream_options` field.
@@ -43,15 +50,23 @@ export interface OpenAICompatibleModelOptions {
  * Completions API: OpenAI itself, other hosted providers, or a local server.
  */
 export function createOpenAICompatibleModel(options: OpenAICompatibleModelOptions): Model {
-  const client = new OpenAI({
-    apiKey: options.apiKey,
-    // The SDK's own logging would go to standard output, which carries the protocol.
-    logLevel: 'off',
-    // Always stated, so that the environment never decides where the key goes.
-    baseURL: requestAddress(options.baseURL, OPENAI_ADDRESS),
-    fetchOptions: REQUEST_OPTIONS,
-    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
-  });
+  // Always stated, so that the environment never decides where the key goes.
+  const baseURL = requestAddress(options.baseURL, OPENAI_ADDRESS);
+  const client = apartFromEnvironment(
+    () =>
+      new OpenAI({
+        apiKey: options.apiKey,
+        // No account is named but the one the key itself belongs to.
+        organization: null,
+        project: null,
+        // The SDK's own logging would go to standard output, which carries the protocol.
+        logLevel: 'off',
+        baseURL,
+        fetchOptions: REQUEST_OPTIONS,
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+      }),
+  );
 
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {

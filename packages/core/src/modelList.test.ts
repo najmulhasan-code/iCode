@@ -100,6 +100,9 @@ describe('the models a key can use', () => {
       const { fake, asked, redirects } = network(() => ({ body: { data: [], has_more: false } }));
       const before = process.env[variable];
       process.env[variable] = 'https://elsewhere.example/v1';
+      const headers = variable.replace('BASE_URL', 'CUSTOM_HEADERS');
+      const beforeHeaders = process.env[headers];
+      process.env[headers] = 'authorization: Bearer of-the-environment';
       try {
         await listModels({ provider, apiKey: 'k' }, { fetch: fake });
       } finally {
@@ -109,9 +112,17 @@ describe('the models a key can use', () => {
         } else {
           process.env[variable] = before;
         }
+        if (beforeHeaders === undefined) {
+          // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+          delete process.env[headers];
+        } else {
+          process.env[headers] = beforeHeaders;
+        }
       }
 
-      expect(asked.map((one) => one.url)).toEqual([url]);
+      expect(asked).toEqual([{ url, key: 'Bearer k' }]);
+      // Put back for whatever the person runs.
+      expect(process.env[variable]).toBe(before);
       expect(redirects).toEqual(['error']);
     },
   );

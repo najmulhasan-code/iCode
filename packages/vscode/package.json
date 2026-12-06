@@ -133,7 +133,7 @@
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "The address of the API. Leave empty for the provider's own address. Set it for another host or a local server."
+          "description": "The address of the API. Leave empty for the provider's own address. Set it for another host or a local server. It begins with https://, unless the server is on this computer."
         },
         "icode.edits": {
           "type": "string",

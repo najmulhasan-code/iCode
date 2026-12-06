@@ -90,6 +90,7 @@ describe('the address of a server', () => {
       'unless the server is on this computer',
     );
     expect(addressProblem('http://192.168.1.20:11434/v1')).toContain('unless the server');
+    expect(addressProblem('http://models.localhost/v1')).toContain('unless the server');
     expect(addressProblem('models.example')).toContain('begins with');
     expect(addressProblem('ftp://models.example')).toContain('begins with');
     expect(addressProblem('https://models.example/v1?x=1')).toContain('holds no');

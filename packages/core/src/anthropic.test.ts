@@ -1233,6 +1233,31 @@ describe('a reply kept as ordered parts', () => {
     expect(address).toBe('https://api.anthropic.com');
   });
 
+  it('sends the key it was made with, and no header the environment names', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    const before = process.env.ANTHROPIC_CUSTOM_HEADERS;
+    process.env.ANTHROPIC_CUSTOM_HEADERS =
+      'authorization: Bearer of-the-environment\nx-api-key: of-the-environment\nx-added: 1';
+    let model;
+    try {
+      model = modelFor(api.url);
+    } finally {
+      if (before === undefined) {
+        delete process.env.ANTHROPIC_CUSTOM_HEADERS;
+      } else {
+        process.env.ANTHROPIC_CUSTOM_HEADERS = before;
+      }
+    }
+    await collect(model);
+
+    const sent = api.requests[0]?.headers ?? {};
+    expect(JSON.stringify(sent)).not.toContain('of-the-environment');
+    expect(JSON.stringify(sent)).toContain('test-key');
+    expect(sent['x-added']).toBeUndefined();
+  });
+
   it('does not follow a redirect: the key goes to no address a server names', async () => {
     const other = await standIn((response) => {
       sendReply(response, ['ok'], 'end_turn');

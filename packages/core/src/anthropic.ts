@@ -17,7 +17,12 @@ import {
   messageText,
   sourceOf,
 } from './model.js';
-import { ANTHROPIC_ADDRESS, REQUEST_OPTIONS, requestAddress } from './endpoint.js';
+import {
+  ANTHROPIC_ADDRESS,
+  REQUEST_OPTIONS,
+  apartFromEnvironment,
+  requestAddress,
+} from './endpoint.js';
 import {
   MAX_KEPT_TOOL_REQUESTS,
   MAX_TOOL_INPUT_BYTES,
@@ -166,14 +171,17 @@ export function anthropicEndpoint(baseURL: string | undefined): string {
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const endpoint = anthropicEndpoint(options.baseURL);
-  const client = new Anthropic({
-    apiKey: options.apiKey,
-    // The SDK's own logging would go to standard output, which carries the protocol.
-    logLevel: 'off',
-    baseURL: endpoint,
-    fetchOptions: REQUEST_OPTIONS,
-    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
-  });
+  const client = apartFromEnvironment(
+    () =>
+      new Anthropic({
+        apiKey: options.apiKey,
+        // The SDK's own logging would go to standard output, which carries the protocol.
+        logLevel: 'off',
+        baseURL: endpoint,
+        fetchOptions: REQUEST_OPTIONS,
+        ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+      }),
+  );
   const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
