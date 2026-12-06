@@ -1428,24 +1428,36 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                 />
               ) : (
                 <>
+                  {/* A tick takes the models of the key into the list of models. The model picked decides the key that is used. */}
                   <button
                     type="button"
-                    aria-pressed={item.inUse === true}
+                    role="checkbox"
+                    aria-checked={item.hidden !== true}
                     data-key={item.id}
-                    title={item.inUse === true ? 'In use' : 'Use this key'}
+                    title={
+                      item.hidden === true
+                        ? 'Show the models of this key'
+                        : 'Leave the models of this key out'
+                    }
                     onClick={() => {
-                      store.useKey(item.id);
+                      store.showKey(item.id, item.hidden === true);
                     }}
                     className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
                   >
-                    {/* A tick marks the key in use. Its place is kept free on the other lines. */}
                     <span className="flex w-4 shrink-0 justify-center">
-                      {item.inUse === true && <Icon name="check" />}
+                      {item.hidden !== true && <Icon name="check" />}
                     </span>
-                    <span
-                      className={`flex min-w-0 flex-1 flex-col ${item.hidden === true ? 'opacity-60' : ''}`}
-                    >
-                      <span className="truncate">{item.label}</span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">
+                        {item.label}
+                        {/* Which key a reply is sent with, in words beside the name. */}
+                        {item.inUse === true && keys.items.length > 1 && (
+                          <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                            {' '}
+                            (in use)
+                          </span>
+                        )}
+                      </span>
                       {/* A server that goes by its host is not named twice. */}
                       {item.place !== item.label && (
                         <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
@@ -1456,20 +1468,6 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                   </button>
                   {/* Both shown when the pointer or the keyboard is on the line, so the list reads as names. */}
                   <span className="flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-                    {/* The models of the key in use are always listed. */}
-                    {item.inUse !== true && (
-                      <IconButton
-                        label={
-                          item.hidden === true
-                            ? `Show the models of ${item.label}`
-                            : `Hide the models of ${item.label}`
-                        }
-                        icon={item.hidden === true ? 'eye-closed' : 'eye'}
-                        onClick={() => {
-                          store.showKey(item.id, item.hidden === true);
-                        }}
-                      />
-                    )}
                     <IconButton
                       label={`Rename ${item.label}`}
                       icon="edit"
@@ -1636,8 +1634,10 @@ function ModelList({
   // A model is told apart by its id and the key it is of.
   const rows: readonly { id: string; mark: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, mark: `${line.key ?? ''} ${line.id}`, line })),
+    // Only when nothing listed matches, and what is typed can be an id.
     ...(typed !== '' &&
-    !items.some((item) => item.id === typed) &&
+    found.length === 0 &&
+    !/\s/.test(typed) &&
     (groups.length === 0 || typedFor !== undefined)
       ? [{ id: typed, mark: 'typed' }]
       : []),
@@ -1774,14 +1774,15 @@ function ModelList({
                   )}
                   <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
                     {[
-                      ...(row.line.name === undefined ? [] : [row.line.id]),
-                      ...(row.line.standard === true ? ['default'] : []),
+                      // Why a model is apart comes first: a long id is cut at its end.
                       ...(row.line.shelf === 'other' ? ['not for chat'] : []),
                       ...(row.line.retires !== undefined
                         ? [`retires ${row.line.retires}`]
                         : row.line.shelf === 'older'
                           ? ['older']
                           : []),
+                      ...(row.line.name === undefined ? [] : [row.line.id]),
+                      ...(row.line.standard === true ? ['default'] : []),
                     ].join(', ')}
                   </span>
                 </>

@@ -266,7 +266,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           act(() => actions.removeOld(provider));
         },
         show: (id, shown) => {
-          act(() => keys.show(id, shown));
+          act(() => actions.show(id, shown));
         },
       },
       models: {

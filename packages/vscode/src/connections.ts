@@ -373,6 +373,7 @@ export class Connections {
     const inUse = this.#inUseId();
     const found: { connection: Connection; info: ConnectionInfo }[] = [];
     for (const info of await this.list()) {
+      // A key in use that was left out is still listed, so that its model can be seen.
       if (info.hidden === true && info.id !== inUse) {
         continue;
       }
