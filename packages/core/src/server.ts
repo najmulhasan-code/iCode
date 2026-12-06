@@ -230,9 +230,13 @@ export interface ServerOptions {
    * Asks a provider which models a key can use, for `model/list`. Without
    * it the request is not offered. It rejects with a `ModelListError` whose
    * words the client may see. Any other failure is reported without its
-   * message, which could contain the parameters.
+   * message, which could contain the parameters. It ends soon after the
+   * signal is aborted.
    */
-  readonly listModels?: (params: ListModelsParams) => Promise<ListModelsResult>;
+  readonly listModels?: (
+    params: ListModelsParams,
+    signal: AbortSignal,
+  ) => Promise<ListModelsResult>;
   /**
    * Opens the store of saved chats in the storage the client gives with
    * `initialize`. Without it nothing is saved. It rejects with a
@@ -558,6 +562,8 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, {});
   };
 
+  /** The list of models that is being asked for, when one is. */
+  let listing: AbortController | undefined;
   const listModels = async (request: RequestMessage): Promise<void> => {
     if (options.listModels === undefined) {
       await fail(request.id, ErrorCode.MethodNotFound, `unknown method ${request.method}`);
@@ -572,14 +578,36 @@ export async function serve(options: ServerOptions): Promise<void> {
       );
       return;
     }
+    if (running.has(request.id)) {
+      await fail(
+        request.id,
+        CoreErrorCode.RequestInProgress,
+        'a request with this id is still running',
+      );
+      return;
+    }
+    // One list at a time: a new one ends the one before it.
+    listing?.abort();
+    const controller = new AbortController();
+    listing = controller;
+    // Entered here, the list ends with `$/cancel` and with the connection.
+    running.set(request.id, controller);
+    if (connection.signal.aborted) {
+      controller.abort();
+    }
     try {
-      await reply(request.id, await options.listModels(request.params));
+      await reply(request.id, await options.listModels(request.params, controller.signal));
     } catch (error) {
       if (error instanceof ModelListError) {
         await fail(request.id, CoreErrorCode.ModelsNotListed, error.message);
       } else {
         log('listing the models failed');
         await fail(request.id, ErrorCode.InternalError, 'the models could not be listed');
+      }
+    } finally {
+      running.delete(request.id);
+      if (listing === controller) {
+        listing = undefined;
       }
     }
   };
@@ -1192,7 +1220,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     if (request.method === LIST_MODELS_METHOD) {
-      void listModels(request);
+      // Kept among the work the end waits for, a bounded time.
+      const task: Promise<void> = listModels(request).finally(() => tasks.delete(task));
+      tasks.add(task);
       return;
     }
     if (request.method === CONVERSATION_CREATE_METHOD) {

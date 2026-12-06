@@ -47,6 +47,9 @@ export type ListModelsParams = Omit<SetModelParams, 'model'>;
 /** The most models one answer names. */
 export const MAX_LISTED_MODELS = 500;
 
+/** The most characters an id or a name of a listed model has. */
+export const MAX_MODEL_TEXT = 200;
+
 export interface ListedModel {
   /** The id to give with `model/set`. */
   readonly id: string;
@@ -72,7 +75,8 @@ export function isListModelsResult(value: unknown): value is ListModelsResult {
     return false;
   }
   const result = value as Record<string, unknown>;
-  const text = (one: unknown): boolean => typeof one === 'string' && one !== '';
+  const text = (one: unknown): boolean =>
+    typeof one === 'string' && one !== '' && one.length <= MAX_MODEL_TEXT;
   return (
     Array.isArray(result.models) &&
     result.models.length <= MAX_LISTED_MODELS &&

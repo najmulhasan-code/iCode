@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     input: process.stdin as AsyncIterable<string>,
     write: writeToStdout,
     createModel,
-    listModels: (params) => listModels(params),
+    listModels: (params, signal) => listModels(params, { signal }),
     openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },

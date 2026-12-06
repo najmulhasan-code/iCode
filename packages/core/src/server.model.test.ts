@@ -290,4 +290,134 @@ describe('model/list', () => {
 
     expect(response(2)).toMatchObject({ error: { code: ErrorCode.MethodNotFound } });
   });
+
+  /** A core that is sent messages when the test says so, and is disconnected by it. */
+  function connect(listModels: NonNullable<ServerOptions['listModels']>) {
+    const received: Message[] = [];
+    const lines: string[] = [];
+    let closed = false;
+    let wakeInput: (() => void) | undefined;
+    let wakeTest: (() => void) | undefined;
+    async function* input(): AsyncGenerator<string> {
+      for (;;) {
+        const line = lines.shift();
+        if (line !== undefined) {
+          yield line;
+        } else if (closed) {
+          return;
+        } else {
+          await new Promise<void>((resolve) => {
+            wakeInput = resolve;
+          });
+        }
+      }
+    }
+    const done = serve({
+      listModels,
+      input: input(),
+      write: (text) => {
+        for (const line of text.split('\n')) {
+          if (line !== '') {
+            received.push(parseMessage(line));
+          }
+        }
+        wakeTest?.();
+      },
+      info: { name: 'test-core', version: '0' },
+      log: () => undefined,
+    });
+    const send = (message: unknown): void => {
+      lines.push(`${JSON.stringify(message)}\n`);
+      wakeInput?.();
+    };
+    const response = async (id: number): Promise<Message> => {
+      for (;;) {
+        const found = received.find((message) => isResponse(message) && message.id === id);
+        if (found !== undefined) {
+          return found;
+        }
+        await new Promise<void>((resolve) => {
+          wakeTest = resolve;
+        });
+      }
+    };
+    const close = (): Promise<void> => {
+      closed = true;
+      wakeInput?.();
+      return done;
+    };
+    return { send, response, close };
+  }
+
+  /** A list that ends only when it is told to, as a provider that never answers. */
+  function endless() {
+    const signals: AbortSignal[] = [];
+    let wake: (() => void) | undefined;
+    const listModels: NonNullable<ServerOptions['listModels']> = (_params, signal) => {
+      signals.push(signal);
+      wake?.();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new ModelListError('listing the models was stopped'));
+        });
+      });
+    };
+    const begun = async (count: number): Promise<void> => {
+      while (signals.length < count) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    };
+    return { listModels, signals, begun };
+  }
+
+  it('is stopped by a cancel of its request', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+    core.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 2 } });
+
+    expect(await core.response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed, message: 'listing the models was stopped' },
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    await core.close();
+  });
+
+  it('is ended by a list that is asked for after it', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+    core.send(list(3, { provider: 'anthropic', apiKey: KEY }));
+    await begun(2);
+
+    expect(await core.response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed },
+    });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    await core.close();
+    expect(signals[1]?.aborted).toBe(true);
+  });
+
+  it('is stopped when the client disconnects, and the core then ends', async () => {
+    const { listModels, signals, begun } = endless();
+    const core = connect(listModels);
+    core.send(INITIALIZE);
+    await core.response(1);
+    core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
+    await begun(1);
+
+    await core.close();
+
+    expect(signals[0]?.aborted).toBe(true);
+  });
 });

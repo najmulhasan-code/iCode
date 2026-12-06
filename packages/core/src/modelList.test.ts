@@ -1,23 +1,51 @@
 import { MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ModelListError, listModels } from './modelList.js';
 
+interface Answer {
+  readonly status?: number;
+  readonly headers?: Record<string, string>;
+  readonly body: unknown;
+}
+
 /** A network that answers every request with one body, and keeps what was asked. */
-function network(answer: (url: string) => { status?: number; body: unknown }) {
+function network(answer: (url: string) => Answer) {
   const asked: { url: string; key: string | null }[] = [];
   const fake: typeof fetch = (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
     asked.push({ url, key: headers.get('x-api-key') ?? headers.get('authorization') });
-    const { status = 200, body } = answer(url);
+    const { status = 200, headers: sent = {}, body } = answer(url);
     return Promise.resolve(
       new Response(JSON.stringify(body), {
         status,
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...sent },
       }),
     );
   };
   return { fake, asked };
+}
+
+const ANTHROPIC = {
+  provider: 'anthropic',
+  apiKey: 'k-1',
+  baseUrl: 'https://models.example',
+} as const;
+const COMPATIBLE = {
+  provider: 'openai-compatible',
+  apiKey: 'k-2',
+  baseUrl: 'https://models.example/v1',
+} as const;
+
+/** What a compatible server says of one model. */
+const made = (id: unknown, created = 0) => ({ id, object: 'model', created, owned_by: 'x' });
+
+/** The words a list failed with. */
+async function failure(listing: Promise<unknown>): Promise<string> {
+  const failed: unknown = await listing.catch((error: unknown) => error);
+  expect(failed).toBeInstanceOf(ModelListError);
+  return (failed as Error).message;
 }
 
 describe('the models a key can use', () => {
@@ -44,80 +72,281 @@ describe('the models a key can use', () => {
       },
     }));
 
-    const listed = await listModels({ provider: 'anthropic', apiKey: 'k-1' }, { fetch: fake });
+    const listed = await listModels(ANTHROPIC, { fetch: fake });
 
-    expect(listed.models).toEqual([
-      { id: 'model-b', name: 'Model B' },
-      { id: 'model-a', name: 'Model A' },
+    expect(listed).toEqual({
+      models: [
+        { id: 'model-b', name: 'Model B' },
+        { id: 'model-a', name: 'Model A' },
+      ],
+      default: DEFAULT_ANTHROPIC_MODEL,
+    });
+    expect(asked).toEqual([
+      {
+        url: `https://models.example/v1/models?limit=${String(MAX_LISTED_MODELS)}`,
+        key: 'Bearer k-1',
+      },
     ]);
-    expect(listed.default).toBeTypeOf('string');
-    expect(listed).not.toHaveProperty('more');
-    expect(asked[0]?.url).toContain('/v1/models');
-    expect(asked[0]?.key).toContain('k-1');
+  });
+
+  it('are asked of Anthropic once, also when it says that it has more', async () => {
+    const { fake, asked } = network(() => ({
+      body: {
+        data: [{ type: 'model', id: 'only', display_name: 'Only' }],
+        has_more: true,
+        first_id: 'only',
+        last_id: 'only',
+      },
+    }));
+
+    const listed = await listModels(ANTHROPIC, { fetch: fake });
+
+    expect(listed.models).toEqual([{ id: 'only', name: 'Only' }]);
+    expect(listed.more).toBe(true);
+    expect(asked).toHaveLength(1);
   });
 
   it('are asked of the address that is given, for a compatible server, the newest first', async () => {
     const { fake, asked } = network(() => ({
+      body: { object: 'list', data: [made('old', 10), made('new', 20)] },
+    }));
+
+    const listed = await listModels(COMPATIBLE, { fetch: fake });
+
+    expect(listed).toEqual({ models: [{ id: 'new' }, { id: 'old' }] });
+    expect(asked).toEqual([{ url: 'https://models.example/v1/models', key: 'Bearer k-2' }]);
+  });
+
+  it('are not more than the most an answer names, and then the newest', async () => {
+    const { fake } = network(() => ({
+      body: {
+        object: 'list',
+        data: Array.from({ length: MAX_LISTED_MODELS + 5 }, (_, at) => made(`m${String(at)}`, at)),
+      },
+    }));
+
+    const listed = await listModels(COMPATIBLE, { fetch: fake });
+
+    expect(listed.models).toHaveLength(MAX_LISTED_MODELS);
+    expect(listed.models[0]).toEqual({ id: `m${String(MAX_LISTED_MODELS + 4)}` });
+    expect(listed.more).toBe(true);
+  });
+
+  it('are each named once, and never by an id that would not be shown as it is', async () => {
+    const { fake } = network(() => ({
       body: {
         object: 'list',
         data: [
-          { id: 'old', object: 'model', created: 10, owned_by: 'x' },
-          { id: 'new', object: 'model', created: 20, owned_by: 'x' },
+          made('good', 5),
+          made('good', 4),
+          made('line\nbreak', 3),
+          made('turned‮round', 3),
+          made('', 3),
+          made(7, 3),
+          made('x'.repeat(201), 3),
+          null,
+          'text',
         ],
       },
     }));
 
-    const listed = await listModels(
-      { provider: 'openai-compatible', apiKey: 'k-2', baseUrl: 'https://models.example/v1' },
-      { fetch: fake },
-    );
+    const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'new' }, { id: 'old' }] });
-    expect(asked[0]?.url).toBe('https://models.example/v1/models');
-    expect(asked[0]?.key).toBe('Bearer k-2');
+    expect(listed).toEqual({ models: [{ id: 'good' }] });
   });
 
-  it('are not more than the most an answer names', async () => {
+  it('are counted only where they can be offered', async () => {
     const { fake } = network(() => ({
       body: {
         object: 'list',
-        data: Array.from({ length: MAX_LISTED_MODELS + 5 }, (_, at) => ({
-          id: `m${String(at)}`,
-          object: 'model',
-          created: at,
-          owned_by: 'x',
-        })),
+        data: [...Array.from({ length: MAX_LISTED_MODELS }, () => made('', 9)), made('real', 1)],
       },
     }));
 
-    const listed = await listModels(
-      { provider: 'openai-compatible', apiKey: 'k', baseUrl: 'https://models.example/v1' },
-      { fetch: fake },
-    );
+    const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed.models).toHaveLength(MAX_LISTED_MODELS);
-    expect(listed.more).toBe(true);
+    expect(listed).toEqual({ models: [{ id: 'real' }] });
+  });
+
+  it('have a name on one line without hidden characters, or none', async () => {
+    const { fake } = network(() => ({
+      body: {
+        data: [
+          { type: 'model', id: 'a', display_name: ' Two\r\nlines‮ here ' },
+          { type: 'model', id: 'b', display_name: '​' },
+          { type: 'model', id: 'c', display_name: 'n'.repeat(201) },
+          { type: 'model', id: 'd', display_name: 5 },
+        ],
+        has_more: false,
+      },
+    }));
+
+    const listed = await listModels(ANTHROPIC, { fetch: fake });
+
+    expect(listed.models).toEqual([
+      { id: 'a', name: 'Two lines here' },
+      { id: 'b' },
+      { id: 'c' },
+      { id: 'd' },
+    ]);
   });
 
   it.each([
     [401, 'the provider rejected the API key'],
+    [403, 'the provider rejected the API key'],
     [404, 'this server does not list its models'],
     [500, 'the models could not be listed'],
   ])(
     'fail in words for the person when the provider answers %i, without the key',
     async (status, words) => {
-      const { fake } = network(() => ({
+      const { fake, asked } = network(() => ({
         status,
         body: { error: { message: 'bad key k-secret' } },
       }));
 
-      const failed = await listModels(
-        { provider: 'openai-compatible', apiKey: 'k-secret', baseUrl: 'https://models.example/v1' },
-        { fetch: fake },
-      ).catch((error: unknown) => error);
+      const said = await failure(
+        listModels({ ...COMPATIBLE, apiKey: 'k-secret' }, { fetch: fake }),
+      );
 
-      expect(failed).toBeInstanceOf(ModelListError);
-      expect((failed as Error).message).toBe(words);
+      expect(said).toBe(words);
+      expect(asked).toHaveLength(1);
+    },
+  );
+
+  it.each([['anthropic' as const], ['openai-compatible' as const]])(
+    'fail without the text of a failure of the network, for %s',
+    async (provider) => {
+      const fake: typeof fetch = () => Promise.reject(new TypeError('no route with k-secret'));
+
+      const said = await failure(
+        listModels(
+          { provider, apiKey: 'k-secret', baseUrl: 'https://models.example/v1' },
+          { fetch: fake },
+        ),
+      );
+
+      expect(said).toBe('the provider could not be reached');
+    },
+  );
+
+  it.each([['anthropic' as const], ['openai-compatible' as const]])(
+    'are not asked for a second time when %s names a wait of a day',
+    async (provider) => {
+      const { fake, asked } = network(() => ({
+        status: 429,
+        headers: { 'retry-after': '86400' },
+        body: { error: { message: 'later' } },
+      }));
+
+      const said = await failure(
+        listModels(
+          { provider, apiKey: 'k', baseUrl: 'https://models.example/v1' },
+          { fetch: fake },
+        ),
+      );
+
+      expect(said).toBe('the models could not be listed');
+      expect(asked).toHaveLength(1);
+    },
+  );
+
+  /** An answer whose headers come at once and whose body goes on until it is cancelled. */
+  function endless() {
+    let cancelled = false;
+    const fake: typeof fetch = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              return new Promise((resolve) => {
+                setTimeout(() => {
+                  if (!cancelled) {
+                    controller.enqueue(new TextEncoder().encode(' '));
+                  }
+                  resolve();
+                }, 5);
+              });
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    return { fake, cancelled: () => cancelled };
+  }
+
+  it.each([[ANTHROPIC], [COMPATIBLE]])(
+    'fail when the time is up while the answer is still coming, for $provider',
+    async (params) => {
+      const { fake, cancelled } = endless();
+
+      const said = await failure(listModels(params, { fetch: fake, timeoutMs: 60 }));
+
+      expect(said).toBe('the provider did not answer in time');
+      expect(cancelled()).toBe(true);
+    },
+  );
+
+  it('fail when the time is up before any answer', async () => {
+    const fake: typeof fetch = () => new Promise(() => undefined);
+
+    const said = await failure(listModels(COMPATIBLE, { fetch: fake, timeoutMs: 30 }));
+
+    expect(said).toBe('the provider did not answer in time');
+  });
+
+  it('fail when the answer is larger than may be read', async () => {
+    const { fake } = network(() => ({
+      body: { object: 'list', data: [made('m'.repeat(150))] },
+    }));
+
+    const said = await failure(listModels(COMPATIBLE, { fetch: fake, maxBytes: 100 }));
+
+    expect(said).toBe('the answer of the provider was too large');
+  });
+
+  it('end when they are stopped, also while the answer is coming', async () => {
+    const { fake, cancelled } = endless();
+    const stop = new AbortController();
+    setTimeout(() => {
+      stop.abort();
+    }, 20);
+
+    const said = await failure(listModels(ANTHROPIC, { fetch: fake, signal: stop.signal }));
+
+    expect(said).toBe('listing the models was stopped');
+    expect(cancelled()).toBe(true);
+  });
+
+  it('are not asked for when they were stopped before', async () => {
+    const { fake, asked } = network(() => ({ body: { object: 'list', data: [] } }));
+
+    const said = await failure(
+      listModels(COMPATIBLE, { fetch: fake, signal: AbortSignal.abort() }),
+    );
+
+    expect(said).toBe('listing the models was stopped');
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['a query', 'https://models.example/v1?x=1'],
+    ['a user name', `https://${['someone', 'models.example'].join('@')}`],
+    ['another scheme', 'ftp://models.example'],
+  ])(
+    'are not asked of an Anthropic address with %s, which a chat would refuse too',
+    async (_name, baseUrl) => {
+      const { fake, asked } = network(() => ({ body: { data: [], has_more: false } }));
+
+      const said = await failure(
+        listModels({ provider: 'anthropic', apiKey: 'k-secret', baseUrl }, { fetch: fake }),
+      );
+
+      expect(said).toContain('the address of the API');
+      expect(said).not.toContain('models.example');
+      expect(asked).toEqual([]);
     },
   );
 });

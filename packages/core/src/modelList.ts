@@ -4,9 +4,11 @@ import {
   type ListModelsParams,
   type ListModelsResult,
   MAX_LISTED_MODELS,
+  MAX_MODEL_TEXT,
 } from '@icode/protocol';
 import OpenAI from 'openai';
-import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
+import { DEFAULT_ANTHROPIC_MODEL, anthropicEndpoint } from './anthropic.js';
+import { ModelConfigError } from './model.js';
 
 /** Why the models of a provider could not be listed, in words a client may show. Never holds the key. */
 export class ModelListError extends Error {}
@@ -14,14 +16,43 @@ export class ModelListError extends Error {}
 export interface ListModelsOptions {
   /** In place of the network, for tests. */
   readonly fetch?: typeof fetch;
-  /** How long the provider is given to answer. */
+  /** How long the whole list may take, from the first byte sent to the last one read. */
   readonly timeoutMs?: number;
+  /** The most bytes of one answer that are read. */
+  readonly maxBytes?: number;
+  /** Ends the list when it is aborted. */
+  readonly signal?: AbortSignal;
 }
 
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 30_000;
+/** Some hundred models with all a provider says of each are well below this. */
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
-/** What a failure of the provider's API means for the person. Nothing of its text is passed on. */
-function refusal(error: unknown): ModelListError {
+/** Why a list was ended from this side, when it was. */
+type Ended = 'time' | 'size' | 'stopped';
+
+/**
+ * Characters that are not shown as themselves: control and format characters,
+ * among them line breaks and the marks that turn the direction of text.
+ */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const UNSEEN_RUNS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+
+/** What a failure means for the person. Nothing of its text is passed on. */
+function refusal(error: unknown, ended: Ended | undefined): ModelListError {
+  if (ended === 'time') {
+    return new ModelListError('the provider did not answer in time');
+  }
+  if (ended === 'size') {
+    return new ModelListError('the answer of the provider was too large');
+  }
+  if (ended === 'stopped') {
+    return new ModelListError('listing the models was stopped');
+  }
+  if (error instanceof ModelConfigError) {
+    // Words about the address that never repeat it.
+    return new ModelListError(error.message);
+  }
   const status = (error as { status?: unknown } | null)?.status;
   if (status === 401 || status === 403) {
     return new ModelListError('the provider rejected the API key');
@@ -29,12 +60,45 @@ function refusal(error: unknown): ModelListError {
   if (status === 404) {
     return new ModelListError('this server does not list its models');
   }
+  if (
+    error instanceof Anthropic.APIConnectionTimeoutError ||
+    error instanceof OpenAI.APIConnectionTimeoutError
+  ) {
+    return new ModelListError('the provider did not answer in time');
+  }
+  if (error instanceof Anthropic.APIConnectionError || error instanceof OpenAI.APIConnectionError) {
+    return new ModelListError('the provider could not be reached');
+  }
   return new ModelListError('the models could not be listed');
+}
+
+/** One entry of a provider's answer, of which nothing is taken for granted. */
+function entry(value: unknown): { id: string; name?: string; created: number } | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { id, display_name: name, created } = value as Record<string, unknown>;
+  // An id is given back to the provider as it is, so one that would not be
+  // shown as it is cannot be offered.
+  if (typeof id !== 'string' || id === '' || id.length > MAX_MODEL_TEXT || UNSEEN.test(id)) {
+    return undefined;
+  }
+  const shown =
+    typeof name === 'string' ? name.replace(UNSEEN_RUNS, ' ').replace(/ {2,}/g, ' ').trim() : '';
+  return {
+    id,
+    created: typeof created === 'number' && Number.isFinite(created) ? created : 0,
+    ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
+  };
 }
 
 /**
  * Asks a provider which models the key can use. The list is the
  * provider's own: nothing is added to it and no model is assumed.
+ *
+ * One request is made and it is not repeated. It ends at the latest when the
+ * time is up, when the answer is larger than it may be, or when the signal
+ * is aborted.
  *
  * @throws ModelListError when the provider does not answer with a list.
  */
@@ -42,52 +106,137 @@ export async function listModels(
   params: ListModelsParams,
   options: ListModelsOptions = {},
 ): Promise<ListModelsResult> {
-  const shared = {
-    apiKey: params.apiKey,
-    // The SDK's own logging would go to standard output, which carries the protocol.
-    logLevel: 'off' as const,
-    maxRetries: 1,
-    timeout: options.timeoutMs ?? TIMEOUT_MS,
-    ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? MAX_ANSWER_BYTES;
+  const network = options.fetch ?? fetch;
+  const stop = new AbortController();
+  let ended: Ended | undefined;
+  const end = (why: Ended): void => {
+    ended ??= why;
+    stop.abort();
   };
-  const models: ListedModel[] = [];
-  let more = false;
-  try {
-    if (params.provider === 'anthropic') {
-      for await (const info of new Anthropic(shared).models.list({ limit: 100 })) {
-        if (models.length === MAX_LISTED_MODELS) {
-          more = true;
-          break;
-        }
-        models.push({ id: info.id, name: info.display_name });
-      }
-    } else {
-      const found: { id: string; created: number }[] = [];
-      for await (const one of new OpenAI(shared).models.list()) {
-        if (found.length === MAX_LISTED_MODELS) {
-          more = true;
-          break;
-        }
-        found.push({ id: one.id, created: typeof one.created === 'number' ? one.created : 0 });
-      }
-      // The newest first, as the other provider lists them.
-      found.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : 1));
-      models.push(...found.map(({ id }) => ({ id })));
-    }
-  } catch (error) {
-    throw refusal(error);
+  const stopped = new Promise<never>((_, reject) => {
+    stop.signal.addEventListener(
+      'abort',
+      () => {
+        reject(new Error('ended'));
+      },
+      { once: true },
+    );
+  });
+  stopped.catch(() => undefined);
+  const onAbort = (): void => {
+    end('stopped');
+  };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  if (options.signal?.aborted === true) {
+    end('stopped');
   }
-  const valid = models.filter(
-    (one) => typeof one.id === 'string' && one.id !== '' && one.id.length <= 200,
-  );
+  const timer = setTimeout(() => {
+    end('time');
+  }, timeoutMs);
+
+  /**
+   * The network, with the answer read here in full before the SDK sees it:
+   * the SDK's own time limit ends when the headers have come, and it reads a
+   * body of any size.
+   */
+  const bounded: typeof fetch = async (input, init) => {
+    const response = await Promise.race([network(input, init), stopped]);
+    if (response.body === null) {
+      return response;
+    }
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const part = await Promise.race([reader.read(), stopped]);
+        if (part.done) {
+          break;
+        }
+        size += part.value.byteLength;
+        if (size > maxBytes) {
+          end('size');
+          throw new Error('ended');
+        }
+        parts.push(part.value);
+      }
+    } catch (error) {
+      void reader.cancel().catch(() => undefined);
+      throw error;
+    }
+    const headers = new Headers(response.headers);
+    // The bytes are as they were after decoding, and their count is known here.
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    return new Response(Buffer.concat(parts), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  };
+
+  const ask = async (): Promise<{ found: unknown[]; more: boolean }> => {
+    const shared = {
+      apiKey: params.apiKey,
+      // The SDK's own logging would go to standard output, which carries the protocol.
+      logLevel: 'off' as const,
+      // A provider can ask for a wait of days before a second try.
+      maxRetries: 0,
+      timeout: timeoutMs,
+      fetch: bounded,
+    };
+    if (params.provider === 'anthropic') {
+      // The same address, by the same rule, as the requests of a chat.
+      const baseURL = anthropicEndpoint(params.apiKey, params.baseUrl);
+      const page = await new Anthropic({ ...shared, baseURL }).models.list(
+        { limit: MAX_LISTED_MODELS },
+        { signal: stop.signal },
+      );
+      const found: unknown[] = Array.isArray(page.data) ? page.data : [];
+      return { found, more: (page as { has_more?: unknown }).has_more === true };
+    }
+    const page = await new OpenAI({
+      ...shared,
+      ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
+    }).models.list({ signal: stop.signal });
+    const found: unknown[] = Array.isArray(page.data) ? page.data : [];
+    return { found, more: false };
+  };
+
+  let answer: { found: unknown[]; more: boolean };
+  try {
+    answer = await Promise.race([ask(), stopped]);
+  } catch (error) {
+    throw refusal(error, ended);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+    // Whatever is still open of the request is closed.
+    stop.abort();
+  }
+
+  // Each id once, and only entries that can be offered, before any is counted.
+  const seen = new Set<string>();
+  const valid: { id: string; name?: string; created: number }[] = [];
+  for (const value of answer.found) {
+    const one = entry(value);
+    if (one !== undefined && !seen.has(one.id)) {
+      seen.add(one.id);
+      valid.push(one);
+    }
+  }
+  if (params.provider !== 'anthropic') {
+    // The newest first, as the other provider lists them.
+    valid.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  const models: ListedModel[] = valid
+    .slice(0, MAX_LISTED_MODELS)
+    .map((one) => (one.name === undefined ? { id: one.id } : { id: one.id, name: one.name }));
   return {
-    models: valid.map((one) =>
-      typeof one.name === 'string' && one.name !== '' && one.name.length <= 200
-        ? { id: one.id, name: one.name }
-        : { id: one.id },
-    ),
+    models,
     ...(params.provider === 'anthropic' ? { default: DEFAULT_ANTHROPIC_MODEL } : {}),
-    ...(more ? { more: true as const } : {}),
+    ...(answer.more || valid.length > MAX_LISTED_MODELS ? { more: true as const } : {}),
   };
 }
