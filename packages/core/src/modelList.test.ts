@@ -50,6 +50,86 @@ async function failure(listing: Promise<unknown>): Promise<string> {
   return (failed as Error).message;
 }
 
+describe('where a listed model stands', () => {
+  it('puts apart what OpenAI is shutting down, dated copies and what is not for chat, and names the rest', async () => {
+    const { fake } = network(() => ({
+      body: {
+        data: [
+          { ...made('gpt-9.1-astra', 9), shutdown_date: null },
+          made('gpt-9.1-astra-2026-01-02', 8),
+          { ...made('gpt-8', 7), shutdown_date: '2027-01-14' },
+          made('gpt-image-3', 6),
+          made('gpt-live-1.1', 5),
+          made('text-embedding-3-small', 4),
+          made('o9-2026-01-02', 3),
+          made('chat-latest', 2),
+          made('ft:gpt-9.1-astra:acme:support-live-v2:Abc123', 1),
+          { ...made('gpt-7', 0), shutdown_date: '' },
+        ],
+      },
+    }));
+
+    const listed = await listModels(
+      { provider: 'openai-compatible', apiKey: 'k' },
+      { fetch: fake },
+    );
+
+    expect(listed.models).toEqual([
+      { id: 'gpt-9.1-astra', name: 'GPT-9.1 Astra' },
+      { id: 'gpt-9.1-astra-2026-01-02', shelf: 'older' },
+      { id: 'gpt-8', name: 'GPT-8', shelf: 'older', retires: '2027-01-14' },
+      { id: 'gpt-image-3', shelf: 'other' },
+      { id: 'gpt-live-1.1', shelf: 'other' },
+      { id: 'text-embedding-3-small', shelf: 'other' },
+      // A dated model with no lasting name beside it is the one to choose.
+      { id: 'o9-2026-01-02' },
+      { id: 'chat-latest' },
+      // What a person named a model they tuned says nothing of what it is for.
+      { id: 'ft:gpt-9.1-astra:acme:support-live-v2:Abc123' },
+      { id: 'gpt-7', name: 'GPT-7' },
+    ]);
+  });
+
+  it('goes by the naming of OpenAI for its own address only', async () => {
+    const { fake } = network(() => ({
+      body: { data: [made('gpt-9-astra', 2), made('acme/live-coder', 1)] },
+    }));
+
+    const listed = await listModels(COMPATIBLE, { fetch: fake });
+
+    expect(listed.models).toEqual([{ id: 'gpt-9-astra' }, { id: 'acme/live-coder' }]);
+  });
+
+  it('puts apart what Anthropic says it retires, with the day', async () => {
+    const one = (id: string, more: object) => ({ type: 'model', id, display_name: id, ...more });
+    const { fake } = network(() => ({
+      body: {
+        data: [
+          one('new', { lifecycle: 'active', deprecated_at: null, retires_at: null }),
+          one('old', {
+            lifecycle: 'deprecated',
+            deprecated_at: '2026-11-23T18:30:00Z',
+            retires_at: '2027-01-22T20:00:00Z',
+          }),
+          one('odd', { lifecycle: 'deprecated', retires_at: 'soon' }),
+          // A word of a life that is not known here is not taken as an end.
+          one('early', { lifecycle: 'preview' }),
+        ],
+        has_more: false,
+      },
+    }));
+
+    const listed = await listModels(ANTHROPIC, { fetch: fake });
+
+    expect(listed.models).toEqual([
+      { id: 'new', name: 'new' },
+      { id: 'old', name: 'old', shelf: 'older', retires: '2027-01-22' },
+      { id: 'odd', name: 'odd', shelf: 'older' },
+      { id: 'early', name: 'early' },
+    ]);
+  });
+});
+
 describe('the models a key can use', () => {
   it('are the ones Anthropic lists, with the names it gives them and the model used when none is set', async () => {
     const { fake, asked } = network(() => ({

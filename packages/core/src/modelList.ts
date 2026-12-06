@@ -5,6 +5,8 @@ import {
   type ListModelsResult,
   MAX_LISTED_MODELS,
   MAX_MODEL_TEXT,
+  type ModelShelf,
+  isModelDay,
 } from '@icode/protocol';
 import OpenAI from 'openai';
 import { DEFAULT_ANTHROPIC_MODEL, anthropicEndpoint } from './anthropic.js';
@@ -89,11 +91,13 @@ function listed(data: unknown): unknown[] {
 }
 
 /** One entry of a provider's answer, of which nothing is taken for granted. */
-function entry(value: unknown): { id: string; name?: string; created: number } | undefined {
+function entry(value: unknown): Entry | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
   const { id, display_name: name, created } = value as Record<string, unknown>;
+  const said = value as Record<string, unknown>;
+  const retires = day(said.shutdown_date) ?? day(said.retires_at);
   // An id is given back to the provider as it is, so one that would not be
   // shown as it is cannot be offered.
   if (typeof id !== 'string' || id === '' || id.length > MAX_MODEL_TEXT || UNSEEN.test(id)) {
@@ -109,12 +113,76 @@ function entry(value: unknown): { id: string; name?: string; created: number } |
     id,
     created: typeof created === 'number' && Number.isFinite(created) ? created : 0,
     ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
+    // OpenAI names the day a model is shut down. Anthropic says where a
+    // model is in its life, and the day it retires.
+    // Only words that are known to mean it: a word this code has not seen
+    // may be said of a model that is new.
+    retiring:
+      retires !== undefined ||
+      day(said.deprecated_at) !== undefined ||
+      said.lifecycle === 'deprecated' ||
+      said.lifecycle === 'retired',
+    ...(retires === undefined ? {} : { retires }),
   };
 }
 
+/** One entry of a list, as far as it is used. */
+interface Entry {
+  readonly id: string;
+  readonly name?: string;
+  readonly created: number;
+  /** Whether the provider says that it takes the model away. */
+  readonly retiring: boolean;
+  readonly retires?: string | undefined;
+}
+
+/** The day at the start of a date a provider wrote, when it is one. */
+function day(value: unknown): string | undefined {
+  const start = typeof value === 'string' ? value.slice(0, 10) : undefined;
+  return isModelDay(start) ? start : undefined;
+}
+
 /**
- * Asks a provider which models the key can use. The list is the
- * provider's own: nothing is added to it and no model is assumed.
+ * Words in the id of a model of OpenAI that is not made for a conversation
+ * in text: models for pictures, speech, live audio, search, embeddings and
+ * moderation. OpenAI's list says nothing of what a model is for, so its
+ * own naming is gone by. Such a model is still listed, and can be chosen.
+ */
+const NOT_FOR_CHAT =
+  /(^|[-.])(image|tts|transcribe|whisper|realtime|live|audio|embedding|moderation|search|translate|dall|sora|instruct|davinci|babbage)([-.]|$)/;
+
+/**
+ * The part of an id that names the model itself. A model a person tuned is
+ * named `ft:` and the model it was made from, then words of their own,
+ * which say nothing of what the model is for.
+ */
+function baseOf(id: string): string {
+  return id.startsWith('ft:') ? (id.split(':')[1] ?? '') : id;
+}
+
+/** A dated copy of a model: its id ends in a day. */
+const DATED = /-(\d{4}-\d{2}-\d{2}|\d{8})$/;
+
+/**
+ * The name of a model of OpenAI for people, made from its id, since
+ * OpenAI's list gives none: `gpt-6.2-astra` reads as GPT-6.2 Astra.
+ */
+function openaiName(id: string): string | undefined {
+  const parts = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(id);
+  if (parts === null) {
+    return undefined;
+  }
+  const words = (parts[2] ?? '')
+    .split('-')
+    .filter((word) => word !== '')
+    .map((word) => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`);
+  return [`GPT-${parts[1] ?? ''}`, ...words].join(' ');
+}
+
+/**
+ * Asks a provider which models the key can use. The models are the
+ * provider's own: none is added and none is assumed. Where a model stands
+ * in the list, and a name for a model of OpenAI, are worked out here.
  *
  * One request is made and it is not repeated. It ends at the latest when the
  * time is up, when the answer is larger than it may be, or when the signal
@@ -253,7 +321,7 @@ export async function listModels(
 
   // Each id once, and only entries that can be offered, before any is counted.
   const seen = new Set<string>();
-  const valid: { id: string; name?: string; created: number }[] = [];
+  const valid: Entry[] = [];
   for (const value of answer.found) {
     const one = entry(value);
     if (one !== undefined && !seen.has(one.id)) {
@@ -265,9 +333,28 @@ export async function listModels(
     // The newest first, as the other provider lists them.
     valid.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
-  const models: ListedModel[] = valid
-    .slice(0, MAX_LISTED_MODELS)
-    .map((one) => (one.name === undefined ? { id: one.id } : { id: one.id, name: one.name }));
+  // OpenAI's own list says less of a model than its naming does.
+  const ownOpenAI =
+    params.provider !== 'anthropic' &&
+    requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS;
+  const offered = valid.slice(0, MAX_LISTED_MODELS);
+  // Only what is listed beside it makes a dated copy one that can be passed over.
+  const listedIds = new Set(offered.map((one) => one.id));
+  const models: ListedModel[] = offered.map((one) => {
+    const shelf: ModelShelf | undefined =
+      ownOpenAI && NOT_FOR_CHAT.test(baseOf(one.id))
+        ? 'other'
+        : one.retiring || (DATED.test(one.id) && listedIds.has(one.id.replace(DATED, '')))
+          ? 'older'
+          : undefined;
+    const name = one.name ?? (ownOpenAI && shelf !== 'other' ? openaiName(one.id) : undefined);
+    return {
+      id: one.id,
+      ...(name === undefined ? {} : { name }),
+      ...(shelf === undefined ? {} : { shelf }),
+      ...(one.retires === undefined ? {} : { retires: one.retires }),
+    };
+  });
   return {
     models,
     ...(params.provider === 'anthropic' ? { default: DEFAULT_ANTHROPIC_MODEL } : {}),

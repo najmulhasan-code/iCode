@@ -519,6 +519,67 @@ describe('the model, chosen above the message box', () => {
     await expect.element(row(/Model B.*in use/)).toBeVisible();
   });
 
+  it('shows the models usually chosen, and the others after one press or a search', async () => {
+    const { store } = await withKey();
+    await model().click();
+    store.receive({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: [
+          { id: 'model-pictures', shelf: 'other' },
+          { id: 'model-c', name: 'Model C' },
+          { id: 'model-old', name: 'Model Old', shelf: 'older', retires: '2027-01-14' },
+          { id: 'model-b', name: 'Model B', inUse: true },
+        ],
+      },
+    });
+    const more = page.getByRole('button', { name: 'Older and other models (2)' });
+
+    await expect.element(row(/Model C/)).toBeVisible();
+    await expect.element(row(/Model Old/)).not.toBeInTheDocument();
+
+    await more.click();
+    await expect.element(row(/Model Old.*retires 2027-01-14/)).toBeVisible();
+    await expect.element(row(/model-pictures.*not for chat/)).toBeVisible();
+    // The models usually chosen stay on top, then the older ones, then the rest.
+    await expect.element(row(/Model C/)).toHaveAttribute('id', 'model-row-0');
+    await expect.element(row(/Model Old/)).toHaveAttribute('id', 'model-row-2');
+    await expect.element(row(/model-pictures/)).toHaveAttribute('id', 'model-row-3');
+    await expect.element(search()).toHaveFocus();
+
+    await page.getByRole('button', { name: 'Fewer models' }).click();
+    await expect.element(row(/Model Old/)).not.toBeInTheDocument();
+    // A search looks through all of them.
+    await search().fill('pictures');
+    await expect.element(row(/model-pictures/)).toBeVisible();
+  });
+
+  it('keeps the highlight on its model when the list comes again, and shows the others when there is nothing else', async () => {
+    const { store } = await withKey();
+    await model().click();
+    store.receive(READY);
+    await expect.element(row(/Model B/)).toBeVisible();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.element(row(/model-a/)).toHaveAttribute('aria-selected', 'true');
+
+    store.receive({
+      type: 'models',
+      models: { state: 'ready', items: [{ id: 'model-new' }, ...READY.models.items] },
+    });
+    await expect.element(row(/model-new/)).toBeVisible();
+    await expect.element(row(/model-a/)).toHaveAttribute('aria-selected', 'true');
+
+    store.receive({
+      type: 'models',
+      models: { state: 'ready', items: [{ id: 'model-old', shelf: 'older' }] },
+    });
+    await expect.element(row(/model-old.*older/)).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Older and other models/ }))
+      .not.toBeInTheDocument();
+  });
+
   it('picks with the keyboard, and the message is not sent', async () => {
     const { store, posted, sends, box } = await withKey();
     // With a message typed: Enter in the list must not send it.

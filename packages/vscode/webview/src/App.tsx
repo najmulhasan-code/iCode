@@ -1584,13 +1584,27 @@ function ModelList({
 }): ReactNode {
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [moved, setMoved] = useState<number | null>(null);
+  // The highlight follows a model, by its id: a list that comes again must not move it to another.
+  const [moved, setMoved] = useState<string | null>(null);
   useEffect(() => {
     search.current?.focus();
   }, []);
   const items = models.state === 'ready' ? models.items : [];
-  const found = matchingModels(items, query);
   const typed = query.trim();
+  // The models usually chosen come first and alone. The others are one
+  // press away, and a search looks through all of them.
+  const [all, setAll] = useState(false);
+  const apart = items.filter((item) => item.shelf !== undefined && item.inUse !== true).length;
+  // With nothing else to show, the others are the list.
+  const wide = all || typed !== '' || apart === items.length;
+  // The models usually chosen stay on top, then the older ones, then the rest.
+  const rank = (line: ModelLine): number =>
+    line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
+  const found = matchingModels(items, query)
+    .filter((line) => wide || line.shelf === undefined || line.inUse === true)
+    .map((line, place) => ({ line, place }))
+    .sort((one, other) => rank(one.line) - rank(other.line) || one.place - other.place)
+    .map(({ line }) => line);
   const rows: readonly { id: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, line })),
     ...(typed !== '' && !items.some((item) => item.id === typed) ? [{ id: typed }] : []),
@@ -1600,7 +1614,8 @@ function ModelList({
     0,
     rows.findIndex((row) => row.line?.inUse === true),
   );
-  const highlighted = Math.min(moved ?? start, rows.length - 1);
+  const kept = moved === null ? -1 : rows.findIndex((row) => row.id === moved);
+  const highlighted = Math.min(kept === -1 ? start : kept, rows.length - 1);
   const active = rows[highlighted];
   useEffect(() => {
     document
@@ -1636,7 +1651,7 @@ function ModelList({
             event.preventDefault();
             if (rows.length > 0) {
               const step = event.key === 'ArrowDown' ? 1 : -1;
-              setMoved((highlighted + step + rows.length) % rows.length);
+              setMoved(rows[(highlighted + step + rows.length) % rows.length]?.id ?? null);
             }
           } else if (event.key === 'Enter') {
             // Never a message sent by the form around the sheet.
@@ -1695,6 +1710,12 @@ function ModelList({
                   {[
                     ...(row.line.name === undefined ? [] : [row.line.id]),
                     ...(row.line.standard === true ? ['default'] : []),
+                    ...(row.line.shelf === 'other' ? ['not for chat'] : []),
+                    ...(row.line.retires !== undefined
+                      ? [`retires ${row.line.retires}`]
+                      : row.line.shelf === 'older'
+                        ? ['older']
+                        : []),
                   ].join(', ')}
                 </span>
               </>
@@ -1702,6 +1723,21 @@ function ModelList({
           </li>
         ))}
       </ul>
+      {apart > 0 && apart < items.length && typed === '' && (
+        <button
+          type="button"
+          aria-expanded={all}
+          aria-controls="model-rows"
+          onClick={() => {
+            setAll(!all);
+            setMoved(null);
+            search.current?.focus();
+          }}
+          className="text-button mx-1.5 mb-1.5 rounded-md px-1.5 py-1 text-left text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+        >
+          {all ? 'Fewer models' : `Older and other models (${String(apart)})`}
+        </button>
+      )}
     </>
   );
 }

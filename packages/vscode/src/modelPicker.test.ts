@@ -187,6 +187,42 @@ describe('choosing the model', () => {
     expect(JSON.stringify(shown)).not.toContain('k-1');
   });
 
+  it('shows the list it was answered with before at once, asks again behind it, and keeps it when that fails', async () => {
+    const answers: { key: string; listed: ListModelsResult | Error } = {
+      key: 'k-1',
+      listed: LISTED,
+    };
+    const { made, shown } = host({ provider: 'anthropic' }, answers);
+    const choice = new ModelChoice(made);
+    await choice.open(true);
+    choice.close();
+    const newer: ListModelsResult = {
+      models: [{ id: 'model-c', shelf: 'older', retires: '2027-01-14' }],
+    };
+
+    // The same list again is not shown a second time.
+    await choice.open(true);
+    choice.close();
+    answers.listed = newer;
+    await choice.open(true);
+    choice.close();
+    answers.listed = new Error('the provider could not be reached');
+    await choice.open(true);
+
+    expect(shown).toEqual([
+      modelsNote(LISTED, undefined),
+      modelsNote(LISTED, undefined),
+      // The third time: what is remembered first, then what the provider says now.
+      modelsNote(LISTED, undefined),
+      modelsNote(newer, undefined),
+      // Then the provider did not answer, and the list stays.
+      modelsNote(newer, undefined),
+    ]);
+    expect(shown.at(-1)).toMatchObject({
+      items: [{ id: 'model-c', shelf: 'older', retires: '2027-01-14' }],
+    });
+  });
+
   it('says why the provider did not list, and that no key is saved', async () => {
     const failed = host(
       { provider: 'anthropic' },

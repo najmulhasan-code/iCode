@@ -288,6 +288,10 @@ export interface ModelLine {
   readonly inUse?: true;
   /** Set on the model that is used when none is chosen. */
   readonly standard?: true;
+  /** Set on a model that stands apart from the ones usually chosen. */
+  readonly shelf?: 'older' | 'other';
+  /** The day the provider takes the model away, when it says. */
+  readonly retires?: string;
 }
 
 /**
@@ -334,7 +338,11 @@ export function isModelsNote(value: unknown): value is ModelsNote {
         item !== null &&
         text((item as { id?: unknown }).id) &&
         ((item as { name?: unknown }).name === undefined ||
-          text((item as { name?: unknown }).name)),
+          text((item as { name?: unknown }).name)) &&
+        [undefined, 'older', 'other'].includes((item as { shelf?: unknown }).shelf as undefined) &&
+        ((item as { retires?: unknown }).retires === undefined ||
+          (typeof (item as { retires?: unknown }).retires === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test((item as { retires: string }).retires))),
     )
   );
 }
