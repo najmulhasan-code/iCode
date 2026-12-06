@@ -129,7 +129,7 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     expect(work.has('made.txt')).toBe(false);
     expect(work.text('same.txt')).toBe('same\n');
     // Nothing of the turn is kept any longer.
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
     expect(await work.kept('t1')).toBe('nothing-kept');
   });
 
@@ -196,7 +196,7 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
       { path: 'made.txt', state: 'removed' },
     ]);
     expect(work.text('a.txt')).toBe('the person wrote this\n');
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
   });
 
   it('keeps a file with unsaved changes for a second try, and answers for nothing twice', async () => {
@@ -210,12 +210,12 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
       { path: 'gone.txt', state: 'restored' },
       { path: 'made.txt', state: 'removed' },
     ]);
-    expect(work.changes.turn).toBe('t1');
+    expect(work.changes.keeps('t1')).toBe(true);
     expect(await work.kept('t1')).toEqual(['a.txt']);
 
     expect(await work.back('t1')).toEqual([{ path: 'a.txt', state: 'restored' }]);
     expect(work.text('a.txt')).toBe('one\n');
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
   });
 
   it('refuses a list that is no longer the one that was looked at', async () => {
@@ -243,6 +243,51 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
 
     expect(await work.kept('t2')).toBe('nothing-kept');
     expect(await work.kept('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+  });
+});
+
+describe('the turns of a conversation', SLOW, () => {
+  it('are each kept: an earlier one is taken back after a later one, but for what the later one changed', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n', 'gone.txt': 'old\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'first');
+    await work.edit('b.txt', 'two', 'first');
+    work.changes.end('t1');
+    work.changes.begin('t2');
+    await work.edit('b.txt', 'first', 'second');
+    await work.run('node change.js');
+    work.changes.end('t2');
+    expect(work.text('a.txt')).toBe('ONE\n');
+
+    // Both the later turn wrote since: they are left.
+    expect(await work.back('t1')).toEqual([
+      { path: 'a.txt', state: 'left', why: 'it was changed since' },
+      { path: 'b.txt', state: 'left', why: 'it was changed since' },
+    ]);
+    expect(work.changes.keeps('t1')).toBe(false);
+    // The later turn is still kept, and is taken back to where it began.
+    expect(await work.back('t2')).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'b.txt', state: 'restored' },
+      { path: 'gone.txt', state: 'restored' },
+      { path: 'made.txt', state: 'removed' },
+    ]);
+    expect(work.text('a.txt')).toBe('first\n');
+    expect(work.text('b.txt')).toBe('first\n');
+  });
+
+  it('are taken back one by one, the latest first, to where the conversation began', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'first');
+    work.changes.end('t1');
+    work.changes.begin('t2');
+    await work.edit('a.txt', 'first', 'second');
+    work.changes.end('t2');
+
+    expect(await work.back('t2')).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(await work.back('t1')).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(work.text('a.txt')).toBe('one\n');
   });
 });
 

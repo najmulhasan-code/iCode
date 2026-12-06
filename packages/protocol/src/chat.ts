@@ -130,8 +130,43 @@ export interface ContextSize {
   readonly limitTokens?: number;
 }
 
+/**
+ * What a turn changed in the files of the workspace, as far as the core
+ * keeps it and can take it back: told when the turn ends, however it ends.
+ */
+export interface ChangedByTurn {
+  /** How many files. At least one. */
+  readonly files: number;
+  /**
+   * Set by a core that keeps the changes of one turn only: what it kept of
+   * the turns before this one is given up, and they can no longer be taken
+   * back.
+   */
+  readonly only?: true;
+}
+
+/** What a core told of the changes of a turn, when it is whole. */
+export function readChangedByTurn(value: unknown): ChangedByTurn | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { files, only } = value as { files?: unknown; only?: unknown };
+  if (
+    typeof files !== 'number' ||
+    !Number.isSafeInteger(files) ||
+    files < 1 ||
+    files > MAX_UNDONE_FILES ||
+    (only !== undefined && only !== true)
+  ) {
+    return undefined;
+  }
+  return { files, ...(only === true ? { only } : {}) };
+}
+
 export interface ChatSendResult extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
+  /** Left out when the turn changed no file that can be taken back. */
+  readonly changes?: ChangedByTurn;
   /** Which limit it was, when `stopReason` is `limit`. */
   readonly limit?: TurnLimit;
   /**
@@ -879,6 +914,8 @@ export const CoreErrorCode = {
  */
 export interface TurnFailedData extends Partial<RequestTiming> {
   readonly kept?: true;
+  /** As in the answer to a turn that ended well. */
+  readonly changes?: ChangedByTurn;
 }
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */

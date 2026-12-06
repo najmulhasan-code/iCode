@@ -17,6 +17,7 @@ import {
   type ChatCommandApprovalParams,
   type ProposedCommand,
   type ChatDeltaParams,
+  type ChangedByTurn,
   type ChatSendResult,
   type ChatThinkingParams,
   type ChatToolParams,
@@ -170,7 +171,7 @@ export interface ConversationTools {
    * change files: told when a turn begins and ends, and asked to take a
    * turn back.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn'> & {
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'keeps' | 'onlyLast'> & {
     files(
       turn: string,
     ): ReturnType<TurnChanges['files']> | Promise<ReturnType<TurnChanges['files']>>;
@@ -798,6 +799,30 @@ export async function serve(options: ServerOptions): Promise<void> {
     };
     askLimits(model);
     let changes: ConversationTools['changes'];
+    /**
+     * What the turn changed in the files, for its answer. The turn is over
+     * for the files from here on: what it changed is worked out now.
+     */
+    const told = async (): Promise<{ changes?: ChangedByTurn }> => {
+      if (changes === undefined) {
+        return {};
+      }
+      try {
+        changes.end(turnKey(request.id));
+        const kept = await changes.files(turnKey(request.id));
+        if (typeof kept === 'string' || kept.files.length === 0) {
+          return {};
+        }
+        return {
+          changes: {
+            files: kept.files.length,
+            ...(changes.onlyLast ? { only: true as const } : {}),
+          },
+        };
+      } catch {
+        return {};
+      }
+    };
     try {
       const contextTokens = limits.get(model)?.contextTokens;
       let own = toolsOf.get(conversation);
@@ -844,6 +869,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(stopReason === 'limit' && end.kind === 'bound' ? { limit: end.bound } : {}),
         ...timing(),
         ...(counts === undefined ? {} : { usage: counts }),
+        ...(await told()),
       };
       // A turn the conversation did not keep, such as a reply without text,
       // adds nothing to it, so its counts say nothing about its size.
@@ -854,7 +880,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       await reply(request.id, result);
     } catch (error) {
       if (controller.signal.aborted) {
-        const result: ChatSendResult = { stopReason: 'cancelled', ...timing() };
+        const result: ChatSendResult = {
+          stopReason: 'cancelled',
+          ...timing(),
+          ...(await told()),
+        };
         await reply(request.id, result);
       } else if (error instanceof ModelError) {
         // The provider's own wording stays in the log. The client gets the kind.
@@ -862,6 +892,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         const data: ModelRequestFailedData = {
           kind: error.kind,
           ...timing(),
+          ...(await told()),
           ...(keptThoughFailed ? { kept: true as const } : {}),
         };
         await send({
@@ -878,6 +909,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         // The time and the thinking are told with this failure too.
         const data: TurnFailedData = {
           ...timing(),
+          ...(await told()),
           ...(keptThoughFailed ? { kept: true as const } : {}),
         };
         await send({
@@ -1009,7 +1041,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           state,
           ...(why === undefined ? {} : { why }),
         })),
-        again: changes.turn !== undefined,
+        again: changes.keeps(turnKey(request.params.requestId)),
       };
       await reply(request.id, result);
     } catch {

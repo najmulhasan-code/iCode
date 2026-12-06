@@ -124,6 +124,14 @@ export class TurnChanges implements ChangeRecorder {
     return this.#kept?.turn;
   }
 
+  /** The changes of one turn are kept: those of the last that changed a file. */
+  readonly onlyLast: boolean = true;
+
+  /** Whether anything is kept of a turn. */
+  keeps(turn: string): boolean {
+    return this.#kept?.turn === turn;
+  }
+
   /** What is kept of the turn that runs, when it has changed a file already. */
   #ofRunning(): KeptTurn | undefined {
     return this.#kept !== undefined && this.#kept.turn === this.#running ? this.#kept : undefined;

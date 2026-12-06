@@ -19,8 +19,8 @@ import type { UndoneFile } from './turnChanges.js';
 // back. A file a tool wrote that something else changed during the turn as
 // well is left, and named.
 //
-// A turn that changes nothing takes no snapshot. Kept for the last turn
-// that changed something.
+// A turn that changes nothing takes no snapshot. Kept for every turn that
+// changed something, up to a number of turns: then the oldest is let go.
 
 /** One folder of the workspace, and the store of its snapshots. */
 export interface SnapshotFolder {
@@ -30,6 +30,9 @@ export interface SnapshotFolder {
   readonly folder: string;
   readonly store: Pick<SnapshotStore, 'take' | 'changed' | 'restore' | 'covers'>;
 }
+
+/** How many turns of a conversation are kept. */
+export const MAX_KEPT_TURNS = 100;
 
 export const SNAPSHOT_WAITS = {
   /**
@@ -74,8 +77,8 @@ interface KeptTurn {
 const newStamp = (): string => randomBytes(12).toString('hex');
 
 /**
- * The changes of the last turn of one conversation that changed something
- * in the workspace, and the way to take them back.
+ * The changes of the turns of one conversation that changed something in
+ * the workspace, and the way to take each of them back.
  */
 export class SnapshotChanges implements ChangeRecorder {
   readonly #folders: readonly SnapshotFolder[];
@@ -85,7 +88,10 @@ export class SnapshotChanges implements ChangeRecorder {
   #running: RunningTurn | undefined;
   /** The work after the turns that ended: over when what they changed is known. */
   #settling: Promise<void> = Promise.resolve();
-  #kept: KeptTurn | undefined;
+  /** By the name of the turn, the oldest first. */
+  readonly #kept = new Map<string, KeptTurn>();
+  /** The changes of every turn are kept, within a number of turns. */
+  readonly onlyLast: boolean = false;
 
   constructor(
     folders: readonly SnapshotFolder[],
@@ -101,9 +107,8 @@ export class SnapshotChanges implements ChangeRecorder {
 
   /** Says that a turn begins. Nothing is taken yet. */
   begin(turn: string): void {
-    if (this.#kept?.turn === turn) {
-      this.#kept = undefined;
-    }
+    // A name that is used again names the new turn.
+    this.#kept.delete(turn);
     this.#running = {
       turn,
       before: undefined,
@@ -192,23 +197,27 @@ export class SnapshotChanges implements ChangeRecorder {
         paths.push(kept);
         count += kept.size;
       }
-      // A turn that changed nothing leaves what is kept of the one before.
       if (count === 0) {
         return;
       }
       if (count > MAX_UNDONE_FILES) {
         this.#log('a turn changed more files than can be taken back');
-        this.#kept = undefined;
         return;
       }
-      this.#kept = {
+      this.#kept.set(running.turn, {
         turn: running.turn,
         before,
         after,
         paths,
         foreign: running.foreign,
         stamp: newStamp(),
-      };
+      });
+      for (const oldest of this.#kept.keys()) {
+        if (this.#kept.size <= MAX_KEPT_TURNS) {
+          break;
+        }
+        this.#kept.delete(oldest);
+      }
     } catch {
       this.#log('what a turn changed could not be kept');
     }
@@ -322,12 +331,12 @@ export class SnapshotChanges implements ChangeRecorder {
 
   /** Lets go of everything that is kept, as when the conversation is closed. */
   drop(): void {
-    this.#kept = undefined;
+    this.#kept.clear();
   }
 
-  /** The turn whose changes are kept, when there is one. */
-  get turn(): string | undefined {
-    return this.#kept?.turn;
+  /** Whether anything is kept of a turn. Asked once `files` or `undo` has answered. */
+  keeps(turn: string): boolean {
+    return this.#kept.has(turn);
   }
 
   /** What is kept of a turn, once the work after the turns that ended is over. */
@@ -341,7 +350,7 @@ export class SnapshotChanges implements ChangeRecorder {
     if (runs()) {
       return 'running';
     }
-    return this.#kept?.turn === turn ? this.#kept : 'nothing-kept';
+    return this.#kept.get(turn) ?? 'nothing-kept';
   }
 
   /**
@@ -376,7 +385,7 @@ export class SnapshotChanges implements ChangeRecorder {
    *
    * A path that could not be taken back for now, or is open with changes
    * that are not saved, stays kept: the turn can be taken back again for
-   * what is left of it. Afterwards `turn` says whether anything is.
+   * what is left of it. Afterwards `keeps` says whether anything is.
    *
    * @returns As `TurnChanges.undo` does.
    */
@@ -456,8 +465,8 @@ export class SnapshotChanges implements ChangeRecorder {
           }
         }
       }
-      if (this.#kept === kept && kept.paths.every((paths) => paths.size === 0)) {
-        this.#kept = undefined;
+      if (this.#kept.get(turn) === kept && kept.paths.every((paths) => paths.size === 0)) {
+        this.#kept.delete(turn);
       }
       return done;
     });

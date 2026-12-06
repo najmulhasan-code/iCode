@@ -1,4 +1,4 @@
-import type { ApprovalAnswer, ChatUndoResult, StopReason } from '@icode/protocol';
+import type { ApprovalAnswer, ChangedByTurn, ChatUndoResult, StopReason } from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
@@ -14,7 +14,6 @@ import {
   type ChangeAnswer,
   type ChangeMode,
   type ChangesNote,
-  changedFiles,
   COMMAND_ANSWERS,
   type CommandAnswer,
   type ChatEntry,
@@ -541,9 +540,9 @@ export class ChatPanelController {
   }
 
   /**
-   * The engine keeps what is needed to discard the changes of the latest
-   * reply that changed files, and of no reply before it. The notes of the
-   * earlier replies say so from now on.
+   * For an engine that keeps what is needed to discard the changes of the
+   * latest reply that changed files, and of no reply before it: the notes
+   * of the earlier replies say so from now on.
    */
   #closeEarlierChanges(record: ChatRecord): void {
     for (const key of record.turns.keys()) {
@@ -1011,12 +1010,18 @@ export class ChatPanelController {
     /** The parts, for a reply in which a tool was asked for. */
     const steps = (): { parts?: readonly ReplyPart[] } => (usedTools(parts) ? { parts } : {});
     /** The note of what the reply changed in the files, kept with the turn it can be discarded by. */
-    const changed = (turn: TurnRef | undefined): { changes?: ChangesNote } => {
-      const files = changedFiles(parts);
-      if (files === 0 || turn === undefined) {
+    const changed = (
+      turn: TurnRef | undefined,
+      told: ChangedByTurn | undefined,
+    ): { changes?: ChangesNote } => {
+      // The engine says what the reply changed: it also knows what a command did.
+      if (told === undefined || turn === undefined) {
         return {};
       }
-      this.#closeEarlierChanges(record);
+      const { files } = told;
+      if (told.only === true) {
+        this.#closeEarlierChanges(record);
+      }
       const key = this.#nextChanges;
       this.#nextChanges += 1;
       record.turns.set(key, turn);
@@ -1106,7 +1111,7 @@ export class ChatPanelController {
       notes = thought();
       useTiming(ended);
       outcome = { text: reply, stopReason };
-      kept = changed(ended.turn);
+      kept = changed(ended.turn, ended.changes);
       record.entries.push({
         kind: 'reply',
         text: reply,
@@ -1147,7 +1152,10 @@ export class ChatPanelController {
       } else {
         // What was written, thought and done before the failure stays readable.
         if (reply !== '' || notes.thinking !== undefined || usedTools(parts)) {
-          kept = changed(error instanceof ChatError ? error.turn : undefined);
+          kept =
+            error instanceof ChatError
+              ? changed(error.turn, error.changes)
+              : changed(undefined, undefined);
           record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps(), ...kept });
         }
         record.entries.push({ kind: 'error', text: message, elapsedMs });
