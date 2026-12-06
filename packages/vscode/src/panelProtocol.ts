@@ -341,7 +341,8 @@ export function isModelsNote(value: unknown): value is ModelsNote {
           text((item as { name?: unknown }).name)) &&
         [undefined, 'older', 'other'].includes((item as { shelf?: unknown }).shelf as undefined) &&
         ((item as { retires?: unknown }).retires === undefined ||
-          /^\d{4}-\d{2}-\d{2}$/.test(String((item as { retires?: unknown }).retires))),
+          (typeof (item as { retires?: unknown }).retires === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test((item as { retires: string }).retires))),
     )
   );
 }

@@ -63,6 +63,8 @@ describe('where a listed model stands', () => {
           made('text-embedding-3-small', 4),
           made('o9-2026-01-02', 3),
           made('chat-latest', 2),
+          made('ft:gpt-9.1-astra:acme:support-live-v2:Abc123', 1),
+          { ...made('gpt-7', 0), shutdown_date: '' },
         ],
       },
     }));
@@ -82,6 +84,9 @@ describe('where a listed model stands', () => {
       // A dated model with no lasting name beside it is the one to choose.
       { id: 'o9-2026-01-02' },
       { id: 'chat-latest' },
+      // What a person named a model they tuned says nothing of what it is for.
+      { id: 'ft:gpt-9.1-astra:acme:support-live-v2:Abc123' },
+      { id: 'gpt-7', name: 'GPT-7' },
     ]);
   });
 
@@ -107,6 +112,8 @@ describe('where a listed model stands', () => {
             retires_at: '2027-01-22T20:00:00Z',
           }),
           one('odd', { lifecycle: 'deprecated', retires_at: 'soon' }),
+          // A word of a life that is not known here is not taken as an end.
+          one('early', { lifecycle: 'preview' }),
         ],
         has_more: false,
       },
@@ -118,6 +125,7 @@ describe('where a listed model stands', () => {
       { id: 'new', name: 'new' },
       { id: 'old', name: 'old', shelf: 'older', retires: '2027-01-22' },
       { id: 'odd', name: 'odd', shelf: 'older' },
+      { id: 'early', name: 'early' },
     ]);
   });
 });

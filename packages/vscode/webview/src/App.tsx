@@ -1584,7 +1584,8 @@ function ModelList({
 }): ReactNode {
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [moved, setMoved] = useState<number | null>(null);
+  // The highlight follows a model, by its id: a list that comes again must not move it to another.
+  const [moved, setMoved] = useState<string | null>(null);
   useEffect(() => {
     search.current?.focus();
   }, []);
@@ -1594,9 +1595,16 @@ function ModelList({
   // press away, and a search looks through all of them.
   const [all, setAll] = useState(false);
   const apart = items.filter((item) => item.shelf !== undefined && item.inUse !== true).length;
-  const found = matchingModels(items, query).filter(
-    (line) => all || typed !== '' || line.shelf === undefined || line.inUse === true,
-  );
+  // With nothing else to show, the others are the list.
+  const wide = all || typed !== '' || apart === items.length;
+  // The models usually chosen stay on top, then the older ones, then the rest.
+  const rank = (line: ModelLine): number =>
+    line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
+  const found = matchingModels(items, query)
+    .filter((line) => wide || line.shelf === undefined || line.inUse === true)
+    .map((line, place) => ({ line, place }))
+    .sort((one, other) => rank(one.line) - rank(other.line) || one.place - other.place)
+    .map(({ line }) => line);
   const rows: readonly { id: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, line })),
     ...(typed !== '' && !items.some((item) => item.id === typed) ? [{ id: typed }] : []),
@@ -1606,7 +1614,8 @@ function ModelList({
     0,
     rows.findIndex((row) => row.line?.inUse === true),
   );
-  const highlighted = Math.min(moved ?? start, rows.length - 1);
+  const kept = moved === null ? -1 : rows.findIndex((row) => row.id === moved);
+  const highlighted = Math.min(kept === -1 ? start : kept, rows.length - 1);
   const active = rows[highlighted];
   useEffect(() => {
     document
@@ -1642,7 +1651,7 @@ function ModelList({
             event.preventDefault();
             if (rows.length > 0) {
               const step = event.key === 'ArrowDown' ? 1 : -1;
-              setMoved((highlighted + step + rows.length) % rows.length);
+              setMoved(rows[(highlighted + step + rows.length) % rows.length]?.id ?? null);
             }
           } else if (event.key === 'Enter') {
             // Never a message sent by the form around the sheet.
@@ -1702,7 +1711,11 @@ function ModelList({
                     ...(row.line.name === undefined ? [] : [row.line.id]),
                     ...(row.line.standard === true ? ['default'] : []),
                     ...(row.line.shelf === 'other' ? ['not for chat'] : []),
-                    ...(row.line.retires === undefined ? [] : [`retires ${row.line.retires}`]),
+                    ...(row.line.retires !== undefined
+                      ? [`retires ${row.line.retires}`]
+                      : row.line.shelf === 'older'
+                        ? ['older']
+                        : []),
                   ].join(', ')}
                 </span>
               </>
@@ -1710,10 +1723,11 @@ function ModelList({
           </li>
         ))}
       </ul>
-      {apart > 0 && typed === '' && (
+      {apart > 0 && apart < items.length && typed === '' && (
         <button
           type="button"
           aria-expanded={all}
+          aria-controls="model-rows"
           onClick={() => {
             setAll(!all);
             setMoved(null);

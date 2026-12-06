@@ -97,6 +97,7 @@ function entry(value: unknown): Entry | undefined {
   }
   const { id, display_name: name, created } = value as Record<string, unknown>;
   const said = value as Record<string, unknown>;
+  const retires = day(said.shutdown_date) ?? day(said.retires_at);
   // An id is given back to the provider as it is, so one that would not be
   // shown as it is cannot be offered.
   if (typeof id !== 'string' || id === '' || id.length > MAX_MODEL_TEXT || UNSEEN.test(id)) {
@@ -114,14 +115,14 @@ function entry(value: unknown): Entry | undefined {
     ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
     // OpenAI names the day a model is shut down. Anthropic says where a
     // model is in its life, and the day it retires.
+    // Only words that are known to mean it: a word this code has not seen
+    // may be said of a model that is new.
     retiring:
-      typeof said.shutdown_date === 'string' ||
-      typeof said.retires_at === 'string' ||
-      typeof said.deprecated_at === 'string' ||
-      (typeof said.lifecycle === 'string' && said.lifecycle !== 'active'),
-    ...(day(said.shutdown_date ?? said.retires_at) === undefined
-      ? {}
-      : { retires: day(said.shutdown_date ?? said.retires_at) }),
+      retires !== undefined ||
+      day(said.deprecated_at) !== undefined ||
+      said.lifecycle === 'deprecated' ||
+      said.lifecycle === 'retired',
+    ...(retires === undefined ? {} : { retires }),
   };
 }
 
@@ -148,7 +149,16 @@ function day(value: unknown): string | undefined {
  * own naming is gone by. Such a model is still listed, and can be chosen.
  */
 const NOT_FOR_CHAT =
-  /(^|[-.])(image|tts|transcribe|whisper|realtime|live|audio|embedding|moderation|search|translate)([-.]|$)/;
+  /(^|[-.])(image|tts|transcribe|whisper|realtime|live|audio|embedding|moderation|search|translate|dall|sora|instruct|davinci|babbage)([-.]|$)/;
+
+/**
+ * The part of an id that names the model itself. A model a person tuned is
+ * named `ft:` and the model it was made from, then words of their own,
+ * which say nothing of what the model is for.
+ */
+function baseOf(id: string): string {
+  return id.startsWith('ft:') ? (id.split(':')[1] ?? '') : id;
+}
 
 /** A dated copy of a model: its id ends in a day. */
 const DATED = /-(\d{4}-\d{2}-\d{2}|\d{8})$/;
@@ -170,8 +180,9 @@ function openaiName(id: string): string | undefined {
 }
 
 /**
- * Asks a provider which models the key can use. The list is the
- * provider's own: nothing is added to it and no model is assumed.
+ * Asks a provider which models the key can use. The models are the
+ * provider's own: none is added and none is assumed. Where a model stands
+ * in the list, and a name for a model of OpenAI, are worked out here.
  *
  * One request is made and it is not repeated. It ends at the latest when the
  * time is up, when the answer is larger than it may be, or when the signal
@@ -326,11 +337,14 @@ export async function listModels(
   const ownOpenAI =
     params.provider !== 'anthropic' &&
     requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS;
-  const models: ListedModel[] = valid.slice(0, MAX_LISTED_MODELS).map((one) => {
+  const offered = valid.slice(0, MAX_LISTED_MODELS);
+  // Only what is listed beside it makes a dated copy one that can be passed over.
+  const listedIds = new Set(offered.map((one) => one.id));
+  const models: ListedModel[] = offered.map((one) => {
     const shelf: ModelShelf | undefined =
-      ownOpenAI && NOT_FOR_CHAT.test(one.id)
+      ownOpenAI && NOT_FOR_CHAT.test(baseOf(one.id))
         ? 'other'
-        : one.retiring || (DATED.test(one.id) && seen.has(one.id.replace(DATED, '')))
+        : one.retiring || (DATED.test(one.id) && listedIds.has(one.id.replace(DATED, '')))
           ? 'older'
           : undefined;
     const name = one.name ?? (ownOpenAI && shelf !== 'other' ? openaiName(one.id) : undefined);

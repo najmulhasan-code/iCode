@@ -53,7 +53,7 @@ export const MAX_MODEL_TEXT = 200;
 export interface ListedModel {
   /** The id to give with `model/set`. */
   readonly id: string;
-  /** The name the provider gives the model for people, when it gives one. */
+  /** The name of the model for people: the provider's, or one made from the id of a model of OpenAI. */
   readonly name?: string;
   /**
    * Where a model stands apart from the ones a person usually chooses:

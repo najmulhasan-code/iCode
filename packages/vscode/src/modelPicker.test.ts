@@ -200,6 +200,9 @@ describe('choosing the model', () => {
       models: [{ id: 'model-c', shelf: 'older', retires: '2027-01-14' }],
     };
 
+    // The same list again is not shown a second time.
+    await choice.open(true);
+    choice.close();
     answers.listed = newer;
     await choice.open(true);
     choice.close();
@@ -208,10 +211,11 @@ describe('choosing the model', () => {
 
     expect(shown).toEqual([
       modelsNote(LISTED, undefined),
-      // The second time: what is remembered first, then what the provider says now.
+      modelsNote(LISTED, undefined),
+      // The third time: what is remembered first, then what the provider says now.
       modelsNote(LISTED, undefined),
       modelsNote(newer, undefined),
-      // The third time the provider did not answer, and the list stays.
+      // Then the provider did not answer, and the list stays.
       modelsNote(newer, undefined),
     ]);
     expect(shown.at(-1)).toMatchObject({

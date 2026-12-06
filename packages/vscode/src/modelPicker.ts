@@ -186,6 +186,10 @@ export class ModelChoice {
         { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
         stop.signal,
       );
+      // A list the person opened meanwhile took its place.
+      if (this.#learning !== stop) {
+        return;
+      }
       this.#lists.set(source.id, listed);
       this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
     } catch {
@@ -213,6 +217,8 @@ export class ModelChoice {
       this.#host.show({ state: 'loading' });
     }
     let note: ModelsNote;
+    /** What was shown from memory in this opening, if anything was. */
+    let before: ListModelsResult | undefined;
     try {
       let source: ModelSource | undefined;
       try {
@@ -228,7 +234,7 @@ export class ModelChoice {
         return;
       }
       asked.of = { id: source.id };
-      const before = this.#lists.get(source.id);
+      before = this.#lists.get(source.id);
       if (before !== undefined) {
         this.#host.show(modelsNote(before, source.model));
       }
@@ -238,10 +244,14 @@ export class ModelChoice {
       );
       this.#lists.set(source.id, listed);
       this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
+      // The same list again would only move what the person is looking at.
+      if (before !== undefined && JSON.stringify(before) === JSON.stringify(listed)) {
+        return;
+      }
       note = modelsNote(listed, source.model);
     } catch (error) {
       // A list that is shown stays as it is when it could not be asked for again.
-      if (this.#open === asked && asked.of !== undefined && this.#lists.has(asked.of.id)) {
+      if (before !== undefined) {
         return;
       }
       note = {
