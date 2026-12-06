@@ -17,7 +17,12 @@ import {
   messageText,
   sourceOf,
 } from './model.js';
-import { endpointId } from './endpoint.js';
+import {
+  ANTHROPIC_ADDRESS,
+  REQUEST_OPTIONS,
+  apartFromEnvironment,
+  requestAddress,
+} from './endpoint.js';
 import {
   MAX_KEPT_TOOL_REQUESTS,
   MAX_TOOL_INPUT_BYTES,
@@ -65,9 +70,6 @@ const DEFAULT_MAX_TOKENS = 64_000;
  * declines it. The continuation is billed at that model's rate.
  */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
-
-/** The environment variable the SDK reads the address from when none is given. */
-const ADDRESS_VARIABLE = 'ANTHROPIC_BASE_URL';
 
 /** The name this adapter puts on the provider blocks it keeps. */
 const ADAPTER = 'anthropic';
@@ -155,36 +157,31 @@ function adaptiveSupport(info: unknown): boolean | undefined {
 }
 
 /**
- * The address the Anthropic API is asked at, in its one written form. The
- * SDK decides the address: the one given here, else one set by the
- * environment, else its own. It is read from a first client, which sends
- * nothing. A client that makes requests is then given this form, so what is
- * compared and kept is exactly what is used.
+ * The address the Anthropic API is asked at, in its one written form: the
+ * one given here, else Anthropic's own. The environment never decides it.
+ * A client that makes requests is given this form, so what is compared and
+ * kept is exactly what is used.
  *
  * @throws ModelConfigError when the address is one no request may be sent to.
  */
-export function anthropicEndpoint(apiKey: string, baseURL: string | undefined): string {
-  const configured = new Anthropic({
-    apiKey,
-    logLevel: 'off',
-    ...(baseURL === undefined ? {} : { baseURL }),
-  });
-  return endpointId(
-    configured.baseURL,
-    baseURL === undefined ? `the address in ${ADDRESS_VARIABLE}` : undefined,
-  );
+export function anthropicEndpoint(baseURL: string | undefined): string {
+  return requestAddress(baseURL, ANTHROPIC_ADDRESS);
 }
 
 /** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
-  const endpoint = anthropicEndpoint(options.apiKey, options.baseURL);
-  const client = new Anthropic({
-    apiKey: options.apiKey,
-    // The SDK's own logging would go to standard output, which carries the protocol.
-    logLevel: 'off',
-    baseURL: endpoint,
-    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
-  });
+  const endpoint = anthropicEndpoint(options.baseURL);
+  const client = apartFromEnvironment(
+    () =>
+      new Anthropic({
+        apiKey: options.apiKey,
+        // The SDK's own logging would go to standard output, which carries the protocol.
+        logLevel: 'off',
+        baseURL: endpoint,
+        fetchOptions: REQUEST_OPTIONS,
+        ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+      }),
+  );
   const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 

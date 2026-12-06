@@ -8,6 +8,12 @@ import {
 } from '@icode/protocol';
 import OpenAI from 'openai';
 import { DEFAULT_ANTHROPIC_MODEL, anthropicEndpoint } from './anthropic.js';
+import {
+  OPENAI_ADDRESS,
+  REQUEST_OPTIONS,
+  apartFromEnvironment,
+  requestAddress,
+} from './endpoint.js';
 import { ModelConfigError } from './model.js';
 
 /** Why the models of a provider could not be listed, in words a client may show. Never holds the key. */
@@ -216,20 +222,20 @@ export async function listModels(
       maxRetries: 0,
       timeout: timeoutMs,
       fetch: bounded,
+      fetchOptions: REQUEST_OPTIONS,
     };
     if (params.provider === 'anthropic') {
       // The same address, by the same rule, as the requests of a chat.
-      const baseURL = anthropicEndpoint(params.apiKey, params.baseUrl);
-      const page = await new Anthropic({ ...shared, baseURL }).models.list(
-        { limit: MAX_LISTED_MODELS },
-        { signal: stop.signal },
-      );
+      const baseURL = anthropicEndpoint(params.baseUrl);
+      const page = await apartFromEnvironment(
+        () => new Anthropic({ ...shared, baseURL }),
+      ).models.list({ limit: MAX_LISTED_MODELS }, { signal: stop.signal });
       return { found: listed(page.data), more: (page as { has_more?: unknown }).has_more === true };
     }
-    const page = await new OpenAI({
-      ...shared,
-      ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
-    }).models.list({ signal: stop.signal });
+    const baseURL = requestAddress(params.baseUrl, OPENAI_ADDRESS);
+    const page = await apartFromEnvironment(
+      () => new OpenAI({ ...shared, organization: null, project: null, baseURL }),
+    ).models.list({ signal: stop.signal });
     return { found: listed(page.data), more: false };
   };
 

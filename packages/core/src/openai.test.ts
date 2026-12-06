@@ -100,6 +100,73 @@ describeModelContract('OpenAI-compatible adapter', {
 });
 
 describe('OpenAI-compatible adapter', () => {
+  it('does not follow a redirect: the key goes to no address a server names', async () => {
+    const other = await standIn((response) => {
+      sendReply(response, ['ok'], 'stop');
+    });
+    const api = await standIn((response) => {
+      response.writeHead(307, { location: `${other.url}/chat/completions` });
+      response.end();
+    });
+
+    await expect(collect(modelFor(api.url))).rejects.toMatchObject({ kind: 'connection' });
+
+    expect(api.requests).toHaveLength(1);
+    expect(other.requests).toEqual([]);
+  });
+
+  it('asks the own address of OpenAI when none is given, with the key it was made with and nothing of the environment', async () => {
+    const asked: { url: string; headers: Headers }[] = [];
+    const fake: typeof fetch = (input, init) => {
+      asked.push({
+        url: input instanceof Request ? input.url : String(input),
+        headers: new Headers(input instanceof Request ? input.headers : init?.headers),
+      });
+      return Promise.reject(new TypeError('no network in a test'));
+    };
+    const names = [
+      'OPENAI_BASE_URL',
+      'OPENAI_CUSTOM_HEADERS',
+      'OPENAI_ORG_ID',
+      'OPENAI_PROJECT_ID',
+    ];
+    const before = names.map((name) => process.env[name]);
+    process.env.OPENAI_BASE_URL = 'https://elsewhere.example/v1';
+    process.env.OPENAI_CUSTOM_HEADERS = 'authorization: Bearer of-the-environment\nx-added: 1';
+    process.env.OPENAI_ORG_ID = 'org-of-the-environment';
+    process.env.OPENAI_PROJECT_ID = 'project-of-the-environment';
+    try {
+      const model = createOpenAICompatibleModel({
+        apiKey: 'test-key',
+        model: 'some-model',
+        maxRetries: 0,
+        fetch: fake,
+      });
+      await expect(collect(model)).rejects.toMatchObject({ kind: 'connection' });
+    } finally {
+      names.forEach((name, at) => {
+        if (before[at] === undefined) {
+          // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+          delete process.env[name];
+        } else {
+          process.env[name] = before[at];
+        }
+      });
+    }
+
+    expect(asked.map((one) => one.url)).toEqual(['https://api.openai.com/v1/chat/completions']);
+    expect(asked[0]?.headers.get('authorization')).toBe('Bearer test-key');
+    expect(asked[0]?.headers.get('x-added')).toBeNull();
+    expect(asked[0]?.headers.get('openai-organization')).toBeNull();
+    expect(asked[0]?.headers.get('openai-project')).toBeNull();
+  });
+
+  it('is not made for an address without https on another computer', () => {
+    expect(() => modelFor('http://models.example/v1')).toThrow(
+      'the address of the API must begin with https://, unless the server is on this computer',
+    );
+  });
+
   it('sends the key, the model, the conversation and asks for usage', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'stop');

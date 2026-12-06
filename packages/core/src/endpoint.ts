@@ -65,3 +65,84 @@ export function endpointId(address: string, what = 'the address of the API'): st
   }
   return written;
 }
+
+/** The address of each company's own API, written out. */
+export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
+export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
+
+/** Whether a host is this computer itself. */
+function isThisComputer(host: string): boolean {
+  return (
+    // No name below it: who answers for such a name is the resolver's to say.
+    host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/**
+ * The address the requests of a model are sent to, in its written form.
+ *
+ * It is always stated: the one that was given, else the company's own. The
+ * provider libraries would otherwise take an address from the environment,
+ * and a key would go where a variable of the computer points, which nobody
+ * chose for that key.
+ *
+ * A key travels with every request, so the address begins with https://.
+ * Only a server on this computer may be reached without it.
+ *
+ * @param own The company's own address, used when none was given.
+ * @throws ModelConfigError with words that are safe to show and never repeat the address.
+ */
+export function requestAddress(given: string | undefined, own: string): string {
+  const written = endpointId(given ?? own);
+  if (written.startsWith('http://') && !isThisComputer(new URL(written).hostname)) {
+    throw new ModelConfigError(
+      'the address of the API must begin with https://, unless the server is on this computer',
+    );
+  }
+  return written;
+}
+
+/**
+ * What every request of a model is made with. A request that is answered
+ * with a redirect fails: the key is for the address it was given for, and
+ * goes to no other that a server names.
+ */
+export const REQUEST_OPTIONS = { redirect: 'error' } as const;
+
+/**
+ * What the provider libraries read from the environment when a client is
+ * made: an address, headers that are sent with every request and can take
+ * the place of the key, and names of an account.
+ */
+const LIBRARY_VARIABLES = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'ANTHROPIC_AUTH_TOKEN',
+  'OPENAI_BASE_URL',
+  'OPENAI_CUSTOM_HEADERS',
+  'OPENAI_ORG_ID',
+  'OPENAI_PROJECT_ID',
+] as const;
+
+/**
+ * Makes a client of a provider library with nothing taken from the
+ * environment: a request then carries the key it was made with, to the
+ * address it was made for, and nothing a variable of the computer adds.
+ * The variables are put back at once, for the commands the person runs.
+ */
+export function apartFromEnvironment<T>(make: () => T): T {
+  const kept = LIBRARY_VARIABLES.map((name) => [name, process.env[name]] as const);
+  for (const name of LIBRARY_VARIABLES) {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete process.env[name];
+  }
+  try {
+    return make();
+  } finally {
+    for (const [name, value] of kept) {
+      if (value !== undefined) {
+        process.env[name] = value;
+      }
+    }
+  }
+}

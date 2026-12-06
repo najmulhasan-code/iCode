@@ -1,7 +1,12 @@
 import { type IncomingHttpHeaders, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ANTHROPIC_MODEL, createAnthropicModel, echoAfterFallback } from './anthropic.js';
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  anthropicEndpoint,
+  createAnthropicModel,
+  echoAfterFallback,
+} from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
 import {
   type ChatMessage,
@@ -1208,14 +1213,15 @@ describe('a reply kept as ordered parts', () => {
     },
   );
 
-  it('names the environment variable when the address it holds is refused', () => {
+  it("takes no address from the environment: without one given, it is Anthropic's own", () => {
     const before = process.env.ANTHROPIC_BASE_URL;
-    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1?key=PRIVATE';
-    let refusal: unknown;
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1';
+    let address: string;
     try {
+      address = anthropicEndpoint(undefined);
+      // An address in the environment that no request may be sent to is not even read.
+      process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1?key=PRIVATE';
       createAnthropicModel({ apiKey: 'test-key' });
-    } catch (error) {
-      refusal = error;
     } finally {
       if (before === undefined) {
         delete process.env.ANTHROPIC_BASE_URL;
@@ -1224,10 +1230,47 @@ describe('a reply kept as ordered parts', () => {
       }
     }
 
-    expect(refusal).toBeInstanceOf(ModelConfigError);
-    expect((refusal as Error).message).toBe(
-      'the address in ANTHROPIC_BASE_URL must not hold a user name, a password, a query or a fragment',
-    );
+    expect(address).toBe('https://api.anthropic.com');
+  });
+
+  it('sends the key it was made with, and no header the environment names', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    const before = process.env.ANTHROPIC_CUSTOM_HEADERS;
+    process.env.ANTHROPIC_CUSTOM_HEADERS =
+      'authorization: Bearer of-the-environment\nx-api-key: of-the-environment\nx-added: 1';
+    let model;
+    try {
+      model = modelFor(api.url);
+    } finally {
+      if (before === undefined) {
+        delete process.env.ANTHROPIC_CUSTOM_HEADERS;
+      } else {
+        process.env.ANTHROPIC_CUSTOM_HEADERS = before;
+      }
+    }
+    await collect(model);
+
+    const sent = api.requests[0]?.headers ?? {};
+    expect(JSON.stringify(sent)).not.toContain('of-the-environment');
+    expect(JSON.stringify(sent)).toContain('test-key');
+    expect(sent['x-added']).toBeUndefined();
+  });
+
+  it('does not follow a redirect: the key goes to no address a server names', async () => {
+    const other = await standIn((response) => {
+      sendReply(response, ['ok'], 'end_turn');
+    });
+    const api = await standIn((response) => {
+      response.writeHead(307, { location: `${other.url}/v1/messages` });
+      response.end();
+    });
+
+    await expect(collect(modelFor(api.url))).rejects.toMatchObject({ kind: 'connection' });
+
+    expect(api.requests).toHaveLength(1);
+    expect(other.requests).toEqual([]);
   });
 
   it('sends its requests to the written form of the address, so the two cannot differ', async () => {

@@ -49,6 +49,13 @@ export function addressProblem(typed: string): string | undefined {
   ) {
     return 'The address of a server holds no user name, password, query or fragment.';
   }
+  // The key travels with every request. The core refuses the same.
+  const host = url.hostname;
+  const here =
+    host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (url.protocol === 'http:' && !here) {
+    return 'The address of a server begins with https://, unless the server is on this computer.';
+  }
   return undefined;
 }
 

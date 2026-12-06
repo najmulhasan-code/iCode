@@ -85,6 +85,12 @@ describe('the address of a server', () => {
   it('is a web address without a user name, a password, a query or a fragment', () => {
     expect(addressProblem(' https://models.example/v1 ')).toBeUndefined();
     expect(addressProblem('http://localhost:11434/v1')).toBeUndefined();
+    expect(addressProblem('http://127.0.0.1:8080/v1')).toBeUndefined();
+    expect(addressProblem('http://models.example/v1')).toContain(
+      'unless the server is on this computer',
+    );
+    expect(addressProblem('http://192.168.1.20:11434/v1')).toContain('unless the server');
+    expect(addressProblem('http://models.localhost/v1')).toContain('unless the server');
     expect(addressProblem('models.example')).toContain('begins with');
     expect(addressProblem('ftp://models.example')).toContain('begins with');
     expect(addressProblem('https://models.example/v1?x=1')).toContain('holds no');
