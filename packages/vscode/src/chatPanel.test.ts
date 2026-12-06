@@ -1440,13 +1440,14 @@ describe('whether a model can be reached', () => {
   it('is told to a page that opens and whenever it changes, and the page can ask for the key to be set', async () => {
     let asked = 0;
     const picked: string[] = [];
+    const saved: unknown[] = [];
     const chat = fakeChat();
     const controller = new ChatPanelController(chat.backend, {
       actions: {
         copy: () => Promise.resolve(),
         openLink: () => undefined,
-        setKey: () => {
-          asked += 1;
+        saveKey: (key, place) => {
+          saved.push({ key, place });
         },
         models: {
           open: () => {
@@ -1469,8 +1470,14 @@ describe('whether a model can be reached', () => {
 
     expect(told()).toEqual([{ provider: 'Anthropic', hasKey: false }]);
 
-    controller.handle(port, { type: 'setKey' });
-    expect(asked).toBe(1);
+    controller.handle(port, { type: 'saveKey', key: 'k-1', place: { kind: 'known' } });
+    controller.handle(port, { type: 'saveKey', key: 5, place: { kind: 'known' } });
+    controller.handle(port, { type: 'saveKey', key: 'k-2', place: { kind: 'server' } });
+    controller.handle(port, { type: 'saveKey', key: 'k-3' });
+    expect(saved).toEqual([{ key: 'k-1', place: { kind: 'known' } }]);
+    controller.showKeyForm();
+    expect(port.posted.at(-1)).toEqual({ type: 'keyForm' });
+    asked += 1;
 
     controller.handle(port, { type: 'models' });
     expect(asked).toBe(11);
@@ -1484,6 +1491,24 @@ describe('whether a model can be reached', () => {
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });
+  });
+});
+
+describe('the key form asked for while no page is open', () => {
+  it('is shown to the page that opens next, once', async () => {
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend);
+    controller.showKeyForm();
+
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    const second = page(controller);
+    controller.attach(second);
+    await settle();
+
+    expect(first.posted.filter((one) => one.type === 'keyForm')).toHaveLength(1);
+    expect(second.posted.filter((one) => one.type === 'keyForm')).toHaveLength(0);
   });
 });
 

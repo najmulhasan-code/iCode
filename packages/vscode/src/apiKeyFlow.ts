@@ -1,4 +1,5 @@
-import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
+import type { ModelProvider } from '@icode/protocol';
+import { type KeyPlace, keyOwner } from './panelProtocol';
 
 /** The providers as a person reads them. */
 export const PROVIDER_NAMES: Readonly<Record<ModelProvider, string>> = {
@@ -6,124 +7,140 @@ export const PROVIDER_NAMES: Readonly<Record<ModelProvider, string>> = {
   'openai-compatible': 'OpenAI or a compatible server',
 };
 
-/** What asking the person for a key needs of the editor. */
-export interface KeyFlow {
+/** The longest key and the longest address that are taken. */
+const MAX_KEY = 512;
+const MAX_ADDRESS = 2048;
+
+/** What saving a key needs of the editor. */
+export interface KeySaveHost {
   /** The provider in use, and the address and the model of the person's own settings. */
   settings(): { provider: ModelProvider; model?: string; baseUrl?: string };
-  pick(
-    items: readonly { label: string; description: string; provider: ModelProvider }[],
-    options: { title: string; placeHolder: string },
-  ): PromiseLike<{ provider: ModelProvider } | undefined>;
-  /** Asks for the key in a box that hides it. */
-  askKey(options: { title: string; prompt: string }): PromiseLike<string | undefined>;
-  store(provider: ModelProvider, key: string): PromiseLike<void>;
+  /** Removes the saved key of a provider. */
+  forget(provider: ModelProvider): PromiseLike<void>;
   /**
-   * Makes another provider the one in use, and takes the address and the
-   * model out of the settings: they were for the provider before.
+   * Makes a provider and an address the ones in use, in the person's own
+   * settings, and takes the model out of them: it was for what was in use
+   * before. Without an address, the provider's own is used.
    */
-  useProvider(provider: ModelProvider): PromiseLike<void>;
+  pointAt(provider: ModelProvider, baseUrl: string | undefined): PromiseLike<void>;
+  store(provider: ModelProvider, key: string): PromiseLike<void>;
   tell(message: string): void;
   warn(message: string): void;
 }
 
-/** The host of an address, or the address when it is not one. Never more of it: a path could hold a name. */
+/** What is wrong with the address of a server a person typed, or nothing. */
+export function addressProblem(typed: string): string | undefined {
+  const address = typed.trim();
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return 'The address of a server begins with https:// or http://.';
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return 'The address of a server begins with https:// or http://.';
+  }
+  if (
+    address.length > MAX_ADDRESS ||
+    url.username !== '' ||
+    url.password !== '' ||
+    address.includes('?') ||
+    address.includes('#')
+  ) {
+    return 'The address of a server holds no user name, password, query or fragment.';
+  }
+  return undefined;
+}
+
+/** The host of an address, and never more of it: a path could hold a name. */
 function hostOf(address: string): string {
-  let host = '';
   try {
-    ({ host } = new URL(address));
+    return new URL(address).host;
   } catch {
-    // Not an address: said below.
+    return 'the server';
   }
-  return host === '' ? 'the address in your settings' : host;
 }
 
 /**
- * Asks the person whose key it is, then for the key, and saves it.
+ * Saves a key the person gave, for the place it belongs to.
  *
- * A key is sent to the address the settings name. Those settings are one
- * pair for both providers, so when the person picks another provider than
- * the one in use, the address and the model are cleared before the key is
- * saved: a key for one provider is never sent to an address that was set
- * for the other. With the provider unchanged, the box names the host the
- * key will be sent to.
+ * A key is sent to the address the settings name, so the place is settled
+ * before the key is kept. A key that is recognised goes to the company it
+ * is of, at that company's own address. A key that is not recognised goes
+ * nowhere until the person has said where it belongs: to OpenAI, or to a
+ * server whose address they give. A key that is recognised as one
+ * company's is never sent to the other.
  *
- * Leaving either box changes nothing.
+ * When the provider or the address is another one than was in use, the key
+ * that was saved for that provider is removed first, then the settings are
+ * changed, then the new key is kept. So at no moment is a key in place for
+ * an address it was not given for, also when a step fails.
+ *
+ * @returns Whether the key was saved.
  */
-export async function askForApiKey(flow: KeyFlow): Promise<void> {
-  const { provider: current, baseUrl, model } = flow.settings();
-  const picked = await flow.pick(
-    MODEL_PROVIDERS.map((provider) => ({
-      label: PROVIDER_NAMES[provider],
-      description: provider === current ? 'in use' : '',
-      provider,
-    })),
-    {
-      title: 'iCode: which provider is the API key for?',
-      placeHolder: 'iCode will use the provider you choose',
-    },
-  );
-  if (picked === undefined) {
-    return;
-  }
-  const { provider } = picked;
-  const changed = provider !== current;
-  const target = !changed && baseUrl !== undefined ? hostOf(baseUrl) : PROVIDER_NAMES[provider];
-  const typed = await flow.askKey({
-    title: `iCode: API key for ${PROVIDER_NAMES[provider]}`,
-    prompt: `The key is kept in the secret storage of VS Code and is sent only to ${target}.`,
-  });
-  const key = typed?.trim() ?? '';
+export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace): Promise<boolean> {
+  const key = typed.trim();
   if (key === '') {
-    return;
+    return false;
   }
-  if (changed) {
+  if (key.length > MAX_KEY || /\s/.test(key)) {
+    host.warn('An API key is one word without spaces. The key was not saved.');
+    return false;
+  }
+  const owner = keyOwner(key);
+  let provider: ModelProvider;
+  let baseUrl: string | undefined;
+  let name: string;
+  if (place.kind === 'server') {
+    const problem = addressProblem(place.address);
+    if (problem !== undefined) {
+      host.warn(`${problem} The key was not saved.`);
+      return false;
+    }
+    provider = 'openai-compatible';
+    baseUrl = place.address.trim();
+    name = hostOf(baseUrl);
+  } else if (owner === 'anthropic') {
+    if (place.kind === 'openai') {
+      host.warn('This is a key of Anthropic, so it was not saved for OpenAI.');
+      return false;
+    }
+    provider = 'anthropic';
+    name = 'Anthropic';
+  } else if (owner === 'openai' || place.kind === 'openai') {
+    provider = 'openai-compatible';
+    name = 'OpenAI';
+  } else {
+    host.warn('iCode does not recognise this key. Say where it belongs, and it will be saved.');
+    return false;
+  }
+  const before = host.settings();
+  const moved = provider !== before.provider || baseUrl !== before.baseUrl;
+  if (moved) {
     try {
-      await flow.useProvider(provider);
+      await host.forget(provider);
+      await host.pointAt(provider, baseUrl);
     } catch {
-      flow.warn(
-        'The provider could not be changed in your settings, so the key was not saved. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been cleared.',
+      host.warn(
+        'Your settings could not be changed, so the key was not saved. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been cleared.',
       );
-      return;
+      return false;
     }
   }
   try {
-    await flow.store(provider, key);
+    await host.store(provider, key);
   } catch {
-    flow.warn(
-      `The API key for ${PROVIDER_NAMES[provider]} could not be saved in the secret storage of VS Code.`,
-    );
-    return;
+    host.warn(`The API key for ${name} could not be saved in the secret storage of VS Code.`);
+    return false;
   }
-  const saved = `The API key for ${PROVIDER_NAMES[provider]} is saved.`;
-  // What was set for the provider before is gone, and the person is told.
-  const cleared =
-    changed && (baseUrl !== undefined || model !== undefined)
-      ? ` The address and the model in your settings were for ${PROVIDER_NAMES[current]} and were cleared.`
-      : '';
-  const needed =
-    provider === 'openai-compatible' && (changed || model === undefined)
-      ? ' Set the model name in the setting "icode.model", and the address in "icode.baseUrl" for a server other than OpenAI.'
-      : '';
-  flow.tell(`${saved}${cleared}${needed}`);
-}
-
-/**
- * One run at a time among everything that is wrapped by the same gate: a
- * request while another of them runs is dropped.
- */
-export function sharedGate(): (run: () => Promise<void>) => () => Promise<void> {
-  let open = false;
-  return (run) => async () => {
-    if (open) {
-      return;
-    }
-    open = true;
-    try {
-      await run();
-    } finally {
-      open = false;
-    }
-  };
+  host.tell(
+    `The API key for ${name} is saved.${
+      moved && before.model !== undefined
+        ? ' The model in your settings was for what was in use before and was cleared.'
+        : ''
+    }`,
+  );
+  return true;
 }
 
 /**

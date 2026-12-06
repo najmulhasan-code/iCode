@@ -23,7 +23,9 @@ import {
   ASKED_UNSURE_PATHS,
   type ChangesNote,
   type DiscardQuestion,
+  type KeyPlace,
   type ModelAccess,
+  isKeyPlace,
   type ModelsNote,
   COMMAND_ANSWERS,
   type CommandAnswer,
@@ -121,10 +123,11 @@ export interface PanelActions {
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
   /**
-   * Asks the person for the key of their provider, in the editor's own
-   * box for secrets. The key never passes through a page.
+   * Saves a key the person typed in the page, for the place it belongs to.
+   * The page is iCode's own and passes the key on once. It is kept in the
+   * editor's secret storage only, and is never told to a page again.
    */
-  setKey?(): void;
+  saveKey?(key: string, place: KeyPlace): void;
   /** What the list of models above the message box asks for. */
   models?: {
     /** The person opened the list. */
@@ -367,6 +370,8 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
+  /** Set when the key form was asked for while no page was open. */
+  #keyFormWanted = false;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
@@ -421,6 +426,10 @@ export class ChatPanelController {
     port.post({ type: 'mode', mode: this.#mode });
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
+    }
+    if (this.#keyFormWanted) {
+      this.#keyFormWanted = false;
+      port.post({ type: 'keyForm' });
     }
     void this.#serialize(async () => {
       await this.#activeDone;
@@ -493,8 +502,13 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode);
       }
-    } else if (message.type === 'setKey') {
-      this.#actions?.setKey?.();
+    } else if (
+      message.type === 'saveKey' &&
+      typeof message.key === 'string' &&
+      isKeyPlace(message.place)
+    ) {
+      // The key goes on to the editor's secret storage and is kept nowhere here.
+      this.#actions?.saveKey?.(message.key, message.place);
     } else if (message.type === 'models') {
       this.#actions?.models?.open();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
@@ -533,6 +547,18 @@ export class ChatPanelController {
       this.#handleShown(message);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(message.token, { error: 'The chat panel did not accept the message.' });
+    }
+  }
+
+  /**
+   * Shows where the key is typed, above the message box. A page that is
+   * not open yet is shown it once it is.
+   */
+  showKeyForm(): void {
+    if (this.#port === undefined) {
+      this.#keyFormWanted = true;
+    } else {
+      this.#port.post({ type: 'keyForm' });
     }
   }
 

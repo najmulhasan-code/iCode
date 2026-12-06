@@ -182,6 +182,47 @@ export interface ModelAccess {
   readonly model?: string;
 }
 
+/** The company a key is of, as far as the way it begins says. */
+export type KeyOwner = 'anthropic' | 'openai';
+
+/**
+ * Whose key this is, from the way it begins, or nothing when that does not
+ * say. Only beginnings that one company alone uses count: a plain `sk-` is
+ * used by several, and a guess would send a key to the wrong one.
+ */
+export function keyOwner(key: string): KeyOwner | undefined {
+  const text = key.trim();
+  if (text.startsWith('sk-ant-')) {
+    return 'anthropic';
+  }
+  if (['sk-proj-', 'sk-svcacct-', 'sk-admin-'].some((start) => text.startsWith(start))) {
+    return 'openai';
+  }
+  return undefined;
+}
+
+/**
+ * Where a key belongs, as the person said: with the company it is
+ * recognised as, with OpenAI, or with a server at an address.
+ */
+export type KeyPlace =
+  | { readonly kind: 'known' }
+  | { readonly kind: 'openai' }
+  | { readonly kind: 'server'; readonly address: string };
+
+/** Whether a value from a page says where a key belongs. */
+export function isKeyPlace(value: unknown): value is KeyPlace {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const place = value as Record<string, unknown>;
+  return (
+    place.kind === 'known' ||
+    place.kind === 'openai' ||
+    (place.kind === 'server' && typeof place.address === 'string')
+  );
+}
+
 /** One model of a provider's list, as the page shows it. */
 export interface ModelLine {
   readonly id: string;
@@ -398,6 +439,8 @@ export type PanelMessage =
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */
   | { readonly type: 'models'; readonly models: ModelsNote }
+  /** The person asked, outside the page, to give their key: the page shows where it is typed. */
+  | { readonly type: 'keyForm' }
   | {
       readonly type: 'end';
       readonly id: number;

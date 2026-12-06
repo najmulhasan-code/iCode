@@ -38,17 +38,20 @@ export function readModelSettings(): ModelSettings {
 }
 
 /**
- * Makes another provider the one in use, in the person's own settings, and
- * takes the address and the model out of them: both were for the provider
- * before, and a key is sent to the address the settings name.
+ * Makes a provider and an address the ones in use, in the person's own
+ * settings, and takes the model out of them. Without an address the
+ * provider's own is used.
  */
-export async function useProvider(provider: ModelProvider): Promise<void> {
+export async function pointAt(provider: ModelProvider, baseUrl: string | undefined): Promise<void> {
   const config = vscode.workspace.getConfiguration('icode');
   const own = vscode.ConfigurationTarget.Global;
-  // The address first: while it is there, no key of the new provider is in use.
+  // The old address first: while it is there, no key is in place for it.
   await config.update('baseUrl', undefined, own);
   await config.update('model', undefined, own);
   await config.update('provider', provider, own);
+  if (baseUrl !== undefined) {
+    await config.update('baseUrl', baseUrl, own);
+  }
 }
 
 /** Keeps the model the person chose, in their own settings. */

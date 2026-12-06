@@ -17,6 +17,8 @@ import {
   type CommandNote,
   type ChangesNote,
   type DiscardQuestion,
+  type KeyPlace,
+  keyOwner,
   type ModelLine,
   type ModelsNote,
   type ChatEntry,
@@ -120,7 +122,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
             type="button"
             className="text-button rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
             onClick={() => {
-              store.setKey();
+              store.openKey();
             }}
           >
             Add API key
@@ -1047,6 +1049,153 @@ function ModeMenu({
   );
 }
 
+const FIELD =
+  'rounded-md border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-2 py-1 text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)] focus:border-[var(--vscode-focusBorder)]';
+
+/** The companies iCode recognises a key of, as a person reads them. */
+const OWNERS = { anthropic: 'Anthropic', openai: 'OpenAI' } as const;
+
+/**
+ * Where the person types their API key. iCode says whose key it recognises.
+ * A key it does not recognise needs the person to say where it belongs,
+ * and any key can be given to a server at an address instead.
+ *
+ * The key lives only in its field: the page keeps no copy of it, and the
+ * field is emptied when the key is passed on.
+ */
+function KeyForm({
+  onSave,
+  onCancel,
+}: {
+  onSave: (key: string, place: KeyPlace) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const key = useRef<HTMLInputElement>(null);
+  // What is known of the key that is typed: whether there is one, and whose it is.
+  const [typed, setTyped] = useState<{ filled: boolean; owner?: keyof typeof OWNERS }>({
+    filled: false,
+  });
+  const [server, setServer] = useState(false);
+  const [address, setAddress] = useState('');
+  useEffect(() => {
+    key.current?.focus();
+  }, []);
+  const owner = typed.owner;
+  const place: KeyPlace | undefined = server
+    ? address.trim() === ''
+      ? undefined
+      : { kind: 'server', address: address.trim() }
+    : owner !== undefined
+      ? { kind: 'known' }
+      : { kind: 'openai' };
+  const ready = typed.filled && place !== undefined;
+  const save = (): void => {
+    const field = key.current;
+    if (field === null || !ready) {
+      return;
+    }
+    const value = field.value;
+    field.value = '';
+    onSave(value, place);
+  };
+  const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      // Never a message sent by the form around the sheet.
+      event.preventDefault();
+      save();
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2 p-2.5">
+      <label className="flex flex-col gap-1">
+        <span>API key</span>
+        <input
+          ref={key}
+          type="password"
+          placeholder="Paste your API key"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => {
+            const value = event.target.value.trim();
+            const whose = keyOwner(value);
+            setTyped({ filled: value !== '', ...(whose === undefined ? {} : { owner: whose }) });
+          }}
+          onKeyDown={onEnter}
+          className={FIELD}
+        />
+      </label>
+      <p role="status" className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+        {!typed.filled
+          ? 'The key is kept in the secret storage of the editor and is never shown again.'
+          : server
+            ? 'The key is sent only to the server at this address.'
+            : owner !== undefined
+              ? `A key of ${OWNERS[owner]}. It is sent only to ${OWNERS[owner]}.`
+              : 'iCode does not recognise this key, so it asks where it belongs.'}
+      </p>
+      {typed.filled && (
+        <fieldset className="flex flex-col gap-1">
+          <legend className="sr-only">Where the key belongs</legend>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="radio"
+              name="key-place"
+              checked={!server}
+              onChange={() => {
+                setServer(false);
+              }}
+            />
+            {owner === undefined ? 'OpenAI' : OWNERS[owner]}
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="radio"
+              name="key-place"
+              checked={server}
+              onChange={() => {
+                setServer(true);
+              }}
+            />
+            Another server
+          </label>
+          {server && (
+            <input
+              type="text"
+              aria-label="Address of the server"
+              placeholder="https://"
+              autoComplete="off"
+              spellCheck={false}
+              value={address}
+              onChange={(event) => {
+                setAddress(event.target.value);
+              }}
+              onKeyDown={onEnter}
+              className={FIELD}
+            />
+          )}
+        </fieldset>
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="text-button rounded-md px-2.5 py-1 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={save}
+          className="text-button rounded-md bg-[var(--vscode-button-background)] px-2.5 py-1 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)] disabled:cursor-default disabled:opacity-40"
+        >
+          Save key
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** What a search finds: the letters typed, anywhere in a name or an id, in any case. */
 function matchingModels(items: readonly ModelLine[], query: string): readonly ModelLine[] {
   const wanted = query.trim().toLowerCase();
@@ -1218,6 +1367,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const [sheet, setSheet] = useState<'mode' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
+  // The key form is opened from elsewhere in the panel or from the editor,
+  // so nothing in the message box opens it. When it closes and the cursor
+  // is nowhere, the cursor goes to the message.
+  const nowhere = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!state.keyForm && document.activeElement === document.body) {
+      input.current?.focus();
+    }
+  }, [state.keyForm]);
   return (
     <form
       className="relative px-3 pt-1 pb-3"
@@ -1244,6 +1402,25 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               }
               setSheet(null);
               modeButton.current?.focus();
+            }}
+          />
+        </Sheet>
+      )}
+      {state.keyForm && (
+        <Sheet
+          opener={nowhere}
+          onClose={() => {
+            store.closeKey();
+          }}
+        >
+          <KeyForm
+            onSave={(key, place) => {
+              store.saveKey(key, place);
+              input.current?.focus();
+            }}
+            onCancel={() => {
+              store.closeKey();
+              input.current?.focus();
             }}
           />
         </Sheet>
@@ -1301,6 +1478,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               title="How changes to files are made. Click to choose."
               onClick={() => {
                 store.closeModels();
+                store.closeKey();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
               className="text-button mr-auto flex items-center gap-1 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
@@ -1320,6 +1498,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               onClick={() => {
                 if (state.models === null) {
                   setSheet(null);
+                  store.closeKey();
                   store.openModels();
                 } else {
                   store.closeModels();

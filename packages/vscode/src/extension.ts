@@ -11,14 +11,14 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
-import { askForApiKey, latestOnly, PROVIDER_NAMES, sharedGate } from './apiKeyFlow';
+import { latestOnly, PROVIDER_NAMES, saveKey } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
 import { isKnownModels, listModelsVia, ModelChoice, modelLabel } from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
   keepModel,
-  useProvider,
+  pointAt,
   readAllowedCommands,
   readChangeMode,
   readModelSettings,
@@ -40,20 +40,6 @@ export interface TestApi {
   chats(): ChatSummary[];
   /** Opens a chat in the panel, as picking it from the chat list does. */
   openChat(key: number): Promise<OpenResult>;
-}
-
-function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
-  return askForApiKey({
-    settings: readModelSettings,
-    pick: (items, options) =>
-      vscode.window.showQuickPick([...items], { ...options, ignoreFocusOut: true }),
-    askKey: (options) =>
-      vscode.window.showInputBox({ ...options, password: true, ignoreFocusOut: true }),
-    store: (provider, key) => secrets.store(secretName(provider), key),
-    useProvider,
-    tell: (message) => void vscode.window.showInformationMessage(message),
-    warn: (message) => void vscode.window.showWarningMessage(message),
-  });
 }
 
 async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
@@ -198,8 +184,25 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
-      setKey: () => {
-        void vscode.commands.executeCommand('icode.setApiKey');
+      saveKey: (key, place) => {
+        void saveKey(
+          {
+            settings: readModelSettings,
+            forget: (provider) => context.secrets.delete(secretName(provider)),
+            pointAt,
+            store: (provider, secret) => context.secrets.store(secretName(provider), secret),
+            tell: (message) => void vscode.window.showInformationMessage(message),
+            warn: (message) => void vscode.window.showWarningMessage(message),
+          },
+          key,
+          place,
+        ).then((saved) => {
+          // A server needs its model chosen: the list opens for it.
+          const now = readModelSettings();
+          if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
+            void late.choice?.open();
+          }
+        });
       },
       models: {
         open: () => void late.choice?.open(),
@@ -290,11 +293,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         panel.setMode(readChangeMode());
       }
     }),
-    // One set of boxes at a time, whoever asks: a second request does not close the first.
-    vscode.commands.registerCommand(
-      'icode.setApiKey',
-      sharedGate()(() => setApiKey(context.secrets)),
-    ),
+    // The key is typed in the panel, above the message box.
+    vscode.commands.registerCommand('icode.setApiKey', async () => {
+      panel.showKeyForm();
+      if (!panel.isOpen) {
+        await focusPanel();
+      }
+    }),
     // The list opens in the panel, above the message box.
     vscode.commands.registerCommand('icode.chooseModel', async () => {
       await focusPanel();
