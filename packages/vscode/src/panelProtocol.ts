@@ -182,6 +182,59 @@ export interface ModelAccess {
   readonly model?: string;
 }
 
+/** One model of a provider's list, as the page shows it. */
+export interface ModelLine {
+  readonly id: string;
+  /** The name the provider gives the model for people. */
+  readonly name?: string;
+  /** Set on the model iCode uses now. */
+  readonly inUse?: true;
+  /** Set on the model that is used when none is chosen. */
+  readonly standard?: true;
+}
+
+/**
+ * The list of models above the message box: being asked for, there, or
+ * the reason it did not come, in words for the person. A name can be typed
+ * in every state.
+ */
+export type ModelsNote =
+  | { readonly state: 'loading' }
+  | {
+      readonly state: 'ready';
+      readonly items: readonly ModelLine[];
+      /** Set when the provider has more models than are listed. */
+      readonly more?: true;
+    }
+  | { readonly state: 'failed'; readonly words: string };
+
+/** Whether a value from the extension is a list of models for the page. */
+export function isModelsNote(value: unknown): value is ModelsNote {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const note = value as Record<string, unknown>;
+  if (note.state === 'loading') {
+    return true;
+  }
+  if (note.state === 'failed') {
+    return typeof note.words === 'string';
+  }
+  return (
+    note.state === 'ready' &&
+    Array.isArray(note.items) &&
+    note.items.every(
+      (item: unknown) =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        (item as { id: string }).id !== '' &&
+        ((item as { name?: unknown }).name === undefined ||
+          typeof (item as { name?: unknown }).name === 'string'),
+    )
+  );
+}
+
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */
 export type ReplyPart =
   { readonly kind: 'text'; readonly text: string } | ({ readonly kind: 'tool' } & ToolNote);
@@ -343,6 +396,8 @@ export type PanelMessage =
   | { readonly type: 'mode'; readonly mode: ChangeMode }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
   | { readonly type: 'access'; readonly access: ModelAccess }
+  /** The list of models to show above the message box. */
+  | { readonly type: 'models'; readonly models: ModelsNote }
   | {
       readonly type: 'end';
       readonly id: number;

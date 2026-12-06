@@ -17,6 +17,8 @@ import {
   type CommandNote,
   type ChangesNote,
   type DiscardQuestion,
+  type ModelLine,
+  type ModelsNote,
   type ChatEntry,
   type ReplyPart,
   type ThinkingNote,
@@ -1045,6 +1047,151 @@ function ModeMenu({
   );
 }
 
+/** What a search finds: the letters typed, anywhere in a name or an id, in any case. */
+function matchingModels(items: readonly ModelLine[], query: string): readonly ModelLine[] {
+  const wanted = query.trim().toLowerCase();
+  return wanted === ''
+    ? items
+    : items.filter(
+        (item) =>
+          item.id.toLowerCase().includes(wanted) ||
+          (item.name?.toLowerCase().includes(wanted) ?? false),
+      );
+}
+
+/**
+ * The models of the provider with a line to search them. A name that is
+ * typed and is not the id of a listed model can be used as it is: a server
+ * need not list what it runs. The cursor stays in the search line, and the
+ * arrow keys move the highlight.
+ */
+function ModelList({
+  models,
+  onPick,
+}: {
+  models: ModelsNote;
+  onPick: (id: string) => void;
+}): ReactNode {
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const [moved, setMoved] = useState<number | null>(null);
+  useEffect(() => {
+    search.current?.focus();
+  }, []);
+  const items = models.state === 'ready' ? models.items : [];
+  const found = matchingModels(items, query);
+  const typed = query.trim();
+  const rows: readonly { id: string; line?: ModelLine }[] = [
+    ...found.map((line) => ({ id: line.id, line })),
+    ...(typed !== '' && !items.some((item) => item.id === typed) ? [{ id: typed }] : []),
+  ];
+  // Until the person moves it, the highlight is on the model in use, or on the first line.
+  const start = Math.max(
+    0,
+    rows.findIndex((row) => row.line?.inUse === true),
+  );
+  const highlighted = Math.min(moved ?? start, rows.length - 1);
+  const active = rows[highlighted];
+  useEffect(() => {
+    document
+      .getElementById(`model-row-${String(highlighted)}`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [highlighted, rows.length]);
+  return (
+    <>
+      <input
+        ref={search}
+        type="text"
+        role="combobox"
+        aria-label="Search models or type a model name"
+        aria-controls="model-rows"
+        aria-expanded="true"
+        aria-autocomplete="list"
+        aria-activedescendant={
+          active === undefined ? undefined : `model-row-${String(highlighted)}`
+        }
+        placeholder="Search, or type a model name"
+        autoComplete="off"
+        spellCheck={false}
+        value={query}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setMoved(null);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) {
+            return;
+          }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (rows.length > 0) {
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              setMoved((highlighted + step + rows.length) % rows.length);
+            }
+          } else if (event.key === 'Enter') {
+            // Never a message sent by the form around the sheet.
+            event.preventDefault();
+            if (active !== undefined) {
+              onPick(active.id);
+            }
+          }
+        }}
+        className="m-1.5 rounded-md border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-2 py-1 text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)] focus:border-[var(--vscode-focusBorder)]"
+      />
+      <p
+        role="status"
+        className="px-3 pb-1 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
+      >
+        {models.state === 'loading'
+          ? 'Asking the provider for its models'
+          : models.state === 'failed'
+            ? `${models.words} You can type a model name.`
+            : items.length === 0
+              ? 'The provider listed no models. You can type a model name.'
+              : models.more === true
+                ? 'The provider has more models than are listed. You can type a name.'
+                : rows.length === 0
+                  ? 'No model matches.'
+                  : ''}
+      </p>
+      <ul
+        id="model-rows"
+        role="listbox"
+        aria-label="Models"
+        className="min-h-0 overflow-y-auto pb-1"
+      >
+        {rows.map((row, index) => (
+          <li
+            key={row.line === undefined ? 'typed' : `listed ${row.id}`}
+            id={`model-row-${String(index)}`}
+            role="option"
+            aria-selected={index === highlighted}
+            className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
+            onClick={() => {
+              onPick(row.id);
+            }}
+          >
+            {row.line === undefined ? (
+              <span className="truncate">Use the name “{row.id}”</span>
+            ) : (
+              <>
+                <span className="truncate">{row.line.name ?? row.line.id}</span>
+                <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                  {[
+                    ...(row.line.name === undefined ? [] : [row.line.id]),
+                    ...(row.line.inUse === true ? ['in use'] : []),
+                    ...(row.line.standard === true ? ['default'] : []),
+                  ].join(', ')}
+                </span>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
@@ -1070,6 +1217,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const placeholder = state.entries.length === 0 ? 'What should iCode do?' : 'Reply to iCode';
   const [sheet, setSheet] = useState<'mode' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
+  const modelButton = useRef<HTMLButtonElement>(null);
   return (
     <form
       className="relative px-3 pt-1 pb-3"
@@ -1096,6 +1244,22 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               }
               setSheet(null);
               modeButton.current?.focus();
+            }}
+          />
+        </Sheet>
+      )}
+      {state.models !== null && (
+        <Sheet
+          opener={modelButton}
+          onClose={() => {
+            store.closeModels();
+          }}
+        >
+          <ModelList
+            models={state.models}
+            onPick={(id) => {
+              store.pickModel(id);
+              modelButton.current?.focus();
             }}
           />
         </Sheet>
@@ -1136,6 +1300,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               aria-expanded={sheet === 'mode'}
               title="How changes to files are made. Click to choose."
               onClick={() => {
+                store.closeModels();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
               className="text-button mr-auto flex items-center gap-1 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
@@ -1146,11 +1311,19 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           )}
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
+              ref={modelButton}
               type="button"
+              aria-haspopup="listbox"
+              aria-expanded={state.models !== null}
               title={`Model: ${state.access.model}. Click to choose another.`}
               aria-label={`Model: ${state.access.model}. Choose another.`}
               onClick={() => {
-                store.chooseModel();
+                if (state.models === null) {
+                  setSheet(null);
+                  store.openModels();
+                } else {
+                  store.closeModels();
+                }
               }}
               className="text-button max-w-[45%] truncate rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
             >

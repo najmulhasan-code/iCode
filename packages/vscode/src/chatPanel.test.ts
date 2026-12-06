@@ -1439,6 +1439,7 @@ describe('the chat list in the panel', () => {
 describe('whether a model can be reached', () => {
   it('is told to a page that opens and whenever it changes, and the page can ask for the key to be set', async () => {
     let asked = 0;
+    const picked: string[] = [];
     const chat = fakeChat();
     const controller = new ChatPanelController(chat.backend, {
       actions: {
@@ -1447,8 +1448,16 @@ describe('whether a model can be reached', () => {
         setKey: () => {
           asked += 1;
         },
-        chooseModel: () => {
-          asked += 10;
+        models: {
+          open: () => {
+            asked += 10;
+          },
+          pick: (name) => {
+            picked.push(name);
+          },
+          close: () => {
+            asked += 100;
+          },
         },
       },
     });
@@ -1463,8 +1472,15 @@ describe('whether a model can be reached', () => {
     controller.handle(port, { type: 'setKey' });
     expect(asked).toBe(1);
 
-    controller.handle(port, { type: 'chooseModel' });
+    controller.handle(port, { type: 'models' });
     expect(asked).toBe(11);
+    controller.showModels({ state: 'loading' });
+    expect(port.posted.at(-1)).toEqual({ type: 'models', models: { state: 'loading' } });
+    controller.handle(port, { type: 'pickModel', id: 'model-a' });
+    controller.handle(port, { type: 'pickModel', id: 5 });
+    expect(picked).toEqual(['model-a']);
+    controller.handle(port, { type: 'modelsClosed' });
+    expect(asked).toBe(111);
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });

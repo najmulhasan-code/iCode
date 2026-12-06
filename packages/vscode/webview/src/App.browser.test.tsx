@@ -477,3 +477,109 @@ describe('how changes are made, chosen above the message box', () => {
     await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
   });
 });
+
+describe('the model, chosen above the message box', () => {
+  const READY = {
+    type: 'models',
+    models: {
+      state: 'ready',
+      items: [
+        { id: 'model-c', name: 'Model C' },
+        { id: 'model-b', name: 'Model B', inUse: true, standard: true },
+        { id: 'model-a' },
+      ],
+    },
+  } as const;
+  const model = () => page.getByRole('button', { name: /^Model: / });
+  const search = () => page.getByRole('combobox', { name: 'Search models or type a model name' });
+  const row = (name: RegExp) => page.getByRole('option', { name });
+
+  async function withKey() {
+    const opened = await open();
+    opened.store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 'Model B' },
+    });
+    await expect.element(model()).toHaveTextContent('Model B');
+    return opened;
+  }
+
+  it('opens where the model is named, says that it asks, and highlights the model in use', async () => {
+    const { store, posted } = await withKey();
+
+    await model().click();
+    expect(posted.at(-1)).toEqual({ type: 'models' });
+    await expect.element(search()).toHaveFocus();
+    await expect.element(page.getByText('Asking the provider for its models')).toBeVisible();
+
+    store.receive(READY);
+    await expect.element(row(/Model B/)).toHaveAttribute('aria-selected', 'true');
+    await expect.element(page.getByText('model-b, in use, default')).toBeVisible();
+  });
+
+  it('picks with the keyboard, and the message is not sent', async () => {
+    const { store, posted, sends } = await withKey();
+    await model().click();
+    store.receive(READY);
+    await expect.element(row(/Model B/)).toBeVisible();
+
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+    expect(sends()).toEqual([]);
+    await expect.element(page.getByRole('listbox', { name: 'Models' })).not.toBeInTheDocument();
+    await expect.element(model()).toHaveFocus();
+  });
+
+  it('searches names and ids, and offers a typed name that is not listed', async () => {
+    const { store, posted } = await withKey();
+    await model().click();
+    store.receive(READY);
+
+    await search().fill('MODEL-C');
+    await expect.element(row(/Model C/)).toHaveAttribute('aria-selected', 'true');
+    await expect.element(row(/Model B/)).not.toBeInTheDocument();
+    await expect.element(row(/Use the name/)).toBeVisible();
+
+    await search().fill('model-a');
+    await expect.element(row(/Use the name/)).not.toBeInTheDocument();
+
+    await search().fill(' local-model ');
+    await userEvent.keyboard('{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'local-model' });
+  });
+
+  it('lets a name be typed when the provider did not list, and tells the extension when it is left', async () => {
+    const { store, posted, box } = await withKey();
+    await model().click();
+    store.receive({
+      type: 'models',
+      models: { state: 'failed', words: 'This server does not list its models.' },
+    });
+    await expect
+      .element(page.getByText('This server does not list its models. You can type a model name.'))
+      .toBeVisible();
+
+    await box.click();
+
+    await expect.element(search()).not.toBeInTheDocument();
+    expect(posted.at(-1)).toEqual({ type: 'modelsClosed' });
+  });
+
+  it('closes on Escape, and gives way to the choice of the mode', async () => {
+    const { store, posted } = await withKey();
+    store.receive({ type: 'mode', mode: 'auto' });
+
+    await model().click();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(search()).not.toBeInTheDocument();
+    expect(posted.at(-1)).toEqual({ type: 'modelsClosed' });
+    await expect.element(model()).toHaveFocus();
+
+    await model().click();
+    await page.getByRole('button', { name: 'Auto', exact: true }).click();
+    await expect.element(search()).not.toBeInTheDocument();
+    await expect.element(page.getByRole('menu')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+  });
+});
