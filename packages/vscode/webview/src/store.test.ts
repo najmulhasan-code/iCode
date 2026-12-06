@@ -740,8 +740,20 @@ describe('whether a model can be reached', () => {
     page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: false } });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: false });
 
-    page.store.setKey();
-    expect(page.posted.at(-1)).toEqual({ type: 'setKey' });
+    page.store.openKey();
+    expect(page.state().keyForm).toBe(true);
+    page.store.closeKey();
+    expect(page.state().keyForm).toBe(false);
+    const told = page.posted.length;
+
+    page.store.receive({ type: 'keyForm' });
+    expect(page.state().keyForm).toBe(true);
+    page.store.saveKey('k-1', { kind: 'known' });
+    expect(page.state().keyForm).toBe(false);
+    expect(page.posted.slice(told)).toEqual([
+      { type: 'saveKey', key: 'k-1', place: { kind: 'known' } },
+    ]);
+    expect(JSON.stringify(page.state())).not.toContain('k-1');
 
     page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });

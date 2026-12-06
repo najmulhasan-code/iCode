@@ -8,7 +8,8 @@ import { PageLoads } from './pageLoads';
  * page to the controller.
  *
  * The panel is a webview. It cannot reach the file system or the VS Code API,
- * and it never receives the API key. Its content security policy allows only
+ * and it is never told a saved API key: a key passes through it only once,
+ * when the person types it there to be saved. Its content security policy allows only
  * the files of the built page inside the extension: its script and the parts
  * it loads later, its stylesheet and the icon font. It allows no network, no
  * images, no forms, and no style written into markup.

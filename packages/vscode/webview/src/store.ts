@@ -7,6 +7,7 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
+  type KeyPlace,
   type ModelAccess,
   type ModelsNote,
   isDiscardQuestion,
@@ -66,6 +67,8 @@ export interface ChatState {
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
   readonly models: ModelsNote | null;
+  /** Whether the key form is open above the message box. */
+  readonly keyForm: boolean;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -102,6 +105,7 @@ const INITIAL: ChatState = {
   mode: null,
   access: null,
   models: null,
+  keyForm: false,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -313,6 +317,9 @@ export class ChatStore {
           });
         }
         return;
+      case 'keyForm':
+        this.openKey();
+        return;
       case 'models':
         // The note that the list is asked for opens it, also when a command
         // asked. What came of the asking counts only while the list is
@@ -321,7 +328,7 @@ export class ChatStore {
           isModelsNote(data.models) &&
           (data.models.state === 'loading' || this.#state.models !== null)
         ) {
-          this.#set({ models: data.models });
+          this.#set({ models: data.models, keyForm: false });
         }
         return;
       case 'changes':
@@ -412,9 +419,28 @@ export class ChatStore {
     });
   }
 
-  /** The person asked to set the key of their provider. The editor asks for it, outside the page. */
-  setKey(): void {
-    this.#post({ type: 'setKey' });
+  /** The person asked to give their key. It is typed above the message box. */
+  openKey(): void {
+    this.closeModels();
+    // The form is above the message box, which the chat list hides.
+    this.closeHistory();
+    this.#set({ keyForm: true });
+  }
+
+  /** The person left the key form. Nothing of what was typed is kept. */
+  closeKey(): void {
+    if (this.#state.keyForm) {
+      this.#set({ keyForm: false });
+    }
+  }
+
+  /**
+   * The person gave their key and said where it belongs. It is passed to
+   * the extension once and kept nowhere in the page.
+   */
+  saveKey(key: string, place: KeyPlace): void {
+    this.#set({ keyForm: false });
+    this.#post({ type: 'saveKey', key, place });
   }
 
   /** The person asked to choose the model. The list opens at once and says that it is asked for. */

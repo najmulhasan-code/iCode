@@ -585,3 +585,144 @@ describe('the model, chosen above the message box', () => {
     await userEvent.keyboard('{Escape}');
   });
 });
+
+describe('the API key, typed above the message box', () => {
+  // Put together here, so that no line of this file looks like a real key.
+  const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'test'].join('-');
+  const field = () => page.getByLabelText('API key', { exact: true });
+  const save = () => page.getByRole('button', { name: 'Save key' });
+
+  async function withForm() {
+    const opened = await open();
+    opened.store.receive({ type: 'keyForm' });
+    await expect.element(field()).toHaveFocus();
+    return opened;
+  }
+  const saves = (posted: readonly PageMessage[]) =>
+    posted.filter((message) => message.type === 'saveKey');
+
+  it('hides what is typed, says whose key it recognises, and passes the key on once', async () => {
+    const { posted, sends, store } = await withForm();
+    await expect.element(field()).toHaveAttribute('type', 'password');
+    await expect.element(save()).toBeDisabled();
+
+    await field().fill(ANTHROPIC_KEY);
+    await expect
+      .element(page.getByText('A key of Anthropic. It is sent only to Anthropic.'))
+      .toBeVisible();
+    await userEvent.keyboard('{Enter}');
+
+    expect(saves(posted)).toEqual([
+      { type: 'saveKey', key: ANTHROPIC_KEY, place: { kind: 'known' } },
+    ]);
+    expect(sends()).toEqual([]);
+    await expect.element(field()).not.toBeInTheDocument();
+    expect(JSON.stringify(store.getState())).not.toContain(ANTHROPIC_KEY);
+  });
+
+  it('chooses nothing for a key it does not recognise: the person says where it belongs', async () => {
+    // With a message typed before the form opens: nothing here may send it.
+    const { posted, sends, box, store } = await open();
+    await box.fill('not to be sent');
+    store.receive({ type: 'keyForm' });
+    await expect.element(field()).toHaveFocus();
+
+    await field().fill('sk-plain-test');
+    await expect
+      .element(page.getByText('iCode does not recognise this key. Say where it belongs.'))
+      .toBeVisible();
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(page.getByRole('radio', { name: 'Another server' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    expect(saves(posted)).toEqual([]);
+    await expect.element(field()).toBeVisible();
+
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await expect.element(page.getByText('The key is sent only to OpenAI.')).toBeVisible();
+    // Enter on the choice itself sends no message either.
+    await userEvent.keyboard('{Enter}');
+    expect(sends()).toEqual([]);
+    await save().click();
+
+    expect(saves(posted)).toEqual([
+      { type: 'saveKey', key: 'sk-plain-test', place: { kind: 'openai' } },
+    ]);
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks again where a key belongs when another key is typed after OpenAI was said', async () => {
+    await withForm();
+
+    await field().fill('sk-plain-test');
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await field().fill(ANTHROPIC_KEY);
+    await expect.element(page.getByRole('radio', { name: 'Anthropic' })).toBeChecked();
+    await field().fill('sk-other-test');
+
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
+  });
+
+  it('opens over the list of chats with the cursor in the key field, and stays open', async () => {
+    const { store, box } = await open();
+    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    store.receive({ type: 'keyForm' });
+
+    await expect.element(field()).toHaveFocus();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(field()).toHaveFocus();
+    await expect.element(box).toHaveValue('');
+  });
+
+  it('asks again where a key belongs when the same kind of key is typed anew', async () => {
+    await withForm();
+
+    await field().fill('sk-plain-test');
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await field().fill('sk-other-test');
+
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
+  });
+
+  it('gives a key to a server only once its address is typed', async () => {
+    const { posted } = await withForm();
+
+    await field().fill('sk-plain-test');
+    await page.getByRole('radio', { name: 'Another server' }).click();
+    await expect.element(save()).toBeDisabled();
+    await page
+      .getByRole('textbox', { name: 'Address of the server' })
+      .fill('https://models.example/v1');
+    await save().click();
+
+    expect(saves(posted)).toEqual([
+      {
+        type: 'saveKey',
+        key: 'sk-plain-test',
+        place: { kind: 'server', address: 'https://models.example/v1' },
+      },
+    ]);
+  });
+
+  it('is left with Cancel, with Escape and with a press elsewhere, and nothing is passed on', async () => {
+    const { posted, store, box } = await withForm();
+    await field().fill('sk-plain-test');
+
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect.element(field()).not.toBeInTheDocument();
+    await expect.element(box).toHaveFocus();
+
+    store.receive({ type: 'keyForm' });
+    await expect.element(field()).toHaveValue('');
+    await userEvent.keyboard('{Escape}');
+    await expect.element(field()).not.toBeInTheDocument();
+
+    store.receive({ type: 'keyForm' });
+    await expect.element(field()).toBeVisible();
+    await box.click();
+    await expect.element(field()).not.toBeInTheDocument();
+    expect(saves(posted)).toEqual([]);
+  });
+});
