@@ -285,7 +285,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    context.secrets.onDidChange(tellAccess),
+    context.secrets.onDidChange(() => {
+      // Another key may be listed where the one before was refused.
+      tried.clear();
+      tellAccess();
+    }),
     vscode.workspace.onDidChangeConfiguration((changed) => {
       if (
         changed.affectsConfiguration('icode.provider') ||

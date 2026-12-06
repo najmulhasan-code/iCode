@@ -1563,6 +1563,18 @@ describe('the list of models and the pages that come and go', () => {
     expect(models(second)).toEqual([]);
   });
 
+  it('is closed when the page that asked for it goes away before anything was shown', async () => {
+    const { controller, done } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.handle(first, { type: 'models' });
+
+    controller.detach(first);
+
+    expect(done).toEqual(['open', 'close']);
+  });
+
   it('is closed when the page that showed it goes away', async () => {
     const { controller, done, models } = withModels();
     const first = page(controller);
