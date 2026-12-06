@@ -321,8 +321,13 @@ export class ChatStore {
         this.openKey();
         return;
       case 'models':
-        // The extension shows the list, also when it was asked for by a command.
-        if (isModelsNote(data.models)) {
+        // The note that the list is asked for opens it, also when a command
+        // asked. What came of the asking counts only while the list is
+        // open: a note that was on its way when the person left is dropped.
+        if (
+          isModelsNote(data.models) &&
+          (data.models.state === 'loading' || this.#state.models !== null)
+        ) {
           this.#set({ models: data.models, keyForm: false });
         }
         return;
@@ -436,7 +441,7 @@ export class ChatStore {
     this.#post({ type: 'saveKey', key, place });
   }
 
-  /** The person asked to choose the model. The editor shows the list, outside the page. */
+  /** The person asked to choose the model. The list opens at once and says that it is asked for. */
   openModels(): void {
     this.#set({ models: { state: 'loading' } });
     this.#post({ type: 'models' });

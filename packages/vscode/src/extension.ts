@@ -205,7 +205,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       models: {
-        open: () => void late.choice?.open(),
+        open: () => void late.choice?.open(true),
         pick: (name) => void late.choice?.pick(name),
         close: () => late.choice?.close(),
       },
@@ -220,6 +220,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     const kept: unknown = context.globalState.get(knownName(provider, baseUrl));
     return isKnownModels(kept) ? kept : undefined;
   };
+  const tried = new Set<string>();
   // The panel is told whether a key is saved for the provider in use and
   // which model it is, at the start and whenever one of them changes.
   // Only the latest look counts: one that answers late is not told.
@@ -229,8 +230,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const key = await context.secrets.get(secretName(provider));
       const hasKey = key !== undefined && key !== '';
       const names = known(provider, baseUrl);
-      if (hasKey && names === undefined) {
-        // Once per provider: the chat box names the model as its provider does.
+      const place = knownName(provider, baseUrl);
+      if (hasKey && names === undefined && !tried.has(place)) {
+        // Asked once per provider and address while the editor is open,
+        // also when it fails: the chat box then names the model by its id.
+        tried.add(place);
         void late.choice?.learn();
       }
       return {
@@ -285,7 +289,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidChangeConfiguration((changed) => {
       if (
         changed.affectsConfiguration('icode.provider') ||
-        changed.affectsConfiguration('icode.model')
+        changed.affectsConfiguration('icode.model') ||
+        changed.affectsConfiguration('icode.baseUrl')
       ) {
         tellAccess();
       }

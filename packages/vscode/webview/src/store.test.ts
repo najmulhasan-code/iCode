@@ -803,7 +803,15 @@ describe('whether a model can be reached', () => {
     page.store.closeModels();
     expect(page.posted.length).toBe(told);
 
+    // What was on its way when the list was left does not open it again.
     page.store.receive({ type: 'models', models: { state: 'failed', words: 'No.' } });
+    page.store.receive({ type: 'models', models: { state: 'ready', items: [] } });
+    expect(page.state().models).toBeNull();
+
+    // The note that a list is asked for opens it, as when a command asked.
+    page.store.receive({ type: 'models', models: { state: 'loading' } });
+    page.store.receive({ type: 'models', models: { state: 'failed', words: 'No.' } });
+    expect(page.state().models).toEqual({ state: 'failed', words: 'No.' });
     page.store.closeModels();
     expect(page.state().models).toBeNull();
     expect(page.posted.at(-1)).toEqual({ type: 'modelsClosed' });
