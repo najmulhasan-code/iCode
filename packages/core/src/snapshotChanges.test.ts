@@ -452,6 +452,8 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
     writeFileSync(file, after);
     changes.made({
       real: file,
+      folder: root,
+      path: 'a.txt',
       before,
       after,
       hashBefore: hashOf(before),
@@ -747,15 +749,21 @@ describe('when snapshots are taken', () => {
     expect(calls.take).toBe(0);
   });
 
-  it('a snapshot that fails makes a change one that cannot be taken back, and is tried again', async () => {
-    const { changes, snapshot } = counting((call) =>
+  it('a snapshot that fails is taken again for the next turn', async () => {
+    const { calls, changes, snapshot } = counting((call) =>
       call === 1 ? Promise.reject(new Error('held')) : Promise.resolve(snapshot),
     );
 
     changes.begin('t1');
-
-    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(false);
+    // Kept in memory, as the turn is from here on.
     expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
+    expect(calls.take).toBe(1);
+    changes.end('t1');
+
+    changes.begin('t2');
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
+    expect(calls.take).toBe(2);
   });
 
   it('a command runs also when no snapshot can be taken', async () => {
@@ -768,20 +776,82 @@ describe('when snapshots are taken', () => {
     expect(await changes.files('t1')).toBe('nothing-kept');
   });
 
-  it('a snapshot that takes long does not hold a change up: it cannot be taken back, the next can', async () => {
-    let finish: (taken: Snapshot) => void = () => undefined;
-    const { changes, snapshot } = counting(
-      () =>
-        new Promise<Snapshot>((resolve) => {
-          finish = resolve;
-        }),
-    );
+  it('a snapshot that takes long holds neither a change nor a command up for longer than the wait', async () => {
+    const { calls, changes } = counting(() => new Promise<Snapshot>(() => undefined));
 
     changes.begin('t1');
 
-    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(false);
-    finish(snapshot);
     expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
+    // The turn is kept in memory now: its command runs at once, between no snapshots.
+    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
+    expect(calls.take).toBe(1);
+  });
+
+  it('a command that comes first is not held up either, and is then not taken back', async () => {
+    const { changes } = counting(() => new Promise<Snapshot>(() => undefined));
+
+    changes.begin('t1');
+    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
+    changes.end('t1');
+
+    expect(await changes.files('t1')).toBe('nothing-kept');
+  });
+});
+
+describe('a turn for which no snapshot was there in time', SLOW, () => {
+  it('is kept in memory for its edits, and is taken back from there', async () => {
+    made += 1;
+    const root = join(base, `work${String(made)}`);
+    mkdirSync(root);
+    const file = join(root, 'a.txt');
+    writeFileSync(file, 'old\n');
+    const never = (): Promise<never> => Promise.reject(new Error('the store is not used'));
+    const changes = new SnapshotChanges(
+      [
+        {
+          root,
+          folder: root,
+          store: {
+            take: () => Promise.reject(new Error('held')),
+            changed: never,
+            restore: never,
+            covers: never,
+            holds: never,
+            idOf: () => 'b'.repeat(40),
+          },
+        },
+      ],
+      new ReadLedger(),
+    );
+    const [before, after] = [Buffer.from('old\n'), Buffer.from('agent\n')];
+
+    changes.begin('t1');
+    expect(await changes.canKeep(file, before)).toBe(true);
+    writeFileSync(file, after);
+    changes.made({
+      real: file,
+      folder: root,
+      path: 'a.txt',
+      before,
+      after,
+      hashBefore: hashOf(before),
+      hashAfter: hashOf(after),
+      mark: changes.mark(),
+    });
+    // While the turn runs, nothing of it is asked for.
+    expect(await changes.files('t1')).toBe('running');
+    changes.end('t1');
+
+    expect(changes.keeps('t1')).toBe(true);
+    const kept = await changes.files('t1');
+    if (typeof kept === 'string') {
+      throw new Error(kept);
+    }
+    expect(kept.files).toEqual([{ folder: root, path: 'a.txt' }]);
+    const done = await changes.undo('t1', kept.stamp, []);
+    expect(done).toMatchObject([{ path: 'a.txt', state: 'restored' }]);
+    expect(readFileSync(file, 'utf8')).toBe('old\n');
+    expect(changes.keeps('t1')).toBe(false);
   });
 });
 

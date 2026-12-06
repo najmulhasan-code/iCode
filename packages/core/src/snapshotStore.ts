@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { putInPlace } from './editTools.js';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
@@ -133,7 +133,8 @@ export async function liesIn(folder: string, place: string): Promise<boolean> {
     }
   }
   const between = relative(await realpath(folder), join(real, ...rest));
-  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
+  const outside = between === '..' || between.startsWith(`..${sep}`) || isAbsolute(between);
+  return between === '' || !outside;
 }
 
 /** The stores that are open, each once for its place: a store has one index. */

@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
 import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore } from './snapshotStore.js';
-import type { UndoneFile } from './turnChanges.js';
+import { TurnChanges, type UndoneFile } from './turnChanges.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back, by snapshots of the folders of the workspace: one taken before the
@@ -65,6 +65,12 @@ const NOT_ASKED = 'not asked';
 /** What is known of the turn that runs. */
 interface RunningTurn {
   readonly turn: string;
+  /**
+   * How the changes of the turn are kept, decided at its first change and
+   * for all of it: by snapshots, or in memory when the snapshot from before
+   * was not there in time. Changes of one turn are never kept in both ways.
+   */
+  mode: 'snapshots' | 'memory' | undefined;
   /** The snapshots from before its first change, once something asked for them. */
   before: Promise<readonly Snapshot[] | undefined> | undefined;
   /** For each folder, the paths the turn is known to have touched. */
@@ -123,6 +129,13 @@ export class SnapshotChanges implements ChangeRecorder {
   #settling: Promise<void> = Promise.resolve();
   /** By the name of the turn, the oldest first. */
   readonly #kept = new Map<string, KeptTurn>();
+  /**
+   * Keeps the changes of a turn for which no snapshot was there in time:
+   * those of its tools that edit, in memory, and of one such turn at a time.
+   * A slow or failing store then costs what a command changed, and nothing
+   * else.
+   */
+  readonly #memory: TurnChanges;
   /** The changes of every turn are kept, within a number of turns. */
   readonly onlyLast: boolean = false;
 
@@ -136,6 +149,7 @@ export class SnapshotChanges implements ChangeRecorder {
     this.#ledger = ledger;
     this.#log = log;
     this.#beforeMs = beforeMs;
+    this.#memory = new TurnChanges(ledger);
   }
 
   /** Says that a turn begins. Nothing is taken yet. */
@@ -144,6 +158,7 @@ export class SnapshotChanges implements ChangeRecorder {
     this.#kept.delete(turn);
     this.#running = {
       turn,
+      mode: undefined,
       before: undefined,
       paths: this.#folders.map(() => new Set<string>()),
       last: this.#folders.map(() => new Map<string, string>()),
@@ -166,7 +181,37 @@ export class SnapshotChanges implements ChangeRecorder {
       return;
     }
     this.#running = undefined;
+    if (running.mode === 'memory') {
+      this.#memory.end(running.turn);
+      return;
+    }
     this.#settling = this.#settling.then(() => this.#settle(running));
+  }
+
+  /**
+   * The snapshots from before the turn, when they are there in time. For a
+   * turn that has no change yet, this decides how its changes are kept.
+   */
+  async #before(running: RunningTurn): Promise<readonly Snapshot[] | undefined> {
+    if (running.mode === 'memory') {
+      return undefined;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+      }, this.#beforeMs);
+    });
+    const before = await Promise.race([this.#taken(running), late]);
+    clearTimeout(timer);
+    if (running.mode === undefined) {
+      running.mode = before === undefined ? 'memory' : 'snapshots';
+      if (running.mode === 'memory') {
+        this.#log('no snapshot in time: the changes of this turn are kept in memory');
+        this.#memory.begin(running.turn);
+      }
+    }
+    return running.mode === 'snapshots' ? before : undefined;
   }
 
   /** A snapshot of every folder, in their order. */
@@ -336,7 +381,12 @@ export class SnapshotChanges implements ChangeRecorder {
       return run();
     }
     const first = running.before === undefined;
-    const before = await this.#taken(running);
+    // Not waited for longer than for a change: the command is not held up
+    // by a store that is slow, and is then not taken back.
+    const before = await this.#before(running);
+    if (running.mode === 'memory') {
+      return run();
+    }
     // The snapshot from before the turn is the one from before its first change.
     const start =
       before === undefined || first ? before : await this.#takeAll().catch(() => undefined);
@@ -408,20 +458,16 @@ export class SnapshotChanges implements ChangeRecorder {
     }
   }
 
-  async canKeep(real: string): Promise<boolean> {
+  async canKeep(real: string, content?: Uint8Array): Promise<boolean> {
     const running = this.#running;
     const found = this.#locate(real);
     if (running === undefined || found === undefined) {
       return false;
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(undefined);
-      }, this.#beforeMs);
-    });
-    const before = await Promise.race([this.#taken(running), late]);
-    clearTimeout(timer);
+    const before = await this.#before(running);
+    if (running.mode === 'memory') {
+      return this.#memory.canKeep(real, content);
+    }
     const snapshot = before?.[found.at];
     const store = this.#folders[found.at]?.store;
     if (snapshot === undefined || store === undefined) {
@@ -436,17 +482,23 @@ export class SnapshotChanges implements ChangeRecorder {
 
   /** The turn that runs: a change worked out in it is of it, and of no later one. */
   mark(): unknown {
-    return this.#running;
+    return this.#running?.mode === 'memory' ? this.#memory.mark() : this.#running;
   }
 
   made(change: {
     readonly real: string;
+    readonly folder: string;
+    readonly path: string;
     readonly before: Uint8Array | undefined;
     readonly after: Uint8Array;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
     readonly mark: unknown;
   }): void {
+    if (this.#running?.mode === 'memory') {
+      this.#memory.made(change);
+      return;
+    }
     const running = this.#running;
     const found = this.#locate(change.real);
     if (running === undefined || change.mark !== running || found === undefined) {
@@ -479,11 +531,12 @@ export class SnapshotChanges implements ChangeRecorder {
   /** Lets go of everything that is kept, as when the conversation is closed. */
   drop(): void {
     this.#kept.clear();
+    this.#memory.drop();
   }
 
   /** Whether anything is kept of a turn. Asked once `files` or `undo` has answered. */
   keeps(turn: string): boolean {
-    return this.#kept.has(turn);
+    return this.#kept.has(turn) || this.#memory.keeps(turn);
   }
 
   /** What is kept of a turn, once the work after the turns that ended is over. */
@@ -517,6 +570,9 @@ export class SnapshotChanges implements ChangeRecorder {
     | 'running'
     | 'nothing-kept'
   > {
+    if (this.#memory.keeps(turn)) {
+      return this.#running === undefined ? this.#memory.files(turn) : 'running';
+    }
     const kept = await this.#keptOf(turn);
     if (typeof kept === 'string') {
       return kept;
@@ -555,6 +611,11 @@ export class SnapshotChanges implements ChangeRecorder {
     unsaved: readonly { readonly folder: string; readonly path: string }[],
     uncertain = false,
   ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept' | 'out-of-date'> {
+    if (this.#memory.keeps(turn)) {
+      return this.#running === undefined
+        ? this.#memory.undo(turn, stamp, unsaved)
+        : Promise.resolve('running');
+    }
     return alone(async () => {
       const kept = await this.#keptOf(turn);
       if (typeof kept === 'string') {

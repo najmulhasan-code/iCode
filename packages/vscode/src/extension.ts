@@ -1,5 +1,6 @@
 import type { ModelProvider, StopReason } from '@icode/protocol';
 import { statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { ChatSession } from './chatSession';
 import {
@@ -103,7 +104,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         return undefined;
       }
       await vscode.workspace.fs.createDirectory(context.globalStorageUri);
-      return storageConfig(context.globalStorageUri.fsPath, folders);
+      // As the disk spells each folder, so that one project has one name
+      // however the editor was given its path.
+      const spelled = await Promise.all(
+        folders.map((folder) => realpath(folder).catch(() => folder)),
+      );
+      return storageConfig(context.globalStorageUri.fsPath, spelled);
     },
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>
