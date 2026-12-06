@@ -28,11 +28,13 @@ export interface KeyFlow {
 
 /** The host of an address, or the address when it is not one. Never more of it: a path could hold a name. */
 function hostOf(address: string): string {
+  let host = '';
   try {
-    return new URL(address).host;
+    ({ host } = new URL(address));
   } catch {
-    return 'the address in your settings';
+    // Not an address: said below.
   }
+  return host === '' ? 'the address in your settings' : host;
 }
 
 /**
@@ -48,7 +50,7 @@ function hostOf(address: string): string {
  * Leaving either box changes nothing.
  */
 export async function askForApiKey(flow: KeyFlow): Promise<void> {
-  const { provider: current, baseUrl } = flow.settings();
+  const { provider: current, baseUrl, model } = flow.settings();
   const picked = await flow.pick(
     MODEL_PROVIDERS.map((provider) => ({
       label: PROVIDER_NAMES[provider],
@@ -78,16 +80,31 @@ export async function askForApiKey(flow: KeyFlow): Promise<void> {
     try {
       await flow.useProvider(provider);
     } catch {
-      flow.warn('The provider could not be changed in your settings, so the key was not saved.');
+      flow.warn(
+        'The provider could not be changed in your settings, so the key was not saved. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been cleared.',
+      );
       return;
     }
   }
-  await flow.store(provider, key);
-  flow.tell(
-    provider === 'openai-compatible' && (changed || flow.settings().model === undefined)
-      ? `The API key for ${PROVIDER_NAMES[provider]} is saved. Set the model name in the setting "icode.model", and the address in "icode.baseUrl" for a server other than OpenAI.`
-      : `The API key for ${PROVIDER_NAMES[provider]} is saved.`,
-  );
+  try {
+    await flow.store(provider, key);
+  } catch {
+    flow.warn(
+      `The API key for ${PROVIDER_NAMES[provider]} could not be saved in the secret storage of VS Code.`,
+    );
+    return;
+  }
+  const saved = `The API key for ${PROVIDER_NAMES[provider]} is saved.`;
+  // What was set for the provider before is gone, and the person is told.
+  const cleared =
+    changed && (baseUrl !== undefined || model !== undefined)
+      ? ` The address and the model in your settings were for ${PROVIDER_NAMES[current]} and were cleared.`
+      : '';
+  const needed =
+    provider === 'openai-compatible' && (changed || model === undefined)
+      ? ' Set the model name in the setting "icode.model", and the address in "icode.baseUrl" for a server other than OpenAI.'
+      : '';
+  flow.tell(`${saved}${cleared}${needed}`);
 }
 
 /** One run at a time: a second request while the boxes are open is dropped. */

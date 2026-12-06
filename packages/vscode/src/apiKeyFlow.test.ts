@@ -69,6 +69,7 @@ describe('asking the person for an API key', () => {
 
     // The settings are changed first: the key is never saved beside an address of the other provider.
     expect(done.slice(0, 2)).toEqual(['use anthropic', 'store anthropic k2']);
+    expect(done[2]).toContain('were for OpenAI or a compatible server and were cleared');
     expect(asked.prompt).toContain('sent only to Anthropic.');
   });
 
@@ -82,6 +83,28 @@ describe('asking the person for an API key', () => {
 
     expect(done).toHaveLength(1);
     expect(done[0]).toMatch(/^warn .*the key was not saved/);
+  });
+
+  it('says so when the key cannot be saved', async () => {
+    const { made, done } = flow({ provider: 'anthropic' }, { pick: 'anthropic', key: 'k' });
+    made.store = () => Promise.reject(new Error('no keyring'));
+
+    await askForApiKey(made);
+
+    expect(done).toEqual([
+      'warn The API key for Anthropic could not be saved in the secret storage of VS Code.',
+    ]);
+  });
+
+  it('names no empty host for an address that has none', async () => {
+    const { made, asked } = flow(
+      { provider: 'openai-compatible', model: 'm', baseUrl: 'localhost:1234/v1' },
+      { pick: 'openai-compatible', key: 'k' },
+    );
+
+    await askForApiKey(made);
+
+    expect(asked.prompt).toContain('sent only to the address in your settings.');
   });
 
   it('says what else is needed after a key for a compatible server', async () => {
