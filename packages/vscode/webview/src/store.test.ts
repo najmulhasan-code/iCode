@@ -732,6 +732,22 @@ describe('how changes are made', () => {
   });
 });
 
+describe('whether a model can be reached', () => {
+  it('is kept as the extension says it, and the key is asked for outside the page', () => {
+    const page = open();
+    expect(page.state().access).toBeNull();
+
+    page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: false } });
+    expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: false });
+
+    page.store.setKey();
+    expect(page.posted.at(-1)).toEqual({ type: 'setKey' });
+
+    page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
+    expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });
+  });
+});
+
 describe('what a reply changed in the files', () => {
   const changes = { key: 4, files: 2, state: 'kept' };
 

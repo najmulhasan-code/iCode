@@ -1,4 +1,4 @@
-import type { ModelProvider, StopReason } from '@icode/protocol';
+import { MODEL_PROVIDERS, type ModelProvider, type StopReason } from '@icode/protocol';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
@@ -15,6 +15,8 @@ import { CoreProcess } from './coreProcess';
 import {
   keepAllowedCommands,
   keepChangeMode,
+  keepProvider,
+  PROVIDER_NAMES,
   readAllowedCommands,
   readChangeMode,
   readModelSettings,
@@ -39,9 +41,22 @@ export interface TestApi {
 }
 
 async function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
-  const { provider } = readModelSettings();
+  // The provider first: a key is of one provider, and is sent to no other.
+  const current = readModelSettings().provider;
+  const picked = await vscode.window.showQuickPick(
+    MODEL_PROVIDERS.map((provider) => ({
+      label: PROVIDER_NAMES[provider],
+      description: provider === current ? 'in use' : '',
+      provider,
+    })),
+    { title: 'iCode: whose API key is it?', ignoreFocusOut: true },
+  );
+  if (picked === undefined) {
+    return;
+  }
+  const { provider } = picked;
   const apiKey = await vscode.window.showInputBox({
-    title: `iCode: API key for ${provider}`,
+    title: `iCode: API key for ${PROVIDER_NAMES[provider]}`,
     prompt: 'The key is kept in the secret storage of VS Code and is sent only to this provider.',
     password: true,
     ignoreFocusOut: true,
@@ -50,7 +65,12 @@ async function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
     return;
   }
   await secrets.store(secretName(provider), apiKey.trim());
-  void vscode.window.showInformationMessage(`The API key for ${provider} is saved.`);
+  if (provider !== current) {
+    await keepProvider(provider);
+  }
+  void vscode.window.showInformationMessage(
+    `The API key for ${PROVIDER_NAMES[provider]} is saved.`,
+  );
 }
 
 async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
@@ -191,8 +211,22 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
+      setKey: () => {
+        void vscode.commands.executeCommand('icode.setApiKey');
+      },
     },
   });
+  // The panel is told whether a key is saved for the provider in use, at
+  // the start and whenever the key or the provider changes.
+  const tellAccess = async (): Promise<void> => {
+    const { provider } = readModelSettings();
+    const key = await context.secrets.get(secretName(provider));
+    panel.setAccess({
+      provider: PROVIDER_NAMES[provider],
+      hasKey: key !== undefined && key !== '',
+    });
+  };
+  void tellAccess();
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -206,7 +240,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
+    context.secrets.onDidChange(() => void tellAccess()),
     vscode.workspace.onDidChangeConfiguration((changed) => {
+      if (changed.affectsConfiguration('icode.provider')) {
+        void tellAccess();
+      }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
       }

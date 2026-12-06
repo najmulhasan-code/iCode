@@ -53,6 +53,7 @@ describe('the extension manifest', () => {
   it.each([
     ['icode.newChat', '$(add)', 'navigation@1'],
     ['icode.chatHistory', '$(history)', 'navigation@2'],
+    ['icode.setApiKey', '$(key)', 'navigation@3'],
   ])('shows %s as an icon in the title bar of the iCode view only', (name, icon, group) => {
     const command = manifest.contributes.commands.find((entry) => entry.command === name);
     expect(command?.icon).toBe(icon);

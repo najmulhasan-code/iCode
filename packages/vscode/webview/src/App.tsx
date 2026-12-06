@@ -94,17 +94,36 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       <div role="status" className="sr-only">
         {working && state.pending.reply === '' ? 'iCode is working' : ''}
       </div>
-      {empty ? <Welcome /> : <Thread store={store} state={state} />}
+      {empty ? <Welcome store={store} state={state} /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
     </div>
   );
 }
 
-function Welcome(): ReactNode {
+function Welcome({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
+  // Without a key no model can be reached, so that comes first.
+  const needsKey = state.access !== null && !state.access.hasKey;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
       <Mark className="moving h-11 w-11" />
-      <p>Describe a task</p>
+      {needsKey ? (
+        <>
+          <p className="max-w-[18rem] text-center">
+            iCode works with your own API key. It is kept in the secret storage of the editor.
+          </p>
+          <button
+            type="button"
+            className="rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
+            onClick={() => {
+              store.setKey();
+            }}
+          >
+            Add API key
+          </button>
+        </>
+      ) : (
+        <p>Describe a task</p>
+      )}
     </div>
   );
 }

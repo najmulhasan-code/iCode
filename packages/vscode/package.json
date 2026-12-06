@@ -55,7 +55,8 @@
       {
         "command": "icode.setApiKey",
         "title": "Set API Key",
-        "category": "iCode"
+        "category": "iCode",
+        "icon": "$(key)"
       },
       {
         "command": "icode.clearApiKey",
@@ -92,6 +93,11 @@
           "command": "icode.chatHistory",
           "when": "view == icode.chat",
           "group": "navigation@2"
+        },
+        {
+          "command": "icode.setApiKey",
+          "when": "view == icode.chat",
+          "group": "navigation@3"
         }
       ]
     },
