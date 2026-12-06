@@ -4,6 +4,7 @@ import { openBuiltinTools } from './builtinTools.js';
 import { type Model, ModelConfigError } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { serve } from './server.js';
+import { listModels } from './modelList.js';
 import { openStore } from './storage.js';
 import { diskFiles } from './storeFiles.js';
 
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
     input: process.stdin as AsyncIterable<string>,
     write: writeToStdout,
     createModel,
+    listModels: (params) => listModels(params),
     openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },

@@ -41,6 +41,10 @@ import {
   type RequestMessage,
   type RequestTiming,
   SET_MODEL_METHOD,
+  LIST_MODELS_METHOD,
+  type ListModelsParams,
+  type ListModelsResult,
+  isListModelsParams,
   type SavedChats,
   type SetModelParams,
   type StopReason,
@@ -73,6 +77,7 @@ import {
   runTurn,
 } from './agentLoop.js';
 import { Conversation } from './conversation.js';
+import { ModelListError } from './modelList.js';
 import type { TurnChanges } from './turnChanges.js';
 import {
   type Model,
@@ -221,6 +226,13 @@ export interface ServerOptions {
    * reported without its message, which could contain the parameters.
    */
   readonly createModel?: (params: SetModelParams) => Model;
+  /**
+   * Asks a provider which models a key can use, for `model/list`. Without
+   * it the request is not offered. It rejects with a `ModelListError` whose
+   * words the client may see. Any other failure is reported without its
+   * message, which could contain the parameters.
+   */
+  readonly listModels?: (params: ListModelsParams) => Promise<ListModelsResult>;
   /**
    * Opens the store of saved chats in the storage the client gives with
    * `initialize`. Without it nothing is saved. It rejects with a
@@ -544,6 +556,32 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     void reply(request.id, {});
+  };
+
+  const listModels = async (request: RequestMessage): Promise<void> => {
+    if (options.listModels === undefined) {
+      await fail(request.id, ErrorCode.MethodNotFound, `unknown method ${request.method}`);
+      return;
+    }
+    // The parameters hold a credential, so they are never logged or echoed.
+    if (!isListModelsParams(request.params)) {
+      await fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'model/list needs a known provider and a key',
+      );
+      return;
+    }
+    try {
+      await reply(request.id, await options.listModels(request.params));
+    } catch (error) {
+      if (error instanceof ModelListError) {
+        await fail(request.id, CoreErrorCode.ModelsNotListed, error.message);
+      } else {
+        log('listing the models failed');
+        await fail(request.id, ErrorCode.InternalError, 'the models could not be listed');
+      }
+    }
   };
 
   const createConversation = (request: RequestMessage): void => {
@@ -1151,6 +1189,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === SET_MODEL_METHOD) {
       setModel(request);
+      return;
+    }
+    if (request.method === LIST_MODELS_METHOD) {
+      void listModels(request);
       return;
     }
     if (request.method === CONVERSATION_CREATE_METHOD) {

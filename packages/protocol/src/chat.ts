@@ -920,6 +920,8 @@ export const CoreErrorCode = {
    * Nothing was changed: the list is to be asked for and looked at again.
    */
   UndoOutOfDate: -32010,
+  /** The provider did not say which models a key can use. The message says why, in words for the person. */
+  ModelsNotListed: -32011,
 } as const;
 
 /**

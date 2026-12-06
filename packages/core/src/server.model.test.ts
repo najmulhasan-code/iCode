@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { createFixedModel } from './fixedModel.js';
 import { type Model, ModelConfigError } from './model.js';
+import { ModelListError } from './modelList.js';
 import { type ServerOptions, serve } from './server.js';
 
 const INITIALIZE = {
@@ -39,7 +40,7 @@ const KEY = 'the-test-credential';
  * answered, then disconnects.
  */
 async function exchange(
-  options: Pick<ServerOptions, 'model' | 'createModel'>,
+  options: Pick<ServerOptions, 'model' | 'createModel' | 'listModels'>,
   requests: readonly { readonly id: number; readonly [field: string]: unknown }[],
 ) {
   const received: Message[] = [];
@@ -212,5 +213,81 @@ describe('chat/send', () => {
     const run = await exchange(recordingFactory(), [INITIALIZE, CREATE, chat(2)]);
 
     expect(run.response(2)).toMatchObject({ error: { code: CoreErrorCode.ModelNotSet } });
+  });
+});
+
+describe('model/list', () => {
+  const list = (id: number, params: unknown) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'model/list',
+    params,
+  });
+
+  it('answers with what the provider lists, and writes the key nowhere', async () => {
+    const asked: unknown[] = [];
+    const { response, written, logged } = await exchange(
+      {
+        listModels: (params) => {
+          asked.push(params);
+          return Promise.resolve({ models: [{ id: 'm1', name: 'M one' }], default: 'm1' });
+        },
+      },
+      [INITIALIZE, list(2, { provider: 'anthropic', apiKey: KEY })],
+    );
+
+    expect(response(2)).toMatchObject({
+      result: { models: [{ id: 'm1', name: 'M one' }], default: 'm1' },
+    });
+    expect(asked).toEqual([{ provider: 'anthropic', apiKey: KEY }]);
+    expect(written).not.toContain(KEY);
+    expect(logged.join(' ')).not.toContain(KEY);
+  });
+
+  it('refuses parameters that are not a provider and a key, or that name a model', async () => {
+    const { response } = await exchange({ listModels: () => Promise.resolve({ models: [] }) }, [
+      INITIALIZE,
+      list(2, { provider: 'anthropic' }),
+      list(3, { provider: 'anthropic', apiKey: KEY, model: 'm' }),
+    ]);
+
+    expect(response(2)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
+    expect(response(3)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
+  });
+
+  it('passes on why the provider did not list, and nothing of any other failure', async () => {
+    let call = 0;
+    const { response, written } = await exchange(
+      {
+        listModels: () => {
+          call += 1;
+          return Promise.reject(
+            call === 1
+              ? new ModelListError('the provider rejected the API key')
+              : new Error(`failed with ${KEY}`),
+          );
+        },
+      },
+      [
+        INITIALIZE,
+        list(2, { provider: 'anthropic', apiKey: KEY }),
+        list(3, { provider: 'anthropic', apiKey: KEY }),
+      ],
+    );
+
+    expect(response(2)).toMatchObject({
+      error: { code: CoreErrorCode.ModelsNotListed, message: 'the provider rejected the API key' },
+    });
+    expect(response(3)).toMatchObject({ error: { code: ErrorCode.InternalError } });
+    expect(written).not.toContain(KEY);
+  });
+
+  it('is not offered by a core that cannot list', async () => {
+    const { response } = await exchange({}, [
+      INITIALIZE,
+      list(2, { provider: 'anthropic', apiKey: KEY }),
+    ]);
+
+    expect(response(2)).toMatchObject({ error: { code: ErrorCode.MethodNotFound } });
   });
 });
