@@ -298,7 +298,14 @@ export class ChatStore {
         return;
       case 'access':
         if (typeof data.access.provider === 'string' && typeof data.access.hasKey === 'boolean') {
-          this.#set({ access: { provider: data.access.provider, hasKey: data.access.hasKey } });
+          const model: unknown = data.access.model;
+          this.#set({
+            access: {
+              provider: data.access.provider,
+              hasKey: data.access.hasKey,
+              ...(typeof model === 'string' && model !== '' ? { model } : {}),
+            },
+          });
         }
         return;
       case 'changes':
@@ -392,6 +399,11 @@ export class ChatStore {
   /** The person asked to set the key of their provider. The editor asks for it, outside the page. */
   setKey(): void {
     this.#post({ type: 'setKey' });
+  }
+
+  /** The person asked to choose the model. The editor shows the list, outside the page. */
+  chooseModel(): void {
+    this.#post({ type: 'chooseModel' });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

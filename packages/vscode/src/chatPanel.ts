@@ -124,6 +124,8 @@ export interface PanelActions {
    * box for secrets. The key never passes through a page.
    */
   setKey?(): void;
+  /** Lets the person choose the model, in a list of the editor. */
+  chooseModel?(): void;
 }
 
 /** What the controller needs to decide about changes to the person's files. */
@@ -485,6 +487,8 @@ export class ChatPanelController {
       }
     } else if (message.type === 'setKey') {
       this.#actions?.setKey?.();
+    } else if (message.type === 'chooseModel') {
+      this.#actions?.chooseModel?.();
     } else if (message.type === 'discard' && typeof message.key === 'number') {
       void this.#askDiscard(message.chat, message.key);
     } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {

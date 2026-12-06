@@ -993,6 +993,19 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               />
             </span>
           )}
+          {state.access?.hasKey === true && state.access.model !== undefined && (
+            <button
+              type="button"
+              title={`Model: ${state.access.model}. Click to choose another.`}
+              aria-label={`Model: ${state.access.model}. Choose another.`}
+              onClick={() => {
+                store.chooseModel();
+              }}
+              className="text-button max-w-[45%] truncate rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+            >
+              {state.access.model}
+            </button>
+          )}
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {working ? (

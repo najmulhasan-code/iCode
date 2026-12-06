@@ -1447,6 +1447,9 @@ describe('whether a model can be reached', () => {
         setKey: () => {
           asked += 1;
         },
+        chooseModel: () => {
+          asked += 10;
+        },
       },
     });
     controller.setAccess({ provider: 'Anthropic', hasKey: false });
@@ -1459,6 +1462,9 @@ describe('whether a model can be reached', () => {
 
     controller.handle(port, { type: 'setKey' });
     expect(asked).toBe(1);
+
+    controller.handle(port, { type: 'chooseModel' });
+    expect(asked).toBe(11);
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });

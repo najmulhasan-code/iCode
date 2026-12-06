@@ -11,11 +11,13 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
-import { askForApiKey, latestOnly, oneAtATime, PROVIDER_NAMES } from './apiKeyFlow';
+import { askForApiKey, latestOnly, PROVIDER_NAMES, sharedGate } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
+import { chooseModel, listModelsVia, modelLabel, type ModelItem } from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
+  keepModel,
   useProvider,
   readAllowedCommands,
   readChangeMode,
@@ -51,6 +53,67 @@ function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
     useProvider,
     tell: (message) => void vscode.window.showInformationMessage(message),
     warn: (message) => void vscode.window.showWarningMessage(message),
+  });
+}
+
+/** A list of the editor that is shown at once and fills when the models are there. */
+function pickModel(options: {
+  readonly title: string;
+  readonly placeHolder: string;
+  readonly first: readonly ModelItem[];
+  readonly loaded: Promise<{ readonly items: readonly ModelItem[]; readonly placeHolder: string }>;
+}): Promise<ModelItem | undefined> {
+  return new Promise((resolve) => {
+    const list = vscode.window.createQuickPick<
+      vscode.QuickPickItem & { readonly item: ModelItem }
+    >();
+    let open = true;
+    list.title = options.title;
+    list.placeholder = options.placeHolder;
+    list.matchOnDescription = true;
+    list.ignoreFocusOut = true;
+    list.busy = true;
+    const lines = (items: readonly ModelItem[]) =>
+      items.map((item) => ({
+        label: item.label,
+        description: item.description,
+        // A name can always be typed, whatever the person filters by.
+        alwaysShow: item.kind === 'type',
+        item,
+      }));
+    list.items = lines(options.first);
+    options.loaded.then(
+      (loaded) => {
+        if (!open) {
+          return;
+        }
+        list.items = lines(loaded.items);
+        // The list opens on the model in use, unless the person is typing.
+        const inUse = list.items.find((line) => line.item.kind === 'model' && line.item.inUse);
+        if (inUse !== undefined && list.value === '') {
+          list.activeItems = [inUse];
+        }
+        list.placeholder = loaded.placeHolder;
+        list.busy = false;
+      },
+      () => {
+        list.busy = false;
+      },
+    );
+    list.onDidAccept(() => {
+      const picked = list.selectedItems[0];
+      if (picked !== undefined) {
+        resolve(picked.item);
+        list.hide();
+      }
+    });
+    list.onDidHide(() => {
+      open = false;
+      // Has no effect after a pick.
+      resolve(undefined);
+      list.dispose();
+    });
+    list.show();
   });
 }
 
@@ -197,6 +260,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       setKey: () => {
         void vscode.commands.executeCommand('icode.setApiKey');
       },
+      chooseModel: () => {
+        void vscode.commands.executeCommand('icode.chooseModel');
+      },
     },
   });
   // The panel is told whether a key is saved for the provider in use, at
@@ -204,15 +270,20 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
-      const { provider } = readModelSettings();
+      const { provider, model } = readModelSettings();
       const key = await context.secrets.get(secretName(provider));
-      return { provider: PROVIDER_NAMES[provider], hasKey: key !== undefined && key !== '' };
+      return {
+        provider: PROVIDER_NAMES[provider],
+        hasKey: key !== undefined && key !== '',
+        model: modelLabel(provider, model),
+      };
     },
     (access) => {
       panel.setAccess(access);
     },
   );
   tellAccess();
+  const boxes = sharedGate();
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -228,17 +299,54 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
     context.secrets.onDidChange(tellAccess),
     vscode.workspace.onDidChangeConfiguration((changed) => {
-      if (changed.affectsConfiguration('icode.provider')) {
+      if (
+        changed.affectsConfiguration('icode.provider') ||
+        changed.affectsConfiguration('icode.model')
+      ) {
         tellAccess();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
       }
     }),
-    // One set of boxes at a time, whoever asks: a second request does not close the first.
+    // One set of boxes at a time, whoever asks and for the key or the model:
+    // a second request does not close the first, and the settings one flow
+    // read are not changed under it by the other.
     vscode.commands.registerCommand(
       'icode.setApiKey',
-      oneAtATime(() => setApiKey(context.secrets)),
+      boxes(() => setApiKey(context.secrets)),
+    ),
+    vscode.commands.registerCommand(
+      'icode.chooseModel',
+      boxes(() =>
+        chooseModel({
+          settings: readModelSettings,
+          readKey: (provider) => context.secrets.get(secretName(provider)),
+          list: async (params, signal) => {
+            let session;
+            try {
+              session = await core.session();
+            } catch (error) {
+              // Why the core did not start is in the log, and is not shown in the list.
+              throw new Error('the models could not be listed', { cause: error });
+            }
+            return listModelsVia(session.connection, params, signal);
+          },
+          pick: pickModel,
+          askName: ({ validate, ...options }) =>
+            vscode.window.showInputBox({
+              ...options,
+              ignoreFocusOut: true,
+              validateInput: validate,
+            }),
+          keepModel,
+          // Once this flow has ended: the two share one set of boxes.
+          askKey: () => {
+            setTimeout(() => void vscode.commands.executeCommand('icode.setApiKey'), 0);
+          },
+          warn: (message) => void vscode.window.showWarningMessage(message),
+        }),
+      ),
     ),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
     // One step to the chat from the title bar of an open editor, also while

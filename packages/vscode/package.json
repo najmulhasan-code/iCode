@@ -59,6 +59,11 @@
         "icon": "$(key)"
       },
       {
+        "command": "icode.chooseModel",
+        "title": "Choose Model",
+        "category": "iCode"
+      },
+      {
         "command": "icode.clearApiKey",
         "title": "Remove API Key",
         "category": "iCode"

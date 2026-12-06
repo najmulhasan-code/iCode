@@ -172,12 +172,14 @@ export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
 
 /**
  * Whether iCode can reach a model: the provider the person's settings
- * name, and whether a key for it is saved. The key itself is never told to
+ * name, whether a key for it is saved, and the model. The key itself is never told to
  * a page.
  */
 export interface ModelAccess {
   readonly provider: string;
   readonly hasKey: boolean;
+  /** The model in use as the person reads it, or words for none being chosen. */
+  readonly model?: string;
 }
 
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */
