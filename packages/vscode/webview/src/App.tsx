@@ -996,7 +996,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               type="button"
-              title="The model iCode uses. Click to choose another."
+              title={`Model: ${state.access.model}. Click to choose another.`}
+              aria-label={`Model: ${state.access.model}. Choose another.`}
               onClick={() => {
                 store.chooseModel();
               }}

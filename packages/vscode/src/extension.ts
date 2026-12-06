@@ -11,9 +11,9 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
-import { askForApiKey, latestOnly, oneAtATime, PROVIDER_NAMES } from './apiKeyFlow';
+import { askForApiKey, latestOnly, PROVIDER_NAMES, sharedGate } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
-import { chooseModel, listModelsVia, type ModelItem } from './modelPicker';
+import { chooseModel, listModelsVia, modelLabel, type ModelItem } from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
@@ -60,6 +60,7 @@ function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
 function pickModel(options: {
   readonly title: string;
   readonly placeHolder: string;
+  readonly first: readonly ModelItem[];
   readonly loaded: Promise<{ readonly items: readonly ModelItem[]; readonly placeHolder: string }>;
 }): Promise<ModelItem | undefined> {
   return new Promise((resolve) => {
@@ -72,20 +73,33 @@ function pickModel(options: {
     list.matchOnDescription = true;
     list.ignoreFocusOut = true;
     list.busy = true;
-    void options.loaded.then((loaded) => {
-      if (!open) {
-        return;
-      }
-      list.items = loaded.items.map((item) => ({
+    const lines = (items: readonly ModelItem[]) =>
+      items.map((item) => ({
         label: item.label,
         description: item.description,
         // A name can always be typed, whatever the person filters by.
         alwaysShow: item.kind === 'type',
         item,
       }));
-      list.placeholder = loaded.placeHolder;
-      list.busy = false;
-    });
+    list.items = lines(options.first);
+    options.loaded.then(
+      (loaded) => {
+        if (!open) {
+          return;
+        }
+        list.items = lines(loaded.items);
+        // The list opens on the model in use, unless the person is typing.
+        const inUse = list.items.find((line) => line.item.kind === 'model' && line.item.inUse);
+        if (inUse !== undefined && list.value === '') {
+          list.activeItems = [inUse];
+        }
+        list.placeholder = loaded.placeHolder;
+        list.busy = false;
+      },
+      () => {
+        list.busy = false;
+      },
+    );
     list.onDidAccept(() => {
       const picked = list.selectedItems[0];
       if (picked !== undefined) {
@@ -261,8 +275,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       return {
         provider: PROVIDER_NAMES[provider],
         hasKey: key !== undefined && key !== '',
-        // Anthropic has a model that is used when none is chosen.
-        model: model ?? (provider === 'anthropic' ? 'Default model' : 'Choose a model'),
+        model: modelLabel(provider, model),
       };
     },
     (access) => {
@@ -270,6 +283,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
   );
   tellAccess();
+  const boxes = sharedGate();
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -295,24 +309,40 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         panel.setMode(readChangeMode());
       }
     }),
-    // One set of boxes at a time, whoever asks: a second request does not close the first.
+    // One set of boxes at a time, whoever asks and for the key or the model:
+    // a second request does not close the first, and the settings one flow
+    // read are not changed under it by the other.
     vscode.commands.registerCommand(
       'icode.setApiKey',
-      oneAtATime(() => setApiKey(context.secrets)),
+      boxes(() => setApiKey(context.secrets)),
     ),
     vscode.commands.registerCommand(
       'icode.chooseModel',
-      oneAtATime(() =>
+      boxes(() =>
         chooseModel({
           settings: readModelSettings,
           readKey: (provider) => context.secrets.get(secretName(provider)),
-          list: async (params, signal) =>
-            listModelsVia((await core.session()).connection, params, signal),
+          list: async (params, signal) => {
+            let session;
+            try {
+              session = await core.session();
+            } catch (error) {
+              // Why the core did not start is in the log, and is not shown in the list.
+              throw new Error('the models could not be listed', { cause: error });
+            }
+            return listModelsVia(session.connection, params, signal);
+          },
           pick: pickModel,
-          askName: (options) => vscode.window.showInputBox({ ...options, ignoreFocusOut: true }),
+          askName: ({ validate, ...options }) =>
+            vscode.window.showInputBox({
+              ...options,
+              ignoreFocusOut: true,
+              validateInput: validate,
+            }),
           keepModel,
+          // Once this flow has ended: the two share one set of boxes.
           askKey: () => {
-            void vscode.commands.executeCommand('icode.setApiKey');
+            setTimeout(() => void vscode.commands.executeCommand('icode.setApiKey'), 0);
           },
           warn: (message) => void vscode.window.showWarningMessage(message),
         }),

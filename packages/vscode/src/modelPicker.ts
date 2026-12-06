@@ -18,6 +18,8 @@ export type ModelItem =
       readonly id: string;
       readonly label: string;
       readonly description: string;
+      /** Set on the model iCode uses now. */
+      readonly inUse?: true;
     }
   | { readonly kind: 'type'; readonly label: string; readonly description: string };
 
@@ -44,6 +46,8 @@ export interface ModelPickFlow {
   pick(options: {
     readonly title: string;
     readonly placeHolder: string;
+    /** The lines shown while the provider is asked. */
+    readonly first: readonly ModelItem[];
     readonly loaded: Promise<ModelItems>;
   }): Promise<ModelItem | undefined>;
   /** Asks for the name of a model in a box. */
@@ -51,6 +55,8 @@ export interface ModelPickFlow {
     readonly title: string;
     readonly prompt: string;
     readonly value: string;
+    /** Says what is wrong with a name, or nothing when it can be kept. */
+    readonly validate: (value: string) => string | undefined;
   }): PromiseLike<string | undefined>;
   /** Keeps the model in the person's own settings. */
   keepModel(model: string): PromiseLike<void>;
@@ -65,6 +71,38 @@ const TYPE: ModelItem = {
   description: 'for a model that is not listed',
 };
 
+/** The longest name of a model that is kept. */
+const MAX_NAME = 200;
+
+/** What is wrong with a model name a person typed, or nothing. */
+export function nameProblem(value: string): string | undefined {
+  const name = value.trim();
+  if (name.length > MAX_NAME) {
+    return `A model name has at most ${String(MAX_NAME)} characters.`;
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)) {
+    return 'A model name is one line of plain text.';
+  }
+  return undefined;
+}
+
+/**
+ * The model as the chat box names it. Anthropic has a model that is used
+ * when none is chosen. Another provider needs one to be chosen.
+ */
+export function modelLabel(provider: ModelProvider, model: string | undefined): string {
+  return model ?? (provider === 'anthropic' ? 'Default model' : 'Choose a model');
+}
+
+/**
+ * Text of a provider as a list of the editor shows it. The editor draws
+ * `$(name)` as an icon, so the two characters that begin one are parted.
+ */
+function plain(text: string): string {
+  return text.replaceAll('$(', '$ (');
+}
+
 /** The words of a failure as a sentence of their own. */
 function sentence(words: string): string {
   return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`;
@@ -75,15 +113,16 @@ export function modelItems(listed: ListModelsResult, current: string | undefined
   const inUse = current ?? listed.default;
   const items: ModelItem[] = listed.models.map((model) => {
     const marks = [
-      ...(model.name === undefined ? [] : [model.id]),
+      ...(model.name === undefined ? [] : [plain(model.id)]),
       ...(model.id === inUse ? ['in use'] : []),
       ...(model.id === listed.default ? ['default'] : []),
     ];
     return {
       kind: 'model',
       id: model.id,
-      label: model.name ?? model.id,
+      label: plain(model.name ?? model.id),
       description: marks.join(', '),
+      ...(model.id === inUse ? { inUse: true as const } : {}),
     };
   });
   return {
@@ -137,6 +176,7 @@ export async function chooseModel(flow: ModelPickFlow): Promise<void> {
     picked = await flow.pick({
       title: 'iCode: choose the model',
       placeHolder: 'Asking the provider for its models',
+      first: [TYPE],
       loaded,
     });
   } finally {
@@ -154,9 +194,10 @@ export async function chooseModel(flow: ModelPickFlow): Promise<void> {
       title: 'iCode: model name',
       prompt: 'The name of the model as the provider spells it.',
       value: settings.model ?? '',
+      validate: nameProblem,
     });
     model = typed?.trim() ?? '';
-    if (model === '') {
+    if (model === '' || nameProblem(model) !== undefined) {
       return;
     }
   }
@@ -193,14 +234,15 @@ export async function listModelsVia(
   params: ListModelsParams,
   signal: AbortSignal,
 ): Promise<ListModelsResult> {
+  // Nothing is sent, the key least of all, for a list nobody waits for.
+  if (signal.aborted) {
+    throw new Error('listing the models was stopped');
+  }
   const sent = connection.send(LIST_MODELS_METHOD, params);
   const cancel = (): void => {
     connection.notify(CANCEL_METHOD, { id: sent.id });
   };
   signal.addEventListener('abort', cancel, { once: true });
-  if (signal.aborted) {
-    cancel();
-  }
   let answer: unknown;
   try {
     answer = await sent.response;

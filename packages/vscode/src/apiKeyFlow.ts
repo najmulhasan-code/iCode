@@ -107,10 +107,13 @@ export async function askForApiKey(flow: KeyFlow): Promise<void> {
   flow.tell(`${saved}${cleared}${needed}`);
 }
 
-/** One run at a time: a second request while the boxes are open is dropped. */
-export function oneAtATime(run: () => Promise<void>): () => Promise<void> {
+/**
+ * One run at a time among everything that is wrapped by the same gate: a
+ * request while another of them runs is dropped.
+ */
+export function sharedGate(): (run: () => Promise<void>) => () => Promise<void> {
   let open = false;
-  return async () => {
+  return (run) => async () => {
     if (open) {
       return;
     }

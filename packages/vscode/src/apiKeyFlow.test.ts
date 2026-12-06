@@ -1,6 +1,6 @@
 import type { ModelProvider } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { askForApiKey, type KeyFlow, latestOnly, oneAtATime } from './apiKeyFlow';
+import { askForApiKey, type KeyFlow, latestOnly, sharedGate } from './apiKeyFlow';
 
 function flow(
   settings: { provider: ModelProvider; model?: string; baseUrl?: string },
@@ -129,23 +129,29 @@ describe('asking the person for an API key', () => {
 });
 
 describe('one run at a time', () => {
-  it('drops a request while a run is open, and takes the next after it', async () => {
+  it('drops a request while a run of the same gate is open, and takes the next after it', async () => {
     let finish: () => void = () => undefined;
-    let runs = 0;
-    const run = oneAtATime(() => {
-      runs += 1;
+    const ran: string[] = [];
+    const gate = sharedGate();
+    const key = gate(() => {
+      ran.push('key');
       return new Promise<void>((resolve) => {
         finish = resolve;
       });
     });
+    const model = gate(() => {
+      ran.push('model');
+      return Promise.resolve();
+    });
 
-    const first = run();
-    await run();
-    expect(runs).toBe(1);
+    const first = key();
+    await model();
+    await key();
+    expect(ran).toEqual(['key']);
     finish();
     await first;
-    void run();
-    expect(runs).toBe(2);
+    await model();
+    expect(ran).toEqual(['key', 'model']);
   });
 });
 

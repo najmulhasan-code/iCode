@@ -13,6 +13,8 @@ import {
   type ModelItems,
   type ModelPickFlow,
   modelItems,
+  modelLabel,
+  nameProblem,
 } from './modelPicker';
 
 interface Settings {
@@ -30,13 +32,22 @@ function flow(
     /** Picks a line of the list once it has filled. Without it the person leaves. */
     pick?: (shown: ModelItems) => ModelItem | undefined;
     name?: string;
+    /** Leaves the list before the provider has answered. */
+    leaveEarly?: boolean;
     /** What the settings say once the person has chosen. */
     later?: Settings;
     failKeep?: boolean;
   },
 ) {
   const done: string[] = [];
-  const seen: { params?: ListModelsParams; signal?: AbortSignal; shown?: ModelItems } = {};
+  const seen: {
+    params?: ListModelsParams;
+    signal?: AbortSignal;
+    shown?: ModelItems;
+    first?: readonly ModelItem[];
+    /** Whether the list was told to stop while it was still shown. */
+    stoppedWhileShown?: boolean;
+  } = {};
   let current = settings;
   const made: ModelPickFlow = {
     settings: () => current,
@@ -44,15 +55,34 @@ function flow(
     list: (params, signal) => {
       seen.params = params;
       seen.signal = signal;
+      if (answers.leaveEarly === true) {
+        // As a provider that answers only when it is told to stop.
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(new Error('listing the models was stopped'));
+          });
+        });
+      }
       const listed = answers.listed ?? { models: [] };
       return listed instanceof Error ? Promise.reject(listed) : Promise.resolve(listed);
     },
-    pick: async ({ loaded }) => {
+    pick: async ({ first, loaded }) => {
+      seen.first = first;
+      if (answers.leaveEarly === true) {
+        seen.stoppedWhileShown = seen.signal?.aborted === true;
+        return undefined;
+      }
       seen.shown = await loaded;
+      seen.stoppedWhileShown = seen.signal?.aborted === true;
       current = answers.later ?? current;
       return answers.pick?.(seen.shown);
     },
-    askName: () => Promise.resolve(answers.name),
+    askName: ({ validate }) =>
+      Promise.resolve(
+        answers.name !== undefined && validate(answers.name) !== undefined
+          ? undefined
+          : answers.name,
+      ),
     keepModel: (model) => {
       if (answers.failKeep === true) {
         return Promise.reject(new Error('read-only settings'));
@@ -78,7 +108,13 @@ describe('the lines of the list of models', () => {
   it('name each model, mark the default as in use when none is set, and end with typing a name', () => {
     expect(modelItems(LISTED, undefined)).toEqual({
       items: [
-        { kind: 'model', id: 'model-b', label: 'Model B', description: 'model-b, in use, default' },
+        {
+          kind: 'model',
+          id: 'model-b',
+          label: 'Model B',
+          description: 'model-b, in use, default',
+          inUse: true,
+        },
         { kind: 'model', id: 'model-a', label: 'model-a', description: '' },
         { kind: 'type', label: 'Type a model name', description: 'for a model that is not listed' },
       ],
@@ -92,6 +128,18 @@ describe('the lines of the list of models', () => {
     expect(items.map((item) => item.description).slice(0, 2)).toEqual([
       'model-b, default',
       'in use',
+    ]);
+  });
+
+  it('part the characters that would be drawn as an icon, and keep the id as it is', () => {
+    const { items } = modelItems(
+      { models: [{ id: '$(trash)', name: '$(warning) Named' }, { id: 'a$(b)' }] },
+      undefined,
+    );
+
+    expect(items.slice(0, 2)).toEqual([
+      { kind: 'model', id: '$(trash)', label: '$ (warning) Named', description: '$ (trash)' },
+      { kind: 'model', id: 'a$(b)', label: 'a$ (b)', description: '' },
     ]);
   });
 
@@ -127,13 +175,52 @@ describe('choosing the model', () => {
     expect(seen.params).toBeUndefined();
   });
 
-  it('changes nothing when the person leaves the list, and stops a list that is asked for', async () => {
+  it('changes nothing when the person leaves a list that has filled', async () => {
     const { made, done, seen } = flow({ provider: 'anthropic' }, { key: 'k', listed: LISTED });
 
     await chooseModel(made);
 
     expect(done).toEqual([]);
+    expect(seen.stoppedWhileShown).toBe(false);
+  });
+
+  it('offers a name to be typed while the provider is asked, and stops the asking when the person leaves', async () => {
+    const { made, done, seen } = flow({ provider: 'anthropic' }, { key: 'k', leaveEarly: true });
+
+    await chooseModel(made);
+
+    expect(seen.first?.map((item) => item.kind)).toEqual(['type']);
+    expect(seen.stoppedWhileShown).toBe(false);
     expect(seen.signal?.aborted).toBe(true);
+    expect(done).toEqual([]);
+  });
+
+  it('keeps no name that is not one line of plain text', async () => {
+    const { made, done } = flow(
+      { provider: 'anthropic' },
+      { key: 'k', listed: LISTED, pick: typeLine, name: 'two\nlines' },
+    );
+
+    await chooseModel(made);
+
+    expect(done).toEqual([]);
+  });
+
+  it('keeps nothing when only the address changed while the list was open', async () => {
+    const { made, done } = flow(
+      { provider: 'openai-compatible', baseUrl: 'https://one.example/v1' },
+      {
+        key: 'k',
+        listed: LISTED,
+        pick: line('model-a'),
+        later: { provider: 'openai-compatible', baseUrl: 'https://two.example/v1' },
+      },
+    );
+
+    await chooseModel(made);
+
+    expect(done).toHaveLength(1);
+    expect(done[0]).toContain('was not changed');
   });
 
   it('keeps a name that is typed, trimmed', async () => {
@@ -216,6 +303,24 @@ describe('choosing the model', () => {
   });
 });
 
+describe('a model name that is typed', () => {
+  it('is one line of plain text of a bounded length', () => {
+    expect(nameProblem(' my-model:latest ')).toBeUndefined();
+    expect(nameProblem('x'.repeat(200))).toBeUndefined();
+    expect(nameProblem('x'.repeat(201))).toContain('at most 200');
+    expect(nameProblem('two\nlines')).toContain('one line');
+    expect(nameProblem('a\u2028b')).toContain('one line');
+  });
+});
+
+describe('the model as the chat box names it', () => {
+  it('is the one chosen, or words for none', () => {
+    expect(modelLabel('anthropic', 'model-a')).toBe('model-a');
+    expect(modelLabel('anthropic', undefined)).toBe('Default model');
+    expect(modelLabel('openai-compatible', undefined)).toBe('Choose a model');
+  });
+});
+
 describe('asking the core for the models', () => {
   const PARAMS: ListModelsParams = { provider: 'anthropic', apiKey: 'k-secret' };
 
@@ -262,6 +367,28 @@ describe('asking the core for the models', () => {
 
     expect(notified).toEqual([{ method: '$/cancel', params: { id: 7 } }]);
     expect(((await listing) as Error).message).toBe('listing the models was stopped');
+  });
+
+  it('sends nothing for a list that was stopped before', async () => {
+    const { made, sent, notified } = connection(Promise.resolve(LISTED));
+
+    const failed: unknown = await listModelsVia(made, PARAMS, AbortSignal.abort()).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((failed as Error).message).toBe('listing the models was stopped');
+    expect(sent).toEqual([]);
+    expect(notified).toEqual([]);
+  });
+
+  it('tells the core nothing when the signal is aborted after the answer', async () => {
+    const { made, notified } = connection(Promise.resolve(LISTED));
+    const stop = new AbortController();
+
+    await listModelsVia(made, PARAMS, stop.signal);
+    stop.abort();
+
+    expect(notified).toEqual([]);
   });
 
   it('passes on the words of the core about the provider, and of no other failure', async () => {
