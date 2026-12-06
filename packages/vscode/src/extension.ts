@@ -186,29 +186,32 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       },
       saveKey: (key, place) => {
         // One after another: the steps of two saves never mix.
-        saves = saves.then(() =>
-          saveKey(
-            {
-              settings: readModelSettings,
-              forget: (provider) => context.secrets.delete(secretName(provider)),
-              pointAt,
-              store: (provider, secret) => context.secrets.store(secretName(provider), secret),
-              tell: (message) => void vscode.window.showInformationMessage(message),
-              warn: (message) => void vscode.window.showWarningMessage(message),
-            },
-            key,
-            place,
-          ).then(
-            (saved) => {
-              // A server needs its model chosen: the list opens for it.
-              const now = readModelSettings();
-              if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
-                void late.choice?.open();
-              }
-            },
-            () => undefined,
-          ),
-        );
+        saves = saves
+          .then(() =>
+            saveKey(
+              {
+                settings: readModelSettings,
+                forget: (provider) => context.secrets.delete(secretName(provider)),
+                pointAt,
+                store: (provider, secret) => context.secrets.store(secretName(provider), secret),
+                tell: (message) => void vscode.window.showInformationMessage(message),
+                warn: (message) => void vscode.window.showWarningMessage(message),
+              },
+              key,
+              place,
+            ).then(
+              (saved) => {
+                // A server needs its model chosen: the list opens for it.
+                const now = readModelSettings();
+                if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
+                  void late.choice?.open();
+                }
+              },
+              () => undefined,
+            ),
+          )
+          // Nothing that goes wrong with one save keeps the next from running.
+          .catch(() => undefined);
       },
       models: {
         open: () => void late.choice?.open(true),

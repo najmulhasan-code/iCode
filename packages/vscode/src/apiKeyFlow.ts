@@ -92,11 +92,18 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
   }
   // A line of a settings file, or a key in quotes, is not a key: what
   // stands around the key would be sent with it, and would hide whose it is.
-  if (/[\s"'`=]/.test(key) || /.sk-ant-/.test(key)) {
+  // An equals sign is part of a key only at its end.
+  if (/[\s"'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
     host.warn('Paste the key alone, without a name, quotes or spaces. The key was not saved.');
     return false;
   }
   const owner = keyOwner(key);
+  if (key.startsWith('sk-admin-') && place.kind !== 'server') {
+    host.warn(
+      'This is a key for managing an OpenAI account, which no model answers to. The key was not saved.',
+    );
+    return false;
+  }
   let provider: ModelProvider;
   let baseUrl: string | undefined;
   let name: string;
@@ -128,10 +135,17 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
   if (moved) {
     try {
       await host.forget(provider);
+    } catch {
+      host.warn(
+        `The key that was saved before for ${PROVIDER_NAMES[provider]} could not be removed, so nothing was changed and the new key was not saved.`,
+      );
+      return false;
+    }
+    try {
       await host.pointAt(provider, baseUrl);
     } catch {
       host.warn(
-        `Your settings could not be changed, so the key was not saved. The key that was saved before for ${PROVIDER_NAMES[provider]} was removed. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been changed.`,
+        `Your settings could not be changed, so the key was not saved. A key that was saved before for ${PROVIDER_NAMES[provider]} was removed. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been changed.`,
       );
       return false;
     }
@@ -144,7 +158,8 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
   }
   // What was set for the place before is gone, and the person is told.
   const gone = [
-    ...(moved && before.baseUrl !== undefined ? ['address'] : []),
+    // An address the person gave now took the place of the one before, and they know it.
+    ...(moved && before.baseUrl !== undefined && baseUrl === undefined ? ['address'] : []),
     ...(moved && before.model !== undefined ? ['model'] : []),
   ];
   host.tell(

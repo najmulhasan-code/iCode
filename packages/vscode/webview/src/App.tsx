@@ -1134,8 +1134,8 @@ function KeyForm({
             const value = event.target.value.trim();
             const whose = keyOwner(value);
             setTyped({ filled: value !== '', ...(whose === undefined ? {} : { owner: whose }) });
-            // Another key is another question: OpenAI said for one key is not said for the next.
-            if (whose !== typed.owner && said === 'company') {
+            // Another key is another question: OpenAI said for what stood here is not said for what stands now.
+            if (said === 'company') {
               setSaid(undefined);
             }
           }}
@@ -1374,8 +1374,16 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       element.style.height = `${String(Math.min(element.scrollHeight, 200))}px`;
     }
   }, [state.draft]);
+  // Never while the key is typed: the cursor in the message would close
+  // the form, and a key pasted then would land in the message.
+  const keyTyped = useRef(state.keyForm);
   useEffect(() => {
-    input.current?.focus();
+    keyTyped.current = state.keyForm;
+  }, [state.keyForm]);
+  useEffect(() => {
+    if (!keyTyped.current) {
+      input.current?.focus();
+    }
   }, [state.focusComposer]);
   // After a reply the cursor comes back here, unless the person has put it
   // somewhere else, such as on a line of the reply they opened.

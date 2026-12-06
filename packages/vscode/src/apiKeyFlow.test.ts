@@ -16,12 +16,18 @@ const OPENAI_KEY = 'sk-proj-test';
 const PLAIN_KEY = 'sk-plain-test';
 
 /** An editor that does as told, and a record of what was done, in order. */
-function host(settings: Settings, fail: { point?: boolean; store?: boolean } = {}) {
+function host(
+  settings: Settings,
+  fail: { forget?: boolean; point?: boolean; store?: boolean } = {},
+) {
   const done: string[] = [];
   const state = { settings };
   const made: KeySaveHost = {
     settings: () => state.settings,
     forget: (provider) => {
+      if (fail.forget === true) {
+        return Promise.reject(new Error('no secret storage'));
+      }
       done.push(`forget ${provider}`);
       return Promise.resolve();
     },
@@ -158,6 +164,49 @@ describe('saving a key', () => {
 
     expect(done[0]).toBe('forget openai-compatible');
     expect(done[1]).toContain('was removed');
+  });
+
+  it('changes nothing when the key that was saved before could not be removed', async () => {
+    const { made, done } = host({ provider: 'anthropic' }, { forget: true });
+
+    expect(await saveKey(made, PLAIN_KEY, OPENAI)).toBe(false);
+
+    expect(done).toHaveLength(1);
+    expect(done[0]).toContain('could not be removed, so nothing was changed');
+  });
+
+  it('takes a key that ends in equals signs, and none with one inside', async () => {
+    const { made, done } = host({ provider: 'openai-compatible' });
+
+    expect(await saveKey(made, 'abc==', OPENAI)).toBe(true);
+    expect(await saveKey(made, 'a=bc', OPENAI)).toBe(false);
+
+    expect(done[0]).toBe('store openai-compatible abc==');
+    expect(done[2]).toContain('Paste the key alone');
+  });
+
+  it('saves a key for managing an account only for a server the person names', async () => {
+    const { made, done } = host({ provider: 'openai-compatible' });
+
+    expect(await saveKey(made, 'sk-admin-x', OPENAI)).toBe(false);
+    expect(await saveKey(made, 'sk-admin-x', KNOWN)).toBe(false);
+
+    expect(done).toHaveLength(2);
+    expect(done.every((one) => one.includes('managing an OpenAI account'))).toBe(true);
+  });
+
+  it('says nothing of an address that the person replaced with another', async () => {
+    const { made, done } = host({
+      provider: 'openai-compatible',
+      model: 'm',
+      baseUrl: 'https://models.example/v1',
+    });
+
+    expect(await saveKey(made, PLAIN_KEY, server('https://other.example/v1'))).toBe(true);
+
+    expect(done.at(-1)).toBe(
+      'tell The API key for other.example is saved. The model in your settings was for what was in use before and was cleared.',
+    );
   });
 
   it('saves a key that is not recognised nowhere until the person says where it belongs', async () => {

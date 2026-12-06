@@ -664,6 +664,28 @@ describe('the API key, typed above the message box', () => {
     await expect.element(save()).toBeDisabled();
   });
 
+  it('opens over the list of chats with the cursor in the key field, and stays open', async () => {
+    const { store, box } = await open();
+    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    store.receive({ type: 'keyForm' });
+
+    await expect.element(field()).toHaveFocus();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(field()).toHaveFocus();
+    await expect.element(box).toHaveValue('');
+  });
+
+  it('asks again where a key belongs when the same kind of key is typed anew', async () => {
+    await withForm();
+
+    await field().fill('sk-plain-test');
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await field().fill('sk-other-test');
+
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
+  });
+
   it('gives a key to a server only once its address is typed', async () => {
     const { posted } = await withForm();
 
