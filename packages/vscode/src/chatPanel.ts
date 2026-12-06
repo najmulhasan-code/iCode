@@ -1,4 +1,10 @@
-import type { ApprovalAnswer, ChangedByTurn, ChatUndoResult, StopReason } from '@icode/protocol';
+import type {
+  ApprovalAnswer,
+  ChangedByTurn,
+  ChatUndoFilesResult,
+  ChatUndoResult,
+  StopReason,
+} from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
@@ -13,7 +19,10 @@ import {
   CHANGE_MODES,
   type ChangeAnswer,
   type ChangeMode,
+  ASKED_PATHS,
+  ASKED_UNSURE_PATHS,
   type ChangesNote,
+  type DiscardQuestion,
   COMMAND_ANSWERS,
   type CommandAnswer,
   type ChatEntry,
@@ -64,10 +73,17 @@ export interface ChatBackend {
     onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd>;
   cancel(): void;
-  /** Puts back the files a turn changed, and says what became of each. */
+  /** Says which files are kept of a turn. Changes nothing. */
+  discardFiles?(turn: TurnRef): Promise<ChatUndoFilesResult>;
+  /**
+   * Puts back the files of a turn that `kept` lists, and says what became
+   * of each. Those that changed while a command ran only with `uncertain`.
+   */
   discard?(
     turn: TurnRef,
+    kept: ChatUndoFilesResult,
     unsaved: (root: string, path: string) => boolean,
+    uncertain: boolean,
   ): Promise<ChatUndoResult>;
   setAside(): Promise<ConversationRef | undefined>;
   resume(conversation: ConversationRef | undefined): Promise<void>;
@@ -161,6 +177,39 @@ interface ChatRecord {
   readonly turns: Map<number, TurnRef>;
   /** What earlier discards left of them, by the same key. */
   readonly left: Map<number, LeftFiles>;
+  /** What the engine keeps of them, while the person is asked whether to put it back. */
+  readonly asked: Map<number, { kept: ChatUndoFilesResult; question: DiscardQuestion }>;
+}
+
+/**
+ * What the person is shown of the files the engine keeps of a reply. With
+ * more than one folder, each file is named with its folder.
+ */
+export function questionOf(kept: ChatUndoFilesResult): DiscardQuestion {
+  const several = new Set(kept.files.map((file) => file.root)).size > 1;
+  const name = (file: { root: string; path: string }): string =>
+    several
+      ? `${file.root.split(/[\\/]/).filter(Boolean).at(-1) ?? file.root}: ${file.path}`
+      : file.path;
+  const sure = kept.files.filter((file) => file.uncertain !== true).map(name);
+  const unsure = kept.files.filter((file) => file.uncertain === true).map(name);
+  return {
+    sure: sure.slice(0, ASKED_PATHS),
+    sureCount: sure.length,
+    unsure: unsure.length > ASKED_UNSURE_PATHS ? [] : unsure,
+    unsureCount: unsure.length,
+  };
+}
+
+/** The note without the question to the person. */
+function settled(note: ChangesNote): ChangesNote {
+  return {
+    key: note.key,
+    files: note.files,
+    state: note.state,
+    ...(note.note === undefined ? {} : { note: note.note }),
+    ...(note.final === true ? { final: true } : {}),
+  };
 }
 
 /**
@@ -268,8 +317,11 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * page can ask for is to send a message, to stop the reply, to keep the
  * unsent text of the chat it shows, to open a chat from the list, to copy
  * text, to open a link that passes the link check, to answer a change that
- * waits in the reply being written, and to switch the mode in which changes
- * are made.
+ * waits in the reply being written, to switch the mode in which changes
+ * are made, and to discard what a reply changed in the files. A discard is
+ * two requests: one that makes the panel ask the engine for the files and
+ * show them, and one that says yes to the list the panel holds from that.
+ * The page is iCode's own, and the yes of the person is taken from it.
  *
  * Changes to files are decided here, one set of decisions for each request,
  * which ends with the request on every way it ends. Until changes are set
@@ -421,7 +473,11 @@ export class ChatPanelController {
         this.#switchMode(mode);
       }
     } else if (message.type === 'discard' && typeof message.key === 'number') {
-      void this.#discard(port, message.chat, message.key);
+      void this.#askDiscard(message.chat, message.key);
+    } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
+      void this.#confirmDiscard(message.chat, message.key, message.uncertain === true);
+    } else if (message.type === 'discardCancel' && typeof message.key === 'number') {
+      this.#cancelDiscard(message.chat, message.key);
     } else if (message.type === 'send') {
       this.#handleSend(port, message);
     } else if (message.type === 'draft') {
@@ -469,67 +525,166 @@ export class ChatPanelController {
   }
 
   /**
-   * Puts back the files a reply of the current chat changed, and tells the
-   * page what became of them. Only while nothing else runs: no reply, no
-   * switch, no other discard.
+   * The turn of a reply of the current chat whose changes can be discarded
+   * now: only while nothing else runs, no reply, no switch, no other discard.
    */
-  async #discard(port: PanelPort, chat: unknown, key: number): Promise<void> {
+  #discardable(chat: unknown, key: number): { record: ChatRecord; turn: TurnRef } | undefined {
     const record = this.#current;
     const turn = record.turns.get(key);
+    const note = this.#noteOf(record, key);
+    return chat !== record.key ||
+      chat !== this.#pageKey ||
+      turn === undefined ||
+      note === undefined ||
+      note.state === 'discarded' ||
+      note.final === true ||
+      this.#active !== undefined ||
+      this.#switching > 0 ||
+      this.#discarding
+      ? undefined
+      : { record, turn };
+  }
+
+  /** The note of what a reply changed, as the chat holds it now. */
+  #noteOf(record: ChatRecord, key: number): ChangesNote | undefined {
+    const entry = record.entries.find((one) => one.kind === 'reply' && one.changes?.key === key);
+    return entry?.kind === 'reply' ? entry.changes : undefined;
+  }
+
+  /** Changes the note of what a reply changed, and tells the page. */
+  #renote(record: ChatRecord, key: number, make: (now: ChangesNote) => ChangesNote): void {
     const at = record.entries.findIndex(
       (entry) => entry.kind === 'reply' && entry.changes?.key === key,
     );
     const entry = record.entries[at];
-    if (
-      chat !== record.key ||
-      chat !== this.#pageKey ||
-      turn === undefined ||
-      entry?.kind !== 'reply' ||
-      entry.changes === undefined ||
-      entry.changes.state === 'discarded' ||
-      entry.changes.final === true ||
-      this.#active !== undefined ||
-      this.#switching > 0 ||
-      this.#discarding ||
-      this.#chat.discard === undefined
-    ) {
+    if (entry?.kind === 'reply' && entry.changes !== undefined) {
+      const changes = make(entry.changes);
+      record.entries[at] = { ...entry, changes };
+      this.#tellChanges(record, changes);
+    }
+  }
+
+  /** Says in the note of a reply that its changes could not be put back. What was said before is kept. */
+  #discardFailed(record: ChatRecord, key: number, error: unknown): void {
+    const failed = error instanceof Error ? error.message : 'The changes could not be put back.';
+    this.#renote(record, key, (now) => {
+      const said = now.note;
+      const note =
+        said === undefined || said.endsWith(failed) ? (said ?? failed) : `${said}\n${failed}`;
+      return { ...settled(now), note };
+    });
+  }
+
+  /**
+   * The person asked to discard what a reply changed. Nothing is put back
+   * yet: the engine is asked which files it keeps of the reply, and the
+   * page shows them with the question. When the engine names no file,
+   * nothing more is asked of it, and the note says that nothing is kept.
+   */
+  async #askDiscard(chat: unknown, key: number): Promise<void> {
+    const found = this.#discardable(chat, key);
+    if (found === undefined || this.#chat.discardFiles === undefined) {
+      return;
+    }
+    const { record, turn } = found;
+    this.#discarding = true;
+    let kept: ChatUndoFilesResult;
+    try {
+      kept = await this.#chat.discardFiles(turn);
+    } catch (error) {
+      this.#discardFailed(record, key, error);
+      return;
+    } finally {
+      this.#discarding = false;
+    }
+    if (kept.files.length === 0) {
+      // Nothing to show, so nothing to say yes to, and nothing is put back.
+      record.turns.delete(key);
+      record.left.delete(key);
+      this.#renote(record, key, (now) => ({
+        ...settled(now),
+        note: 'Nothing is kept of this reply that could be put back.',
+        final: true,
+      }));
+      return;
+    }
+    const question = questionOf(kept);
+    record.asked.set(key, { kept, question });
+    this.#renote(record, key, (now) => ({ ...now, asking: question }));
+  }
+
+  /** Takes back every question about a discard that is shown in a chat. */
+  #withdrawQuestions(record: ChatRecord): void {
+    for (const key of [...record.asked.keys()]) {
+      record.asked.delete(key);
+      this.#renote(record, key, settled);
+    }
+  }
+
+  /** The person saw the files and said to put them back, with or without the uncertain ones. */
+  async #confirmDiscard(chat: unknown, key: number, uncertain: boolean): Promise<void> {
+    const found = this.#discardable(chat, key);
+    const asked = found?.record.asked.get(key);
+    if (found === undefined || asked === undefined) {
+      return;
+    }
+    found.record.asked.delete(key);
+    // A yes to the uncertain files counts only when every one of them was named.
+    const named = asked.question.unsure.length === asked.question.unsureCount;
+    await this.#discard(found.record, key, found.turn, asked.kept, uncertain && named);
+  }
+
+  /** The person saw the files and said to leave them. */
+  #cancelDiscard(chat: unknown, key: number): void {
+    const record = this.#current;
+    if (chat === record.key && record.asked.delete(key)) {
+      this.#renote(record, key, settled);
+    }
+  }
+
+  /**
+   * Puts back the files of a reply that `kept` lists, and tells the page
+   * what became of them.
+   */
+  async #discard(
+    record: ChatRecord,
+    key: number,
+    turn: TurnRef,
+    kept: ChatUndoFilesResult,
+    uncertain: boolean,
+  ): Promise<void> {
+    if (this.#chat.discard === undefined) {
       return;
     }
     this.#discarding = true;
-    let changes: ChangesNote;
     try {
       const undone = await this.#chat.discard(
         turn,
+        kept,
         (root, path) => this.#changes?.unsaved(root, path) ?? false,
+        uncertain,
       );
       const left = leftAfter(record.left.get(key), undone);
       const lines = [...left.forGood, ...left.forNow.values()];
       const over = left.forNow.size === 0;
-      changes = {
-        key,
-        files: entry.changes.files,
-        ...(lines.length === 0
-          ? { state: 'discarded' }
-          : { state: 'partly', note: lines.join('\n'), ...(over ? { final: true } : {}) }),
-      };
       if (over) {
         record.turns.delete(key);
         record.left.delete(key);
       } else {
         record.left.set(key, left);
       }
+      this.#renote(record, key, (now) => ({
+        key,
+        files: now.files,
+        ...(lines.length === 0
+          ? { state: 'discarded' }
+          : { state: 'partly', note: lines.join('\n'), ...(over ? { final: true } : {}) }),
+      }));
     } catch (error) {
-      // What was said of the files before still holds, and is kept.
-      const failed = error instanceof Error ? error.message : 'The changes could not be put back.';
-      const said = entry.changes.note;
-      const note =
-        said === undefined || said.endsWith(failed) ? (said ?? failed) : `${said}\n${failed}`;
-      changes = { ...entry.changes, note };
+      this.#discardFailed(record, key, error);
     } finally {
       this.#discarding = false;
     }
-    record.entries[at] = { ...entry, changes };
-    this.#tellChanges(record, changes);
   }
 
   /** Tells the page what became of the changes of a reply, when it shows that chat. */
@@ -551,13 +706,14 @@ export class ChatPanelController {
       );
       const entry = record.entries[at];
       if (entry?.kind === 'reply' && entry.changes !== undefined) {
-        const changes: ChangesNote = { ...entry.changes, final: true };
+        const changes: ChangesNote = { ...settled(entry.changes), final: true };
         record.entries[at] = { ...entry, changes };
         this.#tellChanges(record, changes);
       }
     }
     record.turns.clear();
     record.left.clear();
+    record.asked.clear();
   }
 
   /** Stops the running request. Its waiting changes are refused first. */
@@ -724,6 +880,7 @@ export class ChatPanelController {
       context: undefined,
       turns: new Map(),
       left: new Map(),
+      asked: new Map(),
     };
     this.#nextKey += 1;
     this.#records.set(record.key, record);
@@ -869,6 +1026,8 @@ export class ChatPanelController {
       refuse(new ConversationLostError().message);
     } else {
       const record = this.#current;
+      // A question about a discard is not left open over a new reply.
+      this.#withdrawQuestions(record);
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
       this.#activeDone = this.#run(port, id, trimmed, record, this.#elapsed());

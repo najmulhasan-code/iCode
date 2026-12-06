@@ -18,6 +18,7 @@ import {
   type ChatSendParams,
   type ChatSendResult,
   type ChatUndoFilesParams,
+  type ChatUndoFilesResult,
   type ChatUndoParams,
   type ChatUndoResult,
   type ContextSize,
@@ -431,27 +432,15 @@ export class ChatSession {
   }
 
   /**
-   * Asks the core to put back the files a turn changed. A file that is open
-   * with changes that are not saved is left as it is, and so is a file that
-   * was changed again since: the core says which, and why.
+   * Asks the core which files it keeps of a turn, so that the person can
+   * see them before any is put back. Nothing is changed by asking.
    *
    * @throws ChatError when a reply is being written, or the core that knew
    *   the turn has stopped since.
    */
-  async discard(
-    turn: TurnRef,
-    unsaved: (root: string, path: string) => boolean,
-  ): Promise<ChatUndoResult> {
-    if (this.#sending) {
-      throw new ChatError('A reply is still being written. Wait for it or stop it first.');
-    }
+  async discardFiles(turn: TurnRef): Promise<ChatUndoFilesResult> {
     try {
-      const session = await this.#dependencies.core.session();
-      if (session.generation !== turn.generation) {
-        throw new ChatError(
-          "iCode's engine restarted since, and no longer knows what this reply changed.",
-        );
-      }
+      const session = await this.#sessionOf(turn);
       const about: ChatUndoFilesParams = {
         conversationId: turn.conversationId,
         requestId: turn.requestId,
@@ -460,10 +449,37 @@ export class ChatSession {
       if (!isChatUndoFilesResult(kept)) {
         throw new ChatError('The core did not say which files the reply changed.');
       }
+      return kept;
+    } catch (error) {
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Asks the core to put back the files of a turn that `kept` lists, as
+   * `discardFiles` answered. A file that is open with changes that are not
+   * saved is left as it is, and so is a file that was changed again since:
+   * the core says which, and why. A file that changed while a command ran
+   * is put back only with `uncertain`: the person said so, knowing that
+   * work of their own from that time would be undone with it.
+   *
+   * @throws ChatError when a reply is being written, the core that knew the
+   *   turn has stopped since, or what it keeps is no longer what `kept` lists.
+   */
+  async discard(
+    turn: TurnRef,
+    kept: ChatUndoFilesResult,
+    unsaved: (root: string, path: string) => boolean,
+    uncertain: boolean,
+  ): Promise<ChatUndoResult> {
+    try {
+      const session = await this.#sessionOf(turn);
       const params: ChatUndoParams = {
-        ...about,
+        conversationId: turn.conversationId,
+        requestId: turn.requestId,
         checkpoint: kept.checkpoint,
         unsaved: kept.files.filter((file) => unsaved(file.root, file.path)),
+        ...(uncertain ? { uncertain: true } : {}),
       };
       const undone = await session.connection.request(CHAT_UNDO_METHOD, params);
       if (!isChatUndoResult(undone)) {
@@ -473,6 +489,20 @@ export class ChatSession {
     } catch (error) {
       throw toChatError(error);
     }
+  }
+
+  /** The running core, when it is still the one that knew the turn and no reply is being written. */
+  async #sessionOf(turn: TurnRef): Promise<CoreSession> {
+    if (this.#sending) {
+      throw new ChatError('A reply is still being written. Wait for it or stop it first.');
+    }
+    const session = await this.#dependencies.core.session();
+    if (session.generation !== turn.generation) {
+      throw new ChatError(
+        "iCode's engine restarted since, and no longer knows what this reply changed.",
+      );
+    }
+    return session;
   }
 
   /**

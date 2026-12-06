@@ -128,6 +128,46 @@ export interface ChangesNote {
   readonly state: 'kept' | 'discarded' | 'partly';
   readonly note?: string;
   readonly final?: true;
+  /** Set while the person is asked whether to put the files back. */
+  readonly asking?: DiscardQuestion;
+}
+
+/** The most files only the reply's edits changed that a question about a discard names. */
+export const ASKED_PATHS = 20;
+
+/**
+ * The most files that changed while a command ran that a question names.
+ * Where there are more, none is named and none can be chosen: the person's
+ * yes is all that protects such a file, and a yes to names not shown is none.
+ */
+export const ASKED_UNSURE_PATHS = 200;
+
+/**
+ * What the person is shown before the files of a reply are put back.
+ * `sure`: files only the reply's own edits changed, the first of them by
+ * name. `unsure`: files that changed while a command of the reply ran. The
+ * engine cannot tell whose change that was, so they are put back only when
+ * the person says so, and only when every one of them is named here:
+ * `unsure` then has `unsureCount` names, and otherwise none.
+ */
+export interface DiscardQuestion {
+  readonly sure: readonly string[];
+  readonly sureCount: number;
+  readonly unsure: readonly string[];
+  readonly unsureCount: number;
+}
+
+/** Whether a value from the extension is a question about a discard. */
+export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const { sure, sureCount, unsure, unsureCount } = value as Record<string, unknown>;
+  const paths = (list: unknown): boolean =>
+    Array.isArray(list) && list.every((one) => typeof one === 'string');
+  return (
+    paths(sure) && paths(unsure) && typeof sureCount === 'number' && typeof unsureCount === 'number'
+  );
 }
 
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */

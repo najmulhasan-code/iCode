@@ -7,6 +7,7 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
+  isDiscardQuestion,
   type PanelMessage,
   type ReplyPart,
   type ThinkingNote,
@@ -334,7 +335,7 @@ export class ChatStore {
     }
   }
 
-  /** The person asked to discard what a reply changed in the files. */
+  /** The person asked to discard what a reply changed in the files. They are shown the files first. */
   discard(key: number): void {
     const { chatKey, pending } = this.#state;
     if (chatKey !== null && pending === null) {
@@ -342,9 +343,32 @@ export class ChatStore {
     }
   }
 
+  /**
+   * The person saw the files and said to put them back. With `uncertain`,
+   * also those that changed while a command ran.
+   */
+  confirmDiscard(key: number, uncertain: boolean): void {
+    const { chatKey, pending } = this.#state;
+    if (chatKey !== null && pending === null) {
+      this.#post({ type: 'discardConfirm', chat: chatKey, key, uncertain });
+    }
+  }
+
+  /** The person saw the files and said to leave them. */
+  cancelDiscard(key: number): void {
+    const { chatKey } = this.#state;
+    if (chatKey !== null) {
+      this.#post({ type: 'discardCancel', chat: chatKey, key });
+    }
+  }
+
   /** What became of the changes of a reply, as the extension says. */
   #noteChanges(data: Extract<PanelMessage, { type: 'changes' }>): void {
-    if (data.chat !== this.#state.chatKey || typeof data.changes.key !== 'number') {
+    if (
+      data.chat !== this.#state.chatKey ||
+      typeof data.changes.key !== 'number' ||
+      (data.changes.asking !== undefined && !isDiscardQuestion(data.changes.asking))
+    ) {
       return;
     }
     this.#set({
