@@ -53,7 +53,13 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            ripgrep: choco install ripgrep --yes --no-progress
+            # The package service does not always answer, and the installer
+            # then ends without a failure. Tried again a few times.
+            ripgrep: >-
+              for ($try = 1; $try -le 4; $try++) {
+              choco install ripgrep --yes --no-progress;
+              if (Get-Command rg -ErrorAction SilentlyContinue) { break };
+              Start-Sleep -Seconds 30 }
           - name: macOS
             os: macos-latest
             ripgrep: brew install ripgrep
@@ -70,6 +76,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install chromium
       - run: ${{ matrix.ripgrep }}
+      # Fails here, by its name, when the search program is not there.
+      - run: rg --version
       - run: npm test
         env:
           ICODE_REQUIRE_SQLITE: '1'
