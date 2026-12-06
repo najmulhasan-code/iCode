@@ -8,7 +8,9 @@ import {
   type ChatListItem,
   type ContextState,
   type ModelAccess,
+  type ModelsNote,
   isDiscardQuestion,
+  isModelsNote,
   type PanelMessage,
   type ReplyPart,
   type ThinkingNote,
@@ -62,6 +64,8 @@ export interface ChatState {
   readonly mode: ChangeMode | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
+  /** The list of models above the message box, while it is open. */
+  readonly models: ModelsNote | null;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -97,6 +101,7 @@ const INITIAL: ChatState = {
   history: null,
   mode: null,
   access: null,
+  models: null,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -308,6 +313,12 @@ export class ChatStore {
           });
         }
         return;
+      case 'models':
+        // The extension shows the list, also when it was asked for by a command.
+        if (isModelsNote(data.models)) {
+          this.#set({ models: data.models });
+        }
+        return;
       case 'changes':
         this.#noteChanges(data);
         return;
@@ -402,8 +413,25 @@ export class ChatStore {
   }
 
   /** The person asked to choose the model. The editor shows the list, outside the page. */
-  chooseModel(): void {
-    this.#post({ type: 'chooseModel' });
+  openModels(): void {
+    this.#set({ models: { state: 'loading' } });
+    this.#post({ type: 'models' });
+  }
+
+  /** The person left the list of models. The extension stops asking for it. */
+  closeModels(): void {
+    if (this.#state.models !== null) {
+      this.#set({ models: null });
+      this.#post({ type: 'modelsClosed' });
+    }
+  }
+
+  /** The person picked a model of the list, or typed its name. The extension keeps it. */
+  pickModel(id: string): void {
+    if (this.#state.models !== null) {
+      this.#set({ models: null });
+      this.#post({ type: 'pickModel', id });
+    }
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

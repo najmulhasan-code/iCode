@@ -9,67 +9,8 @@ import {
   type SentRequest,
   isListModelsResult,
 } from '@icode/protocol';
+import type { ModelsNote } from './panelProtocol';
 import type { ModelSettings } from './settings';
-
-/** One line of the list a person picks a model from. */
-export type ModelItem =
-  | {
-      readonly kind: 'model';
-      readonly id: string;
-      readonly label: string;
-      readonly description: string;
-      /** Set on the model iCode uses now. */
-      readonly inUse?: true;
-    }
-  | { readonly kind: 'type'; readonly label: string; readonly description: string };
-
-/** What the list shows once the provider has answered. */
-export interface ModelItems {
-  readonly items: readonly ModelItem[];
-  readonly placeHolder: string;
-}
-
-/** What choosing a model needs of the editor and of the core. */
-export interface ModelPickFlow {
-  /** The provider in use, and the address and the model of the person's own settings. */
-  settings(): ModelSettings;
-  readKey(provider: ModelProvider): PromiseLike<string | undefined>;
-  /**
-   * Asks the provider for its models. It ends soon after the signal is
-   * aborted, and rejects with an error whose words are for the person.
-   */
-  list(params: ListModelsParams, signal: AbortSignal): Promise<ListModelsResult>;
-  /**
-   * Shows a list at once, which fills when `loaded` is there. Resolves
-   * with the line the person picked, or with nothing when they left.
-   */
-  pick(options: {
-    readonly title: string;
-    readonly placeHolder: string;
-    /** The lines shown while the provider is asked. */
-    readonly first: readonly ModelItem[];
-    readonly loaded: Promise<ModelItems>;
-  }): Promise<ModelItem | undefined>;
-  /** Asks for the name of a model in a box. */
-  askName(options: {
-    readonly title: string;
-    readonly prompt: string;
-    readonly value: string;
-    /** Says what is wrong with a name, or nothing when it can be kept. */
-    readonly validate: (value: string) => string | undefined;
-  }): PromiseLike<string | undefined>;
-  /** Keeps the model in the person's own settings. */
-  keepModel(model: string): PromiseLike<void>;
-  /** Has the person asked for their key: without one no provider answers. */
-  askKey(): void;
-  warn(message: string): void;
-}
-
-const TYPE: ModelItem = {
-  kind: 'type',
-  label: 'Type a model name',
-  description: 'for a model that is not listed',
-};
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;
@@ -88,19 +29,57 @@ export function nameProblem(value: string): string | undefined {
 }
 
 /**
- * The model as the chat box names it. Anthropic has a model that is used
- * when none is chosen. Another provider needs one to be chosen.
+ * What iCode has learned from a provider's list: the name of each model for
+ * people, and the model that is used when none is chosen. Nothing of it
+ * decides where a key is sent.
  */
-export function modelLabel(provider: ModelProvider, model: string | undefined): string {
-  return model ?? (provider === 'anthropic' ? 'Default model' : 'Choose a model');
+export interface KnownModels {
+  readonly names: Readonly<Record<string, string>>;
+  readonly default?: string;
+}
+
+/** What a list says that is worth keeping for the chat box. */
+export function knownFrom(listed: ListModelsResult): KnownModels {
+  const names: Record<string, string> = {};
+  for (const model of listed.models) {
+    if (model.name !== undefined) {
+      names[model.id] = model.name;
+    }
+  }
+  return { names, ...(listed.default === undefined ? {} : { default: listed.default }) };
+}
+
+/** Whether a value that was kept is what `knownFrom` makes. What was kept can be from an older iCode. */
+export function isKnownModels(value: unknown): value is KnownModels {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const { names, default: standard } = value as Record<string, unknown>;
+  return (
+    typeof names === 'object' &&
+    names !== null &&
+    !Array.isArray(names) &&
+    Object.values(names).every((name) => typeof name === 'string') &&
+    (standard === undefined || typeof standard === 'string')
+  );
 }
 
 /**
- * Text of a provider as a list of the editor shows it. The editor draws
- * `$(name)` as an icon, so the two characters that begin one are parted.
+ * The model as the chat box names it: by the name its provider gives it
+ * when that is known, else by its id. Anthropic has a model that is used
+ * when none is chosen. Another provider needs one to be chosen.
  */
-function plain(text: string): string {
-  return text.replaceAll('$(', '$ (');
+export function modelLabel(
+  provider: ModelProvider,
+  model: string | undefined,
+  known?: KnownModels,
+): string {
+  const id = model ?? (provider === 'anthropic' ? known?.default : undefined);
+  if (id === undefined) {
+    return provider === 'anthropic' ? 'Default model' : 'Choose a model';
+  }
+  // Only a name of the list itself: a model can be named like a part of every object.
+  return known !== undefined && Object.hasOwn(known.names, id) ? (known.names[id] ?? id) : id;
 }
 
 /** The words of a failure as a sentence of their own. */
@@ -108,113 +87,186 @@ function sentence(words: string): string {
   return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`;
 }
 
-/** The lines for what a provider listed. The model in use and the one used when none is set are marked. */
-export function modelItems(listed: ListModelsResult, current: string | undefined): ModelItems {
+/** The list as the page shows it. The model in use and the one used when none is set are marked. */
+export function modelsNote(listed: ListModelsResult, current: string | undefined): ModelsNote {
   const inUse = current ?? listed.default;
-  const items: ModelItem[] = listed.models.map((model) => {
-    const marks = [
-      ...(model.name === undefined ? [] : [plain(model.id)]),
-      ...(model.id === inUse ? ['in use'] : []),
-      ...(model.id === listed.default ? ['default'] : []),
-    ];
-    return {
-      kind: 'model',
-      id: model.id,
-      label: plain(model.name ?? model.id),
-      description: marks.join(', '),
-      ...(model.id === inUse ? { inUse: true as const } : {}),
-    };
-  });
   return {
-    items: [...items, TYPE],
-    placeHolder:
-      listed.models.length === 0
-        ? 'The provider listed no models. You can type a model name.'
-        : listed.more === true
-          ? 'Choose a model. The provider has more than are listed: you can type a name.'
-          : 'Choose a model',
+    state: 'ready',
+    items: listed.models.map((model) => ({
+      id: model.id,
+      ...(model.name === undefined ? {} : { name: model.name }),
+      ...(model.id === inUse ? { inUse: true as const } : {}),
+      ...(model.id === listed.default ? { standard: true as const } : {}),
+    })),
+    ...(listed.more === true ? { more: true as const } : {}),
   };
 }
 
+/** What choosing a model needs of the editor and of the core. */
+export interface ModelChoiceHost {
+  /** The provider in use, and the address and the model of the person's own settings. */
+  settings(): ModelSettings;
+  readKey(provider: ModelProvider): PromiseLike<string | undefined>;
+  /**
+   * Asks the provider for its models. It ends soon after the signal is
+   * aborted, and rejects with an error whose words are for the person.
+   */
+  list(params: ListModelsParams, signal: AbortSignal): Promise<ListModelsResult>;
+  /** Keeps the model in the person's own settings. */
+  keepModel(model: string): PromiseLike<void>;
+  /** Shows the list, or that it is being asked for, or why it did not come. Nothing closes it. */
+  show(note: ModelsNote): void;
+  /** Keeps what a list taught, for the provider and the address it was asked of. */
+  learned(provider: ModelProvider, baseUrl: string | undefined, known: KnownModels): void;
+  warn(message: string): void;
+}
+
+/** The provider and the address a list was asked of. */
+interface Asked {
+  readonly provider: ModelProvider;
+  readonly baseUrl: string | undefined;
+  readonly stop: AbortController;
+}
+
 /**
- * Lets the person choose the model from what their provider lists, or type
- * its name, and keeps the choice in their settings. A server that lists
- * nothing still leaves the name to be typed.
+ * Lets the person choose the model from what their provider lists, or by a
+ * name they type, and keeps the choice in their settings.
  *
  * The list is asked for with the key and the address the settings name at
  * that moment. When either setting is another one by the time the person
  * has chosen, nothing is kept: the list was not of the provider now in use.
- *
- * Leaving the list or the box changes nothing.
  */
-export async function chooseModel(flow: ModelPickFlow): Promise<void> {
-  const settings = flow.settings();
-  const apiKey = await flow.readKey(settings.provider);
-  if (apiKey === undefined || apiKey === '') {
-    flow.askKey();
-    return;
+export class ModelChoice {
+  readonly #host: ModelChoiceHost;
+  /** The list that is open, from the moment it is asked for until it is closed or picked from. */
+  #open: Asked | undefined;
+  /** A list that is asked for only to learn names, while it is. */
+  #learning: AbortController | undefined;
+
+  constructor(host: ModelChoiceHost) {
+    this.#host = host;
   }
-  const stop = new AbortController();
-  const loaded = flow
-    .list(
-      {
-        provider: settings.provider,
-        apiKey,
-        ...(settings.baseUrl === undefined ? {} : { baseUrl: settings.baseUrl }),
-      },
-      stop.signal,
-    )
-    .then(
-      (listed) => modelItems(listed, settings.model),
-      (error: unknown): ModelItems => ({
-        items: [TYPE],
-        placeHolder: `${sentence(error instanceof Error ? error.message : 'the models could not be listed')} You can type a model name.`,
-      }),
-    );
-  let picked: ModelItem | undefined;
-  try {
-    picked = await flow.pick({
-      title: 'iCode: choose the model',
-      placeHolder: 'Asking the provider for its models',
-      first: [TYPE],
-      loaded,
-    });
-  } finally {
-    // A list that is still being asked for is of no use any more.
-    stop.abort();
-  }
-  if (picked === undefined) {
-    return;
-  }
-  let model: string;
-  if (picked.kind === 'model') {
-    model = picked.id;
-  } else {
-    const typed = await flow.askName({
-      title: 'iCode: model name',
-      prompt: 'The name of the model as the provider spells it.',
-      value: settings.model ?? '',
-      validate: nameProblem,
-    });
-    model = typed?.trim() ?? '';
-    if (model === '' || nameProblem(model) !== undefined) {
+
+  /**
+   * Asks for the list without showing it, to learn the names of the models
+   * for the chat box. It gives way to a list the person opens, and a
+   * failure of it is nobody's concern.
+   */
+  async learn(): Promise<void> {
+    if (this.#open !== undefined || this.#learning !== undefined) {
       return;
     }
+    const settings = this.#host.settings();
+    const stop = new AbortController();
+    this.#learning = stop;
+    try {
+      const apiKey = await this.#host.readKey(settings.provider);
+      if (apiKey === undefined || apiKey === '' || stop.signal.aborted) {
+        return;
+      }
+      const listed = await this.#host.list(
+        {
+          provider: settings.provider,
+          apiKey,
+          ...(settings.baseUrl === undefined ? {} : { baseUrl: settings.baseUrl }),
+        },
+        stop.signal,
+      );
+      this.#host.learned(settings.provider, settings.baseUrl, knownFrom(listed));
+    } catch {
+      // The chat box then names the model by its id.
+    } finally {
+      if (this.#learning === stop) {
+        this.#learning = undefined;
+      }
+    }
   }
-  const now = flow.settings();
-  if (now.provider !== settings.provider || now.baseUrl !== settings.baseUrl) {
-    flow.warn(
-      'The provider or the address in your settings changed meanwhile, so the model was not changed.',
-    );
-    return;
+
+  /** The person opened the list. One that was open before is closed. */
+  async open(): Promise<void> {
+    this.close();
+    // The core answers one list at a time.
+    this.#learning?.abort();
+    this.#learning = undefined;
+    const settings = this.#host.settings();
+    const asked: Asked = {
+      provider: settings.provider,
+      baseUrl: settings.baseUrl,
+      stop: new AbortController(),
+    };
+    this.#open = asked;
+    this.#host.show({ state: 'loading' });
+    let note: ModelsNote;
+    try {
+      const apiKey = await this.#host.readKey(settings.provider);
+      if (apiKey === undefined || apiKey === '') {
+        throw new Error('no API key is saved for this provider');
+      }
+      if (this.#open !== asked) {
+        return;
+      }
+      const listed = await this.#host.list(
+        {
+          provider: settings.provider,
+          apiKey,
+          ...(settings.baseUrl === undefined ? {} : { baseUrl: settings.baseUrl }),
+        },
+        asked.stop.signal,
+      );
+      this.#host.learned(asked.provider, asked.baseUrl, knownFrom(listed));
+      note = modelsNote(listed, settings.model);
+    } catch (error) {
+      note = {
+        state: 'failed',
+        words: sentence(error instanceof Error ? error.message : 'the models could not be listed'),
+      };
+    }
+    // A list that was closed meanwhile, or opened again, is not shown.
+    if (this.#open === asked) {
+      this.#host.show(note);
+    }
   }
-  if (model === now.model) {
-    return;
+
+  /** The person left the list. A list that is still being asked for is stopped. */
+  close(): void {
+    this.#open?.stop.abort();
+    this.#open = undefined;
   }
-  try {
-    await flow.keepModel(model);
-  } catch {
-    flow.warn('The model could not be saved to your settings.');
+
+  /**
+   * The person picked a model of the list, or typed a name. It counts only
+   * while a list is open, and closes it.
+   */
+  async pick(name: string): Promise<void> {
+    const asked = this.#open;
+    if (asked === undefined) {
+      return;
+    }
+    this.close();
+    const model = name.trim();
+    if (model === '') {
+      return;
+    }
+    const problem = nameProblem(model);
+    if (problem !== undefined) {
+      this.#host.warn(problem);
+      return;
+    }
+    const now = this.#host.settings();
+    if (now.provider !== asked.provider || now.baseUrl !== asked.baseUrl) {
+      this.#host.warn(
+        'The provider or the address in your settings changed meanwhile, so the model was not changed.',
+      );
+      return;
+    }
+    if (model === now.model) {
+      return;
+    }
+    try {
+      await this.#host.keepModel(model);
+    } catch {
+      this.#host.warn('The model could not be saved to your settings.');
+    }
   }
 }
 
