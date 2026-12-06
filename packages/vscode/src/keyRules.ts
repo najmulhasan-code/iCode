@@ -1,0 +1,162 @@
+import { keyOwner } from './panelProtocol';
+
+// The rules for a key and for the address it is sent to. They are plain
+// functions with nothing of the editor in them, so that the page a key is
+// typed in and the extension that saves it go by the very same rules. The
+// extension checks again whatever a page sends.
+
+/** The address of each company's own API, written out. */
+export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
+export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
+
+/** The longest key, address and name of a key that are taken. */
+export const MAX_KEY = 512;
+export const MAX_LABEL = 60;
+export const MAX_ADDRESS = 2048;
+
+/** Whether a host is this computer itself. No name below localhost: a resolver answers for those. */
+function isThisComputer(host: string): boolean {
+  return host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/** Letters, digits and signs of the plain alphabet, with no space and nothing unseen. */
+export const PLAIN = /^[!-~]+$/;
+/** What cannot be seen, or breaks a line. */
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** The longest name a host has. */
+const MAX_HOST = 253;
+
+/**
+ * What is wrong with the address of a server a person typed, or nothing.
+ *
+ * An address is taken only when the host a person reads in it is the host
+ * a request goes to. A letter of another alphabet, a sign that looks like
+ * a slash or a number written another way can make the two differ, so the
+ * address is plain characters, and its host is spelled as it is read here.
+ */
+export function addressProblem(typed: string): string | undefined {
+  const address = typed.trim();
+  const begins = /^(https?):\/\/([^/]*)/i.exec(address);
+  if (begins === null) {
+    return 'The address of a server begins with https://.';
+  }
+  if (!PLAIN.test(address) || address.includes('\\')) {
+    return 'The address of a server is written in plain letters, digits and signs, without spaces.';
+  }
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return 'This is not the address of a server.';
+  }
+  if (
+    address.length > MAX_ADDRESS ||
+    address.includes('@') ||
+    url.username !== '' ||
+    url.password !== '' ||
+    address.includes('?') ||
+    address.includes('#')
+  ) {
+    return 'The address of a server holds no user name, password, query or fragment.';
+  }
+  if (url.hostname === '' || url.hostname.length > MAX_HOST) {
+    return 'This is not the address of a server.';
+  }
+  const written = (begins[2] ?? '').toLowerCase();
+  const usual = url.protocol === 'https:' ? '443' : '80';
+  if (written !== url.host && written !== `${url.host}:${usual}`) {
+    return `This would be sent to ${url.host}. Write the host that way if you mean it.`;
+  }
+  // The key travels with every request. The core refuses the same.
+  if (url.protocol === 'http:' && !isThisComputer(url.hostname)) {
+    return 'The address of a server begins with https://, unless the server is on this computer.';
+  }
+  return undefined;
+}
+
+/**
+ * An address as it is kept: without spaces around it, without slashes at
+ * its end, and with its beginning and its host in small letters, which is
+ * how they are read anyway.
+ */
+export function writtenAddress(typed: string): string {
+  const address = typed.trim().replace(/\/+$/, '');
+  const begins = /^https?:\/\/[^/]*/i.exec(address);
+  return begins === null ? address : `${begins[0].toLowerCase()}${address.slice(begins[0].length)}`;
+}
+
+/** The host of an address, and never more of it: a path could hold a name. */
+export function hostOf(address: string): string {
+  try {
+    return new URL(address).host;
+  } catch {
+    return 'the server';
+  }
+}
+
+/** What is said below the field a key is typed in. */
+export interface KeyWords {
+  readonly words: string;
+  /** Whether what is typed can be taken as a key. */
+  readonly ok: boolean;
+}
+
+/** Where a key that is not recognised belongs, as the person says. */
+export const KEY_PLACES = ['openai-server', 'anthropic-server', 'openai'] as const;
+export type KeyPlace = (typeof KEY_PLACES)[number];
+
+/** What is said of a key while it is typed. Never a part of it. */
+export function keyWords(typed: string): KeyWords {
+  const key = typed.trim();
+  if (key === '') {
+    return { words: '', ok: false };
+  }
+  if (key.length > MAX_KEY) {
+    return { words: 'Too long for an API key.', ok: false };
+  }
+  // A line of a settings file, or a key in quotes, is not a key: what
+  // stands around the key would be sent with it, and would hide whose it
+  // is. An equals sign is part of a key only at its end.
+  // Nor is anything that cannot be seen: every key is plain characters.
+  if (!/^[!-~]+$/.test(key) || /["'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
+    return { words: 'Paste only the key, without quotes or spaces.', ok: false };
+  }
+  if (key.startsWith('sk-admin-')) {
+    return {
+      words: 'This is an OpenAI admin key. It cannot be used to chat.',
+      ok: false,
+    };
+  }
+  const owner = keyOwner(key);
+  if (owner === 'anthropic') {
+    return {
+      words: `Anthropic key. Sent only to ${hostOf(ANTHROPIC_ADDRESS)}.`,
+      ok: true,
+    };
+  }
+  if (owner === 'openai') {
+    return {
+      words: `OpenAI key. Sent only to ${hostOf(OPENAI_ADDRESS)}.`,
+      ok: true,
+    };
+  }
+  return {
+    words: 'Unrecognised key. Choose where it is for.',
+    ok: true,
+  };
+}
+
+/** What is wrong with a name a person gave a saved key, or nothing. */
+export function labelProblem(typed: string): string | undefined {
+  const label = typed.trim();
+  if (label === '') {
+    return 'A name has at least one character.';
+  }
+  if (label.length > MAX_LABEL) {
+    return `A name has at most ${String(MAX_LABEL)} characters.`;
+  }
+  if (UNSEEN.test(label)) {
+    return 'A name is one line of plain text.';
+  }
+  return undefined;
+}

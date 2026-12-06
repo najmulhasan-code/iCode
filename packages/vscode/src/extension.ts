@@ -1,4 +1,5 @@
 import type { ModelProvider, StopReason } from '@icode/protocol';
+import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
@@ -11,18 +12,24 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
-import { latestOnly, PROVIDER_NAMES, saveKey } from './apiKeyFlow';
+import { latestOnly, saveKey } from './apiKeyFlow';
+import type { KeyPlace } from './keyRules';
+import { Connections, hostOf, ownAddress } from './connections';
+import { KeyActions, oneAtATime } from './keyActions';
 import { CoreProcess } from './coreProcess';
-import { isKnownModels, listModelsVia, ModelChoice, modelLabel } from './modelPicker';
+import {
+  isKnownModels,
+  listModelsVia,
+  ModelChoice,
+  type ModelSource,
+  modelLabel,
+} from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
-  keepModel,
-  pointAt,
   readAllowedCommands,
   readChangeMode,
   readModelSettings,
-  secretName,
 } from './settings';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
@@ -30,7 +37,15 @@ import { storageConfig } from './storageConfig';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
-  setApiKey(provider: ModelProvider, apiKey: string): Promise<void>;
+  /** Saves a key for an address and makes it the key in use, with a model. */
+  useModel(model: {
+    provider: ModelProvider;
+    apiKey: string;
+    baseUrl?: string;
+    model?: string;
+  }): Promise<void>;
+  /** Leaves no key in use. */
+  useNoKey(): void;
   sendMessage(text: string): Promise<{ readonly text: string; readonly stopReason: StopReason }>;
   /** Submits a message through the open chat panel, as if it had been typed there. */
   submitInChatView(text: string): Promise<SubmitResult>;
@@ -40,14 +55,6 @@ export interface TestApi {
   chats(): ChatSummary[];
   /** Opens a chat in the panel, as picking it from the chat list does. */
   openChat(key: number): Promise<OpenResult>;
-}
-
-async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
-  const { provider } = readModelSettings();
-  await secrets.delete(secretName(provider));
-  void vscode.window.showInformationMessage(
-    `The API key for ${PROVIDER_NAMES[provider]} is removed.`,
-  );
 }
 
 /** Brings the chat panel into view. An opening panel shows the current chat. */
@@ -117,10 +124,47 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         }),
       ),
   });
+  // The keys the person saved. Each is read as one record with the address
+  // it is for. The settings of earlier versions are read only to suggest
+  // where a key of such a version belongs.
+  const keys = new Connections({
+    secrets: {
+      get: (name) => context.secrets.get(name),
+      store: (name, value) => context.secrets.store(name, value),
+      delete: (name) => context.secrets.delete(name),
+      keys: () => context.secrets.keys(),
+    },
+    shared: context.globalState,
+    here: context.workspaceState,
+    newId: () => randomUUID(),
+    oldSettings: readModelSettings,
+  });
+  /** The key in use in this window, with its address and model, read as one. */
+  const source = async (): Promise<ModelSource | undefined> => {
+    const now = await keys.inUse();
+    return now === undefined
+      ? undefined
+      : {
+          id: now.connection.id,
+          provider: now.connection.provider,
+          baseUrl: now.connection.address,
+          apiKey: now.connection.key,
+          ...(now.info.model === undefined ? {} : { model: now.info.model }),
+        };
+  };
   const session = new ChatSession({
     core,
-    readSettings: readModelSettings,
-    readKey: (provider) => context.secrets.get(secretName(provider)),
+    readModel: async () => {
+      const now = await source();
+      return now === undefined
+        ? undefined
+        : {
+            provider: now.provider,
+            apiKey: now.apiKey,
+            baseUrl: now.baseUrl,
+            ...(now.model === undefined ? {} : { model: now.model }),
+          };
+    },
   });
   routes.chat = session;
   // The choices of the panel are written one after another. While one is
@@ -184,34 +228,22 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
-      saveKey: (key, place) => {
-        // One after another: the steps of two saves never mix.
-        saves = saves
-          .then(() =>
-            saveKey(
-              {
-                settings: readModelSettings,
-                forget: (provider) => context.secrets.delete(secretName(provider)),
-                pointAt,
-                store: (provider, secret) => context.secrets.store(secretName(provider), secret),
-                tell: (message) => void vscode.window.showInformationMessage(message),
-                warn: (message) => void vscode.window.showWarningMessage(message),
-              },
-              key,
-              place,
-            ).then(
-              (saved) => {
-                // A server needs its model chosen: the list opens for it.
-                const now = readModelSettings();
-                if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
-                  void late.choice?.open();
-                }
-              },
-              () => undefined,
-            ),
-          )
-          // Nothing that goes wrong with one save keeps the next from running.
-          .catch(() => undefined);
+      keys: {
+        save: (key, place, address) => {
+          saveTyped(key, place, address);
+        },
+        use: (id) => {
+          act(() => actions.use(id));
+        },
+        remove: (id) => {
+          act(() => actions.remove(id));
+        },
+        keepOld: (provider, place, address) => {
+          act(() => actions.keepOld(provider, place, address));
+        },
+        removeOld: (provider) => {
+          act(() => actions.removeOld(provider));
+        },
       },
       models: {
         open: () => void late.choice?.open(true),
@@ -223,43 +255,109 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // What the lists of providers taught, kept by the editor for this
   // extension: the names of models, never anything that decides where a
   // key is sent.
-  const knownName = (provider: ModelProvider, baseUrl: string | undefined): string =>
-    `icode.models ${provider} ${baseUrl ?? ''}`;
-  const known = (provider: ModelProvider, baseUrl: string | undefined) => {
-    const kept: unknown = context.globalState.get(knownName(provider, baseUrl));
+  // The names of the models a server offers are kept for the next start,
+  // under a name that does not spell the address: its path may hold a name.
+  const knownName = (provider: ModelProvider, address: string): string =>
+    `icode.models.${createHash('sha256').update(`${provider} ${address}`).digest('hex')}`;
+  for (const name of context.globalState.keys()) {
+    // Lists an earlier version kept under the address itself.
+    if (name.startsWith('icode.models ')) {
+      void context.globalState.update(name, undefined);
+    }
+  }
+  const known = (provider: ModelProvider, address: string) => {
+    const kept: unknown = context.globalState.get(knownName(provider, address));
     return isKnownModels(kept) ? kept : undefined;
   };
   const tried = new Set<string>();
-  let saves: Promise<void> = Promise.resolve();
-  // The panel is told whether a key is saved for the provider in use and
-  // which model it is, at the start and whenever one of them changes.
-  // Only the latest look counts: one that answers late is not told.
+  // The panel is told which key is in use in this window, which model it
+  // is, and which keys are saved, at the start and whenever one of them
+  // changes. Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
-      const { provider, model, baseUrl } = readModelSettings();
-      const key = await context.secrets.get(secretName(provider));
-      const hasKey = key !== undefined && key !== '';
-      const names = known(provider, baseUrl);
-      const place = knownName(provider, baseUrl);
-      if (hasKey && names === undefined && !tried.has(place)) {
-        // Asked once per provider and address while the editor is open,
-        // also when it fails: the chat box then names the model by its id.
-        tried.add(place);
-        void late.choice?.learn();
+      const now = await keys.inUse();
+      const all = await keys.list();
+      const old = await keys.oldKeys();
+      let model: string | undefined;
+      if (now !== undefined) {
+        const { provider, address } = now.connection;
+        const names = known(provider, address);
+        const place = knownName(provider, address);
+        if (names === undefined && !tried.has(place)) {
+          // Asked once per provider and address while the editor is open,
+          // also when it fails: the chat box then names the model by its id.
+          tried.add(place);
+          void late.choice?.learn();
+        }
+        model = modelLabel(provider, now.info.model, names);
       }
       return {
-        provider: PROVIDER_NAMES[provider],
-        hasKey,
-        model: modelLabel(provider, model, names),
+        access: {
+          provider: now?.info.label ?? '',
+          hasKey: now !== undefined,
+          ...(model === undefined ? {} : { model }),
+        },
+        keys: {
+          items: all.map((one) => ({
+            id: one.id,
+            label: one.label,
+            place: hostOf(one.address),
+            ...(one.id === now?.info.id ? { inUse: true as const } : {}),
+          })),
+          old: old.map((one) => ({
+            provider: one.provider,
+            own: hostOf(ownAddress(one.provider)),
+            ...(one.suggested === undefined ? {} : { suggested: hostOf(one.suggested) }),
+          })),
+        },
       };
     },
-    (access) => {
-      panel.setAccess(access);
+    (told) => {
+      panel.setAccess(told.access);
+      panel.setKeys(told.keys);
     },
   );
+  // What the person asks of their keys is done one at a time, and the
+  // panel is told of the keys again after each.
+  const act = oneAtATime(tellAccess, () => {
+    void vscode.window.showWarningMessage('iCode could not do that with your keys.');
+  });
+  const warn = (message: string): void => void vscode.window.showWarningMessage(message);
+  const actions = new KeyActions({
+    keys,
+    confirm: async (question, detail, button) =>
+      (await vscode.window.showWarningMessage(question, { modal: true, detail }, button)) ===
+      button,
+    say: (message) => void vscode.window.showInformationMessage(message),
+    warn,
+    chosen: (now) => {
+      // Another key may be listed where the one before was refused.
+      tried.clear();
+      if (now.connection.provider === 'openai-compatible' && now.info.model === undefined) {
+        // Such a server has no model that is used when none is chosen.
+        void late.choice?.open();
+      }
+    },
+  });
+  /** A key typed in the form of the panel is checked and saved, and is then the one in use. */
+  const saveTyped = (key: string, place?: KeyPlace, address?: string): void => {
+    const started = act(async () => {
+      const added = await saveKey(
+        { add: (provider, to, secret) => keys.add(provider, to, secret), warn },
+        key,
+        place,
+        address,
+      );
+      if (added !== undefined) {
+        await actions.use(added.id);
+      }
+    });
+    if (!started) {
+      warn('The key was not saved. Answer the open question first, then add it again.');
+    }
+  };
   late.choice = new ModelChoice({
-    settings: readModelSettings,
-    readKey: (provider) => context.secrets.get(secretName(provider)),
+    current: source,
     list: async (params, signal) => {
       let session;
       try {
@@ -270,7 +368,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
       return listModelsVia(session.connection, params, signal);
     },
-    keepModel,
+    keepModel: async (id, model) => {
+      await keys.keepModel(id, model);
+      tellAccess();
+    },
     show: (note) => {
       panel.showModels(note);
     },
@@ -279,9 +380,17 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         .update(knownName(provider, baseUrl), names)
         .then(tellAccess, () => undefined);
     },
-    warn: (message) => void vscode.window.showWarningMessage(message),
+    warn,
   });
   tellAccess();
+  // A key of an earlier version that says itself whose it is needs no
+  // question: it is carried over, and used when no key is in use here.
+  act(async () => {
+    const [first] = await keys.keepRecognisedOldKeys();
+    if (first !== undefined && (await keys.inUse()) === undefined) {
+      await actions.use(first.id);
+    }
+  });
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -303,28 +412,25 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidChangeConfiguration((changed) => {
       if (
         changed.affectsConfiguration('icode.provider') ||
-        changed.affectsConfiguration('icode.model') ||
         changed.affectsConfiguration('icode.baseUrl')
       ) {
+        // What is suggested for a key of an earlier version follows them.
         tellAccess();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
       }
     }),
-    // The key is typed in the panel, above the message box.
-    // The panel takes the cursor first, so that a key that is pasted lands
-    // in the form and never in a file that is open.
+    // The saved keys are listed in the panel, above the message box.
     vscode.commands.registerCommand('icode.setApiKey', async () => {
       await focusPanel();
-      panel.showKeyForm();
+      panel.showKeys();
     }),
     // The list opens in the panel, above the message box.
     vscode.commands.registerCommand('icode.chooseModel', async () => {
       await focusPanel();
       void late.choice?.open();
     }),
-    vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
     // One step to the chat from the title bar of an open editor, also while
     // the side bar that holds it is closed.
     vscode.commands.registerCommand('icode.open', () =>
@@ -338,8 +444,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     return undefined;
   }
   return {
-    setApiKey: async (provider, apiKey) => {
-      await context.secrets.store(secretName(provider), apiKey);
+    useModel: async ({ provider, apiKey, baseUrl, model }) => {
+      const added = await keys.add(provider, baseUrl ?? ownAddress(provider), apiKey, model);
+      await keys.use(added.id);
+      tellAccess();
+    },
+    useNoKey: () => {
+      keys.useNone();
+      tellAccess();
     },
     sendMessage: async (text) => {
       let reply = '';

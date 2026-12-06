@@ -171,9 +171,9 @@ export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
 }
 
 /**
- * Whether iCode can reach a model: the provider the person's settings
- * name, whether a key for it is saved, and the model. The key itself is never told to
- * a page.
+ * Whether iCode can reach a model: the name of the saved key in use in this
+ * window, whether there is one, and the model. The key itself is never told
+ * to a page.
  */
 export interface ModelAccess {
   readonly provider: string;
@@ -202,25 +202,80 @@ export function keyOwner(key: string): KeyOwner | undefined {
   return undefined;
 }
 
-/**
- * Where a key belongs, as the person said: with the company it is
- * recognised as, with OpenAI, or with a server at an address.
- */
-export type KeyPlace =
-  | { readonly kind: 'known' }
-  | { readonly kind: 'openai' }
-  | { readonly kind: 'server'; readonly address: string };
+/** The kinds of provider a key can be for. */
+export const KEY_PROVIDERS = ['anthropic', 'openai-compatible'] as const;
+export type KeyProvider = (typeof KEY_PROVIDERS)[number];
 
-/** Whether a value from a page says where a key belongs. */
-export function isKeyPlace(value: unknown): value is KeyPlace {
+/** A saved key as the page lists it: its name and where it goes. Never a part of the key. */
+export interface KeyLine {
+  readonly id: string;
+  /** The name the person reads, and can change. */
+  readonly label: string;
+  /** The host the key is sent to. */
+  readonly place: string;
+  /** Set on the key in use in this window. */
+  readonly inUse?: true;
+}
+
+/** A key that an earlier version saved, which has no address of its own yet. */
+export interface OldKeyLine {
+  readonly provider: KeyProvider;
+  /** The host the settings of that version name for it, for the person to confirm. */
+  readonly suggested?: string;
+  /** The host of the company itself. */
+  readonly own: string;
+}
+
+/** The saved keys, as the page lists them above the message box. */
+export interface KeysNote {
+  readonly items: readonly KeyLine[];
+  readonly old: readonly OldKeyLine[];
+}
+
+/** Where the person says a key of an earlier version belongs. */
+export const OLD_KEY_PLACES = ['suggested', 'own', 'other'] as const;
+export type OldKeyPlace = (typeof OLD_KEY_PLACES)[number];
+
+const MOST_KEYS = 200;
+const LONGEST_KEY_TEXT = 300;
+
+/** Whether a value from the extension is a list of saved keys for the page. */
+export function isKeysNote(value: unknown): value is KeysNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const place = value as Record<string, unknown>;
+  const { items, old } = value as Record<string, unknown>;
+  const text = (one: unknown): boolean =>
+    typeof one === 'string' && one !== '' && one.length <= LONGEST_KEY_TEXT;
+  const provider = (one: unknown): boolean => KEY_PROVIDERS.some((known) => known === one);
   return (
-    place.kind === 'known' ||
-    place.kind === 'openai' ||
-    (place.kind === 'server' && typeof place.address === 'string')
+    Array.isArray(items) &&
+    items.length <= MOST_KEYS &&
+    items.every((one: unknown) => {
+      if (typeof one !== 'object' || one === null) {
+        return false;
+      }
+      const line = one as Record<string, unknown>;
+      return (
+        text(line.id) &&
+        text(line.label) &&
+        text(line.place) &&
+        (line.inUse === undefined || line.inUse === true)
+      );
+    }) &&
+    Array.isArray(old) &&
+    old.length <= KEY_PROVIDERS.length &&
+    old.every((one: unknown) => {
+      if (typeof one !== 'object' || one === null) {
+        return false;
+      }
+      const line = one as Record<string, unknown>;
+      return (
+        provider(line.provider) &&
+        text(line.own) &&
+        (line.suggested === undefined || text(line.suggested))
+      );
+    })
   );
 }
 
@@ -447,8 +502,11 @@ export type PanelMessage =
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */
   | { readonly type: 'models'; readonly models: ModelsNote }
-  /** The person asked, outside the page, to give their key: the page shows where it is typed. */
-  | { readonly type: 'keyForm' }
+  /**
+   * The saved keys. Sent when a page opens and when they change. With
+   * `open`, the person asked for the list outside the page, and it is shown.
+   */
+  | { readonly type: 'keys'; readonly keys: KeysNote; readonly open?: true }
   | {
       readonly type: 'end';
       readonly id: number;

@@ -8,7 +8,13 @@ const EXTENSION_ID = 'najmulhasan-code.icode';
 
 /** What the extension hands to its tests when VS Code runs it in test mode. */
 interface TestApi {
-  setApiKey(provider: string, apiKey: string): Promise<void>;
+  useModel(model: {
+    provider: string;
+    apiKey: string;
+    baseUrl?: string;
+    model?: string;
+  }): Promise<void>;
+  useNoKey(): void;
   sendMessage(text: string): Promise<{ readonly text: string; readonly stopReason: string }>;
   submitInChatView(text: string): Promise<{
     readonly text?: string;
@@ -100,28 +106,60 @@ function streamToolRequest(response: ServerResponse, name: string, input: object
   response.end('data: [DONE]\n\n');
 }
 
-async function api(): Promise<TestApi> {
+/** The keys the tests gave, by provider. A key is saved once its address is known. */
+const givenKeys = new Map<string, string>();
+
+async function api(): Promise<TestApi & { setApiKey(provider: string, apiKey: string): void }> {
   const extension = vscode.extensions.getExtension<TestApi | undefined>(EXTENSION_ID);
   assert.ok(extension, 'the extension is not installed');
   const exported = await extension.activate();
   assert.ok(exported, 'the extension did not hand out its test interface');
-  return exported;
+  return {
+    ...exported,
+    setApiKey: (provider, apiKey) => {
+      givenKeys.set(provider, apiKey);
+    },
+  };
 }
 
-/** Applies iCode settings for one test and restores the defaults afterwards. */
+/**
+ * Runs one test with a provider, an address and a model in use, and with
+ * no key in use afterwards. A key is saved together with its address, so a
+ * provider that was given no key leaves no key in use.
+ */
 async function withSettings(
   settings: Readonly<Record<string, string>>,
   run: () => Promise<void>,
 ): Promise<void> {
+  const extension = await api();
+  const provider = settings.provider ?? 'anthropic';
+  const apiKey = givenKeys.get(provider);
+  if (apiKey === undefined) {
+    extension.useNoKey();
+  } else {
+    // Never without an address: a test sends nothing to a real provider.
+    assert.ok(settings.baseUrl, 'a test with a key names the address of its server');
+    await extension.useModel({
+      provider,
+      apiKey,
+      baseUrl: settings.baseUrl,
+      ...(settings.model === undefined ? {} : { model: settings.model }),
+    });
+  }
+  // Every other setting is one of the person's own settings, as before.
   const config = vscode.workspace.getConfiguration('icode');
   const target = vscode.ConfigurationTarget.Global;
-  for (const [name, value] of Object.entries(settings)) {
+  const others = Object.entries(settings).filter(
+    ([name]) => !['provider', 'baseUrl', 'model'].includes(name),
+  );
+  for (const [name, value] of others) {
     await config.update(name, value, target);
   }
   try {
     await run();
   } finally {
-    for (const name of Object.keys(settings)) {
+    extension.useNoKey();
+    for (const [name] of others) {
       await config.update(name, undefined, target);
     }
   }
@@ -136,7 +174,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -181,7 +219,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -211,7 +249,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await vscode.commands.executeCommand('icode.chat.focus');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
@@ -244,8 +282,8 @@ export const engineTests: readonly TestCase[] = [
       await withSettings({ provider: 'anthropic' }, async () => {
         const outcome = await extension.submitInChatView('hello');
 
-        assert.match(outcome.error ?? '', /No API key is set/);
-        assert.match(outcome.shown ?? '', /No API key is set/);
+        assert.match(outcome.error ?? '', /No API key is in use/);
+        assert.match(outcome.shown ?? '', /No API key is in use/);
       });
     },
   },
@@ -257,7 +295,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await vscode.commands.executeCommand('icode.chat.focus');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
@@ -275,7 +313,8 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(await extension.newChat(), 'started');
 
             // The new chat carries nothing from the old one.
-            await extension.submitInChatView('a new topic');
+            const second = await extension.submitInChatView('a new topic');
+            assert.equal(second.error, undefined);
             // What the model is told about its work comes first, and is not
             // part of the conversation.
             const fresh = server.requests.at(-1)?.body.messages as {
@@ -318,7 +357,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await vscode.commands.executeCommand('icode.chat.focus');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
@@ -373,7 +412,7 @@ export const engineTests: readonly TestCase[] = [
       const made = vscode.Uri.joinPath(folder, 'made-by-test.txt');
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await vscode.commands.executeCommand('icode.chat.focus');
         await withSettings(
           // In the mode that does not ask: nobody is here to accept the change.
@@ -409,7 +448,7 @@ export const engineTests: readonly TestCase[] = [
     async run() {
       const extension = await api();
       await withSettings({ provider: 'anthropic' }, async () => {
-        await assert.rejects(extension.sendMessage('hello'), /No API key is set/);
+        await assert.rejects(extension.sendMessage('hello'), /No API key is in use/);
       });
     },
   },
@@ -422,7 +461,7 @@ export const engineTests: readonly TestCase[] = [
       });
       try {
         const extension = await api();
-        await extension.setApiKey('openai-compatible', 'e2e-test-key');
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {

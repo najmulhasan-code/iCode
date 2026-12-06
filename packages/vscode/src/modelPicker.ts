@@ -10,7 +10,6 @@ import {
   isListModelsResult,
 } from '@icode/protocol';
 import type { ModelsNote } from './panelProtocol';
-import type { ModelSettings } from './settings';
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;
@@ -102,39 +101,51 @@ export function modelsNote(listed: ListModelsResult, current: string | undefined
   };
 }
 
+/** The saved key in use, with the address it is for and the model chosen with it. */
+export interface ModelSource {
+  /** Names the saved key. It never changes. */
+  readonly id: string;
+  readonly provider: ModelProvider;
+  /** The full address the key is sent to. */
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly model?: string;
+}
+
 /** What choosing a model needs of the editor and of the core. */
 export interface ModelChoiceHost {
-  /** The provider in use, and the address and the model of the person's own settings. */
-  settings(): ModelSettings;
-  readKey(provider: ModelProvider): PromiseLike<string | undefined>;
+  /**
+   * The saved key in use in this window, read as one with its address and
+   * its model. Nothing when no key is in use.
+   */
+  current(): PromiseLike<ModelSource | undefined>;
   /**
    * Asks the provider for its models. It ends soon after the signal is
    * aborted, and rejects with an error whose words are for the person.
    */
   list(params: ListModelsParams, signal: AbortSignal): Promise<ListModelsResult>;
-  /** Keeps the model in the person's own settings. */
-  keepModel(model: string): PromiseLike<void>;
+  /** Keeps the model with the saved key it was chosen for. */
+  keepModel(id: string, model: string): PromiseLike<void>;
   /** Shows the list, or that it is being asked for, or why it did not come. Nothing closes it. */
   show(note: ModelsNote): void;
   /** Keeps what a list taught, for the provider and the address it was asked of. */
-  learned(provider: ModelProvider, baseUrl: string | undefined, known: KnownModels): void;
+  learned(provider: ModelProvider, baseUrl: string, known: KnownModels): void;
   warn(message: string): void;
 }
 
-/** The provider and the address a list was asked of. */
+/** A list that is open, and the saved key it was asked with once that is known. */
 interface Asked {
-  readonly provider: ModelProvider;
-  readonly baseUrl: string | undefined;
+  of?: { readonly id: string };
   readonly stop: AbortController;
 }
 
 /**
  * Lets the person choose the model from what their provider lists, or by a
- * name they type, and keeps the choice in their settings.
+ * name they type, and keeps the choice with the saved key in use.
  *
- * The list is asked for with the key and the address the settings name at
- * that moment. When either setting is another one by the time the person
- * has chosen, nothing is kept: the list was not of the provider now in use.
+ * The list is asked for with the key and the address of one saved key.
+ * When another key is in use by the time the person has chosen, nothing is
+ * kept: the list was not of the provider now in use.
  */
 export class ModelChoice {
   readonly #host: ModelChoiceHost;
@@ -156,23 +167,18 @@ export class ModelChoice {
     if (this.#open !== undefined || this.#learning !== undefined) {
       return;
     }
-    const settings = this.#host.settings();
     const stop = new AbortController();
     this.#learning = stop;
     try {
-      const apiKey = await this.#host.readKey(settings.provider);
-      if (apiKey === undefined || apiKey === '' || stop.signal.aborted) {
+      const source = await this.#host.current();
+      if (source === undefined || stop.signal.aborted) {
         return;
       }
       const listed = await this.#host.list(
-        {
-          provider: settings.provider,
-          apiKey,
-          ...(settings.baseUrl === undefined ? {} : { baseUrl: settings.baseUrl }),
-        },
+        { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
         stop.signal,
       );
-      this.#host.learned(settings.provider, settings.baseUrl, knownFrom(listed));
+      this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
     } catch {
       // The chat box then names the model by its id.
     } finally {
@@ -192,41 +198,33 @@ export class ModelChoice {
     // The core answers one list at a time.
     this.#learning?.abort();
     this.#learning = undefined;
-    const settings = this.#host.settings();
-    const asked: Asked = {
-      provider: settings.provider,
-      baseUrl: settings.baseUrl,
-      stop: new AbortController(),
-    };
+    const asked: Asked = { stop: new AbortController() };
     this.#open = asked;
     if (!quiet) {
       this.#host.show({ state: 'loading' });
     }
     let note: ModelsNote;
     try {
-      let apiKey: string | undefined;
+      let source: ModelSource | undefined;
       try {
-        apiKey = await this.#host.readKey(settings.provider);
+        source = await this.#host.current();
       } catch (error) {
         // Why it could not be read is the editor's to say, and not the list's.
         throw new Error('the saved API key could not be read', { cause: error });
       }
-      if (apiKey === undefined || apiKey === '') {
-        throw new Error('no API key is saved for this provider');
+      if (source === undefined) {
+        throw new Error('no API key is in use');
       }
       if (this.#open !== asked) {
         return;
       }
+      asked.of = { id: source.id };
       const listed = await this.#host.list(
-        {
-          provider: settings.provider,
-          apiKey,
-          ...(settings.baseUrl === undefined ? {} : { baseUrl: settings.baseUrl }),
-        },
+        { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
         asked.stop.signal,
       );
-      this.#host.learned(asked.provider, asked.baseUrl, knownFrom(listed));
-      note = modelsNote(listed, settings.model);
+      this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
+      note = modelsNote(listed, source.model);
     } catch (error) {
       note = {
         state: 'failed',
@@ -256,7 +254,7 @@ export class ModelChoice {
     }
     this.close();
     const model = name.trim();
-    if (model === '') {
+    if (model === '' || asked.of === undefined) {
       return;
     }
     const problem = nameProblem(model);
@@ -264,20 +262,23 @@ export class ModelChoice {
       this.#host.warn(problem);
       return;
     }
-    const now = this.#host.settings();
-    if (now.provider !== asked.provider || now.baseUrl !== asked.baseUrl) {
-      this.#host.warn(
-        'The provider or the address in your settings changed meanwhile, so the model was not changed.',
-      );
+    let now: ModelSource | undefined;
+    try {
+      now = await this.#host.current();
+    } catch {
+      now = undefined;
+    }
+    if (now?.id !== asked.of.id) {
+      this.#host.warn('Another key is in use by now, so the model was not changed.');
       return;
     }
     if (model === now.model) {
       return;
     }
     try {
-      await this.#host.keepModel(model);
+      await this.#host.keepModel(asked.of.id, model);
     } catch {
-      this.#host.warn('The model could not be saved to your settings.');
+      this.#host.warn('The model could not be saved.');
     }
   }
 }

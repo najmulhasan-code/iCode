@@ -15,13 +15,14 @@ function text(value: unknown): string | undefined {
 }
 
 /**
- * Reads the model settings from the user's own settings only.
+ * Reads the model settings of earlier versions, from the user's own
+ * settings only.
  *
- * These settings decide where a saved API key is sent. A workspace is
- * content that may come from someone else, for example a cloned repository,
- * so a value set by a workspace or a folder is never used. The manifest
- * declares the same settings with the `application` scope, which stops VS
- * Code from accepting them there in the first place.
+ * They no longer decide where a key is sent: every saved key holds its own
+ * address. They are read to suggest where a key of an earlier version
+ * belongs, which the person confirms. A workspace is content that may come
+ * from someone else, for example a cloned repository, so a value set by a
+ * workspace or a folder is never used.
  */
 export function readModelSettings(): ModelSettings {
   const config = vscode.workspace.getConfiguration('icode');
@@ -35,29 +36,6 @@ export function readModelSettings(): ModelSettings {
     ...(model === undefined ? {} : { model }),
     ...(baseUrl === undefined ? {} : { baseUrl }),
   };
-}
-
-/**
- * Makes a provider and an address the ones in use, in the person's own
- * settings, and takes the model out of them. Without an address the
- * provider's own is used.
- */
-export async function pointAt(provider: ModelProvider, baseUrl: string | undefined): Promise<void> {
-  const config = vscode.workspace.getConfiguration('icode');
-  const own = vscode.ConfigurationTarget.Global;
-  // The provider first. Its saved key was removed before, so from this
-  // write on no key is in place, whatever address the settings still name:
-  // the key of the provider before is never paired with a new address.
-  await config.update('provider', provider, own);
-  await config.update('model', undefined, own);
-  await config.update('baseUrl', baseUrl, own);
-}
-
-/** Keeps the model the person chose, in their own settings. */
-export async function keepModel(model: string): Promise<void> {
-  await vscode.workspace
-    .getConfiguration('icode')
-    .update('model', model, vscode.ConfigurationTarget.Global);
 }
 
 /**
@@ -102,9 +80,4 @@ export async function keepAllowedCommands(
     withAllowedCommands(all, root, parts),
     vscode.ConfigurationTarget.Global,
   );
-}
-
-/** Name under which the key of a provider is kept in VS Code's secret storage. */
-export function secretName(provider: ModelProvider): string {
-  return `icode.apiKey.${provider}`;
 }
