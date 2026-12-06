@@ -515,6 +515,8 @@ describe('the model, chosen above the message box', () => {
     store.receive(READY);
     await expect.element(row(/Model B/)).toHaveAttribute('aria-selected', 'true');
     await expect.element(page.getByText('model-b, default')).toBeVisible();
+    // The tick is a picture. The words say the same to who cannot see it.
+    await expect.element(row(/Model B.*in use/)).toBeVisible();
   });
 
   it('picks with the keyboard, and the message is not sent', async () => {
@@ -658,13 +660,18 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(name).toHaveFocus();
     await expect.element(name).toHaveValue('Anthropic');
 
-    // Left without a change, and nothing was passed on.
-    await page.getByRole('button', { name: 'Cancel' }).click();
+    // Left without a change, and nothing was passed on. Escape leaves the line, and the list stays.
+    await userEvent.keyboard('{Escape}');
+    await expect.element(list()).toBeVisible();
+    await expect.element(page.getByRole('button', { name: /^Anthropic/ })).toHaveFocus();
     expect(posted.slice(before)).toEqual([]);
 
     await page.getByRole('button', { name: 'Rename Anthropic' }).click();
     await name.fill('x'.repeat(61));
     await expect.element(page.getByText('A name has at most 60 characters.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Save the name' })).toBeDisabled();
+    await name.fill('OpenAI');
+    await expect.element(page.getByText(/This key goes to api.anthropic.com/)).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Save the name' })).toBeDisabled();
     await name.fill(' Work ');
     await page.getByRole('button', { name: 'Save the name' }).click();
@@ -689,6 +696,9 @@ describe('the saved keys, listed above the message box', () => {
 
     await form.getByPlaceholder('Paste your API key').fill(second);
     await expect.element(form.getByText(/Another key for api.anthropic.com/)).toBeVisible();
+    await form.getByLabelText('Name of the key').fill('sk-pasted-here');
+    await expect.element(form.getByText(/This looks like a key/)).toBeVisible();
+    await expect.element(form.getByRole('button', { name: 'Save' })).toBeDisabled();
     await form.getByLabelText('Name of the key').fill(' Work ');
     await form.getByRole('button', { name: 'Save' }).click();
 

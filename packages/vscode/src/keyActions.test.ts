@@ -9,7 +9,7 @@ const OLD_A = 'icode.apiKey.anthropic';
 const OLD_O = 'icode.apiKey.openai-compatible';
 
 /** An editor in memory whose boxes answer as told, and what it showed, in order. */
-function editor(answers: { yes?: boolean; chat?: boolean } = {}) {
+function editor(answers: { yes?: boolean } = {}) {
   const secrets = new Map<string, string>();
   const fail = { remove: false, store: false };
   const old: ReturnType<ConnectionHost['oldSettings']> = { provider: 'anthropic' };
@@ -58,33 +58,14 @@ function editor(answers: { yes?: boolean; chat?: boolean } = {}) {
       shown.push(`confirm: ${question} | ${detail} | ${button}`);
       return Promise.resolve(answers.yes === true);
     },
-    say: (message) => shown.push(`say: ${message}`),
     warn: (message) => shown.push(`warn: ${message}`),
-    chatHasMessages: () => answers.chat === true,
     chosen: (now) => shown.push(`chosen: ${now.info.label}`),
   };
   return { actions: new KeyActions(host), keys, secrets, shown, fail, old, answers };
 }
 
 describe('choosing a saved key', () => {
-  it('says where the open chat goes from now on, when it has messages and that is another place', async () => {
-    const { actions, keys, shown } = editor({ chat: true });
-    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
-    const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
-
-    await actions.use(a.id);
-    await actions.use(b.id);
-
-    expect(shown).toEqual([
-      'say: This chat now goes to api.anthropic.com.',
-      'chosen: Anthropic',
-      'say: This chat now goes to api.openai.com.',
-      'chosen: OpenAI',
-    ]);
-    expect((await keys.inUse())?.info.id).toBe(b.id);
-  });
-
-  it('says nothing in a chat without messages: the list shows which key is in use', async () => {
+  it('makes the key the one in use and says nothing: the list shows which key that is', async () => {
     const { actions, keys, shown } = editor();
     const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
     const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
@@ -102,20 +83,12 @@ describe('choosing a saved key', () => {
     await actions.rename(a.id, ' Work ');
     await actions.rename(a.id, '   ');
     await actions.rename(a.id, 'x'.repeat(61));
+    // A name that reads as another place than the one the key goes to.
+    await actions.rename(a.id, 'OpenAI');
+    await actions.rename(a.id, 'api.openai.com');
     await actions.rename('id-that-never-was', 'Other');
 
     expect((await keys.list()).map((one) => one.label)).toEqual(['Work']);
-  });
-
-  it('says nothing when messages go where they went', async () => {
-    const { actions, keys, shown } = editor({ chat: true });
-    const a = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
-    const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
-    await keys.use(a.id);
-
-    await actions.use(b.id);
-
-    expect(shown).toEqual(['chosen: OpenAI 2']);
   });
 
   it('takes no key that is gone, and leaves the one in use as it was', async () => {

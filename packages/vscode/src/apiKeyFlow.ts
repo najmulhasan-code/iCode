@@ -73,8 +73,11 @@ export async function saveKey(
     }
   }
   try {
-    // A name is only what a person reads. One that no key may have is left out by what saves it.
-    return await host.add(provider, address, key, name);
+    // A name is only what a person reads. One that no key may have is left
+    // out by what saves it, and so is one that is the key or a part of it.
+    const typedName = name?.trim() ?? '';
+    const safe = typedName !== '' && !key.includes(typedName) && !typedName.includes(key);
+    return await host.add(provider, address, key, safe ? typedName : undefined);
   } catch {
     host.warn(`The key for ${hostOf(address)} could not be saved.`);
     return undefined;

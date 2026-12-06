@@ -35,7 +35,7 @@ import {
   ANTHROPIC_ADDRESS,
   OPENAI_ADDRESS,
   keyWords,
-  labelProblem,
+  nameProblem,
   writtenAddress,
 } from '../../src/keyRules';
 import { CopyButton } from './copy';
@@ -985,6 +985,10 @@ function Sheet({
     // nothing more, wherever the cursor is, also while a reply is running.
     const escape = (event: globalThis.KeyboardEvent): void => {
       if (event.key === 'Escape' && !event.isComposing) {
+        // A line inside the sheet that is typed in is left first, by its own handler.
+        if (event.target instanceof Element && event.target.closest('[data-own-escape]') !== null) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         close.current();
@@ -1133,7 +1137,7 @@ function KeyForm({
   // A name is offered only for a further key of a place: the first needs none to be told apart.
   const further = host !== undefined && taken.includes(host);
   const typedName = further ? name.trim() : '';
-  const badName = typedName === '' ? undefined : labelProblem(typedName);
+  const badName = typedName === '' || host === undefined ? undefined : nameProblem(typedName, host);
   const ready = placed && badName === undefined;
   const named = typedName === '' ? undefined : typedName;
   const save = (): void => {
@@ -1334,13 +1338,22 @@ function TextLine({
           onChange={(event) => {
             setTyped(event.target.value);
           }}
+          data-own-escape
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if (event.nativeEvent.isComposing) {
+              return;
+            }
+            if (event.key === 'Enter') {
               // Never a message sent by the form around the sheet.
               event.preventDefault();
               if (ready) {
                 onDone(typed.trim());
               }
+            } else if (event.key === 'Escape') {
+              // Only this line is left. The list stays.
+              event.preventDefault();
+              event.stopPropagation();
+              onCancel();
             }
           }}
           className={`${FIELD} min-w-0 flex-1`}
@@ -1375,6 +1388,18 @@ function TextLine({
 function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
   // The key that is being named, and the earlier key an address is being typed for.
   const [naming, setNaming] = useState<string | null>(null);
+  // When a name was saved or left, the cursor goes back to the line of that key.
+  const rows = useRef<HTMLUListElement>(null);
+  const named = useRef<string | null>(null);
+  useEffect(() => {
+    if (naming !== null) {
+      named.current = naming;
+    } else if (named.current !== null) {
+      const id = named.current;
+      named.current = null;
+      rows.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus();
+    }
+  }, [naming]);
   const [placing, setPlacing] = useState<string | null>(null);
   return (
     <div className="flex flex-col p-1">
@@ -1384,14 +1409,14 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
         </p>
       )}
       {keys.items.length > 0 && (
-        <ul aria-label="Saved keys" className="flex flex-col">
+        <ul ref={rows} aria-label="Saved keys" className="flex flex-col">
           {keys.items.map((item) => (
             <li key={item.id} className="group flex items-center gap-0.5">
               {naming === item.id ? (
                 <TextLine
                   label={`Name of ${item.label}`}
                   start={item.label}
-                  problem={labelProblem}
+                  problem={(typed) => nameProblem(typed, item.place)}
                   action="Save the name"
                   onDone={(name) => {
                     setNaming(null);
@@ -1406,6 +1431,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                   <button
                     type="button"
                     aria-pressed={item.inUse === true}
+                    data-key={item.id}
                     title={item.inUse === true ? 'In use' : 'Use this key'}
                     onClick={() => {
                       store.useKey(item.id);
@@ -1665,6 +1691,7 @@ function ModelList({
                   {row.line.inUse === true && <Icon name="check" />}
                 </span>
                 <span className="truncate">{row.line.name ?? row.line.id}</span>
+                {row.line.inUse === true && <span className="sr-only">, in use, </span>}
                 <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
                   {[
                     ...(row.line.name === undefined ? [] : [row.line.id]),

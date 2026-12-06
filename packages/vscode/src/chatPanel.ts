@@ -129,6 +129,8 @@ export interface PanelActions {
   copy(text: string): Promise<void>;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
+  /** Tells the person something they should know, beside the chat. */
+  say?(message: string): void;
   /**
    * What the list of saved keys above the message box asks for. A page
    * names a saved key only by its id. A new key comes from the form of the
@@ -213,6 +215,8 @@ interface ChatRecord {
   /** The core's conversation, while the chat is not the current one. */
   conversation: ConversationRef | undefined;
   lastUsed: number;
+  /** The host the last message of the chat went to. */
+  sentTo?: string;
   lost: boolean;
   /** How full the context is, once a reply has ended. */
   context: ContextState | undefined;
@@ -394,6 +398,7 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
+  #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
   /** Set when the list of keys was asked for while no page was open, or before the keys were known. */
@@ -438,9 +443,12 @@ export class ChatPanelController {
     this.#current = this.#create();
   }
 
-  /** Whether the chat that is shown has messages. */
-  get chatHasMessages(): boolean {
-    return this.#current.entries.length > 0;
+  /**
+   * The host that messages go to with the key in use, or nothing when no
+   * key is. Each chat remembers where its last message went.
+   */
+  setDestination(host: string | undefined): void {
+    this.#destination = host;
   }
 
   /** Whether a page of the panel is open. */
@@ -1198,6 +1206,18 @@ export class ChatPanelController {
       const record = this.#current;
       // A question about a discard is not left open over a new reply.
       this.#withdrawQuestions(record);
+      // A chat is sent whole with its next message. When that goes to
+      // another place than its last one did, the person is told, however
+      // the chat was reached: after another key was chosen, or from the list.
+      const to = this.#destination;
+      if (to !== undefined) {
+        if (record.sentTo !== undefined && record.sentTo !== to) {
+          this.#actions?.say?.(
+            `This chat now goes to ${to}. Its earlier messages are sent there too.`,
+          );
+        }
+        record.sentTo = to;
+      }
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
       this.#activeDone = this.#run(port, id, trimmed, record, this.#elapsed());

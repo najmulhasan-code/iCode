@@ -22,7 +22,7 @@ function isThisComputer(host: string): boolean {
 /** Letters, digits and signs of the plain alphabet, with no space and nothing unseen. */
 export const PLAIN = /^[!-~]+$/;
 /** What cannot be seen, or breaks a line. */
-export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u2800\u3164\uFFA0]/u;
 /** The longest name a host has. */
 const MAX_HOST = 253;
 
@@ -157,6 +157,34 @@ export function labelProblem(typed: string): string | undefined {
   }
   if (UNSEEN.test(label)) {
     return 'A name is one line of plain text.';
+  }
+  // A key pasted into the wrong field would be shown in clear ever after.
+  if (/^sk-/i.test(label) || keyOwner(label) !== undefined) {
+    return 'This looks like a key. A name is a word of your own.';
+  }
+  return undefined;
+}
+
+/**
+ * What is wrong with a name for the key of one host, or nothing. Beyond
+ * what holds for every name, a name may not read as another place than the
+ * one the key goes to: the name of a company, or what looks like a host,
+ * is taken only for a key of that company or that host.
+ */
+export function nameProblem(typed: string, host: string): string | undefined {
+  const wrong = labelProblem(typed);
+  if (wrong !== undefined) {
+    return wrong;
+  }
+  const name = typed.trim().toLowerCase();
+  const own: Record<string, string> = {
+    anthropic: hostOf(ANTHROPIC_ADDRESS),
+    openai: hostOf(OPENAI_ADDRESS),
+  };
+  const company = Object.keys(own).find((one) => name.replace(/[^a-z]/g, '') === one);
+  const likeHost = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/.test(name);
+  if ((company !== undefined && own[company] !== host) || (likeHost && name !== host)) {
+    return `This key goes to ${host}. Choose a name that does not read as another place.`;
   }
   return undefined;
 }

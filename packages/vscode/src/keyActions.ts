@@ -32,10 +32,7 @@ export interface KeyActionsHost {
    * that says yes. True only when the person pressed that button.
    */
   confirm(question: string, detail: string, button: string): PromiseLike<boolean>;
-  say(message: string): void;
   warn(message: string): void;
-  /** Whether the chat that is open has messages, which a next message sends along. */
-  chatHasMessages(): boolean;
   /** A key was made the one in use in this window. */
   chosen(now: KeyInUse): void;
 }
@@ -56,12 +53,12 @@ export class KeyActions {
   }
 
   /**
-   * Makes a saved key the one in use in this window. When the open chat
-   * has messages and they go to another address from now on, that is said.
+   * Makes a saved key the one in use in this window. The list shows which
+   * key that is. That a chat goes on at another place is said where its
+   * next message is sent, which holds for every way a chat is reached.
    */
   async use(id: string): Promise<void> {
     const { keys } = this.#host;
-    const before = await keys.inUse();
     if (!(await keys.use(id))) {
       this.#host.warn('This key is no longer saved.');
       return;
@@ -69,11 +66,6 @@ export class KeyActions {
     const now = await keys.inUse();
     if (now === undefined) {
       return;
-    }
-    if (before?.connection.address !== now.connection.address && this.#host.chatHasMessages()) {
-      // The list shows which key is in use. This is said only when it
-      // matters: a chat that is continued is sent whole to another place.
-      this.#host.say(`This chat now goes to ${hostOf(now.connection.address)}.`);
     }
     this.#host.chosen(now);
   }

@@ -228,6 +228,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
+      say: (message) => void vscode.window.showInformationMessage(message),
       keys: {
         save: (key, place, address, name) => {
           saveTyped(key, place, address, name);
@@ -316,6 +317,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       };
     },
     (told) => {
+      panel.setDestination(told.keys.items.find((one) => one.inUse === true)?.place);
       panel.setAccess(told.access);
       panel.setKeys(told.keys);
     },
@@ -331,9 +333,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     confirm: async (question, detail, button) =>
       (await vscode.window.showWarningMessage(question, { modal: true, detail }, button)) ===
       button,
-    say: (message) => void vscode.window.showInformationMessage(message),
     warn,
-    chatHasMessages: () => panel.chatHasMessages,
     chosen: (now) => {
       // Another key may be listed where the one before was refused.
       tried.clear();

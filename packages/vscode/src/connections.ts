@@ -9,7 +9,7 @@ import {
   UNSEEN,
   addressProblem,
   hostOf,
-  labelProblem,
+  nameProblem,
   writtenAddress,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
@@ -200,7 +200,7 @@ export class Connections {
       provider: record.provider,
       address: record.address,
       label:
-        isText(label, MAX_LABEL) && labelProblem(label) === undefined
+        isText(label, MAX_LABEL) && nameProblem(label, hostOf(record.address)) === undefined
           ? label
           : nameFor(record.provider, record.address),
       ...(isModel(model) ? { model } : {}),
@@ -313,7 +313,7 @@ export class Connections {
     // A name that tells it from the others. It decides nothing.
     const base = nameFor(provider, written);
     let label = base;
-    if (given !== undefined && labelProblem(given) === undefined) {
+    if (given !== undefined && nameProblem(given, hostOf(written)) === undefined) {
       // The name the person gave it.
       label = given.trim();
     } else {
@@ -362,7 +362,8 @@ export class Connections {
 
   /** Gives a saved key another name. One that no key may have changes nothing. */
   async rename(id: string, label: string): Promise<void> {
-    if ((await this.#read(id)) === undefined || labelProblem(label) !== undefined) {
+    const record = await this.#read(id);
+    if (record === undefined || nameProblem(label, hostOf(record.address)) !== undefined) {
       return;
     }
     await this.#host.secrets.store(`${LABEL}${id}`, label.trim());
