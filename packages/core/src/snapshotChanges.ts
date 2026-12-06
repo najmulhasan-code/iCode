@@ -156,6 +156,9 @@ export class SnapshotChanges implements ChangeRecorder {
   begin(turn: string): void {
     // A name that is used again names the new turn.
     this.#kept.delete(turn);
+    if (this.#memory.keeps(turn)) {
+      this.#memory.drop();
+    }
     this.#running = {
       turn,
       mode: undefined,
@@ -204,7 +207,9 @@ export class SnapshotChanges implements ChangeRecorder {
     });
     const before = await Promise.race([this.#taken(running), late]);
     clearTimeout(timer);
-    if (running.mode === undefined) {
+    // A turn that ended during the wait is decided no more: nothing of it
+    // is begun anywhere.
+    if (running.mode === undefined && this.#running === running) {
       running.mode = before === undefined ? 'memory' : 'snapshots';
       if (running.mode === 'memory') {
         this.#log('no snapshot in time: the changes of this turn are kept in memory');

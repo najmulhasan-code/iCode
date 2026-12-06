@@ -787,6 +787,28 @@ describe('when snapshots are taken', () => {
     expect(calls.take).toBe(1);
   });
 
+  it('a turn that ended while its first change waited begins nothing', async () => {
+    const late: Snapshot = { id: 'a'.repeat(40), tooLarge: [], leftOut: [] };
+    // Longer than the wait for it, and over in the end, as a slow store is.
+    const { changes } = counting(
+      () =>
+        new Promise<Snapshot>((resolve) => {
+          setTimeout(() => {
+            resolve(late);
+          }, 200);
+        }),
+    );
+
+    changes.begin('t1');
+    const asked = changes.canKeep(join(base, 'a.txt'));
+    // As when the person stops the reply during the wait.
+    changes.end('t1');
+
+    expect(await asked).toBe(false);
+    // Nothing is left running: an earlier turn could be asked for.
+    expect(await changes.files('t0')).toBe('nothing-kept');
+  });
+
   it('a command that comes first is not held up either, and is then not taken back', async () => {
     const { changes } = counting(() => new Promise<Snapshot>(() => undefined));
 
