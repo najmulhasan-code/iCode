@@ -62,6 +62,7 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import {
   type ApprovalDecision,
   type ApprovalRequest,
@@ -90,6 +91,9 @@ const turnKey = (id: RequestId): string => JSON.stringify(id);
 
 /** The most files a note to the model names of each kind. */
 const MAX_NOTED_FILES = 50;
+
+/** The folder for snapshots of workspaces, inside the storage the client gave. */
+export const SNAPSHOT_FOLDER = 'snapshots';
 
 /** What the model is told after a turn was taken back, or nothing when no file was. */
 function undoNote(
@@ -151,6 +155,11 @@ export interface ToolOffer {
    * command to the person as well. Counts only together with `changes`.
    */
   readonly commands?: boolean;
+  /**
+   * A folder of iCode's own for snapshots of the workspace, as a whole
+   * path, when the client gave a storage that can be used.
+   */
+  readonly snapshots?: string;
 }
 
 /** The tools of one conversation, and what they keep of its turns. */
@@ -161,7 +170,11 @@ export interface ConversationTools {
    * change files: told when a turn begins and ends, and asked to take a
    * turn back.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn' | 'files'>;
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn'> & {
+    files(
+      turn: string,
+    ): ReturnType<TurnChanges['files']> | Promise<ReturnType<TurnChanges['files']>>;
+  };
 }
 
 export interface ServerOptions {
@@ -450,6 +463,17 @@ export async function serve(options: ServerOptions): Promise<void> {
           {
             changes: request.params.approvals === true,
             commands: request.params.approvals === true && request.params.commands === true,
+            // Beside the saved chats, and only where those could be opened:
+            // the storage is then one that was checked.
+            ...(savedChats.state === 'on' && request.params.storage !== undefined
+              ? {
+                  snapshots: join(
+                    request.params.storage.root,
+                    SNAPSHOT_FOLDER,
+                    request.params.storage.workspace,
+                  ),
+                }
+              : {}),
           },
         );
       } catch {
@@ -895,7 +919,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       );
       return;
     }
-    const kept = toolsOf.get(conversation)?.changes?.files(turnKey(request.params.requestId));
+    const kept = await toolsOf.get(conversation)?.changes?.files(turnKey(request.params.requestId));
     if (kept === 'running') {
       await fail(
         request.id,

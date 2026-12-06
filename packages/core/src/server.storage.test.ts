@@ -7,8 +7,9 @@ import {
   isResponse,
   parseMessage,
 } from '@icode/protocol';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { type ServerOptions, serve } from './server.js';
+import { SNAPSHOT_FOLDER, type ServerOptions, type ToolOffer, serve } from './server.js';
 import { StorageRefused, openStore } from './storage.js';
 import { MemoryFiles } from './testing/memoryFiles.js';
 
@@ -30,7 +31,9 @@ const initialize = (id: number, storage?: unknown) => ({
 
 /** A client connected to a core that runs in this process. */
 function connect(
-  options: Pick<ServerOptions, 'openStore' | 'shutdownTimeoutMs'> & { failWrites?: boolean } = {},
+  options: Pick<ServerOptions, 'openStore' | 'openTools' | 'shutdownTimeoutMs'> & {
+    failWrites?: boolean;
+  } = {},
 ) {
   const { failWrites = false, ...serverOptions } = options;
   const received: Message[] = [];
@@ -540,5 +543,42 @@ describe('the storage a client gives when it starts', () => {
     expect(await client.response(4)).toMatchObject({ result: {} });
     client.end();
     await client.closed;
+  });
+});
+
+describe('the place for snapshots of the workspace', () => {
+  /** Starts a core with a workspace, and gives what the tools were offered. */
+  async function offered(storage: unknown, openStoreFails = false): Promise<ToolOffer[]> {
+    const offers: ToolOffer[] = [];
+    const memory = onMemory(new MemoryFiles(ROOT));
+    const client = connect({
+      openStore: openStoreFails
+        ? () => Promise.reject(new StorageRefused('root-not-absolute'))
+        : memory.openStore,
+      openTools: (_workspace, offer) => {
+        offers.push(offer);
+        return Promise.resolve({ names: [], forConversation: () => ({ tools: [] }) });
+      },
+    });
+    const message = initialize(1, storage);
+    client.send({
+      ...message,
+      params: { ...message.params, approvals: true, workspace: { folders: ['/work'] } },
+    });
+    await client.response(1);
+    client.end();
+    await client.closed;
+    return offers;
+  }
+
+  it('is a folder of its own in the storage, named by the workspace', async () => {
+    expect(await offered(STORAGE)).toEqual([
+      { changes: true, commands: false, snapshots: join(ROOT, SNAPSHOT_FOLDER, WORKSPACE) },
+    ]);
+  });
+
+  it('is not given without a storage, or with one that cannot be used', async () => {
+    expect(await offered(undefined)).toEqual([{ changes: true, commands: false }]);
+    expect(await offered(STORAGE, true)).toEqual([{ changes: true, commands: false }]);
   });
 });

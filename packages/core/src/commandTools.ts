@@ -110,6 +110,11 @@ export interface CommandToolOptions {
   /** Runs a command. The real runner, unless a test gives another. */
   readonly run?: (run: CommandRun) => Promise<CommandResult>;
   readonly env?: () => NodeJS.ProcessEnv;
+  /**
+   * Called before a command starts that may do more than look, and waited
+   * for: the moment to keep what the folder holds before it.
+   */
+  readonly before?: () => Promise<void>;
 }
 
 /** The tool that runs a command line in the first folder of the workspace. */
@@ -174,8 +179,11 @@ export function runCommandTool(
       };
       return Promise.resolve({
         ask,
-        apply: async (stop?: AbortSignal): Promise<ToolOutcome> =>
-          commandOutcome(
+        apply: async (stop?: AbortSignal): Promise<ToolOutcome> => {
+          if (decided.decision !== 'run') {
+            await options.before?.();
+          }
+          return commandOutcome(
             await run({
               command,
               cwd: workspace.root,
@@ -185,7 +193,8 @@ export function runCommandTool(
               signal: stop ?? new AbortController().signal,
             }),
             seconds,
-          ),
+          );
+        },
       });
     },
   };

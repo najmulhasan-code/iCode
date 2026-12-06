@@ -71,6 +71,9 @@ const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
 
+/** The reasons a path is left only for now: taking it back can be tried again. */
+export const LEFT_FOR_NOW: ReadonlySet<string> = new Set([NOT_PUT_BACK, NOT_REMOVED]);
+
 const isId = (value: string): boolean => /^[0-9a-f]{40,64}$/.test(value);
 const isPlainFile = (mode: string): boolean => mode === '100644' || mode === '100755';
 
@@ -181,7 +184,7 @@ export class SnapshotStore {
   }
 
   /** Runs the git program on the store, and gives what it wrote. */
-  #run(args: readonly string[], input?: string): Promise<Buffer> {
+  #run(args: readonly string[], input?: string, alsoFine?: number): Promise<Buffer> {
     const env: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
       // Nothing of a git that runs around this process reaches the store.
@@ -224,7 +227,7 @@ export class SnapshotStore {
           windowsHide: true,
         },
         (error, stdout) => {
-          if (error) {
+          if (error && (alsoFine === undefined || error.code !== alsoFine)) {
             // What the program wrote can name paths: it is not passed on.
             reject(new Error('the snapshot store could not do its work'));
           } else {
@@ -382,6 +385,39 @@ export class SnapshotStore {
       throw new Error('the snapshot store gave no snapshot');
     }
     return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
+  }
+
+  /**
+   * Whether a change made to a path from now on can be taken back to a
+   * snapshot: the snapshot holds the path as a plain file, or the path is
+   * new and the next snapshot will hold it. A path that was left out, that
+   * the folder ignores, or that is reached through a link or lies in
+   * another repository, cannot.
+   */
+  covers(before: Snapshot, path: string): Promise<boolean> {
+    return this.#alone(async () => {
+      if (
+        !isId(before.id) ||
+        path === '' ||
+        /[\0\r\n\ufffd]/.test(path) ||
+        isLeftOut(path, before.leftOut) ||
+        (await this.#wayTo(path, new Map())) !== undefined
+      ) {
+        return false;
+      }
+      // "100644 blob <id>", a tab and the path, when the snapshot holds it.
+      const held = listed(await this.#run(['ls-tree', '-z', before.id, '--', path]))[0];
+      if (held !== undefined) {
+        return isPlainFile(held.split(' ')[0] ?? '');
+      }
+      // New: the next snapshot holds it unless the folder ignores it.
+      const ignored = await this.#run(
+        ['check-ignore', '--no-index', '-z', '--stdin'],
+        `${join(this.#folder, path)}\0`,
+        1,
+      );
+      return ignored.length === 0;
+    });
   }
 
   /**
