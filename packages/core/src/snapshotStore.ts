@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -71,6 +71,9 @@ const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
 
+/** The reasons a path is left only for now: taking it back can be tried again. */
+export const LEFT_FOR_NOW: ReadonlySet<string> = new Set([NOT_PUT_BACK, NOT_REMOVED]);
+
 const isId = (value: string): boolean => /^[0-9a-f]{40,64}$/.test(value);
 const isPlainFile = (mode: string): boolean => mode === '100644' || mode === '100755';
 
@@ -100,6 +103,32 @@ interface RawChange extends ChangedPath {
   readonly afterMode: string;
   readonly beforeId: string;
   readonly afterId: string;
+}
+
+/**
+ * Whether a place lies in a folder, or is the folder, as the disk resolves
+ * both. The place need not be there yet: what is there of the way to it is
+ * resolved, and the rest is taken as written.
+ */
+export async function liesIn(folder: string, place: string): Promise<boolean> {
+  let there = place;
+  const rest: string[] = [];
+  let real: string | undefined;
+  while (real === undefined) {
+    try {
+      real = await realpath(there);
+    } catch {
+      const up = dirname(there);
+      if (up === there) {
+        // Nothing of the way is there: nothing can be said, so nothing is made.
+        return true;
+      }
+      rest.unshift(relative(up, there));
+      there = up;
+    }
+  }
+  const between = relative(await realpath(folder), join(real, ...rest));
+  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
 }
 
 /** The stores that are open, each once for its place: a store has one index. */
@@ -138,10 +167,13 @@ export class SnapshotStore {
     if (!isAbsolute(store) || !isAbsolute(folder)) {
       throw new Error('a snapshot store and its folder are whole paths');
     }
+    // Looked at before anything is made: nothing of a store is ever put into the folder.
+    if (await liesIn(folder, store)) {
+      throw new Error('a snapshot store lies outside the folder it keeps');
+    }
     await mkdir(store, { recursive: true });
     const [realStore, realFolder] = [await realpath(store), await realpath(folder)];
-    const between = relative(realFolder, realStore);
-    if (between === '' || (!between.startsWith('..') && !isAbsolute(between))) {
+    if (await liesIn(realFolder, realStore)) {
       throw new Error('a snapshot store lies outside the folder it keeps');
     }
     const known = opened.get(realStore);
@@ -181,7 +213,7 @@ export class SnapshotStore {
   }
 
   /** Runs the git program on the store, and gives what it wrote. */
-  #run(args: readonly string[], input?: string): Promise<Buffer> {
+  #run(args: readonly string[], input?: string, alsoFine?: number): Promise<Buffer> {
     const env: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
       // Nothing of a git that runs around this process reaches the store.
@@ -224,7 +256,7 @@ export class SnapshotStore {
           windowsHide: true,
         },
         (error, stdout) => {
-          if (error) {
+          if (error && (alsoFine === undefined || error.code !== alsoFine)) {
             // What the program wrote can name paths: it is not passed on.
             reject(new Error('the snapshot store could not do its work'));
           } else {
@@ -382,6 +414,39 @@ export class SnapshotStore {
       throw new Error('the snapshot store gave no snapshot');
     }
     return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
+  }
+
+  /**
+   * Whether a change made to a path from now on can be taken back to a
+   * snapshot: the snapshot holds the path as a plain file, or the path is
+   * new and the next snapshot will hold it. A path that was left out, that
+   * the folder ignores, or that is reached through a link or lies in
+   * another repository, cannot.
+   */
+  covers(before: Snapshot, path: string): Promise<boolean> {
+    return this.#alone(async () => {
+      if (
+        !isId(before.id) ||
+        path === '' ||
+        /[\0\r\n\ufffd]/.test(path) ||
+        isLeftOut(path, before.leftOut) ||
+        (await this.#wayTo(path, new Map())) !== undefined
+      ) {
+        return false;
+      }
+      // "100644 blob <id>", a tab and the path, when the snapshot holds it.
+      const held = listed(await this.#run(['ls-tree', '-z', before.id, '--', path]))[0];
+      if (held !== undefined) {
+        return isPlainFile(held.split(' ')[0] ?? '');
+      }
+      // New: the next snapshot holds it unless the folder ignores it.
+      const ignored = await this.#run(
+        ['check-ignore', '--no-index', '-z', '--stdin'],
+        `${join(this.#folder, path)}\0`,
+        1,
+      );
+      return ignored.length === 0;
+    });
   }
 
   /**

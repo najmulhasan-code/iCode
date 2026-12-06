@@ -1,12 +1,15 @@
 import type { WorkspaceConfig } from '@icode/protocol';
+import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { systemShell } from './commandRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { listFilesTool, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
+import { SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
+import { SnapshotStore, liesIn } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 import { Workspace } from './workspace.js';
 
@@ -90,6 +93,43 @@ export function instructionsFor(names: readonly string[], changing = false): str
 }
 
 /**
+ * Opens a store of snapshots for each folder of the workspace, in a folder
+ * of its own named by a hash of where the folder is. Nothing when one of
+ * them cannot be had, such as on a machine without the git program: what
+ * a turn changed is then kept in memory, for the tools that edit only.
+ */
+async function openSnapshots(
+  workspace: Workspace,
+  place: string,
+  log: (text: string) => void,
+): Promise<readonly SnapshotFolder[] | undefined> {
+  const folders: SnapshotFolder[] = [];
+  try {
+    // Looked at before a store is made: none may lie in a folder of the workspace.
+    for (const { root } of workspace.folders) {
+      if (await liesIn(root, place)) {
+        log('snapshots are off: their place lies in the workspace');
+        return undefined;
+      }
+    }
+    for (const { root, folder } of workspace.folders) {
+      const name = createHash('sha256').update(root).digest('hex').slice(0, 32);
+      const store = await SnapshotStore.open(join(place, name), root);
+      if (store === undefined) {
+        log('snapshots are off: no git program that can be used was found');
+        return undefined;
+      }
+      folders.push({ root, folder, store });
+    }
+  } catch {
+    // Nothing of the failure is told: it could hold a path.
+    log('snapshots are off: a store could not be opened');
+    return undefined;
+  }
+  return folders;
+}
+
+/**
  * Opens the workspace and makes its tools. The tools that search need the
  * search program of the client; without one that is a file at a whole
  * path, they are left out and the rest is offered.
@@ -116,11 +156,19 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
+  const snapshots =
+    offer.changes && offer.snapshots !== undefined
+      ? await openSnapshots(workspace, offer.snapshots, log)
+      : undefined;
   const forConversation = (): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
-    const changes = offer.changes ? new TurnChanges(ledger) : undefined;
+    const bySnapshots =
+      offer.changes && snapshots !== undefined
+        ? new SnapshotChanges(snapshots, ledger, log)
+        : undefined;
+    const changes = bySnapshots ?? (offer.changes ? new TurnChanges(ledger) : undefined);
     return {
       tools: [
         readFileTool(workspace, ledger),
@@ -133,7 +181,15 @@ export async function openBuiltinTools(
         // A command changes files that no tool was shown, so it is offered
         // only where changes are shown too.
         ...(changes !== undefined && offer.commands === true
-          ? [runCommandTool(workspace, { shell: systemShell(platform) })]
+          ? [
+              runCommandTool(workspace, {
+                shell: systemShell(platform),
+                // What a command changes is found by the snapshots around it.
+                ...(bySnapshots === undefined
+                  ? {}
+                  : { around: (run) => bySnapshots.aroundCommand(run) }),
+              }),
+            ]
           : []),
       ],
       ...(changes === undefined ? {} : { changes }),

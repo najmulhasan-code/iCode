@@ -46,7 +46,7 @@ export interface ChangeRecorder {
    * @param before What the file held, or nothing for a file that was not there.
    * @returns Whether the change can be taken back afterwards.
    */
-  canKeep(real: string, before: Uint8Array | undefined): boolean;
+  canKeep(real: string, before: Uint8Array | undefined): boolean | Promise<boolean>;
   /**
    * A mark of the turn that runs now, taken when a change is worked out and
    * given back when it was made: a change that is made after its turn ended
@@ -501,7 +501,7 @@ export function editFileTool(
         root: located.folder,
         path: located.relative,
         ...lines,
-        undoable: recorder?.canKeep(located.real, read.bytes) ?? false,
+        undoable: (await recorder?.canKeep(located.real, read.bytes)) ?? false,
         guarded: located.guarded,
       };
       const mark = recorder?.mark();
@@ -688,7 +688,7 @@ export function createFileTool(
         // A file without content is shown as its one empty line.
         added: lines.length === 0 ? [''] : lines,
         after: [],
-        undoable: recorder?.canKeep(located.real, undefined) ?? false,
+        undoable: (await recorder?.canKeep(located.real, undefined)) ?? false,
         guarded: located.guarded,
       };
       const mark = recorder?.mark();

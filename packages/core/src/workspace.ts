@@ -191,6 +191,11 @@ export class Workspace {
     return this.#roots[0] ?? '';
   }
 
+  /** The folders of the workspace: each as the disk resolves it, and as it was given. */
+  get folders(): readonly { readonly root: string; readonly folder: string }[] {
+    return this.#roots.map((root, at) => ({ root, folder: this.#given[at] ?? root }));
+  }
+
   private constructor(roots: readonly string[], given: readonly string[], path: typeof posix) {
     this.#roots = roots;
     this.#given = given;
