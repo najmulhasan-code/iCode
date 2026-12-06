@@ -1254,7 +1254,6 @@ function KeyForm({
           <input
             type="text"
             aria-label="Name of the key"
-            placeholder="Work"
             autoComplete="off"
             spellCheck={false}
             value={name}
@@ -1452,8 +1451,8 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                       )}
                     </span>
                   </button>
-                  {/* Shown when the pointer or the keyboard is on the line: a name is seldom changed. */}
-                  <span className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                  {/* Both shown when the pointer or the keyboard is on the line, so the list reads as names. */}
+                  <span className="flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
                     <IconButton
                       label={`Rename ${item.label}`}
                       icon="edit"
@@ -1461,14 +1460,14 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                         setNaming(item.id);
                       }}
                     />
+                    <IconButton
+                      label={`Remove ${item.label}`}
+                      icon="trash"
+                      onClick={() => {
+                        store.removeKey(item.id);
+                      }}
+                    />
                   </span>
-                  <IconButton
-                    label={`Remove ${item.label}`}
-                    icon="trash"
-                    onClick={() => {
-                      store.removeKey(item.id);
-                    }}
-                  />
                 </>
               )}
             </li>
