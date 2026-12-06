@@ -120,7 +120,10 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
     'This is more than the model accepts in one conversation. Shorten the message, or start a new chat.',
   ],
   ['rate_limit', 'The provider is limiting requests right now. Try again in a moment.'],
-  ['overloaded', 'The provider is having trouble right now. Try again in a moment.'],
+  [
+    'overloaded',
+    'The provider reported an error on its side. Try again, or choose another model if it keeps happening.',
+  ],
   ['connection', 'The provider could not be reached. Check the connection and the address.'],
 ]);
 
@@ -181,13 +184,16 @@ function toChatError(error: unknown): ChatError {
   }
   if (error instanceof RpcError) {
     if (error.code === CoreErrorCode.ModelRequestFailed) {
-      const data = error.data as { kind?: unknown } | undefined;
+      const data = error.data as { kind?: unknown; reason?: unknown } | undefined;
       const kind = typeof data?.kind === 'string' ? data.kind : '';
+      const words = MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.';
+      // What the provider said, where the core passes it on: one line of plain text.
+      const reason =
+        typeof data?.reason === 'string' && data.reason !== '' && data.reason.length <= 400
+          ? ` The provider said: ${data.reason}`
+          : '';
       return withChanges(
-        new ChatError(
-          MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.',
-          readRequestTiming(error.data),
-        ),
+        new ChatError(`${words}${reason}`, readRequestTiming(error.data)),
         error.data,
       );
     }

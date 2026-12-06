@@ -262,7 +262,7 @@ interface LooseChunk {
 }
 
 /** A tool request as it arrives, piece by piece. */
-interface WrittenCall {
+export interface WrittenCall {
   readonly key: string;
   providerId?: string | undefined;
   name: string;
@@ -311,7 +311,7 @@ function pieces(value: unknown): CallPiece[] {
 }
 
 /** A tool request as far as it was written. */
-function writtenRequest(
+export function writtenRequest(
   call: WrittenCall,
   whole: boolean,
   offered: readonly ToolDefinition[],
@@ -332,8 +332,8 @@ function writtenRequest(
 }
 
 /** The most characters a tool name may have, and the most an id of a provider is kept with. */
-const MAX_NAME_LENGTH = 64;
-const MAX_ID_LENGTH = 256;
+export const MAX_NAME_LENGTH = 64;
+export const MAX_ID_LENGTH = 256;
 
 /** What servers of this format take as the id of a tool request. */
 const TOOL_ID = /^[A-Za-z0-9_-]{1,40}$/;
@@ -342,16 +342,16 @@ const TOOL_ID = /^[A-Za-z0-9_-]{1,40}$/;
 export const TOOL_FAILURE_MARK = 'ERROR: ';
 
 /**
- * The history as Chat Completions takes it. A reply with tool requests
- * carries them as tool calls. Each result is a message of its own with the
- * role `tool`, naming its request, and what the person wrote comes after.
- * A request keeps the id its provider gave it when that has the form these
+ * The ids the tool requests of one conversation are sent with: `idOf` gives
+ * a request its id, and `ids` holds them by the key of the request. A
+ * request keeps the id its provider gave it when that has the form these
  * servers take and no other request of the conversation has it; otherwise
  * it gets one made from a digest of its key.
  */
-function toChatMessages(
-  messages: ModelRequest['messages'],
-): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+export function toolCallIds(): {
+  readonly ids: ReadonlyMap<string, string>;
+  readonly idOf: (request: ToolRequest) => string;
+} {
   const ids = new Map<string, string>();
   const used = new Set<string>();
   const idOf = (request: ToolRequest): string => {
@@ -360,10 +360,7 @@ function toChatMessages(
     // Made from a digest of the key, which two different keys do not share.
     for (let attempt = 0; id === undefined; attempt += 1) {
       const made = `call_${createHash('sha256')
-        .update(
-          `${String(attempt)}
-${request.key}`,
-        )
+        .update(`${String(attempt)}\n${request.key}`)
         .digest('hex')
         .slice(0, 32)}`;
       id = used.has(made) ? undefined : made;
@@ -372,6 +369,18 @@ ${request.key}`,
     ids.set(request.key, id);
     return id;
   };
+  return { ids, idOf };
+}
+
+/**
+ * The history as Chat Completions takes it. A reply with tool requests
+ * carries them as tool calls. Each result is a message of its own with the
+ * role `tool`, naming its request, and what the person wrote comes after.
+ */
+function toChatMessages(
+  messages: ModelRequest['messages'],
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
   for (const message of messages) {
     const text = messageText(message);
@@ -441,7 +450,7 @@ function toStopReason(reason: string | undefined, offered: boolean): ModelStopRe
 }
 
 /** Error codes that say more than the HTTP status they arrive with. */
-const KIND_BY_ERROR_CODE: ReadonlyMap<string, ModelErrorKind> = new Map([
+export const KIND_BY_ERROR_CODE: ReadonlyMap<string, ModelErrorKind> = new Map([
   // Sent with status 429, and waiting does not help: the account has no credit.
   ['insufficient_quota', 'permission'],
   ['invalid_api_key', 'authentication'],
@@ -451,7 +460,7 @@ const KIND_BY_ERROR_CODE: ReadonlyMap<string, ModelErrorKind> = new Map([
   ['server_error', 'overloaded'],
 ]);
 
-function toModelError(error: unknown, apiKey: string): ModelError {
+export function toModelError(error: unknown, apiKey: string): ModelError {
   if (error instanceof ModelError) {
     return error;
   }
@@ -466,7 +475,10 @@ function toModelError(error: unknown, apiKey: string): ModelError {
     const named =
       KIND_BY_ERROR_CODE.get(error.code ?? '') ?? KIND_BY_ERROR_CODE.get(error.type ?? '');
     const kind = named ?? (status === undefined ? 'unexpected' : kindForStatus(status));
-    return new ModelError(kind, message, status);
+    // What the server wrote, without the status the SDK puts before it.
+    const body = (error.error as { message?: unknown } | null | undefined)?.message;
+    const said = typeof body === 'string' ? redact(body, apiKey) : undefined;
+    return new ModelError(kind, message, status, said);
   }
   return new ModelError('unexpected', message);
 }

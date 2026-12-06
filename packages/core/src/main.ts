@@ -2,7 +2,9 @@ import type { SetModelParams } from '@icode/protocol';
 import { createAnthropicModel } from './anthropic.js';
 import { openBuiltinTools } from './builtinTools.js';
 import { type Model, ModelConfigError } from './model.js';
+import { OPENAI_ADDRESS, requestAddress } from './endpoint.js';
 import { createOpenAICompatibleModel } from './openai.js';
+import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { serve } from './server.js';
 import { listModels } from './modelList.js';
 import { openStore } from './storage.js';
@@ -42,6 +44,12 @@ function createModel(params: SetModelParams): Model {
   }
   if (params.model === undefined) {
     throw new ModelConfigError('the openai-compatible provider needs a model name');
+  }
+  // OpenAI itself is asked through its Responses API, on which its models
+  // may think and ask for tools in one reply. Any other server of this
+  // format is asked through Chat Completions, which they all have.
+  if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
+    return createOpenAIResponsesModel({ ...shared, model: params.model, log: writeLog });
   }
   return createOpenAICompatibleModel({ ...shared, model: params.model });
 }

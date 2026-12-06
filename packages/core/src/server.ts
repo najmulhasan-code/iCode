@@ -78,6 +78,7 @@ import {
 } from './agentLoop.js';
 import { Conversation } from './conversation.js';
 import { ModelListError } from './modelList.js';
+import { shownReason } from './modelErrors.js';
 import type { TurnChanges } from './turnChanges.js';
 import {
   type Model,
@@ -997,10 +998,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         };
         await reply(request.id, result);
       } else if (error instanceof ModelError) {
-        // The provider's own wording stays in the log. The client gets the kind.
+        // The provider's own wording is in the log. The client gets the
+        // kind, and one line of that wording where only it says what to change.
         log(`model request failed (${error.kind}): ${error.message}`);
+        const reason = shownReason(error.kind, error.said);
         const data: ModelRequestFailedData = {
           kind: error.kind,
+          ...(reason === undefined ? {} : { reason }),
           ...timing(),
           ...(await told()),
           ...(keptThoughFailed ? { kept: true as const } : {}),

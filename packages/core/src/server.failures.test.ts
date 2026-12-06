@@ -253,6 +253,35 @@ describe('a model request that fails', () => {
     });
     expect(JSON.stringify(response)).not.toContain('provider detail');
   });
+
+  it('carries one line of what the provider said when only that says what to change', async () => {
+    const failing: Model = {
+      // eslint-disable-next-line require-yield
+      async *stream() {
+        await Promise.resolve();
+        throw new ModelError(
+          'invalid_request',
+          'words of this code',
+          400,
+          `Unsupported parameter:
+  'x' is not supported with this model. ${'y'.repeat(400)}`,
+        );
+      },
+    };
+    const client = connect(failing);
+    client.send(INITIALIZE);
+    client.send(CREATE);
+    client.send(chatRequest(2));
+    const response = (await client.response(2)) as {
+      error: { data: { kind: string; reason?: string } };
+    };
+
+    expect(response.error.data.kind).toBe('invalid_request');
+    expect(response.error.data.reason).toMatch(
+      /^Unsupported parameter: 'x' is not supported with this model\. y+\.\.\.$/,
+    );
+    expect(response.error.data.reason).toHaveLength(300);
+  });
 });
 
 describe('requests that overlap', () => {
