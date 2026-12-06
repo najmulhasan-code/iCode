@@ -758,16 +758,22 @@ describe('the saved keys, listed above the message box', () => {
   });
 
   it('offers a key of an earlier version only the places it may go, and uses it for nothing by itself', async () => {
-    const { posted } = await withKeys({
-      items: [],
-      old: [
-        { provider: 'openai-compatible', own: 'api.openai.com', suggested: 'models.example' },
-        { provider: 'anthropic', own: 'api.anthropic.com', suggested: 'api.anthropic.com' },
-      ],
+    // With no saved key the message box has no key button: the list is asked for at the top.
+    const { store, posted } = await open();
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    store.receive({
+      type: 'keys',
+      keys: {
+        items: [],
+        old: [
+          { provider: 'openai-compatible', own: 'api.openai.com', suggested: 'models.example' },
+          { provider: 'anthropic', own: 'api.anthropic.com', suggested: 'api.anthropic.com' },
+        ],
+      },
     });
     const before = posted.length;
 
-    await keyButton().click();
+    store.openKeys();
     const server = page.getByRole('group', { name: /OpenAI or another server/ });
     await expect
       .element(server.getByRole('button', { name: 'Use with models.example' }))
@@ -789,7 +795,7 @@ describe('the saved keys, listed above the message box', () => {
       place: 'suggested',
     });
 
-    await keyButton().click();
+    store.openKeys();
     await page
       .getByRole('group', { name: /Anthropic/ })
       .getByRole('button', { name: 'Remove' })
@@ -816,12 +822,29 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).toBeVisible();
   });
 
-  it('says that no key is in use, and offers to add the first one from the empty chat', async () => {
+  it('names the key in the message box only when there are several to tell apart', async () => {
+    const { store } = await open();
+    store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
+    store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[0]] } });
+    await expect.element(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
+    expect(page.getByRole('button', { name: /^Key in use|^No key is in use/ }).elements()).toEqual(
+      [],
+    );
+
+    // The key button at the top asks for the list, which opens all the same.
+    store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[0]] }, open: true });
+    await expect.element(list()).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+
+    store.receive({ type: 'keys', keys: KEYS });
+    await expect.element(keyButton()).toBeVisible();
+  });
+
+  it('offers to add the first key from the empty chat', async () => {
     const { store, posted } = await open();
     store.receive({ type: 'access', access: { provider: '', hasKey: false } });
     store.receive({ type: 'keys', keys: { items: [], old: [] } });
 
-    await expect.element(page.getByText('No key', { exact: true })).toBeVisible();
     const before = posted.length;
     await page.getByRole('button', { name: 'Add API key' }).click();
     await expect.element(page.getByRole('group', { name: 'Add a key' })).toBeVisible();

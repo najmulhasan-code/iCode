@@ -1776,7 +1776,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               {MODES[state.mode].name}
             </button>
           )}
-          {state.keys !== null && state.access !== null && (
+          {/* With one key there is nothing to tell apart. The keys are behind the key button at the top. */}
+          {state.keys !== null && state.access !== null && state.keys.items.length > 1 && (
             <button
               ref={keyButton}
               type="button"
