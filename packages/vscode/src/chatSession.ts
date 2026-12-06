@@ -120,7 +120,10 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
     'This is more than the model accepts in one conversation. Shorten the message, or start a new chat.',
   ],
   ['rate_limit', 'The provider is limiting requests right now. Try again in a moment.'],
-  ['overloaded', 'The provider is having trouble right now. Try again in a moment.'],
+  [
+    'overloaded',
+    'The provider reported an error on its side. Try again, or choose another model if it keeps happening.',
+  ],
   ['connection', 'The provider could not be reached. Check the connection and the address.'],
 ]);
 

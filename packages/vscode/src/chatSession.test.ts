@@ -669,7 +669,8 @@ describe('ChatSession.cancel', () => {
     const failure = await second.catch((error: unknown) => error);
     expect(failure).toMatchObject({
       name: 'ChatError',
-      message: 'The provider is having trouble right now. Try again in a moment.',
+      message:
+        'The provider reported an error on its side. Try again, or choose another model if it keeps happening.',
       timing: { elapsedMs: 2_000, thinking },
     });
   });
