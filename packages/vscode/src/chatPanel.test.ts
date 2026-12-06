@@ -1502,8 +1502,9 @@ describe('the saved keys', () => {
             done.push(`save ${key} ${String(place)} ${String(address)}`),
           use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
-          rename: (id) => done.push(`rename ${id}`),
-          keepOld: (provider, place) => done.push(`keep ${provider} ${place}`),
+          rename: (id, label) => done.push(`rename ${id} ${label}`),
+          keepOld: (provider, place, address) =>
+            done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
           removeOld: (provider) => done.push(`remove old ${provider}`),
         },
       },
@@ -1573,6 +1574,9 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
     controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
+    // A name is text.
+    controller.handle(port, { type: 'renameKey', id: 'id-a' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', label: 5 });
     // Not keys the page was told of.
     controller.handle(port, { type: 'useKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
@@ -1584,7 +1588,7 @@ describe('the saved keys', () => {
       'save k-3 undefined undefined',
       'use id-b',
       'remove id-a',
-      'rename id-a',
+      'rename id-a x',
     ]);
   });
 
@@ -1596,7 +1600,20 @@ describe('the saved keys', () => {
     await settle();
 
     controller.handle(port, { type: 'keepOldKey', provider: 'openai-compatible', place: 'own' });
+    controller.handle(port, {
+      type: 'keepOldKey',
+      provider: 'openai-compatible',
+      place: 'other',
+      address: 'https://models.example/v1',
+    });
+    // Another address is one that was typed, and only that place takes one.
     controller.handle(port, { type: 'keepOldKey', provider: 'openai-compatible', place: 'other' });
+    controller.handle(port, {
+      type: 'keepOldKey',
+      provider: 'openai-compatible',
+      place: 'own',
+      address: 'https://elsewhere.example',
+    });
     controller.handle(port, { type: 'removeOldKey', provider: 'openai-compatible' });
     // Nothing was suggested for this key, no such key is there, and an address is no place.
     controller.handle(port, {
@@ -1614,7 +1631,8 @@ describe('the saved keys', () => {
 
     expect(done).toEqual([
       'keep openai-compatible own',
-      'keep openai-compatible other',
+      'keep openai-compatible other https://models.example/v1',
+      'keep openai-compatible own',
       'remove old openai-compatible',
     ]);
   });

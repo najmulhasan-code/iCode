@@ -14,7 +14,7 @@ import {
 import { ChatViewProvider } from './chatView';
 import { latestOnly, saveKey } from './apiKeyFlow';
 import type { KeyPlace } from './keyRules';
-import { Connections, hostOf, ownAddress, writtenAddress } from './connections';
+import { Connections, hostOf, ownAddress } from './connections';
 import { KeyActions, oneAtATime } from './keyActions';
 import { CoreProcess } from './coreProcess';
 import {
@@ -238,11 +238,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         remove: (id) => {
           act(() => actions.remove(id));
         },
-        rename: (id) => {
-          act(() => actions.rename(id));
+        rename: (id, label) => {
+          act(() => actions.rename(id, label));
         },
-        keepOld: (provider, place) => {
-          act(() => actions.keepOld(provider, place));
+        keepOld: (provider, place, address) => {
+          act(() => actions.keepOld(provider, place, address));
         },
         removeOld: (provider) => {
           act(() => actions.removeOld(provider));
@@ -326,25 +326,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     void vscode.window.showWarningMessage('iCode could not do that with your keys.');
   });
   const warn = (message: string): void => void vscode.window.showWarningMessage(message);
-  /** The address of a server, typed in a box of the editor, which names the host it reads. */
-  const askAddress = (problem: (typed: string) => string | undefined) =>
-    vscode.window.showInputBox({
-      title: 'iCode: address of the server',
-      prompt: 'The key will be sent only to this address.',
-      placeHolder: 'https://',
-      ignoreFocusOut: true,
-      validateInput: (typed) => {
-        if (typed.trim() === '') {
-          return undefined;
-        }
-        return (
-          problem(typed) ?? {
-            message: `The key will be sent to ${hostOf(writtenAddress(typed))}.`,
-            severity: vscode.InputBoxValidationSeverity.Info,
-          }
-        );
-      },
-    });
   const actions = new KeyActions({
     keys,
     confirm: async (question, detail, button) =>
@@ -352,14 +333,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       button,
     say: (message) => void vscode.window.showInformationMessage(message),
     warn,
-    askAddress,
-    askName: (about, now, problem) =>
-      vscode.window.showInputBox({
-        title: 'iCode: name of the saved key',
-        prompt: `A name for the key for ${about}.`,
-        value: now,
-        validateInput: problem,
-      }),
     chosen: (now) => {
       // Another key may be listed where the one before was refused.
       tried.clear();
@@ -413,6 +386,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     warn,
   });
   tellAccess();
+  // A key of an earlier version that says itself whose it is needs no
+  // question: it is carried over, and used when no key is in use here.
+  act(async () => {
+    const [first] = await keys.keepRecognisedOldKeys();
+    if (first !== undefined && (await keys.inUse()) === undefined) {
+      await actions.use(first.id);
+    }
+  });
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(

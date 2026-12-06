@@ -3,17 +3,22 @@ import {
   ANTHROPIC_ADDRESS,
   MAX_ADDRESS,
   MAX_KEY,
+  MAX_LABEL,
   OPENAI_ADDRESS,
   PLAIN,
   UNSEEN,
   addressProblem,
   hostOf,
+  labelProblem,
   writtenAddress,
 } from './keyRules';
+import { keyOwner } from './panelProtocol';
 
 export {
   ANTHROPIC_ADDRESS,
   MAX_KEY,
+  MAX_LABEL,
+  labelProblem,
   OPENAI_ADDRESS,
   addressProblem,
   hostOf,
@@ -37,7 +42,6 @@ export {
 // in use is chosen in each window.
 
 /** The longest key, address, name and model name that are taken. */
-export const MAX_LABEL = 60;
 const MAX_MODEL = 200;
 
 const RECORD = 'icode.connection.';
@@ -118,21 +122,6 @@ function nameFor(provider: ModelProvider, address: string): string {
     return 'OpenAI';
   }
   return hostOf(address).slice(0, MAX_LABEL - 4);
-}
-
-/** What is wrong with a name a person gave a saved key, or nothing. */
-export function labelProblem(typed: string): string | undefined {
-  const label = typed.trim();
-  if (label === '') {
-    return 'A name has at least one character.';
-  }
-  if (label.length > MAX_LABEL) {
-    return `A name has at most ${String(MAX_LABEL)} characters.`;
-  }
-  if (UNSEEN.test(label)) {
-    return 'A name is one line of plain text.';
-  }
-  return undefined;
 }
 
 function isText(value: unknown, most: number): value is string {
@@ -423,6 +412,38 @@ export class Connections {
     const added = await this.add(provider, written, key, same ? settings.model : undefined);
     await Promise.resolve(this.#host.secrets.delete(`${OLD}${provider}`)).catch(() => undefined);
     return added;
+  }
+
+  /**
+   * Carries over the keys of an earlier version that say themselves whose
+   * they are. Such a key goes to its company's own address, as it does
+   * when it is typed, so there is nothing to ask. A key that is not
+   * recognised, or is kept for another provider than its own, stays for
+   * the person to place.
+   *
+   * @returns The keys that were carried over.
+   */
+  async keepRecognisedOldKeys(): Promise<ConnectionInfo[]> {
+    const kept: ConnectionInfo[] = [];
+    for (const provider of MODEL_PROVIDERS) {
+      let key: string | undefined;
+      try {
+        key = await this.#host.secrets.get(`${OLD}${provider}`);
+      } catch {
+        key = undefined;
+      }
+      const owner = isKey(key) ? keyOwner(key) : undefined;
+      const own =
+        owner === 'anthropic' ? 'anthropic' : owner === 'openai' ? 'openai-compatible' : undefined;
+      if (own === provider) {
+        try {
+          kept.push(await this.keepOldKey(provider, ownAddress(provider)));
+        } catch {
+          // It stays where it was, and is offered in the list.
+        }
+      }
+    }
+    return kept;
   }
 
   /** Removes a key of an earlier version, because the person said so. */

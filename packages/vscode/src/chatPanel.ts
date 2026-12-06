@@ -145,10 +145,10 @@ export interface PanelActions {
     use(id: string): void;
     /** The person asked to remove a saved key. */
     remove(id: string): void;
-    /** The person asked to give a saved key another name. */
-    rename(id: string): void;
+    /** The person gave a saved key another name. It is checked by what keeps it. */
+    rename(id: string, label: string): void;
     /** The person said where a key of an earlier version belongs. */
-    keepOld(provider: KeyProvider, place: OldKeyPlace): void;
+    keepOld(provider: KeyProvider, place: OldKeyPlace, address?: string): void;
     /** The person asked to remove a key of an earlier version. */
     removeOld(provider: KeyProvider): void;
   };
@@ -569,8 +569,8 @@ export class ChatPanelController {
           this.#actions?.keys?.use(message.id);
         } else if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
-        } else {
-          this.#actions?.keys?.rename(message.id);
+        } else if (typeof message.label === 'string' && message.label.length <= LONGEST_TYPED) {
+          this.#actions?.keys?.rename(message.id, message.label);
         }
       }
     } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
@@ -580,6 +580,12 @@ export class ChatPanelController {
       if (provider !== undefined && old !== undefined) {
         if (message.type === 'removeOldKey') {
           this.#actions?.keys?.removeOld(provider);
+        } else if (place === 'other') {
+          // An address the person typed. It is checked, and asked about, by what saves the key.
+          const { address } = message;
+          if (typeof address === 'string' && address.length <= LONGEST_TYPED) {
+            this.#actions?.keys?.keepOld(provider, place, address);
+          }
         } else if (place !== undefined && (place !== 'suggested' || old.suggested !== undefined)) {
           this.#actions?.keys?.keepOld(provider, place);
         }

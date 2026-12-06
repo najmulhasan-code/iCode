@@ -639,17 +639,60 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).not.toBeInTheDocument();
   });
 
-  it('asks the editor to remove and to rename, and passes nothing but an id', async () => {
+  it('asks to remove a key by its id, and names a key in its own line of the list', async () => {
     const { posted } = await withKeys();
 
     await keyButton().click();
     await page.getByRole('button', { name: 'Remove OpenAI, work' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'removeKey', id: 'id-b' });
+    const before = posted.length;
+
     await keyButton().click();
     await page.getByRole('button', { name: 'Rename Anthropic' }).click();
+    const name = page.getByLabelText('Name of Anthropic');
+    await expect.element(name).toHaveFocus();
+    await expect.element(name).toHaveValue('Anthropic');
 
-    expect(posted.slice(-2)).toEqual([
-      { type: 'removeKey', id: 'id-b' },
-      { type: 'renameKey', id: 'id-a' },
+    // Left without a change, and nothing was passed on.
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    expect(posted.slice(before)).toEqual([]);
+
+    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
+    await name.fill('x'.repeat(61));
+    await expect.element(page.getByText('A name has at most 60 characters.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await name.fill(' Work ');
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    expect(posted.slice(before)).toEqual([{ type: 'renameKey', id: 'id-a', label: 'Work' }]);
+    await expect.element(list()).toBeVisible();
+  });
+
+  it('takes another address for a key of an earlier version in the list itself', async () => {
+    const { posted } = await withKeys({
+      ...KEYS,
+      old: [{ provider: 'openai-compatible', own: 'api.openai.com' }],
+    });
+    const before = posted.length;
+
+    await keyButton().click();
+    await page.getByRole('button', { name: 'Other address' }).click();
+    const address = page.getByLabelText('Address of the server');
+    await address.fill('http://models.example/v1');
+    await expect.element(page.getByText(/unless the server is on this computer/)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Use', exact: true })).toBeDisabled();
+
+    await address.fill('https://models.example/v1');
+    await expect.element(page.getByText('Sent only to models.example.')).toBeVisible();
+    await page.getByRole('button', { name: 'Use', exact: true }).click();
+
+    expect(posted.slice(before)).toEqual([
+      {
+        type: 'keepOldKey',
+        provider: 'openai-compatible',
+        place: 'other',
+        address: 'https://models.example/v1',
+      },
     ]);
   });
 

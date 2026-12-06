@@ -33,6 +33,7 @@ import {
   addressProblem,
   hostOf,
   keyWords,
+  labelProblem,
   writtenAddress,
 } from '../../src/keyRules';
 import { CopyButton } from './copy';
@@ -1233,11 +1234,97 @@ function KeyForm({
 }
 
 /**
+ * One line of text typed in the list of keys: a name, or an address. What
+ * is wrong with it is said below it, and it is passed on only when nothing is.
+ */
+function TextLine({
+  label,
+  start,
+  placeholder,
+  problem,
+  fine,
+  action,
+  onDone,
+  onCancel,
+}: {
+  label: string;
+  start: string;
+  placeholder?: string;
+  problem: (typed: string) => string | undefined;
+  fine?: (typed: string) => string;
+  action: string;
+  onDone: (typed: string) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const field = useRef<HTMLInputElement>(null);
+  const [typed, setTyped] = useState(start);
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+  const wrong = typed.trim() === '' ? undefined : problem(typed);
+  const ready = typed.trim() !== '' && wrong === undefined;
+  const says = wrong ?? (ready ? fine?.(typed) : undefined);
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-1 px-1 py-1">
+      <div className="flex items-center gap-1">
+        <input
+          ref={field}
+          type="text"
+          aria-label={label}
+          placeholder={placeholder}
+          autoComplete="off"
+          spellCheck={false}
+          value={typed}
+          onChange={(event) => {
+            setTyped(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              // Never a message sent by the form around the sheet.
+              event.preventDefault();
+              if (ready) {
+                onDone(typed.trim());
+              }
+            }
+          }}
+          className={`${FIELD} min-w-0 flex-1`}
+        />
+        <button
+          type="button"
+          className={SMALL_BUTTON}
+          disabled={!ready}
+          onClick={() => {
+            onDone(typed.trim());
+          }}
+        >
+          {action}
+        </button>
+        <button type="button" className={SMALL_BUTTON} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+      {says !== undefined && (
+        <p
+          role="status"
+          className={`text-[0.92em] ${wrong === undefined ? 'text-[var(--vscode-descriptionForeground)]' : 'text-[var(--vscode-errorForeground)]'}`}
+        >
+          {says}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * The saved keys of the person. A click on one makes it the key in use in
  * this window. The page is told a name and a host of each, and never any
  * part of a key.
  */
 function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
+  // The key that is being named, and the earlier key an address is being typed for.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [placing, setPlacing] = useState<string | null>(null);
   return (
     <div className="flex flex-col p-1">
       {keys.items.length === 0 && keys.old.length === 0 && (
@@ -1249,43 +1336,61 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
         <ul aria-label="Saved keys" className="flex flex-col">
           {keys.items.map((item) => (
             <li key={item.id} className="flex items-center gap-0.5">
-              <button
-                type="button"
-                aria-pressed={item.inUse === true}
-                title={
-                  item.inUse === true ? 'In use in this window' : 'Use this key in this window'
-                }
-                onClick={() => {
-                  store.useKey(item.id);
-                }}
-                className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
-              >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{item.label}</span>
-                  <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                    {item.place}
-                  </span>
-                </span>
-                {item.inUse === true && (
-                  <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                    in use
-                  </span>
-                )}
-              </button>
-              <IconButton
-                label={`Rename ${item.label}`}
-                icon="edit"
-                onClick={() => {
-                  store.renameKey(item.id);
-                }}
-              />
-              <IconButton
-                label={`Remove ${item.label}`}
-                icon="trash"
-                onClick={() => {
-                  store.removeKey(item.id);
-                }}
-              />
+              {naming === item.id ? (
+                <TextLine
+                  label={`Name of ${item.label}`}
+                  start={item.label}
+                  problem={labelProblem}
+                  action="Save"
+                  onDone={(label) => {
+                    setNaming(null);
+                    store.renameKey(item.id, label);
+                  }}
+                  onCancel={() => {
+                    setNaming(null);
+                  }}
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={item.inUse === true}
+                    title={
+                      item.inUse === true ? 'In use in this window' : 'Use this key in this window'
+                    }
+                    onClick={() => {
+                      store.useKey(item.id);
+                    }}
+                    className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{item.label}</span>
+                      <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                        {item.place}
+                      </span>
+                    </span>
+                    {item.inUse === true && (
+                      <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                        in use
+                      </span>
+                    )}
+                  </button>
+                  <IconButton
+                    label={`Rename ${item.label}`}
+                    icon="edit"
+                    onClick={() => {
+                      setNaming(item.id);
+                    }}
+                  />
+                  <IconButton
+                    label={`Remove ${item.label}`}
+                    icon="trash"
+                    onClick={() => {
+                      store.removeKey(item.id);
+                    }}
+                  />
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -1325,7 +1430,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
               type="button"
               className={SMALL_BUTTON}
               onClick={() => {
-                store.keepOldKey(old.provider, 'other');
+                setPlacing(old.provider);
               }}
             >
               Other address
@@ -1340,6 +1445,23 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
               Remove
             </button>
           </div>
+          {placing === old.provider && (
+            <TextLine
+              label="Address of the server"
+              start=""
+              placeholder="https://"
+              problem={addressProblem}
+              fine={(typed) => `Sent only to ${hostOf(writtenAddress(typed))}.`}
+              action="Use"
+              onDone={(address) => {
+                setPlacing(null);
+                store.keepOldKey(old.provider, 'other', address);
+              }}
+              onCancel={() => {
+                setPlacing(null);
+              }}
+            />
+          )}
         </div>
       ))}
       <button

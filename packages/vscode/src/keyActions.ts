@@ -35,14 +35,6 @@ export interface KeyActionsHost {
   confirm(question: string, detail: string, button: string): PromiseLike<boolean>;
   say(message: string): void;
   warn(message: string): void;
-  /** The address of a server, typed in a box of the editor. */
-  askAddress(problem: (typed: string) => string | undefined): PromiseLike<string | undefined>;
-  /** A name for a saved key, typed in a box of the editor. */
-  askName(
-    about: string,
-    now: string,
-    problem: (typed: string) => string | undefined,
-  ): PromiseLike<string | undefined>;
   /** A key was made the one in use in this window. */
   chosen(now: KeyInUse): void;
 }
@@ -111,16 +103,10 @@ export class KeyActions {
     }
   }
 
-  /** Gives a saved key another name. */
-  async rename(id: string): Promise<void> {
-    const { keys } = this.#host;
-    const saved = (await keys.list()).find((one) => one.id === id);
-    if (saved === undefined) {
-      return;
-    }
-    const label = await this.#host.askName(hostOf(saved.address), saved.label, labelProblem);
-    if (label !== undefined && labelProblem(label) === undefined) {
-      await keys.rename(id, label);
+  /** Gives a saved key the name the person typed, when it is one a key may have. */
+  async rename(id: string, label: string): Promise<void> {
+    if (labelProblem(label) === undefined) {
+      await this.#host.keys.rename(id, label);
     }
   }
 
@@ -128,7 +114,7 @@ export class KeyActions {
    * Gives a key of an earlier version its address, when the person says so
    * to the editor itself, which names the host and the whole address.
    */
-  async keepOld(provider: ModelProvider, place: OldKeyPlace): Promise<void> {
+  async keepOld(provider: ModelProvider, place: OldKeyPlace, other?: string): Promise<void> {
     const { keys } = this.#host;
     const old = (await keys.oldKeys()).find((one) => one.provider === provider);
     if (old === undefined) {
@@ -140,7 +126,7 @@ export class KeyActions {
     } else if (place === 'own') {
       typed = ownAddress(provider);
     } else {
-      typed = await this.#host.askAddress(addressProblem);
+      typed = other;
     }
     if (typed === undefined || addressProblem(typed) !== undefined) {
       return;

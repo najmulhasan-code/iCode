@@ -9,8 +9,9 @@ import { keyOwner } from './panelProtocol';
 export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
 export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
 
-/** The longest key and address that are taken. */
+/** The longest key, address and name of a key that are taken. */
 export const MAX_KEY = 512;
+export const MAX_LABEL = 60;
 export const MAX_ADDRESS = 2048;
 
 /** Whether a host is this computer itself. No name below localhost: a resolver answers for those. */
@@ -143,4 +144,19 @@ export function keyWords(typed: string): KeyWords {
     words: 'Unrecognised key. Choose where it is for.',
     ok: true,
   };
+}
+
+/** What is wrong with a name a person gave a saved key, or nothing. */
+export function labelProblem(typed: string): string | undefined {
+  const label = typed.trim();
+  if (label === '') {
+    return 'A name has at least one character.';
+  }
+  if (label.length > MAX_LABEL) {
+    return `A name has at most ${String(MAX_LABEL)} characters.`;
+  }
+  if (UNSEEN.test(label)) {
+    return 'A name is one line of plain text.';
+  }
+  return undefined;
 }

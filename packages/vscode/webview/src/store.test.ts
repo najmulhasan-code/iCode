@@ -786,7 +786,10 @@ describe('the saved keys', () => {
     expect(page.state().keysOpen).toBe(false);
     page.store.openKeys();
     page.store.removeKey('id-a');
-    page.store.renameKey('id-a');
+    page.store.openKeys();
+    page.store.renameKey('id-a', 'Work');
+    // The list stays, to show the new name.
+    expect(page.state().keysOpen).toBe(true);
     page.store.addKey();
     expect(page.state()).toMatchObject({ keysOpen: true, keyForm: true });
     page.store.leaveKeyForm();
@@ -801,7 +804,7 @@ describe('the saved keys', () => {
     expect(page.posted.slice(told)).toEqual([
       { type: 'useKey', id: 'id-b' },
       { type: 'removeKey', id: 'id-a' },
-      { type: 'renameKey', id: 'id-a' },
+      { type: 'renameKey', id: 'id-a', label: 'Work' },
       { type: 'saveKey', key: 'k-1', place: 'openai-server', address: 'https://models.example/v1' },
       { type: 'saveKey', key: 'k-2' },
       { type: 'keepOldKey', provider: 'anthropic', place: 'own' },

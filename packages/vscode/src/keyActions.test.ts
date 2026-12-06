@@ -9,7 +9,7 @@ const OLD_A = 'icode.apiKey.anthropic';
 const OLD_O = 'icode.apiKey.openai-compatible';
 
 /** An editor in memory whose boxes answer as told, and what it showed, in order. */
-function editor(answers: { yes?: boolean; address?: string; name?: string } = {}) {
+function editor(answers: { yes?: boolean } = {}) {
   const secrets = new Map<string, string>();
   const fail = { remove: false, store: false };
   const old: ReturnType<ConnectionHost['oldSettings']> = { provider: 'anthropic' };
@@ -60,14 +60,6 @@ function editor(answers: { yes?: boolean; address?: string; name?: string } = {}
     },
     say: (message) => shown.push(`say: ${message}`),
     warn: (message) => shown.push(`warn: ${message}`),
-    askAddress: (problem) => {
-      shown.push(`ask address: ${problem(answers.address ?? '') ?? 'fine'}`);
-      return Promise.resolve(answers.address);
-    },
-    askName: (about, now) => {
-      shown.push(`ask name: ${about} | ${now}`);
-      return Promise.resolve(answers.name);
-    },
     chosen: (now) => shown.push(`chosen: ${now.info.label}`),
   };
   return { actions: new KeyActions(host), keys, secrets, shown, fail, old, answers };
@@ -160,19 +152,18 @@ describe('removing a saved key', () => {
 
 describe('naming a saved key', () => {
   it('takes a name a person could give, and no other', async () => {
-    const { actions, keys, shown, answers } = editor({ name: ' Work ' });
+    const { actions, keys, shown } = editor();
     const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
 
-    await actions.rename(a.id);
-    expect(shown).toEqual(['ask name: api.anthropic.com | Anthropic']);
+    await actions.rename(a.id, ' Work ');
     expect((await keys.list())[0]?.label).toBe('Work');
 
-    answers.name = '   ';
-    await actions.rename(a.id);
-    delete answers.name;
-    await actions.rename(a.id);
+    await actions.rename(a.id, '   ');
+    await actions.rename(a.id, 'x'.repeat(61));
+    await actions.rename('id-that-never-was', 'Other');
 
     expect((await keys.list())[0]?.label).toBe('Work');
+    expect(shown).toEqual([]);
   });
 });
 
@@ -208,21 +199,18 @@ describe('a key of an earlier version', () => {
     await own.actions.keepOld('openai-compatible', 'own');
     expect((await own.keys.inUse())?.connection.address).toBe(OPENAI_ADDRESS);
 
-    const other = editor({ yes: true, address: ' HTTPS://Models.Example/v1/ ' });
+    const other = editor({ yes: true });
     other.secrets.set(OLD_O, KEY_B);
-    await other.actions.keepOld('openai-compatible', 'other');
-    expect(other.shown[0]).toBe('ask address: fine');
-    expect(other.shown[1]).toContain('for models.example? | https://models.example/v1\n');
+    await other.actions.keepOld('openai-compatible', 'other', ' HTTPS://Models.Example/v1/ ');
+    expect(other.shown[0]).toContain('for models.example? | https://models.example/v1');
     expect((await other.keys.inUse())?.connection.address).toBe('https://models.example/v1');
   });
 
   it('is asked about nothing, and goes nowhere, for an address no key may be sent to', async () => {
-    const { actions, keys, secrets, shown } = editor({
-      yes: true,
-      address: 'http://models.example/v1',
-    });
+    const { actions, keys, secrets, shown } = editor({ yes: true });
     secrets.set(OLD_O, KEY_B);
 
+    await actions.keepOld('openai-compatible', 'other', 'http://models.example/v1');
     await actions.keepOld('openai-compatible', 'other');
     await actions.keepOld('openai-compatible', 'suggested');
     await actions.keepOld('anthropic', 'own');

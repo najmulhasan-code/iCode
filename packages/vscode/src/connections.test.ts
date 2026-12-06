@@ -442,6 +442,36 @@ describe('the keys of an earlier version', () => {
     expect(await keys.list()).toEqual([]);
   });
 
+  it('are carried over without a question when they say themselves whose they are, and only then', async () => {
+    const { keys, stores, old } = editor();
+    // A key of Anthropic, a key no company is known by, and settings that name another address.
+    stores.secrets.set(OLD_A, KEY_A);
+    stores.secrets.set(OLD_O, 'sk-plain-test');
+    old.provider = 'anthropic';
+    old.baseUrl = 'https://gateway.example/v1';
+    old.model = 'model-a';
+
+    const kept = await keys.keepRecognisedOldKeys();
+
+    // To the company itself, whatever the settings name, and without their model.
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ provider: 'anthropic', address: ANTHROPIC_ADDRESS });
+    expect(kept[0]?.model).toBeUndefined();
+    expect(stores.secrets.has(OLD_A)).toBe(false);
+    // The other one stays for the person to place, and nothing is in use by itself.
+    expect((await keys.oldKeys()).map((one) => one.provider)).toEqual(['openai-compatible']);
+    expect(await keys.inUse()).toBeUndefined();
+    expect(await keys.keepRecognisedOldKeys()).toEqual([]);
+  });
+
+  it('are not carried over when a key of one company is kept for the other provider', async () => {
+    const { keys, stores } = editor();
+    stores.secrets.set(OLD_O, KEY_A);
+
+    expect(await keys.keepRecognisedOldKeys()).toEqual([]);
+    expect(stores.secrets.get(OLD_O)).toBe(KEY_A);
+  });
+
   it('are removed only when the person says so', async () => {
     const { keys, stores } = editor();
     stores.secrets.set(OLD_A, KEY_A);
