@@ -449,8 +449,9 @@ export class ChatPanelController {
     if (port !== undefined && port !== this.#port) {
       return;
     }
-    if (this.#port !== undefined && this.#models !== undefined) {
-      // The page that showed the list is gone, and nobody can pick from it.
+    if (this.#port !== undefined) {
+      // The page that showed a list, or had asked for one, is gone, and
+      // nobody can pick from it.
       this.#models = undefined;
       this.#actions?.models?.close();
     }
