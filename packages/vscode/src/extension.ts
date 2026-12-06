@@ -12,7 +12,8 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
-import { type KeyPlace, enterKey, latestOnly } from './apiKeyFlow';
+import { latestOnly, saveKey } from './apiKeyFlow';
+import type { KeyPlace } from './keyRules';
 import { Connections, hostOf, ownAddress, writtenAddress } from './connections';
 import { KeyActions, oneAtATime } from './keyActions';
 import { CoreProcess } from './coreProcess';
@@ -228,8 +229,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
       keys: {
-        add: () => {
-          act(addKey);
+        save: (key, place, address) => {
+          saveTyped(key, place, address);
         },
         use: (id) => {
           act(() => actions.use(id));
@@ -368,61 +369,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
     },
   });
-  /** The key is pasted into the password box of the editor, which no page can read. */
-  const addKey = async (): Promise<void> => {
-    const added = await enterKey({
-      askKey: (says) =>
-        vscode.window.showInputBox({
-          title: 'iCode: add an API key',
-          prompt:
-            'Paste your API key. It is kept in the secret storage of the editor and is never shown again.',
-          password: true,
-          ignoreFocusOut: true,
-          validateInput: (typed) => {
-            const said = says(typed);
-            return said.words === ''
-              ? undefined
-              : {
-                  message: said.words,
-                  severity: said.ok
-                    ? vscode.InputBoxValidationSeverity.Info
-                    : vscode.InputBoxValidationSeverity.Error,
-                };
-          },
-        }),
-      askPlace: async () => {
-        // The first line is the one Enter takes. It is one that sends
-        // nothing before the person has typed an address.
-        const places: (vscode.QuickPickItem & { place: KeyPlace })[] = [
-          {
-            label: 'A server in the OpenAI format',
-            description: 'You give its address',
-            place: 'openai-server',
-          },
-          {
-            label: 'A server in the Anthropic format',
-            description: 'You give its address',
-            place: 'anthropic-server',
-          },
-          {
-            label: 'OpenAI',
-            description: hostOf(ownAddress('openai-compatible')),
-            place: 'openai',
-          },
-        ];
-        const picked = await vscode.window.showQuickPick(places, {
-          title: 'iCode: where does this key belong?',
-          placeHolder: 'The key is sent only to the place you choose',
-          ignoreFocusOut: true,
-        });
-        return picked?.place;
-      },
-      askAddress,
-      add: (provider, address, key) => keys.add(provider, address, key),
-      warn,
+  /** A key typed in the form of the panel is checked and saved, and is then the one in use. */
+  const saveTyped = (key: string, place?: KeyPlace, address?: string): void => {
+    const started = act(async () => {
+      const added = await saveKey(
+        { add: (provider, to, secret) => keys.add(provider, to, secret), warn },
+        key,
+        place,
+        address,
+      );
+      if (added !== undefined) {
+        await actions.use(added.id);
+      }
     });
-    if (added !== undefined) {
-      await actions.use(added.id);
+    if (!started) {
+      warn('The key was not saved. Answer the open question first, then add it again.');
     }
   };
   late.choice = new ModelChoice({

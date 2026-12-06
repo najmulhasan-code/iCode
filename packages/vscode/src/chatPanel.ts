@@ -43,6 +43,10 @@ import {
   withText,
   withTool,
 } from './panelProtocol';
+import { KEY_PLACES, type KeyPlace, MAX_ADDRESS } from './keyRules';
+
+/** The longest key or address a page may pass on. What is longer is no key and no address. */
+const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
   ConversationLostError,
@@ -127,12 +131,16 @@ export interface PanelActions {
   openLink(url: string): void;
   /**
    * What the list of saved keys above the message box asks for. A page
-   * names a key only by its id, and never passes a key or an address: both
-   * are typed in the editor's own boxes.
+   * names a saved key only by its id. A new key comes from the form of the
+   * page as it was typed, and is passed on without being kept here.
    */
   keys?: {
-    /** The person asked to add a key. */
-    add(): void;
+    /**
+     * The person saved a key they typed, with the place they chose for one
+     * that is not recognised and the address of a server. All of it is
+     * checked again by what saves it.
+     */
+    save(key: string, place?: KeyPlace, address?: string): void;
     /** The person chose the key to use in this window. */
     use(id: string): void;
     /** The person asked to remove a saved key. */
@@ -540,8 +548,16 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode);
       }
-    } else if (message.type === 'addKey') {
-      this.#actions?.keys?.add();
+    } else if (message.type === 'saveKey') {
+      const { key, address } = message;
+      const place = KEY_PLACES.find((one) => one === message.place);
+      if (
+        typeof key === 'string' &&
+        key.length <= LONGEST_TYPED &&
+        (address === undefined || (typeof address === 'string' && address.length <= LONGEST_TYPED))
+      ) {
+        this.#actions?.keys?.save(key, place, address);
+      }
     } else if (
       (message.type === 'useKey' || message.type === 'removeKey' || message.type === 'renameKey') &&
       typeof message.id === 'string' &&

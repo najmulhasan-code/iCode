@@ -1,4 +1,24 @@
 import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
+import {
+  ANTHROPIC_ADDRESS,
+  MAX_ADDRESS,
+  MAX_KEY,
+  OPENAI_ADDRESS,
+  PLAIN,
+  UNSEEN,
+  addressProblem,
+  hostOf,
+  writtenAddress,
+} from './keyRules';
+
+export {
+  ANTHROPIC_ADDRESS,
+  MAX_KEY,
+  OPENAI_ADDRESS,
+  addressProblem,
+  hostOf,
+  writtenAddress,
+} from './keyRules';
 
 // The keys a person has saved. Each is kept as one record in the secret
 // storage of the editor: the key together with the provider and the full
@@ -16,13 +36,7 @@ import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
 // can be lost when another is written at the same moment. Which record is
 // in use is chosen in each window.
 
-/** The address of each company's own API, written out. */
-export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
-export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
-
 /** The longest key, address, name and model name that are taken. */
-export const MAX_KEY = 512;
-const MAX_ADDRESS = 2048;
 export const MAX_LABEL = 60;
 const MAX_MODEL = 200;
 
@@ -88,86 +102,6 @@ export interface ConnectionHost {
   newId(): string;
   /** What the settings of an earlier version name. Read only to suggest. */
   oldSettings(): { provider: ModelProvider; baseUrl?: string; model?: string };
-}
-
-/** Whether a host is this computer itself. No name below localhost: a resolver answers for those. */
-function isThisComputer(host: string): boolean {
-  return host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-}
-
-/** Letters, digits and signs of the plain alphabet, with no space and nothing unseen. */
-const PLAIN = /^[!-~]+$/;
-/** What cannot be seen, or breaks a line. */
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-/** The longest name a host has. */
-const MAX_HOST = 253;
-
-/**
- * What is wrong with the address of a server a person typed, or nothing.
- *
- * An address is taken only when the host a person reads in it is the host
- * a request goes to. A letter of another alphabet, a sign that looks like
- * a slash or a number written another way can make the two differ, so the
- * address is plain characters, and its host is spelled as it is read here.
- */
-export function addressProblem(typed: string): string | undefined {
-  const address = typed.trim();
-  const begins = /^(https?):\/\/([^/]*)/i.exec(address);
-  if (begins === null) {
-    return 'The address of a server begins with https://.';
-  }
-  if (!PLAIN.test(address) || address.includes('\\')) {
-    return 'The address of a server is written in plain letters, digits and signs, without spaces.';
-  }
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    return 'This is not the address of a server.';
-  }
-  if (
-    address.length > MAX_ADDRESS ||
-    address.includes('@') ||
-    url.username !== '' ||
-    url.password !== '' ||
-    address.includes('?') ||
-    address.includes('#')
-  ) {
-    return 'The address of a server holds no user name, password, query or fragment.';
-  }
-  if (url.hostname === '' || url.hostname.length > MAX_HOST) {
-    return 'This is not the address of a server.';
-  }
-  const written = (begins[2] ?? '').toLowerCase();
-  const usual = url.protocol === 'https:' ? '443' : '80';
-  if (written !== url.host && written !== `${url.host}:${usual}`) {
-    return `This would be sent to ${url.host}. Write the host that way if you mean it.`;
-  }
-  // The key travels with every request. The core refuses the same.
-  if (url.protocol === 'http:' && !isThisComputer(url.hostname)) {
-    return 'The address of a server begins with https://, unless the server is on this computer.';
-  }
-  return undefined;
-}
-
-/**
- * An address as it is kept: without spaces around it, without slashes at
- * its end, and with its beginning and its host in small letters, which is
- * how they are read anyway.
- */
-export function writtenAddress(typed: string): string {
-  const address = typed.trim().replace(/\/+$/, '');
-  const begins = /^https?:\/\/[^/]*/i.exec(address);
-  return begins === null ? address : `${begins[0].toLowerCase()}${address.slice(begins[0].length)}`;
-}
-
-/** The host of an address, and never more of it: a path could hold a name. */
-export function hostOf(address: string): string {
-  try {
-    return new URL(address).host;
-  } catch {
-    return 'the server';
-  }
 }
 
 /** The company's own address of a provider. */

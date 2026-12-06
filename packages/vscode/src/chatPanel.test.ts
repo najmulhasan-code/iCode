@@ -1498,7 +1498,8 @@ describe('the saved keys', () => {
         copy: () => Promise.resolve(),
         openLink: () => undefined,
         keys: {
-          add: () => done.push('add'),
+          save: (key, place, address) =>
+            done.push(`save ${key} ${String(place)} ${String(address)}`),
           use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
           rename: (id) => done.push(`rename ${id}`),
@@ -1556,7 +1557,19 @@ describe('the saved keys', () => {
     controller.attach(port);
     await settle();
 
-    controller.handle(port, { type: 'addKey', key: 'k-1', address: 'https://elsewhere.example' });
+    controller.handle(port, { type: 'saveKey', key: 'k-1' });
+    controller.handle(port, {
+      type: 'saveKey',
+      key: 'k-2',
+      place: 'openai-server',
+      address: 'https://models.example/v1',
+    });
+    // A place that is none is passed on as none, and what is no key or no address is dropped.
+    controller.handle(port, { type: 'saveKey', key: 'k-3', place: 'elsewhere' });
+    controller.handle(port, { type: 'saveKey', key: 5 });
+    controller.handle(port, { type: 'saveKey', key: 'k'.repeat(3000) });
+    controller.handle(port, { type: 'saveKey', key: 'k-4', address: { href: 'x' } });
+    controller.handle(port, { type: 'saveKey' });
     controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
     controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
@@ -1565,7 +1578,14 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'removeKey', id: 5 });
     controller.handle(port, { type: 'useKey' });
 
-    expect(done).toEqual(['add', 'use id-b', 'remove id-a', 'rename id-a']);
+    expect(done).toEqual([
+      'save k-1 undefined undefined',
+      'save k-2 openai-server https://models.example/v1',
+      'save k-3 undefined undefined',
+      'use id-b',
+      'remove id-a',
+      'rename id-a',
+    ]);
   });
 
   it('take where a key of an earlier version belongs only as one of three words', async () => {

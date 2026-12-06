@@ -18,6 +18,7 @@ import {
   type ChangesNote,
   type DiscardQuestion,
   type KeysNote,
+  keyOwner,
   type ModelLine,
   type ModelsNote,
   type ChatEntry,
@@ -26,6 +27,14 @@ import {
   type ToolNote,
   usedTools,
 } from '../../src/panelProtocol';
+import {
+  KEY_PLACES,
+  type KeyPlace,
+  addressProblem,
+  hostOf,
+  keyWords,
+  writtenAddress,
+} from '../../src/keyRules';
 import { CopyButton } from './copy';
 import { type LinePiece, diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
@@ -114,9 +123,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       <Mark className="moving h-11 w-11" />
       {needsKey ? (
         <>
-          <p className="max-w-[18rem] text-center">
-            iCode works with your own API key. It is kept in the secret storage of the editor.
-          </p>
+          <p className="max-w-[18rem] text-center">Add an API key to start.</p>
           <button
             type="button"
             className="text-button rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
@@ -1061,10 +1068,174 @@ const OLD_KEY_NAMES = { anthropic: 'Anthropic', 'openai-compatible': 'OpenAI or 
 const SMALL_BUTTON =
   'text-button rounded border border-[var(--vscode-widget-border,transparent)] px-2 py-0.5 text-[0.92em] hover:bg-[var(--vscode-toolbar-hoverBackground)]';
 
+const FIELD =
+  'rounded-md border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-2 py-1 text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)] focus:border-[var(--vscode-focusBorder)]';
+
+/** The places a key that is not recognised can belong to, as a person reads them. */
+const PLACE_NAMES: Record<KeyPlace, string> = {
+  'openai-server': 'OpenAI-compatible server',
+  'anthropic-server': 'Anthropic-compatible server',
+  openai: 'OpenAI',
+};
+
+/**
+ * Where a person types a new key. While it is typed, the form says where
+ * the key will be sent. A key that is not recognised needs a place, and a
+ * server needs its address. The extension checks all of it again.
+ *
+ * The key lives only in its field: the page keeps no copy of it, and the
+ * field is emptied when the key is passed on.
+ */
+function KeyForm({
+  onSave,
+  onCancel,
+}: {
+  onSave: (key: string, place?: KeyPlace, address?: string) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const key = useRef<HTMLInputElement>(null);
+  // What is said of the key that is typed, and whether its place is known. Never a part of it.
+  const [said, setSaid] = useState<{ words: string; ok: boolean; known: boolean }>({
+    words: '',
+    ok: false,
+    known: false,
+  });
+  const [place, setPlace] = useState<KeyPlace | undefined>(undefined);
+  const [address, setAddress] = useState('');
+  useEffect(() => {
+    key.current?.focus();
+  }, []);
+  const asksPlace = said.ok && !said.known;
+  const server = asksPlace && place !== undefined && place !== 'openai';
+  const typedAddress = address.trim();
+  const wrong = server && typedAddress !== '' ? addressProblem(typedAddress) : undefined;
+  const ready =
+    said.ok &&
+    (said.known || place === 'openai' || (server && typedAddress !== '' && wrong === undefined));
+  const save = (): void => {
+    const field = key.current;
+    if (field === null || !ready) {
+      return;
+    }
+    const value = field.value;
+    field.value = '';
+    if (said.known) {
+      onSave(value);
+    } else if (server) {
+      onSave(value, place, typedAddress);
+    } else {
+      onSave(value, place);
+    }
+  };
+  const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      // Never a message sent by the form around the sheet.
+      event.preventDefault();
+      save();
+    }
+  };
+  return (
+    <div
+      role="group"
+      aria-label="Add a key"
+      className="flex flex-col gap-2 p-2.5"
+      onKeyDown={(event) => {
+        // Enter in a field of this form never sends the message of the form around it.
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <label className="flex flex-col gap-1">
+        <span>Add a key</span>
+        <input
+          ref={key}
+          type="password"
+          placeholder="Paste your API key"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => {
+            const now = keyWords(event.target.value);
+            setSaid({ ...now, known: now.ok && keyOwner(event.target.value) !== undefined });
+          }}
+          onKeyDown={onEnter}
+          className={FIELD}
+        />
+      </label>
+      <p
+        role="status"
+        className={`text-[0.92em] ${said.words !== '' && !said.ok ? 'text-[var(--vscode-errorForeground)]' : 'text-[var(--vscode-descriptionForeground)]'}`}
+      >
+        {said.words === '' ? 'Stored in the secret storage of the editor.' : said.words}
+      </p>
+      {asksPlace && (
+        <fieldset className="flex flex-col gap-1">
+          <legend className="sr-only">Where the key is for</legend>
+          {KEY_PLACES.map((one) => (
+            <label key={one} className="flex items-center gap-1.5">
+              <input
+                type="radio"
+                name="key-place"
+                checked={place === one}
+                onChange={() => {
+                  setPlace(one);
+                }}
+              />
+              {PLACE_NAMES[one]}
+            </label>
+          ))}
+          {server && (
+            <>
+              <input
+                type="text"
+                aria-label="Address of the server"
+                placeholder="https://"
+                autoComplete="off"
+                spellCheck={false}
+                value={address}
+                onChange={(event) => {
+                  setAddress(event.target.value);
+                }}
+                onKeyDown={onEnter}
+                className={FIELD}
+              />
+              {typedAddress !== '' && (
+                <p
+                  role="status"
+                  className={`text-[0.92em] ${wrong === undefined ? 'text-[var(--vscode-descriptionForeground)]' : 'text-[var(--vscode-errorForeground)]'}`}
+                >
+                  {wrong ?? `Sent only to ${hostOf(writtenAddress(typedAddress))}.`}
+                </p>
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="text-button rounded-md px-2.5 py-1 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={save}
+          className="text-button rounded-md bg-[var(--vscode-button-background)] px-2.5 py-1 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)] disabled:cursor-default disabled:opacity-40"
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The saved keys of the person. A click on one makes it the key in use in
- * this window. No key and no address is typed here: both are typed in the
- * boxes of the editor, which this page cannot read.
+ * this window. The page is told a name and a host of each, and never any
+ * part of a key.
  */
 function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
   return (
@@ -1123,13 +1294,10 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
         <div
           key={old.provider}
           role="group"
-          aria-label={`A key saved by an earlier version, ${OLD_KEY_NAMES[old.provider]}`}
+          aria-label={`Key from an earlier version, ${OLD_KEY_NAMES[old.provider]}`}
           className="mt-1 flex flex-col gap-1 border-t border-[var(--vscode-widget-border,transparent)] px-2 pt-2 pb-1"
         >
-          <span>A key saved by an earlier version ({OLD_KEY_NAMES[old.provider]})</span>
-          <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-            It is used for nothing until you say where it belongs.
-          </span>
+          <span>Key from an earlier version ({OLD_KEY_NAMES[old.provider]})</span>
           <div className="flex flex-wrap gap-1">
             {old.suggested !== undefined && (
               <button
@@ -1139,7 +1307,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                   store.keepOldKey(old.provider, 'suggested');
                 }}
               >
-                Keep for {old.suggested}
+                Use with {old.suggested}
               </button>
             )}
             {old.suggested !== old.own && (
@@ -1150,7 +1318,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                   store.keepOldKey(old.provider, 'own');
                 }}
               >
-                Keep for {old.own}
+                Use with {old.own}
               </button>
             )}
             <button
@@ -1160,7 +1328,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                 store.keepOldKey(old.provider, 'other');
               }}
             >
-              Another address
+              Other address
             </button>
             <button
               type="button"
@@ -1410,7 +1578,18 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             store.closeKeys();
           }}
         >
-          <KeyList keys={state.keys} store={store} />
+          {state.keyForm ? (
+            <KeyForm
+              onSave={(key, place, address) => {
+                store.saveKey(key, place, address);
+              }}
+              onCancel={() => {
+                store.leaveKeyForm();
+              }}
+            />
+          ) : (
+            <KeyList keys={state.keys} store={store} />
+          )}
         </Sheet>
       )}
       {state.models !== null && (

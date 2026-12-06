@@ -22,6 +22,7 @@ import {
   withText,
   withTool,
 } from '../../src/panelProtocol';
+import type { KeyPlace } from '../../src/keyRules';
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -74,6 +75,8 @@ export interface ChatState {
   readonly keys: KeysNote | null;
   /** Whether the list of saved keys is open above the message box. */
   readonly keysOpen: boolean;
+  /** Whether the form for a new key stands where the list of keys does. */
+  readonly keyForm: boolean;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -112,6 +115,7 @@ const INITIAL: ChatState = {
   models: null,
   keys: null,
   keysOpen: false,
+  keyForm: false,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -339,7 +343,7 @@ export class ChatStore {
           isModelsNote(data.models) &&
           (data.models.state === 'loading' || this.#state.models !== null)
         ) {
-          this.#set({ models: data.models, keysOpen: false });
+          this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }
         return;
       case 'changes':
@@ -438,23 +442,46 @@ export class ChatStore {
     this.closeModels();
     // The list is above the message box, which the chat list hides.
     this.closeHistory();
-    this.#set({ keysOpen: true });
+    this.#set({ keysOpen: true, keyForm: false });
   }
 
-  /** The person left the list of saved keys. */
+  /** The person left the list of saved keys, or the form for a new one. */
   closeKeys(): void {
     if (this.#state.keysOpen) {
-      this.#set({ keysOpen: false });
+      this.#set({ keysOpen: false, keyForm: false });
+    }
+  }
+
+  /** The person asked to add a key. The form stands where the list of keys does. */
+  addKey(): void {
+    if (this.#state.keys === null) {
+      return;
+    }
+    this.closeModels();
+    this.closeHistory();
+    this.#set({ keysOpen: true, keyForm: true });
+  }
+
+  /** The person left the form for a new key, back to the list of keys. */
+  leaveKeyForm(): void {
+    if (this.#state.keyForm) {
+      this.#set({ keyForm: false });
     }
   }
 
   /**
-   * The person asked to add a key. It is typed in a box of the editor, and
-   * never in this page.
+   * The person saved the key they typed. It is passed on once and kept
+   * nowhere in this page. A place is said only for a key that is not
+   * recognised, and an address only for a server.
    */
-  addKey(): void {
+  saveKey(key: string, place?: KeyPlace, address?: string): void {
     this.closeKeys();
-    this.#post({ type: 'addKey' });
+    this.#post({
+      type: 'saveKey',
+      key,
+      ...(place === undefined ? {} : { place }),
+      ...(address === undefined ? {} : { address }),
+    });
   }
 
   /** The person chose the saved key to use in this window. */

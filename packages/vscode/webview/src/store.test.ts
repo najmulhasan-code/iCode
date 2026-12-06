@@ -788,6 +788,13 @@ describe('the saved keys', () => {
     page.store.removeKey('id-a');
     page.store.renameKey('id-a');
     page.store.addKey();
+    expect(page.state()).toMatchObject({ keysOpen: true, keyForm: true });
+    page.store.leaveKeyForm();
+    expect(page.state()).toMatchObject({ keysOpen: true, keyForm: false });
+    page.store.addKey();
+    page.store.saveKey('k-1', 'openai-server', 'https://models.example/v1');
+    expect(page.state()).toMatchObject({ keysOpen: false, keyForm: false });
+    page.store.saveKey('k-2');
     page.store.keepOldKey('anthropic', 'own');
     page.store.removeOldKey('anthropic');
 
@@ -795,7 +802,8 @@ describe('the saved keys', () => {
       { type: 'useKey', id: 'id-b' },
       { type: 'removeKey', id: 'id-a' },
       { type: 'renameKey', id: 'id-a' },
-      { type: 'addKey' },
+      { type: 'saveKey', key: 'k-1', place: 'openai-server', address: 'https://models.example/v1' },
+      { type: 'saveKey', key: 'k-2' },
       { type: 'keepOldKey', provider: 'anthropic', place: 'own' },
       { type: 'removeOldKey', provider: 'anthropic' },
     ]);

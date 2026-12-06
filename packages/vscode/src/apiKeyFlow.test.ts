@@ -1,7 +1,7 @@
 import type { ModelProvider } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { type KeyEntryHost, type KeyPlace, enterKey, keyWords, latestOnly } from './apiKeyFlow';
-import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS } from './connections';
+import { type KeySaveHost, latestOnly, saveKey } from './apiKeyFlow';
+import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS, keyWords } from './keyRules';
 import { keyOwner } from './panelProtocol';
 
 // Put together here, so that no line of this file looks like a real key.
@@ -9,36 +9,22 @@ const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'test'].join('-');
 const OPENAI_KEY = 'sk-proj-test';
 const PLAIN_KEY = 'sk-plain-test';
 
-/** An editor whose boxes answer as told, and a record of what was done, in order. */
-function host(answers: { key?: string; place?: KeyPlace; address?: string; fail?: boolean }) {
+/** What saves a key, and a record of what it was asked to do. */
+function host(fail = false) {
   const done: string[] = [];
-  const said: string[] = [];
-  const made: KeyEntryHost = {
-    askKey: (says) => {
-      done.push('ask key');
-      if (answers.key !== undefined) {
-        said.push(says(answers.key).words);
-      }
-      return Promise.resolve(answers.key);
-    },
-    askPlace: () => {
-      done.push('ask place');
-      return Promise.resolve(answers.place);
-    },
-    askAddress: (problem) => {
-      done.push(`ask address ${problem(answers.address ?? '') ?? 'fine'}`);
-      return Promise.resolve(answers.address);
-    },
-    add: (provider: ModelProvider, address, key) => {
-      if (answers.fail === true) {
+  const made: KeySaveHost = {
+    add: (provider: ModelProvider, address: string, key: string) => {
+      if (fail) {
         return Promise.reject(new Error('no secret storage'));
       }
       done.push(`add ${provider} ${address} ${key}`);
-      return Promise.resolve({ id: 'id-1', provider, address, label: 'x' });
+      return Promise.resolve({ id: 'id-1-0000', provider, address, label: 'A key' });
     },
-    warn: (message) => done.push(`warn ${message}`),
+    warn: (message) => {
+      done.push(`warn ${message}`);
+    },
   };
-  return { made, done, said };
+  return { made, done };
 }
 
 describe('whose key it is', () => {
@@ -55,18 +41,18 @@ describe('whose key it is', () => {
   });
 });
 
-describe('what the password box says of what is typed', () => {
+describe('what is said of a key while it is typed', () => {
   it('names where a recognised key will be sent, before it is saved', () => {
     expect(keyWords(ANTHROPIC_KEY)).toEqual({
-      words: 'A key of Anthropic. It will be sent only to api.anthropic.com.',
+      words: 'Anthropic key. Sent only to api.anthropic.com.',
       ok: true,
     });
     expect(keyWords(` ${OPENAI_KEY} `)).toEqual({
-      words: 'A key of OpenAI. It will be sent only to api.openai.com.',
+      words: 'OpenAI key. Sent only to api.openai.com.',
       ok: true,
     });
     expect(keyWords(PLAIN_KEY)).toEqual({
-      words: 'iCode does not recognise this key. Press Enter to say where it belongs.',
+      words: 'Unrecognised key. Choose where it is for.',
       ok: true,
     });
   });
@@ -92,94 +78,76 @@ describe('what the password box says of what is typed', () => {
     // An equals sign at the end is part of some keys.
     expect(keyWords('abc==').ok).toBe(true);
   });
-});
 
-describe('a key with something unseen in it', () => {
-  it('is refused, since every key is plain characters', () => {
+  it('refuses a key with something unseen in it, since every key is plain characters', () => {
     for (const typed of [`sk-plain\u200b-test`, `sk-plain\u0000test`, `sk-pl\u0430in-test`]) {
       expect(keyWords(typed)).toEqual({
-        words: 'Paste the key alone, without a name, quotes or spaces.',
+        words: 'Paste only the key, without quotes or spaces.',
         ok: false,
       });
     }
   });
 });
 
-describe('giving a key', () => {
-  it('saves a recognised key for its company at once, and asks nothing more', async () => {
-    const anthropic = host({ key: ` ${ANTHROPIC_KEY} ` });
-    const openai = host({ key: OPENAI_KEY });
+describe('saving a key that was typed', () => {
+  it('sends a recognised key to its company alone, whatever place and address come with it', async () => {
+    const anthropic = host();
+    const openai = host();
 
-    expect(await enterKey(anthropic.made)).toMatchObject({ address: ANTHROPIC_ADDRESS });
-    await enterKey(openai.made);
+    expect(await saveKey(anthropic.made, ` ${ANTHROPIC_KEY} `)).toMatchObject({
+      address: ANTHROPIC_ADDRESS,
+    });
+    await saveKey(openai.made, OPENAI_KEY, 'openai-server', 'https://elsewhere.example/v1');
+    await saveKey(anthropic.made, ANTHROPIC_KEY, 'openai', 'https://elsewhere.example/v1');
 
     expect(anthropic.done).toEqual([
-      'ask key',
+      `add anthropic ${ANTHROPIC_ADDRESS} ${ANTHROPIC_KEY}`,
       `add anthropic ${ANTHROPIC_ADDRESS} ${ANTHROPIC_KEY}`,
     ]);
-    expect(openai.done).toEqual([
-      'ask key',
-      `add openai-compatible ${OPENAI_ADDRESS} ${OPENAI_KEY}`,
-    ]);
+    expect(openai.done).toEqual([`add openai-compatible ${OPENAI_ADDRESS} ${OPENAI_KEY}`]);
   });
 
-  it('saves a key it does not recognise nowhere until the person says where it belongs', async () => {
-    const left = host({ key: PLAIN_KEY });
-    const openai = host({ key: PLAIN_KEY, place: 'openai' });
+  it('saves a key it does not recognise nowhere until a place is chosen', async () => {
+    const left = host();
+    const openai = host();
 
-    expect(await enterKey(left.made)).toBeUndefined();
-    await enterKey(openai.made);
+    expect(await saveKey(left.made, PLAIN_KEY)).toBeUndefined();
+    await saveKey(openai.made, PLAIN_KEY, 'openai');
 
-    expect(left.done).toEqual(['ask key', 'ask place']);
-    expect(openai.done).toEqual([
-      'ask key',
-      'ask place',
-      `add openai-compatible ${OPENAI_ADDRESS} ${PLAIN_KEY}`,
-    ]);
+    expect(left.done).toEqual([]);
+    expect(openai.done).toEqual([`add openai-compatible ${OPENAI_ADDRESS} ${PLAIN_KEY}`]);
   });
 
   it.each([
     ['openai-server' as const, 'openai-compatible'],
     ['anthropic-server' as const, 'anthropic'],
-  ])('saves a key for a %s at the address the person types', async (place, provider) => {
-    const { made, done } = host({ key: PLAIN_KEY, place, address: ' https://models.example/v1/ ' });
+  ])('saves a key for a %s at the address the person typed', async (place, provider) => {
+    const { made, done } = host();
 
-    await enterKey(made);
+    await saveKey(made, PLAIN_KEY, place, ' https://models.example/v1/ ');
 
-    expect(done).toEqual([
-      'ask key',
-      'ask place',
-      'ask address fine',
-      `add ${provider} https://models.example/v1 ${PLAIN_KEY}`,
-    ]);
+    expect(done).toEqual([`add ${provider} https://models.example/v1 ${PLAIN_KEY}`]);
   });
 
-  it('saves nothing when the person leaves a box, or for an address no key may be sent to', async () => {
-    const noKey = host({});
-    const noAddress = host({ key: PLAIN_KEY, place: 'openai-server' });
-    const plain = host({
-      key: PLAIN_KEY,
-      place: 'openai-server',
-      address: 'http://models.example',
-    });
-    const notAKey = host({ key: `KEY=${PLAIN_KEY}` });
+  it('saves nothing without an address, for an address no key may be sent to, or for what is not a key', async () => {
+    const { made, done } = host();
 
-    for (const one of [noKey, noAddress, plain, notAKey]) {
-      expect(await enterKey(one.made)).toBeUndefined();
-      expect(one.done.some((line) => line.startsWith('add '))).toBe(false);
-    }
-    expect(notAKey.done).toEqual(['ask key']);
+    expect(await saveKey(made, PLAIN_KEY, 'openai-server')).toBeUndefined();
+    expect(
+      await saveKey(made, PLAIN_KEY, 'openai-server', 'http://models.example'),
+    ).toBeUndefined();
+    expect(await saveKey(made, `KEY=${PLAIN_KEY}`, 'openai')).toBeUndefined();
+    expect(await saveKey(made, '', 'openai')).toBeUndefined();
+
+    expect(done).toEqual([]);
   });
 
   it('says so when the key could not be kept, without repeating it', async () => {
-    const { made, done } = host({ key: ANTHROPIC_KEY, fail: true });
+    const { made, done } = host(true);
 
-    expect(await enterKey(made)).toBeUndefined();
+    expect(await saveKey(made, ANTHROPIC_KEY)).toBeUndefined();
 
-    expect(done).toEqual([
-      'ask key',
-      'warn The API key for api.anthropic.com could not be saved in the secret storage of the editor.',
-    ]);
+    expect(done).toEqual(['warn The key for api.anthropic.com could not be saved.']);
   });
 });
 
