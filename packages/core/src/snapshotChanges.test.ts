@@ -4,10 +4,11 @@ import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { openBuiltinTools } from './builtinTools.js';
+import { hashOf } from './editTools.js';
 import { runCommandTool } from './commandTools.js';
 import { ReadLedger } from './fileTools.js';
 import { SnapshotChanges } from './snapshotChanges.js';
-import type { Snapshot } from './snapshotStore.js';
+import { type Snapshot, SnapshotStore } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 
 // The real tools and the real git program work here, on folders of the test.
@@ -399,6 +400,124 @@ describe('what the person saved before the turn first wrote a file', SLOW, () =>
     work.changes.end('t1');
 
     expect(await work.back('t1')).toEqual([{ path: 'new.txt', state: 'removed' }]);
+  });
+});
+
+describe('what the person saved while the last snapshot of a turn was taken', SLOW, () => {
+  /** A turn in which a tool wrote b.txt, with a store that calls the test before each snapshot. */
+  async function toolWrote() {
+    made += 1;
+    const root = join(base, `work${String(made)}`);
+    mkdirSync(root);
+    const file = join(root, 'b.txt');
+    writeFileSync(file, 'old\n');
+    const store = await SnapshotStore.open(join(base, `snapshots${String(made)}`), root);
+    if (store === undefined) {
+      throw new Error('the git program is needed for these tests');
+    }
+    const hook: { beforeTake?: (() => void) | undefined } = {};
+    const changes = new SnapshotChanges(
+      [
+        {
+          root,
+          folder: root,
+          store: {
+            take: () => {
+              const call = hook.beforeTake;
+              hook.beforeTake = undefined;
+              call?.();
+              return store.take();
+            },
+            changed: (before, after) => store.changed(before, after),
+            restore: (before, after, keep) => store.restore(before, after, keep),
+            covers: (before, path) => store.covers(before, path),
+            holds: (snapshot, paths) => store.holds(snapshot, paths),
+            idOf: (bytes) => store.idOf(bytes),
+          },
+        },
+      ],
+      new ReadLedger(),
+    );
+    changes.begin('t1');
+    expect(await changes.canKeep(file)).toBe(true);
+    // As a tool that edits does: it writes the file, and says what it found and left.
+    const [before, after] = [Buffer.from('old\n'), Buffer.from('agent\n')];
+    writeFileSync(file, after);
+    changes.made({
+      real: file,
+      before,
+      after,
+      hashBefore: hashOf(before),
+      hashAfter: hashOf(after),
+      mark: changes.mark(),
+    });
+    return { file, hook, changes };
+  }
+
+  it('is never lost: the snapshot holds it, so the file is left', async () => {
+    const { file, hook, changes } = await toolWrote();
+    hook.beforeTake = () => {
+      writeFileSync(file, 'the person saved this\n');
+    };
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    const done = await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(done).toEqual([
+      {
+        folder: expect.any(String) as string,
+        path: 'b.txt',
+        state: 'left',
+        why: 'it was changed by something else during the turn',
+      },
+    ]);
+    expect(readFileSync(file, 'utf8')).toBe('the person saved this\n');
+  });
+
+  it('is never lost when the snapshot fails first and is taken again', async () => {
+    const { file, hook, changes } = await toolWrote();
+    hook.beforeTake = () => {
+      writeFileSync(file, 'the person saved this\n');
+      throw new Error('held');
+    };
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(readFileSync(file, 'utf8')).toBe('the person saved this\n');
+  });
+
+  it('does not keep a file from being taken back that holds what the tool left', async () => {
+    const { file, changes } = await toolWrote();
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    const done = await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(done).toMatchObject([{ path: 'b.txt', state: 'restored' }]);
+    expect(readFileSync(file, 'utf8')).toBe('old\n');
+  });
+});
+
+describe('what the person saved after a command of the turn had ended', SLOW, () => {
+  it('is never lost, also when the uncertain paths are asked for', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n' });
+    work.changes.begin('t1');
+    await work.run('node change.js');
+    // After the command, and before the turn ends.
+    work.write('a.txt', 'ONE\nand a line of the person\n');
+    work.changes.end('t1');
+
+    const done = await work.back('t1', [], true);
+
+    expect(Array.isArray(done) ? done.find((one) => one.path === 'a.txt') : done).toEqual({
+      path: 'a.txt',
+      state: 'left',
+      why: 'it was changed by something else during the turn',
+    });
+    expect(work.text('a.txt')).toBe('ONE\nand a line of the person\n');
   });
 });
 

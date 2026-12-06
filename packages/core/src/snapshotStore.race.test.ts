@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -54,5 +62,33 @@ describe('taking a change back, path by path', { timeout: 60_000 }, () => {
     ]);
     expect(readFileSync(join(folder, 'b.txt'), 'utf8')).toBe('the person wrote this\n');
     expect(readFileSync(join(folder, 'c.txt'), 'utf8')).toBe('three\n');
+  });
+
+  it('writes nothing through a link that took the place of a folder while an earlier path was worked on', async () => {
+    const folder = join(base, 'work2');
+    const outside = join(base, 'outside2');
+    mkdirSync(join(folder, 'dir'), { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(join(folder, 'dir', 'b.txt'), 'two\n');
+    const store = await SnapshotStore.open(join(base, 'store2'), folder);
+    if (store === undefined) {
+      throw new Error('the git program is needed for this test');
+    }
+    const before = await store.take();
+    writeFileSync(join(folder, 'a.txt'), 'made\n');
+    rmSync(join(folder, 'dir'), { recursive: true });
+    const after = await store.take();
+    // While a, the path before it, is removed, a link appears where the folder was.
+    hook.beforeUnlink = () => {
+      symlinkSync(outside, join(folder, 'dir'), 'junction');
+    };
+
+    const done = await store.restore(before, after);
+
+    expect(done).toEqual([
+      { path: 'a.txt', state: 'removed' },
+      { path: 'dir/b.txt', state: 'left', why: 'a link or a file stands where a folder was' },
+    ]);
+    expect(existsSync(join(outside, 'b.txt'))).toBe(false);
   });
 });

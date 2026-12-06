@@ -1,8 +1,7 @@
 import { MAX_UNDONE_FILES } from '@icode/protocol';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { type ChangeRecorder, alone, hashOf } from './editTools.js';
+import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
 import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore } from './snapshotStore.js';
 import type { UndoneFile } from './turnChanges.js';
@@ -20,6 +19,10 @@ import type { UndoneFile } from './turnChanges.js';
 //   turn last knew of the path: what the snapshot from before holds, what
 //   the tool before it left, or what the snapshot after a command holds.
 //   Otherwise something else wrote it in between, and it is left.
+// - What the last snapshot holds of a path must be what the turn last knew
+//   of it as well: what the last tool left there, or what the snapshot
+//   after the last command holds. The last snapshot itself is asked, and
+//   never the disk a moment before: the person may save in between.
 // - It changed while a command of the turn ran, which two more snapshots
 //   around each command show. That the command changed it is not known:
 //   the person may have saved it in that time. Such a path is uncertain.
@@ -68,6 +71,8 @@ interface RunningTurn {
   readonly paths: readonly Set<string>[];
   /** For each folder, the hash the last tool that edits left in a path, while nothing else is known of it. */
   readonly last: readonly Map<string, string>[];
+  /** For each folder, the name the store gives what the last tool left in a path, kept as `last` is. */
+  readonly lastId: readonly Map<string, string>[];
   /** For each folder, the snapshot after the last command during which a path changed. */
   readonly byCommand: readonly Map<string, Snapshot>[];
   /**
@@ -142,6 +147,7 @@ export class SnapshotChanges implements ChangeRecorder {
       before: undefined,
       paths: this.#folders.map(() => new Set<string>()),
       last: this.#folders.map(() => new Map<string, string>()),
+      lastId: this.#folders.map(() => new Map<string, string>()),
       byCommand: this.#folders.map(() => new Map<string, Snapshot>()),
       found: [],
       foreign: this.#folders.map(() => new Set<string>()),
@@ -227,22 +233,40 @@ export class SnapshotChanges implements ChangeRecorder {
           running.foreign[at]?.add(path);
         }
       }
-      // A file a tool wrote must still hold what the tool left: the last
-      // look for something else that changed it during the turn.
-      for (const [at, { root }] of this.#folders.entries()) {
-        for (const [path, hash] of running.last[at] ?? []) {
-          const now = await readFile(join(root, path)).then(hashOf, () => undefined);
-          if (now !== hash) {
-            running.foreign[at]?.add(path);
-          }
-        }
-      }
       let after: readonly Snapshot[];
       try {
         after = await this.#takeAll();
       } catch {
         // Once more: another program may have held the store for a moment.
         after = await this.#takeAll();
+      }
+      // What the last snapshot holds of a path must be what the turn last
+      // knew of it: what the last tool left, or what the snapshot after the
+      // last command holds. Otherwise something else wrote it since.
+      for (const [at, { store }] of this.#folders.entries()) {
+        const last = after[at];
+        const byTool = running.lastId[at] ?? new Map<string, string>();
+        const byCommand = new Map<Snapshot, string[]>();
+        for (const [path, snapshot] of running.byCommand[at] ?? []) {
+          if (!byTool.has(path)) {
+            byCommand.set(snapshot, [...(byCommand.get(snapshot) ?? []), path]);
+          }
+        }
+        const expected = new Map<string, string | undefined>(byTool);
+        for (const [snapshot, paths] of byCommand) {
+          for (const [path, id] of await store.holds(snapshot, paths)) {
+            expected.set(path, id);
+          }
+        }
+        if (last === undefined || expected.size === 0) {
+          continue;
+        }
+        const holds = await store.holds(last, [...expected.keys()]);
+        for (const [path, id] of expected) {
+          if (holds.get(path) !== id) {
+            running.foreign[at]?.add(path);
+          }
+        }
       }
       const paths: Set<string>[] = [];
       let count = 0;
@@ -333,6 +357,7 @@ export class SnapshotChanges implements ChangeRecorder {
             // The command may have written it: what a tool left there counts
             // no longer, and what the path holds is what this snapshot holds.
             running.last[at]?.delete(path);
+            running.lastId[at]?.delete(path);
             const ended = end[at];
             if (ended !== undefined) {
               running.byCommand[at]?.set(path, ended);
@@ -377,6 +402,7 @@ export class SnapshotChanges implements ChangeRecorder {
   made(change: {
     readonly real: string;
     readonly before: Uint8Array | undefined;
+    readonly after: Uint8Array;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
     readonly mark: unknown;
@@ -391,12 +417,11 @@ export class SnapshotChanges implements ChangeRecorder {
     if (last === undefined) {
       // The first change of a tool since the turn last knew of the path:
       // what it found is held against that once the turn has ended.
-      const store = this.#folders[at]?.store;
       running.found.push({
         at,
         path,
         known: running.byCommand[at]?.get(path),
-        id: change.before === undefined ? undefined : store?.idOf(change.before),
+        id: change.before === undefined ? undefined : this.#folders[at]?.store.idOf(change.before),
       });
     } else if (last !== change.hashBefore) {
       // Each change of a tool starts from what the one before it left. When
@@ -404,6 +429,10 @@ export class SnapshotChanges implements ChangeRecorder {
       running.foreign[at]?.add(path);
     }
     running.last[at]?.set(path, change.hashAfter);
+    const store = this.#folders[at]?.store;
+    if (store !== undefined) {
+      running.lastId[at]?.set(path, store.idOf(change.after));
+    }
     running.paths[at]?.add(path);
   }
 

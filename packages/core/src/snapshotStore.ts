@@ -546,9 +546,20 @@ export class SnapshotStore {
         continue;
       }
       const length = Number(size);
-      if (name === id) {
-        held.set(id, Buffer.from(out.subarray(at, at + length)));
+      const body = out.subarray(at, at + length);
+      // Whole, ended as it must be, and the content the name stands for:
+      // anything else is not put into a file.
+      if (
+        name !== id ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        body.length !== length ||
+        out[at + length] !== 10 ||
+        this.idOf(body) !== id
+      ) {
+        throw new Error('the snapshot store gave content that is not whole');
       }
+      held.set(id, Buffer.from(body));
       at += length + 1;
     }
     return held;
@@ -637,6 +648,14 @@ export class SnapshotStore {
         const real = join(this.#folder, path);
         const bytes = contents.get(change.beforeId);
         const executable = change.beforeMode === '100755';
+        // The way to the path is looked at anew, and never taken from what
+        // was seen before another path was worked on.
+        const way = (): Promise<string | undefined> => this.#wayTo(path, new Map());
+        const blocked = await way();
+        if (blocked !== undefined) {
+          leave(path, blocked);
+          continue;
+        }
         if (change.kind === 'removed') {
           if (bytes === undefined) {
             leave(path, NOT_PUT_BACK);
@@ -649,6 +668,12 @@ export class SnapshotStore {
               continue;
             }
             await mkdir(dirname(real), { recursive: true });
+            // Once more, now that every folder on the way is there.
+            const now = await way();
+            if (now !== undefined) {
+              leave(path, now);
+              continue;
+            }
             // Made only when nothing is there: never written over what appeared meanwhile.
             await writeFile(real, bytes, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
             done.push({ path, state: 'restored' });
@@ -658,7 +683,8 @@ export class SnapshotStore {
           }
           continue;
         }
-        const still = async (): Promise<boolean> => (await this.#idAt(path)) === change.afterId;
+        const still = async (): Promise<boolean> =>
+          (await way()) === undefined && (await this.#idAt(path)) === change.afterId;
         if (!(await still())) {
           leave(path, CHANGED_SINCE);
           continue;
