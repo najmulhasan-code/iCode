@@ -124,10 +124,8 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
             Add API key
           </button>
         </>
-      ) : (
-        // The logo alone: its dot already says that iCode is ready.
-        <span className="sr-only">iCode is ready.</span>
-      )}
+      ) : // The logo alone: the message box below says what to do.
+      null}
     </div>
   );
 }
@@ -921,58 +919,68 @@ function IconButton({
 
 /** The two ways changes are made, as the person reads them. */
 const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: string }>> = {
-  auto: { name: 'Auto', icon: 'zap', says: 'Changes to files are made at once.' },
+  auto: {
+    name: 'Auto',
+    icon: 'zap',
+    says: 'Changes to files are made at once. One that cannot be undone is still shown first.',
+  },
   ask: { name: 'Ask', icon: 'eye', says: 'Each change to a file is shown to you first.' },
 };
 
 /**
  * A small sheet that opens just above the message box. It closes when the
- * person presses Escape or presses anywhere outside it, and then the
- * cursor goes back to what opened it.
+ * person presses Escape, presses anywhere else in the page, or moves the
+ * cursor out of it. After Escape the cursor goes back to what opened it.
+ * It stays open while the person is in another window.
  */
 function Sheet({
-  label,
   opener,
   onClose,
   children,
 }: {
-  label: string;
   opener: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
+  // The latest one is called, and the listeners are set once.
+  const close = useRef(onClose);
   useEffect(() => {
-    const outside = (event: PointerEvent): void => {
-      const target = event.target as Node | null;
-      // A press on the opener is its own to handle: it closes the sheet.
-      if (
-        target !== null &&
-        sheet.current?.contains(target) !== true &&
-        opener.current?.contains(target) !== true
-      ) {
-        onClose();
+    close.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const inside = (target: EventTarget | null): boolean =>
+      target instanceof Node &&
+      (sheet.current?.contains(target) === true || opener.current?.contains(target) === true);
+    // A press on the opener is its own to handle: it closes the sheet.
+    const elsewhere = (event: Event): void => {
+      if (!inside(event.target)) {
+        close.current();
       }
     };
-    document.addEventListener('pointerdown', outside);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
+    // Before anything else hears the key: Escape closes the sheet and does
+    // nothing more, wherever the cursor is, also while a reply is running.
+    const escape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        close.current();
+        opener.current?.focus();
+      }
     };
-  }, [onClose, opener]);
+    document.addEventListener('pointerdown', elsewhere);
+    document.addEventListener('focusin', elsewhere);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', elsewhere);
+      document.removeEventListener('focusin', elsewhere);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [opener]);
   return (
     <div
       ref={sheet}
-      role="dialog"
-      aria-label={label}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-          opener.current?.focus();
-        }
-      }}
-      className="sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-hidden rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]"
+      className="sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]"
     >
       {children}
     </div>
@@ -990,7 +998,7 @@ function ModeMenu({
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   useEffect(() => {
     items.current[CHANGE_MODES.indexOf(mode)]?.focus();
-    // Only when the menu opens: the mode does not change while it is open.
+    // Only when the menu opens: the cursor is not moved under the person later.
   }, []);
   return (
     <div
@@ -1015,6 +1023,8 @@ function ModeMenu({
           }}
           type="button"
           role="menuitemradio"
+          // Reached with the arrow keys. The Tab key leaves the menu, which closes it.
+          tabIndex={-1}
           aria-checked={one === mode}
           onClick={() => {
             onPick(one);
@@ -1073,7 +1083,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
     >
       {sheet === 'mode' && state.mode !== null && (
         <Sheet
-          label="How changes are made"
           opener={modeButton}
           onClose={() => {
             setSheet(null);

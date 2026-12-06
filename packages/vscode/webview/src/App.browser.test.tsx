@@ -437,8 +437,43 @@ describe('how changes are made, chosen above the message box', () => {
     await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
 
     await mode('Ask').click();
+    await expect.element(page.getByRole('menu')).toBeVisible();
     await mode('Ask').click();
     await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
     expect(posted.length).toBe(before);
+  });
+
+  it('closes when the cursor leaves it, and tells nothing when the mode in use is picked', async () => {
+    const { store, posted, box } = await open();
+    store.receive({ type: 'mode', mode: 'ask' });
+    const before = posted.length;
+
+    await mode('Ask').click();
+    await expect.element(choice(/Ask/)).toHaveFocus();
+    await userEvent.keyboard('{Tab}');
+    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+
+    await mode('Ask').click();
+    // Up from the second of two is the first, and up again wraps to the second.
+    await userEvent.keyboard('{ArrowUp}');
+    await expect.element(choice(/Auto/)).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}{Enter}');
+    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+    expect(posted.length).toBe(before);
+    await box.click();
+  });
+
+  it('takes Escape for itself while a reply is running, which goes on', async () => {
+    const { store, ask, cancels } = await open();
+    store.receive({ type: 'mode', mode: 'auto' });
+    await ask('work');
+
+    await mode('Auto').click();
+    await expect.element(page.getByRole('menu')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+
+    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+    expect(cancels()).toEqual([]);
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
   });
 });
