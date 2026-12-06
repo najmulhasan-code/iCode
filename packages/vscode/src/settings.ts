@@ -45,13 +45,12 @@ export function readModelSettings(): ModelSettings {
 export async function pointAt(provider: ModelProvider, baseUrl: string | undefined): Promise<void> {
   const config = vscode.workspace.getConfiguration('icode');
   const own = vscode.ConfigurationTarget.Global;
-  // The old address first: while it is there, no key is in place for it.
-  await config.update('baseUrl', undefined, own);
-  await config.update('model', undefined, own);
+  // The provider first. Its saved key was removed before, so from this
+  // write on no key is in place, whatever address the settings still name:
+  // the key of the provider before is never paired with a new address.
   await config.update('provider', provider, own);
-  if (baseUrl !== undefined) {
-    await config.update('baseUrl', baseUrl, own);
-  }
+  await config.update('model', undefined, own);
+  await config.update('baseUrl', baseUrl, own);
 }
 
 /** Keeps the model the person chose, in their own settings. */

@@ -68,13 +68,16 @@ function hostOf(address: string): string {
  * before the key is kept. A key that is recognised goes to the company it
  * is of, at that company's own address. A key that is not recognised goes
  * nowhere until the person has said where it belongs: to OpenAI, or to a
- * server whose address they give. A key that is recognised as one
- * company's is never sent to the other.
+ * server whose address they give. A key of Anthropic is never saved for
+ * OpenAI. What is not a key alone, such as a line with a name before the
+ * key, is refused.
  *
  * When the provider or the address is another one than was in use, the key
- * that was saved for that provider is removed first, then the settings are
- * changed, then the new key is kept. So at no moment is a key in place for
- * an address it was not given for, also when a step fails.
+ * that was saved for the provider is removed first, then the settings are
+ * changed with the provider first, then the new key is kept. From the
+ * removal until the new key is kept, no key is in place for the provider
+ * the settings name, so no key is sent to an address it was not given for,
+ * also when a step fails.
  *
  * @returns Whether the key was saved.
  */
@@ -83,8 +86,14 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
   if (key === '') {
     return false;
   }
-  if (key.length > MAX_KEY || /\s/.test(key)) {
-    host.warn('An API key is one word without spaces. The key was not saved.');
+  if (key.length > MAX_KEY) {
+    host.warn('This is longer than an API key. The key was not saved.');
+    return false;
+  }
+  // A line of a settings file, or a key in quotes, is not a key: what
+  // stands around the key would be sent with it, and would hide whose it is.
+  if (/[\s"'`=]/.test(key) || /.sk-ant-/.test(key)) {
+    host.warn('Paste the key alone, without a name, quotes or spaces. The key was not saved.');
     return false;
   }
   const owner = keyOwner(key);
@@ -122,7 +131,7 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
       await host.pointAt(provider, baseUrl);
     } catch {
       host.warn(
-        'Your settings could not be changed, so the key was not saved. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been cleared.',
+        `Your settings could not be changed, so the key was not saved. The key that was saved before for ${PROVIDER_NAMES[provider]} was removed. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been changed.`,
       );
       return false;
     }
@@ -133,10 +142,20 @@ export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace)
     host.warn(`The API key for ${name} could not be saved in the secret storage of VS Code.`);
     return false;
   }
+  // What was set for the place before is gone, and the person is told.
+  const gone = [
+    ...(moved && before.baseUrl !== undefined ? ['address'] : []),
+    ...(moved && before.model !== undefined ? ['model'] : []),
+  ];
   host.tell(
     `The API key for ${name} is saved.${
-      moved && before.model !== undefined
-        ? ' The model in your settings was for what was in use before and was cleared.'
+      gone.length === 0
+        ? ''
+        : ` The ${gone.join(' and the ')} in your settings ${gone.length === 1 ? 'was' : 'were'} for what was in use before and ${gone.length === 1 ? 'was' : 'were'} cleared.`
+    }${
+      // A key that is recognised goes to its company's own address.
+      baseUrl === undefined && before.baseUrl !== undefined && before.provider === provider
+        ? ' To use an address of your own with this key, set "icode.baseUrl" again.'
         : ''
     }`,
   );

@@ -422,6 +422,8 @@ export class ChatStore {
   /** The person asked to give their key. It is typed above the message box. */
   openKey(): void {
     this.closeModels();
+    // The form is above the message box, which the chat list hides.
+    this.closeHistory();
     this.#set({ keyForm: true });
   }
 

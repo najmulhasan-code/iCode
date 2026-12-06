@@ -620,19 +620,48 @@ describe('the API key, typed above the message box', () => {
     expect(JSON.stringify(store.getState())).not.toContain(ANTHROPIC_KEY);
   });
 
-  it('asks where a key it does not recognise belongs, and takes OpenAI when nothing else is said', async () => {
-    const { posted } = await withForm();
+  it('chooses nothing for a key it does not recognise: the person says where it belongs', async () => {
+    // With a message typed before the form opens: nothing here may send it.
+    const { posted, sends, box, store } = await open();
+    await box.fill('not to be sent');
+    store.receive({ type: 'keyForm' });
+    await expect.element(field()).toHaveFocus();
 
     await field().fill('sk-plain-test');
     await expect
-      .element(page.getByText('iCode does not recognise this key, so it asks where it belongs.'))
+      .element(page.getByText('iCode does not recognise this key. Say where it belongs.'))
       .toBeVisible();
-    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).toBeChecked();
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(page.getByRole('radio', { name: 'Another server' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    expect(saves(posted)).toEqual([]);
+    await expect.element(field()).toBeVisible();
+
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await expect.element(page.getByText('The key is sent only to OpenAI.')).toBeVisible();
+    // Enter on the choice itself sends no message either.
+    await userEvent.keyboard('{Enter}');
+    expect(sends()).toEqual([]);
     await save().click();
 
     expect(saves(posted)).toEqual([
       { type: 'saveKey', key: 'sk-plain-test', place: { kind: 'openai' } },
     ]);
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks again where a key belongs when another key is typed after OpenAI was said', async () => {
+    await withForm();
+
+    await field().fill('sk-plain-test');
+    await page.getByRole('radio', { name: 'OpenAI' }).click();
+    await field().fill(ANTHROPIC_KEY);
+    await expect.element(page.getByRole('radio', { name: 'Anthropic' })).toBeChecked();
+    await field().fill('sk-other-test');
+
+    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
+    await expect.element(save()).toBeDisabled();
   });
 
   it('gives a key to a server only once its address is typed', async () => {

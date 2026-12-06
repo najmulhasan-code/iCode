@@ -1075,19 +1075,26 @@ function KeyForm({
   const [typed, setTyped] = useState<{ filled: boolean; owner?: keyof typeof OWNERS }>({
     filled: false,
   });
-  const [server, setServer] = useState(false);
+  // Where the key belongs, as the person said. Nothing is chosen for them:
+  // only a key that is recognised begins with its company.
+  const [said, setSaid] = useState<'company' | 'server' | undefined>(undefined);
   const [address, setAddress] = useState('');
   useEffect(() => {
     key.current?.focus();
   }, []);
   const owner = typed.owner;
-  const place: KeyPlace | undefined = server
-    ? address.trim() === ''
+  const where = said ?? (owner === undefined ? undefined : 'company');
+  const server = where === 'server';
+  const place: KeyPlace | undefined =
+    where === undefined
       ? undefined
-      : { kind: 'server', address: address.trim() }
-    : owner !== undefined
-      ? { kind: 'known' }
-      : { kind: 'openai' };
+      : server
+        ? address.trim() === ''
+          ? undefined
+          : { kind: 'server', address: address.trim() }
+        : owner !== undefined
+          ? { kind: 'known' }
+          : { kind: 'openai' };
   const ready = typed.filled && place !== undefined;
   const save = (): void => {
     const field = key.current;
@@ -1106,7 +1113,15 @@ function KeyForm({
     }
   };
   return (
-    <div className="flex flex-col gap-2 p-2.5">
+    <div
+      className="flex flex-col gap-2 p-2.5"
+      onKeyDown={(event) => {
+        // Enter in a field of this form never sends the message of the form around it.
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+          event.preventDefault();
+        }
+      }}
+    >
       <label className="flex flex-col gap-1">
         <span>API key</span>
         <input
@@ -1119,6 +1134,10 @@ function KeyForm({
             const value = event.target.value.trim();
             const whose = keyOwner(value);
             setTyped({ filled: value !== '', ...(whose === undefined ? {} : { owner: whose }) });
+            // Another key is another question: OpenAI said for one key is not said for the next.
+            if (whose !== typed.owner && said === 'company') {
+              setSaid(undefined);
+            }
           }}
           onKeyDown={onEnter}
           className={FIELD}
@@ -1131,7 +1150,9 @@ function KeyForm({
             ? 'The key is sent only to the server at this address.'
             : owner !== undefined
               ? `A key of ${OWNERS[owner]}. It is sent only to ${OWNERS[owner]}.`
-              : 'iCode does not recognise this key, so it asks where it belongs.'}
+              : where === 'company'
+                ? 'The key is sent only to OpenAI.'
+                : 'iCode does not recognise this key. Say where it belongs.'}
       </p>
       {typed.filled && (
         <fieldset className="flex flex-col gap-1">
@@ -1140,9 +1161,9 @@ function KeyForm({
             <input
               type="radio"
               name="key-place"
-              checked={!server}
+              checked={where === 'company'}
               onChange={() => {
-                setServer(false);
+                setSaid('company');
               }}
             />
             {owner === undefined ? 'OpenAI' : OWNERS[owner]}
@@ -1153,7 +1174,7 @@ function KeyForm({
               name="key-place"
               checked={server}
               onChange={() => {
-                setServer(true);
+                setSaid('server');
               }}
             />
             Another server

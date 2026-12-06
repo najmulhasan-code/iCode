@@ -185,24 +185,30 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
       saveKey: (key, place) => {
-        void saveKey(
-          {
-            settings: readModelSettings,
-            forget: (provider) => context.secrets.delete(secretName(provider)),
-            pointAt,
-            store: (provider, secret) => context.secrets.store(secretName(provider), secret),
-            tell: (message) => void vscode.window.showInformationMessage(message),
-            warn: (message) => void vscode.window.showWarningMessage(message),
-          },
-          key,
-          place,
-        ).then((saved) => {
-          // A server needs its model chosen: the list opens for it.
-          const now = readModelSettings();
-          if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
-            void late.choice?.open();
-          }
-        });
+        // One after another: the steps of two saves never mix.
+        saves = saves.then(() =>
+          saveKey(
+            {
+              settings: readModelSettings,
+              forget: (provider) => context.secrets.delete(secretName(provider)),
+              pointAt,
+              store: (provider, secret) => context.secrets.store(secretName(provider), secret),
+              tell: (message) => void vscode.window.showInformationMessage(message),
+              warn: (message) => void vscode.window.showWarningMessage(message),
+            },
+            key,
+            place,
+          ).then(
+            (saved) => {
+              // A server needs its model chosen: the list opens for it.
+              const now = readModelSettings();
+              if (saved && now.provider === 'openai-compatible' && now.model === undefined) {
+                void late.choice?.open();
+              }
+            },
+            () => undefined,
+          ),
+        );
       },
       models: {
         open: () => void late.choice?.open(true),
@@ -221,6 +227,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     return isKnownModels(kept) ? kept : undefined;
   };
   const tried = new Set<string>();
+  let saves: Promise<void> = Promise.resolve();
   // The panel is told whether a key is saved for the provider in use and
   // which model it is, at the start and whenever one of them changes.
   // Only the latest look counts: one that answers late is not told.
@@ -303,11 +310,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
     }),
     // The key is typed in the panel, above the message box.
+    // The panel takes the cursor first, so that a key that is pasted lands
+    // in the form and never in a file that is open.
     vscode.commands.registerCommand('icode.setApiKey', async () => {
+      await focusPanel();
       panel.showKeyForm();
-      if (!panel.isOpen) {
-        await focusPanel();
-      }
     }),
     // The list opens in the panel, above the message box.
     vscode.commands.registerCommand('icode.chooseModel', async () => {

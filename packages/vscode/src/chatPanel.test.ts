@@ -1477,17 +1477,16 @@ describe('whether a model can be reached', () => {
     expect(saved).toEqual([{ key: 'k-1', place: { kind: 'known' } }]);
     controller.showKeyForm();
     expect(port.posted.at(-1)).toEqual({ type: 'keyForm' });
-    asked += 1;
 
     controller.handle(port, { type: 'models' });
-    expect(asked).toBe(11);
+    expect(asked).toBe(10);
     controller.showModels({ state: 'loading' });
     expect(port.posted.at(-1)).toEqual({ type: 'models', models: { state: 'loading' } });
     controller.handle(port, { type: 'pickModel', id: 'model-a' });
     controller.handle(port, { type: 'pickModel', id: 5 });
     expect(picked).toEqual(['model-a']);
     controller.handle(port, { type: 'modelsClosed' });
-    expect(asked).toBe(111);
+    expect(asked).toBe(110);
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });

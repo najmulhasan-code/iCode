@@ -56,7 +56,8 @@ describe('whose key it is', () => {
     expect(keyOwner(`  ${ANTHROPIC_KEY} `)).toBe('anthropic');
     expect(keyOwner(OPENAI_KEY)).toBe('openai');
     expect(keyOwner('sk-svcacct-x')).toBe('openai');
-    expect(keyOwner('sk-admin-x')).toBe('openai');
+    // A key for managing an account asks no model.
+    expect(keyOwner('sk-admin-x')).toBeUndefined();
     expect(keyOwner(PLAIN_KEY)).toBeUndefined();
     expect(keyOwner('sk-or-v1-x')).toBeUndefined();
     expect(keyOwner('')).toBeUndefined();
@@ -113,7 +114,7 @@ describe('saving a key', () => {
       'forget anthropic',
       'point anthropic -',
       `store anthropic ${ANTHROPIC_KEY}`,
-      'tell The API key for Anthropic is saved. The model in your settings was for what was in use before and was cleared.',
+      'tell The API key for Anthropic is saved. The address and the model in your settings were for what was in use before and were cleared.',
     ]);
   });
 
@@ -129,8 +130,34 @@ describe('saving a key', () => {
       'forget openai-compatible',
       'point openai-compatible -',
       `store openai-compatible ${OPENAI_KEY}`,
-      'tell The API key for OpenAI is saved.',
+      'tell The API key for OpenAI is saved. The address in your settings was for what was in use before and was cleared. To use an address of your own with this key, set "icode.baseUrl" again.',
     ]);
+  });
+
+  it('refuses what is not a key alone: a line with its name, a key in quotes, a key of Anthropic inside other text', async () => {
+    const { made, done } = host({ provider: 'anthropic' });
+
+    for (const typed of [
+      `ANTHROPIC_API_KEY=${ANTHROPIC_KEY}`,
+      `"${ANTHROPIC_KEY}"`,
+      `key:${ANTHROPIC_KEY}`,
+      `x${ANTHROPIC_KEY}`,
+    ]) {
+      expect(await saveKey(made, typed, OPENAI), typed).toBe(false);
+      expect(await saveKey(made, typed, KNOWN), typed).toBe(false);
+    }
+
+    expect(done.every((one) => one.startsWith('warn Paste the key alone'))).toBe(true);
+    expect(done.join(' ')).not.toContain(ANTHROPIC_KEY);
+  });
+
+  it('says that a key was removed when the settings could not be changed after it', async () => {
+    const { made, done } = host({ provider: 'anthropic' }, { point: true });
+
+    expect(await saveKey(made, PLAIN_KEY, OPENAI)).toBe(false);
+
+    expect(done[0]).toBe('forget openai-compatible');
+    expect(done[1]).toContain('was removed');
   });
 
   it('saves a key that is not recognised nowhere until the person says where it belongs', async () => {

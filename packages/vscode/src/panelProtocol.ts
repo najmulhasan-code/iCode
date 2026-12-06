@@ -195,7 +195,8 @@ export function keyOwner(key: string): KeyOwner | undefined {
   if (text.startsWith('sk-ant-')) {
     return 'anthropic';
   }
-  if (['sk-proj-', 'sk-svcacct-', 'sk-admin-'].some((start) => text.startsWith(start))) {
+  // Keys that can ask a model. A key for managing an account is not one.
+  if (['sk-proj-', 'sk-svcacct-'].some((start) => text.startsWith(start))) {
     return 'openai';
   }
   return undefined;
