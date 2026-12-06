@@ -7,15 +7,17 @@ import {
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import {
-  chooseModel,
+  type KnownModels,
+  ModelChoice,
+  type ModelChoiceHost,
+  isKnownModels,
+  knownFrom,
   listModelsVia,
-  type ModelItem,
-  type ModelItems,
-  type ModelPickFlow,
-  modelItems,
   modelLabel,
+  modelsNote,
   nameProblem,
 } from './modelPicker';
+import type { ModelsNote } from './panelProtocol';
 
 interface Settings {
   provider: ModelProvider;
@@ -23,283 +25,124 @@ interface Settings {
   baseUrl?: string;
 }
 
-/** A person and an editor that answer as told, and a record of what was done. */
-function flow(
-  settings: Settings,
-  answers: {
-    key?: string;
-    listed?: ListModelsResult | Error;
-    /** Picks a line of the list once it has filled. Without it the person leaves. */
-    pick?: (shown: ModelItems) => ModelItem | undefined;
-    name?: string;
-    /** Leaves the list before the provider has answered. */
-    leaveEarly?: boolean;
-    /** What the settings say once the person has chosen. */
-    later?: Settings;
-    failKeep?: boolean;
-  },
-) {
+const LISTED: ListModelsResult = {
+  models: [{ id: 'model-b', name: 'Model B' }, { id: 'model-a' }],
+  default: 'model-b',
+};
+
+/** An editor and a core that answer as told, and a record of what was done. */
+function host(settings: Settings, answers: { key?: string; listed?: ListModelsResult | Error }) {
   const done: string[] = [];
-  const seen: {
-    params?: ListModelsParams;
-    signal?: AbortSignal;
-    shown?: ModelItems;
-    first?: readonly ModelItem[];
-    /** Whether the list was told to stop while it was still shown. */
-    stoppedWhileShown?: boolean;
-  } = {};
-  let current = settings;
-  const made: ModelPickFlow = {
-    settings: () => current,
-    readKey: () => Promise.resolve(answers.key),
+  const shown: ModelsNote[] = [];
+  const asked: { params: ListModelsParams; signal: AbortSignal }[] = [];
+  /** Answers the list that was asked for last. Without a call, a list never answers. */
+  let answer: () => void = () => undefined;
+  const state = { settings, failKeep: false, hold: false, failKey: false };
+  const made: ModelChoiceHost = {
+    settings: () => state.settings,
+    readKey: () =>
+      state.failKey
+        ? Promise.reject(new Error('the keyring said k-secret'))
+        : Promise.resolve(answers.key),
     list: (params, signal) => {
-      seen.params = params;
-      seen.signal = signal;
-      if (answers.leaveEarly === true) {
-        // As a provider that answers only when it is told to stop.
-        return new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            reject(new Error('listing the models was stopped'));
-          });
+      asked.push({ params, signal });
+      const listed = answers.listed ?? LISTED;
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new Error('listing the models was stopped'));
         });
-      }
-      const listed = answers.listed ?? { models: [] };
-      return listed instanceof Error ? Promise.reject(listed) : Promise.resolve(listed);
+        answer = () => {
+          if (listed instanceof Error) {
+            reject(listed);
+          } else {
+            resolve(listed);
+          }
+        };
+        if (!state.hold) {
+          answer();
+        }
+      });
     },
-    pick: async ({ first, loaded }) => {
-      seen.first = first;
-      if (answers.leaveEarly === true) {
-        seen.stoppedWhileShown = seen.signal?.aborted === true;
-        return undefined;
-      }
-      seen.shown = await loaded;
-      seen.stoppedWhileShown = seen.signal?.aborted === true;
-      current = answers.later ?? current;
-      return answers.pick?.(seen.shown);
-    },
-    askName: ({ validate }) =>
-      Promise.resolve(
-        answers.name !== undefined && validate(answers.name) !== undefined
-          ? undefined
-          : answers.name,
-      ),
     keepModel: (model) => {
-      if (answers.failKeep === true) {
+      if (state.failKeep) {
         return Promise.reject(new Error('read-only settings'));
       }
       done.push(`keep ${model}`);
       return Promise.resolve();
     },
-    askKey: () => done.push('ask for the key'),
+    show: (note) => shown.push(note),
+    learned: (provider, baseUrl, known) =>
+      done.push(`learned ${provider} ${baseUrl ?? '-'} ${JSON.stringify(known)}`),
     warn: (message) => done.push(`warn ${message}`),
   };
-  return { made, done, seen };
+  return {
+    made,
+    done,
+    shown,
+    asked,
+    state,
+    answer: () => {
+      answer();
+    },
+  };
 }
 
-const LISTED: ListModelsResult = {
-  models: [{ id: 'model-b', name: 'Model B' }, { id: 'model-a' }],
-  default: 'model-b',
-};
-const line = (id: string) => (shown: ModelItems) =>
-  shown.items.find((item) => item.kind === 'model' && item.id === id);
-const typeLine = (shown: ModelItems) => shown.items.find((item) => item.kind === 'type');
+/** Lets what was started settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-describe('the lines of the list of models', () => {
-  it('name each model, mark the default as in use when none is set, and end with typing a name', () => {
-    expect(modelItems(LISTED, undefined)).toEqual({
-      items: [
-        {
-          kind: 'model',
-          id: 'model-b',
-          label: 'Model B',
-          description: 'model-b, in use, default',
-          inUse: true,
-        },
-        { kind: 'model', id: 'model-a', label: 'model-a', description: '' },
-        { kind: 'type', label: 'Type a model name', description: 'for a model that is not listed' },
-      ],
-      placeHolder: 'Choose a model',
+describe('the list of models as the page shows it', () => {
+  it('marks the default as in use when no model is set', () => {
+    expect(modelsNote(LISTED, undefined)).toEqual({
+      state: 'ready',
+      items: [{ id: 'model-b', name: 'Model B', inUse: true, standard: true }, { id: 'model-a' }],
     });
   });
 
-  it('mark the model of the settings as in use', () => {
-    const { items } = modelItems(LISTED, 'model-a');
-
-    expect(items.map((item) => item.description).slice(0, 2)).toEqual([
-      'model-b, default',
-      'in use',
-    ]);
-  });
-
-  it('part the characters that would be drawn as an icon, and keep the id as it is', () => {
-    const { items } = modelItems(
-      { models: [{ id: '$(trash)', name: '$(warning) Named' }, { id: 'a$(b)' }] },
-      undefined,
-    );
-
-    expect(items.slice(0, 2)).toEqual([
-      { kind: 'model', id: '$(trash)', label: '$ (warning) Named', description: '$ (trash)' },
-      { kind: 'model', id: 'a$(b)', label: 'a$ (b)', description: '' },
-    ]);
-  });
-
-  it('say when the provider has more models, or none', () => {
-    expect(modelItems({ ...LISTED, more: true }, undefined).placeHolder).toContain('more than');
-    expect(modelItems({ models: [] }, undefined).placeHolder).toContain('listed no models');
+  it('marks the model of the settings as in use, and says when the provider has more', () => {
+    expect(modelsNote({ ...LISTED, more: true }, 'model-a')).toEqual({
+      state: 'ready',
+      items: [
+        { id: 'model-b', name: 'Model B', standard: true },
+        { id: 'model-a', inUse: true },
+      ],
+      more: true,
+    });
   });
 });
 
-describe('choosing the model', () => {
-  it('asks the provider in use with its key and address, and keeps the model that is picked', async () => {
-    const { made, done, seen } = flow(
-      { provider: 'openai-compatible', baseUrl: 'https://models.example/v1' },
-      { key: 'k-1', listed: LISTED, pick: line('model-a') },
-    );
-
-    await chooseModel(made);
-
-    expect(seen.params).toEqual({
-      provider: 'openai-compatible',
-      apiKey: 'k-1',
-      baseUrl: 'https://models.example/v1',
-    });
-    expect(done).toEqual(['keep model-a']);
+describe('what a list teaches', () => {
+  it('is the names of its models and the model used when none is set', () => {
+    expect(knownFrom(LISTED)).toEqual({ names: { 'model-b': 'Model B' }, default: 'model-b' });
+    expect(knownFrom({ models: [] })).toEqual({ names: {} });
   });
 
-  it('asks for the key first when none is saved, and asks no provider', async () => {
-    const { made, done, seen } = flow({ provider: 'anthropic' }, {});
+  it('is taken back from what was kept only in its own shape', () => {
+    expect(isKnownModels(knownFrom(LISTED))).toBe(true);
+    expect(isKnownModels(undefined)).toBe(false);
+    expect(isKnownModels({ names: ['a'] })).toBe(false);
+    expect(isKnownModels({ names: { a: 5 } })).toBe(false);
+    expect(isKnownModels({ names: {}, default: 5 })).toBe(false);
+  });
+});
 
-    await chooseModel(made);
+describe('the model as the chat box names it', () => {
+  const known: KnownModels = { names: { 'model-b': 'Model B' }, default: 'model-b' };
 
-    expect(done).toEqual(['ask for the key']);
-    expect(seen.params).toBeUndefined();
+  it('is the name its provider gives it, or its id when no name is known', () => {
+    expect(modelLabel('anthropic', 'model-b', known)).toBe('Model B');
+    expect(modelLabel('anthropic', 'model-a', known)).toBe('model-a');
+    expect(modelLabel('anthropic', 'model-b')).toBe('model-b');
   });
 
-  it('changes nothing when the person leaves a list that has filled', async () => {
-    const { made, done, seen } = flow({ provider: 'anthropic' }, { key: 'k', listed: LISTED });
-
-    await chooseModel(made);
-
-    expect(done).toEqual([]);
-    expect(seen.stoppedWhileShown).toBe(false);
+  it('is the default of Anthropic when none is chosen, and words while that is not known', () => {
+    expect(modelLabel('anthropic', undefined, known)).toBe('Model B');
+    expect(modelLabel('anthropic', undefined)).toBe('Default model');
+    expect(modelLabel('openai-compatible', undefined, known)).toBe('Choose a model');
   });
 
-  it('offers a name to be typed while the provider is asked, and stops the asking when the person leaves', async () => {
-    const { made, done, seen } = flow({ provider: 'anthropic' }, { key: 'k', leaveEarly: true });
-
-    await chooseModel(made);
-
-    expect(seen.first?.map((item) => item.kind)).toEqual(['type']);
-    expect(seen.stoppedWhileShown).toBe(false);
-    expect(seen.signal?.aborted).toBe(true);
-    expect(done).toEqual([]);
-  });
-
-  it('keeps no name that is not one line of plain text', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic' },
-      { key: 'k', listed: LISTED, pick: typeLine, name: 'two\nlines' },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual([]);
-  });
-
-  it('keeps nothing when only the address changed while the list was open', async () => {
-    const { made, done } = flow(
-      { provider: 'openai-compatible', baseUrl: 'https://one.example/v1' },
-      {
-        key: 'k',
-        listed: LISTED,
-        pick: line('model-a'),
-        later: { provider: 'openai-compatible', baseUrl: 'https://two.example/v1' },
-      },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toHaveLength(1);
-    expect(done[0]).toContain('was not changed');
-  });
-
-  it('keeps a name that is typed, trimmed', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic' },
-      { key: 'k', listed: LISTED, pick: typeLine, name: ' my-model ' },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual(['keep my-model']);
-  });
-
-  it('changes nothing when no name is typed', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic' },
-      { key: 'k', listed: LISTED, pick: typeLine, name: '  ' },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual([]);
-  });
-
-  it('says why the provider did not list, and still lets a name be typed', async () => {
-    const { made, done, seen } = flow(
-      { provider: 'openai-compatible' },
-      {
-        key: 'k',
-        listed: new Error('this server does not list its models'),
-        pick: typeLine,
-        name: 'local-model',
-      },
-    );
-
-    await chooseModel(made);
-
-    expect(seen.shown).toEqual({
-      items: [
-        { kind: 'type', label: 'Type a model name', description: 'for a model that is not listed' },
-      ],
-      placeHolder: 'This server does not list its models. You can type a model name.',
-    });
-    expect(done).toEqual(['keep local-model']);
-  });
-
-  it('keeps nothing when the provider or the address changed while the list was open', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic' },
-      { key: 'k', listed: LISTED, pick: line('model-a'), later: { provider: 'openai-compatible' } },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual([
-      'warn The provider or the address in your settings changed meanwhile, so the model was not changed.',
-    ]);
-  });
-
-  it('writes nothing when the model picked is the one in the settings', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic', model: 'model-a' },
-      { key: 'k', listed: LISTED, pick: line('model-a') },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual([]);
-  });
-
-  it('says so when the model could not be saved', async () => {
-    const { made, done } = flow(
-      { provider: 'anthropic' },
-      { key: 'k', listed: LISTED, pick: line('model-a'), failKeep: true },
-    );
-
-    await chooseModel(made);
-
-    expect(done).toEqual(['warn The model could not be saved to your settings.']);
+  it('takes no name from what every object has', () => {
+    expect(modelLabel('anthropic', 'constructor', { names: {} })).toBe('constructor');
+    expect(modelLabel('anthropic', 'toString', { names: {} })).toBe('toString');
   });
 });
 
@@ -308,16 +151,208 @@ describe('a model name that is typed', () => {
     expect(nameProblem(' my-model:latest ')).toBeUndefined();
     expect(nameProblem('x'.repeat(200))).toBeUndefined();
     expect(nameProblem('x'.repeat(201))).toContain('at most 200');
-    expect(nameProblem('two\nlines')).toContain('one line');
-    expect(nameProblem('a\u2028b')).toContain('one line');
+    expect(nameProblem(['two', 'lines'].join(String.fromCharCode(10)))).toContain('one line');
+    expect(nameProblem(`a${String.fromCharCode(0x2028)}b`)).toContain('one line');
   });
 });
 
-describe('the model as the chat box names it', () => {
-  it('is the one chosen, or words for none', () => {
-    expect(modelLabel('anthropic', 'model-a')).toBe('model-a');
-    expect(modelLabel('anthropic', undefined)).toBe('Default model');
-    expect(modelLabel('openai-compatible', undefined)).toBe('Choose a model');
+describe('choosing the model', () => {
+  it('shows that it asks, asks the provider in use with its key and address, and shows the list', async () => {
+    const { made, done, shown, asked } = host(
+      { provider: 'openai-compatible', baseUrl: 'https://models.example/v1', model: 'model-a' },
+      { key: 'k-1' },
+    );
+
+    await new ModelChoice(made).open();
+
+    expect(asked.map((one) => one.params)).toEqual([
+      { provider: 'openai-compatible', apiKey: 'k-1', baseUrl: 'https://models.example/v1' },
+    ]);
+    expect(shown).toEqual([{ state: 'loading' }, modelsNote(LISTED, 'model-a')]);
+    expect(done).toEqual([
+      `learned openai-compatible https://models.example/v1 ${JSON.stringify(knownFrom(LISTED))}`,
+    ]);
+    expect(JSON.stringify(shown)).not.toContain('k-1');
+  });
+
+  it('says why the provider did not list, and that no key is saved', async () => {
+    const failed = host(
+      { provider: 'anthropic' },
+      { key: 'k', listed: new Error('this server does not list its models') },
+    );
+    await new ModelChoice(failed.made).open();
+    expect(failed.shown.at(-1)).toEqual({
+      state: 'failed',
+      words: 'This server does not list its models.',
+    });
+
+    const keyless = host({ provider: 'anthropic' }, {});
+    await new ModelChoice(keyless.made).open();
+    expect(keyless.shown.at(-1)).toEqual({
+      state: 'failed',
+      words: 'No API key is saved for this provider.',
+    });
+    expect(keyless.asked).toEqual([]);
+  });
+
+  it('says nothing of asking when what shows the list already does', async () => {
+    const { made, shown } = host({ provider: 'anthropic' }, { key: 'k' });
+
+    await new ModelChoice(made).open(true);
+
+    expect(shown).toEqual([modelsNote(LISTED, undefined)]);
+  });
+
+  it('says in its own words that the key could not be read', async () => {
+    const { made, shown, state } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.failKey = true;
+
+    await new ModelChoice(made).open();
+
+    expect(shown.at(-1)).toEqual({
+      state: 'failed',
+      words: 'The saved API key could not be read.',
+    });
+  });
+
+  it('keeps the model that is picked, trimmed, and only once', async () => {
+    const { made, done } = host({ provider: 'anthropic' }, { key: 'k' });
+    const choice = new ModelChoice(made);
+    await choice.open();
+    done.length = 0;
+
+    await choice.pick(' model-a ');
+    await choice.pick('model-b');
+
+    expect(done).toEqual(['keep model-a']);
+  });
+
+  it('keeps a name that is typed while the provider is still asked, and stops the asking', async () => {
+    const { made, done, shown, asked, state } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.hold = true;
+    const choice = new ModelChoice(made);
+    const opening = choice.open();
+    await settle();
+
+    await choice.pick('my-model');
+    await opening;
+
+    expect(asked[0]?.signal.aborted).toBe(true);
+    expect(done).toEqual(['keep my-model']);
+    expect(shown).toEqual([{ state: 'loading' }]);
+  });
+
+  it('stops the asking when the list is left, and shows nothing of it afterwards', async () => {
+    const { made, done, shown, asked, state } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.hold = true;
+    const choice = new ModelChoice(made);
+    const opening = choice.open();
+    await settle();
+
+    choice.close();
+    await opening;
+    await choice.pick('model-a');
+
+    expect(asked[0]?.signal.aborted).toBe(true);
+    expect(shown).toEqual([{ state: 'loading' }]);
+    expect(done).toEqual([]);
+  });
+
+  it('shows only the list that was opened last', async () => {
+    const { made, shown, asked, state, answer } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.hold = true;
+    const choice = new ModelChoice(made);
+    const first = choice.open();
+    await settle();
+    const second = choice.open();
+    await settle();
+    answer();
+    await Promise.all([first, second]);
+
+    expect(asked.map((one) => one.signal.aborted)).toEqual([true, false]);
+    expect(shown).toEqual([
+      { state: 'loading' },
+      { state: 'loading' },
+      modelsNote(LISTED, undefined),
+    ]);
+  });
+
+  it('keeps nothing that is not one line, when the provider or the address changed, or when it is the model in use', async () => {
+    const lines = host({ provider: 'anthropic' }, { key: 'k' });
+    const first = new ModelChoice(lines.made);
+    await first.open();
+    lines.done.length = 0;
+    await first.pick(['two', 'lines'].join(String.fromCharCode(10)));
+    expect(lines.done).toEqual(['warn A model name is one line of plain text.']);
+
+    const moved = host(
+      { provider: 'openai-compatible', baseUrl: 'https://one.example/v1' },
+      { key: 'k' },
+    );
+    const second = new ModelChoice(moved.made);
+    await second.open();
+    moved.done.length = 0;
+    moved.state.settings = { provider: 'openai-compatible', baseUrl: 'https://two.example/v1' };
+    await second.pick('model-a');
+    expect(moved.done).toHaveLength(1);
+    expect(moved.done[0]).toContain('was not changed');
+
+    const same = host({ provider: 'anthropic', model: 'model-a' }, { key: 'k' });
+    const third = new ModelChoice(same.made);
+    await third.open();
+    same.done.length = 0;
+    await third.pick('model-a');
+    expect(same.done).toEqual([]);
+  });
+
+  it('says so when the model could not be saved', async () => {
+    const { made, done, state } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.failKeep = true;
+    const choice = new ModelChoice(made);
+    await choice.open();
+    done.length = 0;
+
+    await choice.pick('model-a');
+
+    expect(done).toEqual(['warn The model could not be saved to your settings.']);
+  });
+});
+
+describe('learning the names of the models', () => {
+  it('asks once without showing anything, and keeps what it learned', async () => {
+    const { made, done, shown } = host({ provider: 'anthropic' }, { key: 'k' });
+
+    await new ModelChoice(made).learn();
+
+    expect(shown).toEqual([]);
+    expect(done).toEqual([`learned anthropic - ${JSON.stringify(knownFrom(LISTED))}`]);
+  });
+
+  it('asks nothing without a key, and a failure is told to nobody', async () => {
+    const keyless = host({ provider: 'anthropic' }, {});
+    await new ModelChoice(keyless.made).learn();
+    expect(keyless.asked).toEqual([]);
+
+    const failed = host({ provider: 'anthropic' }, { key: 'k', listed: new Error('no') });
+    await new ModelChoice(failed.made).learn();
+    expect(failed.done).toEqual([]);
+    expect(failed.shown).toEqual([]);
+  });
+
+  it('gives way to a list the person opens, and does not begin while one is open', async () => {
+    const { made, shown, asked, state, answer } = host({ provider: 'anthropic' }, { key: 'k' });
+    state.hold = true;
+    const choice = new ModelChoice(made);
+    const learning = choice.learn();
+    await settle();
+    const opening = choice.open();
+    await settle();
+    await choice.learn();
+    answer();
+    await Promise.all([learning, opening]);
+
+    expect(asked.map((one) => one.signal.aborted)).toEqual([true, false]);
+    expect(shown.at(-1)).toEqual(modelsNote(LISTED, undefined));
   });
 });
 

@@ -24,6 +24,7 @@ import {
   type ChangesNote,
   type DiscardQuestion,
   type ModelAccess,
+  type ModelsNote,
   COMMAND_ANSWERS,
   type CommandAnswer,
   type ChatEntry,
@@ -124,8 +125,15 @@ export interface PanelActions {
    * box for secrets. The key never passes through a page.
    */
   setKey?(): void;
-  /** Lets the person choose the model, in a list of the editor. */
-  chooseModel?(): void;
+  /** What the list of models above the message box asks for. */
+  models?: {
+    /** The person opened the list in the page, which already says that it is asked for. */
+    open(): void;
+    /** The person picked a model of the list, or typed a name. */
+    pick(name: string): void;
+    /** The person left the list. */
+    close(): void;
+  };
 }
 
 /** What the controller needs to decide about changes to the person's files. */
@@ -359,6 +367,8 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
+  /** The list of models that is open, as it was shown last. */
+  #models: ModelsNote | undefined;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
@@ -414,6 +424,14 @@ export class ChatPanelController {
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
+    if (this.#models !== undefined) {
+      // A page opens the list on the note that it is asked for, and takes
+      // what came of it only while the list is open.
+      port.post({ type: 'models', models: { state: 'loading' } });
+      if (this.#models.state !== 'loading') {
+        port.post({ type: 'models', models: this.#models });
+      }
+    }
     void this.#serialize(async () => {
       await this.#activeDone;
       if (this.#port === port) {
@@ -430,6 +448,12 @@ export class ChatPanelController {
   detach(port?: PanelPort): void {
     if (port !== undefined && port !== this.#port) {
       return;
+    }
+    if (this.#port !== undefined) {
+      // The page that showed a list, or had asked for one, is gone, and
+      // nobody can pick from it.
+      this.#models = undefined;
+      this.#actions?.models?.close();
     }
     this.#stop();
     this.#port = undefined;
@@ -487,8 +511,14 @@ export class ChatPanelController {
       }
     } else if (message.type === 'setKey') {
       this.#actions?.setKey?.();
-    } else if (message.type === 'chooseModel') {
-      this.#actions?.chooseModel?.();
+    } else if (message.type === 'models') {
+      this.#actions?.models?.open();
+    } else if (message.type === 'pickModel' && typeof message.id === 'string') {
+      this.#models = undefined;
+      this.#actions?.models?.pick(message.id);
+    } else if (message.type === 'modelsClosed') {
+      this.#models = undefined;
+      this.#actions?.models?.close();
     } else if (message.type === 'discard' && typeof message.key === 'number') {
       void this.#askDiscard(message.chat, message.key);
     } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
@@ -522,6 +552,16 @@ export class ChatPanelController {
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(message.token, { error: 'The chat panel did not accept the message.' });
     }
+  }
+
+  /**
+   * Shows the list of models above the message box. It is kept until the
+   * person picks from it or leaves it, so a page that opens meanwhile, as
+   * when the list was asked for by a command, is shown it too.
+   */
+  showModels(models: ModelsNote): void {
+    this.#models = models;
+    this.#port?.post({ type: 'models', models });
   }
 
   /** Whether a model can be reached has changed, or is known for the first time. */

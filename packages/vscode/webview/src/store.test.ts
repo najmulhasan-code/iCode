@@ -761,9 +761,48 @@ describe('whether a model can be reached', () => {
       access: { provider: 'Anthropic', hasKey: true, model: 5 } as never,
     });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });
+  });
 
-    page.store.chooseModel();
-    expect(page.posted.at(-1)).toEqual({ type: 'chooseModel' });
+  it('opens the list of models at once, shows what the extension says of it, and tells a pick or a leave once', () => {
+    const page = open();
+    expect(page.state().models).toBeNull();
+
+    page.store.openModels();
+    expect(page.state().models).toEqual({ state: 'loading' });
+    expect(page.posted.at(-1)).toEqual({ type: 'models' });
+
+    const ready = { state: 'ready', items: [{ id: 'model-a', name: 'Model A', inUse: true }] };
+    page.store.receive({ type: 'models', models: ready });
+    expect(page.state().models).toEqual(ready);
+
+    page.store.receive({
+      type: 'models',
+      models: { state: 'ready', items: [{ id: '' }] },
+    });
+    page.store.receive({ type: 'models', models: { state: 'failed' } });
+    expect(page.state().models).toEqual(ready);
+
+    page.store.pickModel('model-a');
+    expect(page.state().models).toBeNull();
+    expect(page.posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+
+    const told = page.posted.length;
+    page.store.pickModel('model-b');
+    page.store.closeModels();
+    expect(page.posted.length).toBe(told);
+
+    // What was on its way when the list was left does not open it again.
+    page.store.receive({ type: 'models', models: { state: 'failed', words: 'No.' } });
+    page.store.receive({ type: 'models', models: { state: 'ready', items: [] } });
+    expect(page.state().models).toBeNull();
+
+    // The note that a list is asked for opens it, as when a command asked.
+    page.store.receive({ type: 'models', models: { state: 'loading' } });
+    page.store.receive({ type: 'models', models: { state: 'failed', words: 'No.' } });
+    expect(page.state().models).toEqual({ state: 'failed', words: 'No.' });
+    page.store.closeModels();
+    expect(page.state().models).toBeNull();
+    expect(page.posted.at(-1)).toEqual({ type: 'modelsClosed' });
   });
 });
 

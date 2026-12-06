@@ -1439,6 +1439,7 @@ describe('the chat list in the panel', () => {
 describe('whether a model can be reached', () => {
   it('is told to a page that opens and whenever it changes, and the page can ask for the key to be set', async () => {
     let asked = 0;
+    const picked: string[] = [];
     const chat = fakeChat();
     const controller = new ChatPanelController(chat.backend, {
       actions: {
@@ -1447,8 +1448,16 @@ describe('whether a model can be reached', () => {
         setKey: () => {
           asked += 1;
         },
-        chooseModel: () => {
-          asked += 10;
+        models: {
+          open: () => {
+            asked += 10;
+          },
+          pick: (name) => {
+            picked.push(name);
+          },
+          close: () => {
+            asked += 100;
+          },
         },
       },
     });
@@ -1463,11 +1472,98 @@ describe('whether a model can be reached', () => {
     controller.handle(port, { type: 'setKey' });
     expect(asked).toBe(1);
 
-    controller.handle(port, { type: 'chooseModel' });
+    controller.handle(port, { type: 'models' });
     expect(asked).toBe(11);
+    controller.showModels({ state: 'loading' });
+    expect(port.posted.at(-1)).toEqual({ type: 'models', models: { state: 'loading' } });
+    controller.handle(port, { type: 'pickModel', id: 'model-a' });
+    controller.handle(port, { type: 'pickModel', id: 5 });
+    expect(picked).toEqual(['model-a']);
+    controller.handle(port, { type: 'modelsClosed' });
+    expect(asked).toBe(111);
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });
+  });
+});
+
+describe('the list of models and the pages that come and go', () => {
+  function withModels() {
+    const done: string[] = [];
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        models: {
+          open: () => done.push('open'),
+          pick: (name) => done.push(`pick ${name}`),
+          close: () => done.push('close'),
+        },
+      },
+    });
+    const models = (port: ReturnType<typeof page>) =>
+      port.posted.flatMap((one) => (one.type === 'models' ? [one.models] : []));
+    return { controller, done, models };
+  }
+  const READY = { state: 'ready', items: [{ id: 'model-a' }] } as const;
+
+  it('is shown to a page that opens after the list was asked for, first as asked for and then as it is', async () => {
+    const { controller, done, models } = withModels();
+    controller.showModels({ state: 'loading' });
+    controller.showModels(READY);
+
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    expect(models(port)).toEqual([{ state: 'loading' }, READY]);
+    expect(done).toEqual([]);
+  });
+
+  it('is not shown again once it was picked from or left', async () => {
+    const { controller, models } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.showModels(READY);
+    controller.handle(first, { type: 'pickModel', id: 'model-a' });
+    controller.showModels(READY);
+    controller.handle(first, { type: 'modelsClosed' });
+
+    const second = page(controller);
+    controller.attach(second);
+    await settle();
+
+    expect(models(second)).toEqual([]);
+  });
+
+  it('is closed when the page that asked for it goes away before anything was shown', async () => {
+    const { controller, done } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.handle(first, { type: 'models' });
+
+    controller.detach(first);
+
+    expect(done).toEqual(['open', 'close']);
+  });
+
+  it('is closed when the page that showed it goes away', async () => {
+    const { controller, done, models } = withModels();
+    const first = page(controller);
+    controller.attach(first);
+    await settle();
+    controller.showModels(READY);
+
+    controller.detach(first);
+    const second = page(controller);
+    controller.attach(second);
+    await settle();
+
+    expect(done).toEqual(['close']);
+    expect(models(second)).toEqual([]);
   });
 });
 

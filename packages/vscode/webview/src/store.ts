@@ -8,7 +8,9 @@ import {
   type ChatListItem,
   type ContextState,
   type ModelAccess,
+  type ModelsNote,
   isDiscardQuestion,
+  isModelsNote,
   type PanelMessage,
   type ReplyPart,
   type ThinkingNote,
@@ -62,6 +64,8 @@ export interface ChatState {
   readonly mode: ChangeMode | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
+  /** The list of models above the message box, while it is open. */
+  readonly models: ModelsNote | null;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -97,6 +101,7 @@ const INITIAL: ChatState = {
   history: null,
   mode: null,
   access: null,
+  models: null,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -308,6 +313,17 @@ export class ChatStore {
           });
         }
         return;
+      case 'models':
+        // The note that the list is asked for opens it, also when a command
+        // asked. What came of the asking counts only while the list is
+        // open: a note that was on its way when the person left is dropped.
+        if (
+          isModelsNote(data.models) &&
+          (data.models.state === 'loading' || this.#state.models !== null)
+        ) {
+          this.#set({ models: data.models });
+        }
+        return;
       case 'changes':
         this.#noteChanges(data);
         return;
@@ -401,9 +417,26 @@ export class ChatStore {
     this.#post({ type: 'setKey' });
   }
 
-  /** The person asked to choose the model. The editor shows the list, outside the page. */
-  chooseModel(): void {
-    this.#post({ type: 'chooseModel' });
+  /** The person asked to choose the model. The list opens at once and says that it is asked for. */
+  openModels(): void {
+    this.#set({ models: { state: 'loading' } });
+    this.#post({ type: 'models' });
+  }
+
+  /** The person left the list of models. The extension stops asking for it. */
+  closeModels(): void {
+    if (this.#state.models !== null) {
+      this.#set({ models: null });
+      this.#post({ type: 'modelsClosed' });
+    }
+  }
+
+  /** The person picked a model of the list, or typed its name. The extension keeps it. */
+  pickModel(id: string): void {
+    if (this.#state.models !== null) {
+      this.#set({ models: null });
+      this.#post({ type: 'pickModel', id });
+    }
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

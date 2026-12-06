@@ -13,7 +13,7 @@ import {
 import { ChatViewProvider } from './chatView';
 import { askForApiKey, latestOnly, PROVIDER_NAMES, sharedGate } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
-import { chooseModel, listModelsVia, modelLabel, type ModelItem } from './modelPicker';
+import { isKnownModels, listModelsVia, ModelChoice, modelLabel } from './modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
@@ -56,67 +56,6 @@ function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
   });
 }
 
-/** A list of the editor that is shown at once and fills when the models are there. */
-function pickModel(options: {
-  readonly title: string;
-  readonly placeHolder: string;
-  readonly first: readonly ModelItem[];
-  readonly loaded: Promise<{ readonly items: readonly ModelItem[]; readonly placeHolder: string }>;
-}): Promise<ModelItem | undefined> {
-  return new Promise((resolve) => {
-    const list = vscode.window.createQuickPick<
-      vscode.QuickPickItem & { readonly item: ModelItem }
-    >();
-    let open = true;
-    list.title = options.title;
-    list.placeholder = options.placeHolder;
-    list.matchOnDescription = true;
-    list.ignoreFocusOut = true;
-    list.busy = true;
-    const lines = (items: readonly ModelItem[]) =>
-      items.map((item) => ({
-        label: item.label,
-        description: item.description,
-        // A name can always be typed, whatever the person filters by.
-        alwaysShow: item.kind === 'type',
-        item,
-      }));
-    list.items = lines(options.first);
-    options.loaded.then(
-      (loaded) => {
-        if (!open) {
-          return;
-        }
-        list.items = lines(loaded.items);
-        // The list opens on the model in use, unless the person is typing.
-        const inUse = list.items.find((line) => line.item.kind === 'model' && line.item.inUse);
-        if (inUse !== undefined && list.value === '') {
-          list.activeItems = [inUse];
-        }
-        list.placeholder = loaded.placeHolder;
-        list.busy = false;
-      },
-      () => {
-        list.busy = false;
-      },
-    );
-    list.onDidAccept(() => {
-      const picked = list.selectedItems[0];
-      if (picked !== undefined) {
-        resolve(picked.item);
-        list.hide();
-      }
-    });
-    list.onDidHide(() => {
-      open = false;
-      // Has no effect after a pick.
-      resolve(undefined);
-      list.dispose();
-    });
-    list.show();
-  });
-}
-
 async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
   const { provider } = readModelSettings();
   await secrets.delete(secretName(provider));
@@ -153,6 +92,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   const log = vscode.window.createOutputChannel('iCode', { log: true });
   // Filled in below, because the core and the session refer to each other.
   const routes: { chat?: ChatSession } = {};
+  // The same for the panel and the choice of the model.
+  const late: { choice?: ModelChoice } = {};
   const core = new CoreProcess({
     corePath: require.resolve('@icode/core'),
     clientVersion: (context.extension.packageJSON as { version: string }).version,
@@ -260,30 +201,74 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       setKey: () => {
         void vscode.commands.executeCommand('icode.setApiKey');
       },
-      chooseModel: () => {
-        void vscode.commands.executeCommand('icode.chooseModel');
+      models: {
+        open: () => void late.choice?.open(true),
+        pick: (name) => void late.choice?.pick(name),
+        close: () => late.choice?.close(),
       },
     },
   });
-  // The panel is told whether a key is saved for the provider in use, at
-  // the start and whenever the key or the provider changes.
+  // What the lists of providers taught, kept by the editor for this
+  // extension: the names of models, never anything that decides where a
+  // key is sent.
+  const knownName = (provider: ModelProvider, baseUrl: string | undefined): string =>
+    `icode.models ${provider} ${baseUrl ?? ''}`;
+  const known = (provider: ModelProvider, baseUrl: string | undefined) => {
+    const kept: unknown = context.globalState.get(knownName(provider, baseUrl));
+    return isKnownModels(kept) ? kept : undefined;
+  };
+  const tried = new Set<string>();
+  // The panel is told whether a key is saved for the provider in use and
+  // which model it is, at the start and whenever one of them changes.
   // Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
-      const { provider, model } = readModelSettings();
+      const { provider, model, baseUrl } = readModelSettings();
       const key = await context.secrets.get(secretName(provider));
+      const hasKey = key !== undefined && key !== '';
+      const names = known(provider, baseUrl);
+      const place = knownName(provider, baseUrl);
+      if (hasKey && names === undefined && !tried.has(place)) {
+        // Asked once per provider and address while the editor is open,
+        // also when it fails: the chat box then names the model by its id.
+        tried.add(place);
+        void late.choice?.learn();
+      }
       return {
         provider: PROVIDER_NAMES[provider],
-        hasKey: key !== undefined && key !== '',
-        model: modelLabel(provider, model),
+        hasKey,
+        model: modelLabel(provider, model, names),
       };
     },
     (access) => {
       panel.setAccess(access);
     },
   );
+  late.choice = new ModelChoice({
+    settings: readModelSettings,
+    readKey: (provider) => context.secrets.get(secretName(provider)),
+    list: async (params, signal) => {
+      let session;
+      try {
+        session = await core.session();
+      } catch (error) {
+        // Why the core did not start is in the log, and is not shown in the list.
+        throw new Error('the models could not be listed', { cause: error });
+      }
+      return listModelsVia(session.connection, params, signal);
+    },
+    keepModel,
+    show: (note) => {
+      panel.showModels(note);
+    },
+    learned: (provider, baseUrl, names) => {
+      void context.globalState
+        .update(knownName(provider, baseUrl), names)
+        .then(tellAccess, () => undefined);
+    },
+    warn: (message) => void vscode.window.showWarningMessage(message),
+  });
   tellAccess();
-  const boxes = sharedGate();
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -297,11 +282,16 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    context.secrets.onDidChange(tellAccess),
+    context.secrets.onDidChange(() => {
+      // Another key may be listed where the one before was refused.
+      tried.clear();
+      tellAccess();
+    }),
     vscode.workspace.onDidChangeConfiguration((changed) => {
       if (
         changed.affectsConfiguration('icode.provider') ||
-        changed.affectsConfiguration('icode.model')
+        changed.affectsConfiguration('icode.model') ||
+        changed.affectsConfiguration('icode.baseUrl')
       ) {
         tellAccess();
       }
@@ -309,45 +299,16 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         panel.setMode(readChangeMode());
       }
     }),
-    // One set of boxes at a time, whoever asks and for the key or the model:
-    // a second request does not close the first, and the settings one flow
-    // read are not changed under it by the other.
+    // One set of boxes at a time, whoever asks: a second request does not close the first.
     vscode.commands.registerCommand(
       'icode.setApiKey',
-      boxes(() => setApiKey(context.secrets)),
+      sharedGate()(() => setApiKey(context.secrets)),
     ),
-    vscode.commands.registerCommand(
-      'icode.chooseModel',
-      boxes(() =>
-        chooseModel({
-          settings: readModelSettings,
-          readKey: (provider) => context.secrets.get(secretName(provider)),
-          list: async (params, signal) => {
-            let session;
-            try {
-              session = await core.session();
-            } catch (error) {
-              // Why the core did not start is in the log, and is not shown in the list.
-              throw new Error('the models could not be listed', { cause: error });
-            }
-            return listModelsVia(session.connection, params, signal);
-          },
-          pick: pickModel,
-          askName: ({ validate, ...options }) =>
-            vscode.window.showInputBox({
-              ...options,
-              ignoreFocusOut: true,
-              validateInput: validate,
-            }),
-          keepModel,
-          // Once this flow has ended: the two share one set of boxes.
-          askKey: () => {
-            setTimeout(() => void vscode.commands.executeCommand('icode.setApiKey'), 0);
-          },
-          warn: (message) => void vscode.window.showWarningMessage(message),
-        }),
-      ),
-    ),
+    // The list opens in the panel, above the message box.
+    vscode.commands.registerCommand('icode.chooseModel', async () => {
+      await focusPanel();
+      void late.choice?.open();
+    }),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
     // One step to the chat from the title bar of an open editor, also while
     // the side bar that holds it is closed.
