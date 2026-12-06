@@ -5,7 +5,6 @@ import {
   type Connections,
   addressProblem,
   hostOf,
-  labelProblem,
   ownAddress,
   writtenAddress,
 } from './connections';
@@ -26,7 +25,7 @@ export interface KeyInUse {
 export interface KeyActionsHost {
   readonly keys: Pick<
     Connections,
-    'inUse' | 'use' | 'list' | 'remove' | 'rename' | 'oldKeys' | 'keepOldKey' | 'removeOldKey'
+    'inUse' | 'use' | 'list' | 'remove' | 'oldKeys' | 'keepOldKey' | 'removeOldKey'
   >;
   /**
    * A question of the editor itself, over everything else, with one button
@@ -100,13 +99,6 @@ export class KeyActions {
       await keys.remove(id);
     } catch {
       this.#host.warn(`The key "${saved.label}" could not be removed.`);
-    }
-  }
-
-  /** Gives a saved key the name the person typed, when it is one a key may have. */
-  async rename(id: string, label: string): Promise<void> {
-    if (labelProblem(label) === undefined) {
-      await this.#host.keys.rename(id, label);
     }
   }
 

@@ -1502,7 +1502,6 @@ describe('the saved keys', () => {
             done.push(`save ${key} ${String(place)} ${String(address)}`),
           use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
-          rename: (id, label) => done.push(`rename ${id} ${label}`),
           keepOld: (provider, place, address) =>
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
           removeOld: (provider) => done.push(`remove old ${provider}`),
@@ -1573,10 +1572,8 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey' });
     controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
+    // No message gives a key another name.
     controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
-    // A name is text.
-    controller.handle(port, { type: 'renameKey', id: 'id-a' });
-    controller.handle(port, { type: 'renameKey', id: 'id-a', label: 5 });
     // Not keys the page was told of.
     controller.handle(port, { type: 'useKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
@@ -1588,7 +1585,6 @@ describe('the saved keys', () => {
       'save k-3 undefined undefined',
       'use id-b',
       'remove id-a',
-      'rename id-a x',
     ]);
   });
 

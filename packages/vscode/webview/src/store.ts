@@ -496,12 +496,6 @@ export class ChatStore {
     this.#post({ type: 'removeKey', id });
   }
 
-  /** The person asked to give a saved key another name. */
-  renameKey(id: string, label: string): void {
-    // The list stays, and shows the new name when the extension has kept it.
-    this.#post({ type: 'renameKey', id, label });
-  }
-
   /** The person said where a key of an earlier version belongs. */
   keepOldKey(provider: KeyProvider, place: OldKeyPlace, address?: string): void {
     this.closeKeys();

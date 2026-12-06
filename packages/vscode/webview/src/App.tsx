@@ -33,7 +33,6 @@ import {
   addressProblem,
   hostOf,
   keyWords,
-  labelProblem,
   writtenAddress,
 } from '../../src/keyRules';
 import { CopyButton } from './copy';
@@ -917,18 +916,21 @@ function IconButton({
   label,
   icon,
   onClick,
+  disabled,
 }: {
   label: string;
   icon: string;
   onClick: () => void;
+  disabled?: boolean;
 }): ReactNode {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
+      disabled={disabled === true}
       onClick={onClick}
-      className="icon-button flex h-6 w-6 items-center justify-center rounded-md text-[var(--vscode-icon-foreground)]"
+      className="icon-button flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--vscode-icon-foreground)] disabled:cursor-default disabled:opacity-40"
     >
       <Icon name={icon} />
     </button>
@@ -1290,19 +1292,15 @@ function TextLine({
           }}
           className={`${FIELD} min-w-0 flex-1`}
         />
-        <button
-          type="button"
-          className={SMALL_BUTTON}
+        <IconButton
+          label={action}
+          icon="check"
           disabled={!ready}
           onClick={() => {
             onDone(typed.trim());
           }}
-        >
-          {action}
-        </button>
-        <button type="button" className={SMALL_BUTTON} onClick={onCancel}>
-          Cancel
-        </button>
+        />
+        <IconButton label="Cancel" icon="close" onClick={onCancel} />
       </div>
       {says !== undefined && (
         <p
@@ -1322,8 +1320,7 @@ function TextLine({
  * part of a key.
  */
 function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
-  // The key that is being named, and the earlier key an address is being typed for.
-  const [naming, setNaming] = useState<string | null>(null);
+  // The earlier key an address is being typed for.
   const [placing, setPlacing] = useState<string | null>(null);
   return (
     <div className="flex flex-col p-1">
@@ -1336,61 +1333,36 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
         <ul aria-label="Saved keys" className="flex flex-col">
           {keys.items.map((item) => (
             <li key={item.id} className="flex items-center gap-0.5">
-              {naming === item.id ? (
-                <TextLine
-                  label={`Name of ${item.label}`}
-                  start={item.label}
-                  problem={labelProblem}
-                  action="Save"
-                  onDone={(label) => {
-                    setNaming(null);
-                    store.renameKey(item.id, label);
-                  }}
-                  onCancel={() => {
-                    setNaming(null);
-                  }}
-                />
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    aria-pressed={item.inUse === true}
-                    title={
-                      item.inUse === true ? 'In use in this window' : 'Use this key in this window'
-                    }
-                    onClick={() => {
-                      store.useKey(item.id);
-                    }}
-                    className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
-                  >
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">{item.label}</span>
-                      <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                        {item.place}
-                      </span>
+              <button
+                type="button"
+                aria-pressed={item.inUse === true}
+                title={item.inUse === true ? 'In use' : 'Use this key'}
+                onClick={() => {
+                  store.useKey(item.id);
+                }}
+                className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
+              >
+                {/* A tick marks the key in use. Its place is kept free on the other lines. */}
+                <span className="flex w-4 shrink-0 justify-center">
+                  {item.inUse === true && <Icon name="check" />}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{item.label}</span>
+                  {/* A server that goes by its host is not named twice. */}
+                  {item.place !== item.label && (
+                    <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                      {item.place}
                     </span>
-                    {item.inUse === true && (
-                      <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                        in use
-                      </span>
-                    )}
-                  </button>
-                  <IconButton
-                    label={`Rename ${item.label}`}
-                    icon="edit"
-                    onClick={() => {
-                      setNaming(item.id);
-                    }}
-                  />
-                  <IconButton
-                    label={`Remove ${item.label}`}
-                    icon="trash"
-                    onClick={() => {
-                      store.removeKey(item.id);
-                    }}
-                  />
-                </>
-              )}
+                  )}
+                </span>
+              </button>
+              <IconButton
+                label={`Remove ${item.label}`}
+                icon="trash"
+                onClick={() => {
+                  store.removeKey(item.id);
+                }}
+              />
             </li>
           ))}
         </ul>
@@ -1656,7 +1628,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const [sheet, setSheet] = useState<'mode' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
-  const keyButton = useRef<HTMLButtonElement>(null);
+  // The list of keys is asked for by the key button at the top of the panel, outside this page.
+  const noOpener = useRef<HTMLElement>(null);
   // When the list of keys closes and the cursor is nowhere, it goes to the message.
   useEffect(() => {
     if (!state.keysOpen && document.activeElement === document.body) {
@@ -1695,7 +1668,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       )}
       {state.keysOpen && state.keys !== null && (
         <Sheet
-          opener={keyButton}
+          opener={noOpener}
           onClose={() => {
             store.closeKeys();
           }}
@@ -1774,39 +1747,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             >
               <Icon name={MODES[state.mode].icon} />
               {MODES[state.mode].name}
-            </button>
-          )}
-          {/* With one key there is nothing to tell apart. The keys are behind the key button at the top. */}
-          {state.keys !== null && state.access !== null && state.keys.items.length > 1 && (
-            <button
-              ref={keyButton}
-              type="button"
-              aria-haspopup="true"
-              aria-expanded={state.keysOpen}
-              title={
-                state.access.hasKey
-                  ? `Key in use: ${state.access.provider}. Click for your saved keys.`
-                  : 'No key is in use. Click for your saved keys.'
-              }
-              aria-label={
-                state.access.hasKey
-                  ? `Key in use: ${state.access.provider}. Your saved keys.`
-                  : 'No key is in use. Your saved keys.'
-              }
-              onClick={() => {
-                if (state.keysOpen) {
-                  store.closeKeys();
-                } else {
-                  setSheet(null);
-                  store.openKeys();
-                }
-              }}
-              className="text-button flex max-w-[32%] items-center gap-1 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
-            >
-              <Icon name="key" />
-              <span className="truncate">
-                {state.access.hasKey ? state.access.provider : 'No key'}
-              </span>
             </button>
           )}
           {state.access?.hasKey === true && state.access.model !== undefined && (

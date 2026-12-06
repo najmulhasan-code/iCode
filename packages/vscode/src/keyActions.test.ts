@@ -150,23 +150,6 @@ describe('removing a saved key', () => {
   });
 });
 
-describe('naming a saved key', () => {
-  it('takes a name a person could give, and no other', async () => {
-    const { actions, keys, shown } = editor();
-    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
-
-    await actions.rename(a.id, ' Work ');
-    expect((await keys.list())[0]?.label).toBe('Work');
-
-    await actions.rename(a.id, '   ');
-    await actions.rename(a.id, 'x'.repeat(61));
-    await actions.rename('id-that-never-was', 'Other');
-
-    expect((await keys.list())[0]?.label).toBe('Work');
-    expect(shown).toEqual([]);
-  });
-});
-
 describe('a key of an earlier version', () => {
   it('gets its address only when the person says so to the editor itself, which names the host and the whole address', async () => {
     const { actions, keys, secrets, shown, old, answers } = editor({ yes: false });

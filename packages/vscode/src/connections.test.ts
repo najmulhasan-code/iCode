@@ -157,7 +157,6 @@ describe('saved keys', () => {
 
     const added = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A, 'model-a');
     await keys.use(added.id);
-    await keys.rename(added.id, 'Mine');
 
     const outside = JSON.stringify([await keys.list(), [...stores.shared], [...here], added]);
     expect(outside).not.toContain(KEY_A);
@@ -338,12 +337,12 @@ describe('the saved key in use', () => {
   });
 
   it('remembers its model and its name, which change nothing of where the key goes', async () => {
-    const { keys } = editor();
+    const { keys, stores } = editor();
     const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
     await keys.use(a.id);
 
     await keys.keepModel(a.id, 'model-b');
-    await keys.rename(a.id, ' Work ');
+    stores.secrets.set(`icode.connectionLabel.${a.id}`, 'Work');
 
     const now = await keys.inUse();
     expect(now?.info).toEqual({ ...a, label: 'Work', model: 'model-b' });
@@ -356,7 +355,7 @@ describe('the saved key in use', () => {
     await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
     const second = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, 'model-a');
     await keys.use(second.id);
-    await keys.rename(second.id, 'Work');
+    stores.secrets.set(`icode.connectionLabel.${second.id}`, 'Work');
 
     stores.shared.clear();
 
@@ -367,7 +366,7 @@ describe('the saved key in use', () => {
   it('is listed once, and what is kept beside a record is never read as a key', async () => {
     const { keys, stores } = editor();
     const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A, 'model-a');
-    await keys.rename(a.id, 'Work');
+    stores.secrets.set(`icode.connectionLabel.${a.id}`, 'Work');
     // A name and a model left behind by a record that is gone.
     stores.secrets.set('icode.connectionLabel.id-gone-0000', 'Gone');
     stores.secrets.set('icode.connectionModel.id-gone-0000', 'model-x');

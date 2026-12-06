@@ -238,9 +238,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         remove: (id) => {
           act(() => actions.remove(id));
         },
-        rename: (id, label) => {
-          act(() => actions.rename(id, label));
-        },
         keepOld: (provider, place, address) => {
           act(() => actions.keepOld(provider, place, address));
         },

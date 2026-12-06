@@ -354,14 +354,6 @@ export class Connections {
     }
   }
 
-  /** Gives a saved key another name. */
-  async rename(id: string, label: string): Promise<void> {
-    if ((await this.#read(id)) === undefined || labelProblem(label) !== undefined) {
-      return;
-    }
-    await this.#host.secrets.store(`${LABEL}${id}`, label.trim());
-  }
-
   /** Keeps the model the person chose with a saved key. */
   async keepModel(id: string, model: string): Promise<void> {
     if ((await this.#read(id)) === undefined || !isModel(model)) {

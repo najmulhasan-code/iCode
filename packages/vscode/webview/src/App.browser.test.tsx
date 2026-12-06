@@ -594,7 +594,6 @@ describe('the saved keys, listed above the message box', () => {
     ],
     old: [],
   };
-  const keyButton = () => page.getByRole('button', { name: /^Key in use|^No key is in use/ });
   const list = () => page.getByRole('list', { name: 'Saved keys' });
 
   async function withKeys(keys: object = KEYS) {
@@ -604,19 +603,25 @@ describe('the saved keys, listed above the message box', () => {
       access: { provider: 'Anthropic', hasKey: true, model: 'Model B' },
     });
     opened.store.receive({ type: 'keys', keys });
-    await expect.element(keyButton()).toBeVisible();
+    await expect.element(page.getByRole('button', { name: /^Model: Model B/ })).toBeVisible();
+    current = opened.store;
     return opened;
   }
 
-  it('names the key in use beside the model, and lists every key with where it goes and no field to type in', async () => {
-    const { posted } = await withKeys();
-    await expect.element(keyButton()).toHaveAccessibleName(/Key in use: Anthropic/);
+  // The list is asked for by the key button at the top of the panel, outside the page.
+  let current: Awaited<ReturnType<typeof open>>['store'] | undefined;
+  const openList = (): void => {
+    current?.openKeys();
+  };
 
-    await keyButton().click();
+  it('lists every key with where it goes, marks the one in use, and has no field to type in', async () => {
+    const { posted } = await withKeys();
+
+    openList();
 
     await expect.element(list()).toBeVisible();
     await expect
-      .element(page.getByRole('button', { name: /Anthropic.*api\.anthropic\.com.*in use/ }))
+      .element(page.getByRole('button', { name: /Anthropic.*api\.anthropic\.com/ }))
       .toHaveAttribute('aria-pressed', 'true');
     await expect
       .element(page.getByRole('button', { name: /OpenAI, work.*api\.openai\.com/ }))
@@ -628,7 +633,7 @@ describe('the saved keys, listed above the message box', () => {
 
   it('uses the key that is clicked, by its id, and closes', async () => {
     const { posted } = await withKeys();
-    await keyButton().click();
+    openList();
 
     await page
       .getByRole('button', { name: /OpenAI, work/ })
@@ -639,33 +644,15 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).not.toBeInTheDocument();
   });
 
-  it('asks to remove a key by its id, and names a key in its own line of the list', async () => {
+  it('asks to remove a key by its id, and has no way to give a key another name', async () => {
     const { posted } = await withKeys();
 
-    await keyButton().click();
-    await page.getByRole('button', { name: 'Remove OpenAI, work' }).click();
-    expect(posted.at(-1)).toEqual({ type: 'removeKey', id: 'id-b' });
-    const before = posted.length;
-
-    await keyButton().click();
-    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
-    const name = page.getByLabelText('Name of Anthropic');
-    await expect.element(name).toHaveFocus();
-    await expect.element(name).toHaveValue('Anthropic');
-
-    // Left without a change, and nothing was passed on.
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    expect(posted.slice(before)).toEqual([]);
-
-    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
-    await name.fill('x'.repeat(61));
-    await expect.element(page.getByText('A name has at most 60 characters.')).toBeVisible();
-    await expect.element(page.getByRole('button', { name: 'Save' })).toBeDisabled();
-    await name.fill(' Work ');
-    await page.getByRole('button', { name: 'Save' }).click();
-
-    expect(posted.slice(before)).toEqual([{ type: 'renameKey', id: 'id-a', label: 'Work' }]);
+    openList();
     await expect.element(list()).toBeVisible();
+    expect(page.getByRole('button', { name: /^Rename/ }).elements()).toEqual([]);
+    await page.getByRole('button', { name: 'Remove OpenAI, work' }).click();
+
+    expect(posted.at(-1)).toEqual({ type: 'removeKey', id: 'id-b' });
   });
 
   it('takes another address for a key of an earlier version in the list itself', async () => {
@@ -675,7 +662,7 @@ describe('the saved keys, listed above the message box', () => {
     });
     const before = posted.length;
 
-    await keyButton().click();
+    openList();
     await page.getByRole('button', { name: 'Other address' }).click();
     const address = page.getByLabelText('Address of the server');
     await address.fill('http://models.example/v1');
@@ -701,7 +688,7 @@ describe('the saved keys, listed above the message box', () => {
     const before = posted.length;
     const known = ['sk', 'ant', 'api03', 'test'].join('-');
 
-    await keyButton().click();
+    openList();
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
     const field = form.getByLabelText('Add a key');
@@ -728,7 +715,7 @@ describe('the saved keys, listed above the message box', () => {
     const { posted } = await withKeys();
     const before = posted.length;
 
-    await keyButton().click();
+    openList();
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
     const save = form.getByRole('button', { name: 'Save' });
@@ -806,12 +793,13 @@ describe('the saved keys, listed above the message box', () => {
   it('is left with Escape and with a press elsewhere, and opens over the list of chats', async () => {
     const { store, box } = await withKeys();
 
-    await keyButton().click();
+    openList();
     await userEvent.keyboard('{Escape}');
     await expect.element(list()).not.toBeInTheDocument();
-    await expect.element(keyButton()).toHaveFocus();
+    // The cursor goes back to the message.
+    await expect.element(box).toHaveFocus();
 
-    await keyButton().click();
+    openList();
     await box.click();
     await expect.element(list()).not.toBeInTheDocument();
 
@@ -822,22 +810,16 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).toBeVisible();
   });
 
-  it('names the key in the message box only when there are several to tell apart', async () => {
-    const { store } = await open();
-    store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
+  it('has no key button in the message box, with one key and with several', async () => {
+    const { store } = await withKeys();
+    expect(page.getByRole('button', { name: /key/i }).elements()).toEqual([]);
+
     store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[0]] } });
-    await expect.element(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
-    expect(page.getByRole('button', { name: /^Key in use|^No key is in use/ }).elements()).toEqual(
-      [],
-    );
+    expect(page.getByRole('button', { name: /key/i }).elements()).toEqual([]);
 
-    // The key button at the top asks for the list, which opens all the same.
-    store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[0]] }, open: true });
+    // The key button at the top asks for the list.
+    store.receive({ type: 'keys', keys: KEYS, open: true });
     await expect.element(list()).toBeVisible();
-    await userEvent.keyboard('{Escape}');
-
-    store.receive({ type: 'keys', keys: KEYS });
-    await expect.element(keyButton()).toBeVisible();
   });
 
   it('offers to add the first key from the empty chat', async () => {
