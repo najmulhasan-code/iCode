@@ -19,8 +19,20 @@ export interface ToolDefinition {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-/** The most tool requests one reply may hold. A reply with more runs none. */
+/**
+ * The most tool requests of one reply that are run. A reply may ask for
+ * more: the first ones are run, and each further one is answered that it
+ * was not, so that the model asks for it again and the turn goes on.
+ */
 export const MAX_TOOL_REQUESTS = 16;
+/**
+ * The most tool requests of one reply that are kept at all. No model asks
+ * for so many: a reply with more is given up, so that a server that sends
+ * requests without end is not listened to without end.
+ */
+export const MAX_KEPT_TOOL_REQUESTS = 128;
+/** What a request past the most is answered. */
+export const TOO_MANY_TOOL_REQUESTS = `the reply asked for more than ${String(MAX_TOOL_REQUESTS)} tools at once, and this one came after them. Ask for it again`;
 /** The most bytes the input of one tool request may have, as the model wrote it. */
 export const MAX_TOOL_INPUT_BYTES = 1024 * 1024;
 
@@ -148,12 +160,9 @@ export function toolRequestsOf(parts: readonly MessagePart[]): readonly ToolRequ
 
 /**
  * Why the tool requests of a reply cannot be acted on as a group, if they
- * cannot: there are too many, or two have the same key. Then none is run.
+ * cannot: two have the same key. Then none is run.
  */
 export function toolRequestsProblem(requests: readonly ToolRequest[]): string | undefined {
-  if (requests.length > MAX_TOOL_REQUESTS) {
-    return `the reply asks for ${String(requests.length)} tools at once, and at most ${String(MAX_TOOL_REQUESTS)} are taken`;
-  }
   if (new Set(requests.map((request) => request.key)).size !== requests.length) {
     return 'two tool requests of the reply have the same key';
   }

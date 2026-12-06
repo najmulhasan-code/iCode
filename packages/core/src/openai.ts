@@ -129,7 +129,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           for (const piece of pieces(choice.delta?.tool_calls)) {
             let call = calls.get(piece.index);
             if (call === undefined) {
-              // One more than a reply may hold is kept, so that too many
+              // One more than are run at once is kept, so that the model is told
               // are seen as too many. Any further one is not kept at all.
               if (calls.size > MAX_TOOL_REQUESTS) {
                 continue;

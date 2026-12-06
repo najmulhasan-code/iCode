@@ -254,15 +254,22 @@ describe('a turn with tools', () => {
     expect(Buffer.byteLength(content)).toBeLessThanOrEqual(256);
   });
 
-  it('runs none of the requests of a reply that asks for more than a reply may', async () => {
+  it('runs the first requests of a reply that asks for more than are run at once, and goes on', async () => {
     const read = tool('read_file');
-    const many = Array.from({ length: MAX_TOOL_REQUESTS + 1 }, () => ({ tool: 'read_file' }));
+    const many = Array.from({ length: MAX_TOOL_REQUESTS + 3 }, () => ({ tool: 'read_file' }));
 
     const { outcome } = await turn([{ steps: many }, { steps: [{ text: 'Ok.' }] }], [read]);
 
-    expect(read.ran).toEqual([]);
-    expect(resultsOf(outcome.messages[1])).toHaveLength(MAX_TOOL_REQUESTS + 1);
-    expect(resultsOf(outcome.messages[1]).every((result) => result.failed)).toBe(true);
+    expect(read.ran).toHaveLength(MAX_TOOL_REQUESTS);
+    const results = resultsOf(outcome.messages[1]);
+    expect(results).toHaveLength(MAX_TOOL_REQUESTS + 3);
+    expect(results.map((result) => result.failed)).toEqual([
+      ...Array.from({ length: MAX_TOOL_REQUESTS }, () => false),
+      true,
+      true,
+      true,
+    ]);
+    expect(results.at(-1)?.content).toContain('Ask for it again');
     expect(sendable(outcome.messages)).toBeUndefined();
   });
 });

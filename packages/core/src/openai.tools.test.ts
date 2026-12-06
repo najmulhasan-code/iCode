@@ -8,7 +8,6 @@ import {
   MAX_TOOL_REQUESTS,
   type ToolDefinition,
   toolRequestsOf,
-  toolRequestsProblem,
 } from './tools.js';
 
 const READ: ToolDefinition = {
@@ -407,7 +406,7 @@ describe('the OpenAI-compatible adapter and tools', () => {
     expect(Buffer.byteLength(request?.rawInput ?? '')).toBeLessThanOrEqual(MAX_TOOL_INPUT_BYTES);
   });
 
-  it('keeps one request more than a reply may hold, so that too many are seen as too many, and no further one', async () => {
+  it('keeps one request more than are run at once, so that the model is told to ask again, and no further one', async () => {
     const api = await standIn([
       [
         ...Array.from({ length: 40 }, (_, index) =>
@@ -420,7 +419,6 @@ describe('the OpenAI-compatible adapter and tools', () => {
     const requests = toolRequestsOf(partsOf(await ask(api.model, [QUESTION])));
 
     expect(requests).toHaveLength(MAX_TOOL_REQUESTS + 1);
-    expect(toolRequestsProblem(requests)).toEqual(expect.any(String));
   });
 
   it('does not hold a name or an id that a server sends without end', async () => {

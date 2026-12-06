@@ -157,11 +157,10 @@ describe('the tool requests of a reply', () => {
     expect(toolRequestsProblem(toolRequestsOf(parts))).toBeUndefined();
   });
 
-  it('are not acted on when there are more than a reply may hold', () => {
+  it('have no problem as a group when there are more than are run', () => {
     const many = Array.from({ length: MAX_TOOL_REQUESTS + 1 }, (_, index) => valid(String(index)));
 
-    expect(toolRequestsProblem(many.slice(0, MAX_TOOL_REQUESTS))).toBeUndefined();
-    expect(toolRequestsProblem(many)).toContain('at most 16 are taken');
+    expect(toolRequestsProblem(many)).toBeUndefined();
   });
 
   it('are not acted on when two have the same key', () => {

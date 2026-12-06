@@ -3,7 +3,12 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
 import { type ChatMessage, type ModelEvent, ModelError, sourceOf, textMessage } from './model.js';
-import { MAX_TOOL_REQUESTS, type ToolDefinition, toolRequestsOf } from './tools.js';
+import {
+  MAX_KEPT_TOOL_REQUESTS,
+  MAX_TOOL_REQUESTS,
+  type ToolDefinition,
+  toolRequestsOf,
+} from './tools.js';
 
 const READ: ToolDefinition = {
   name: 'read_file',
@@ -318,11 +323,28 @@ describe('the Anthropic adapter and tools', () => {
     expect(events.some((event) => event.type === 'end')).toBe(false);
   });
 
-  it('gives up a reply that asks for more tools at once than a reply may', async () => {
+  it('keeps every request of a reply that asks for more tools than are run at once', async () => {
     const api = await standIn([
       [
         START,
         ...Array.from({ length: MAX_TOOL_REQUESTS + 1 }, (_, index) =>
+          tool(index, `toolu_${String(index)}`, 'list_files', ['{}']),
+        ).flat(),
+        ...ending('tool_use'),
+      ],
+    ]);
+
+    const requests = toolRequestsOf(partsOf(await ask(api.model, [QUESTION])));
+
+    expect(requests).toHaveLength(MAX_TOOL_REQUESTS + 1);
+    expect(requests.every((request) => request.state === 'valid')).toBe(true);
+  });
+
+  it('gives up a reply that asks for far more tools than any model does', async () => {
+    const api = await standIn([
+      [
+        START,
+        ...Array.from({ length: MAX_KEPT_TOOL_REQUESTS + 1 }, (_, index) =>
           tool(index, `toolu_${String(index)}`, 'list_files', ['{}']),
         ).flat(),
         ...ending('tool_use'),
