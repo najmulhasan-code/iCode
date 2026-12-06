@@ -20,7 +20,6 @@ import {
 import { endpointId } from './endpoint.js';
 import {
   MAX_TOOL_INPUT_BYTES,
-  MAX_TOOL_REQUESTS,
   type ToolDefinition,
   type ToolRequest,
   completedToolRequest,
@@ -416,15 +415,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                   whole: false,
                 };
                 calls.set(event.index, call);
-                // More requests than a reply may hold: the reply is given
-                // up here, so that what it would go on to write is never held.
-                if (calls.size > MAX_TOOL_REQUESTS) {
-                  events.abort();
-                  throw new ModelError(
-                    'unexpected',
-                    'the reply asked for more tools at once than a reply may',
-                  );
-                }
+                // Every request is kept, however many: each is a block of
+                // the reply that must be answered when the reply is sent
+                // again. The size of a reply bounds how many there can be,
+                // and the loop runs only the first ones.
                 yielded = true;
                 yield { type: 'tool', key: call.key, step: 'start', name: call.name };
               }

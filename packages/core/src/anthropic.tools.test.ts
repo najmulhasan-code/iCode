@@ -318,7 +318,7 @@ describe('the Anthropic adapter and tools', () => {
     expect(events.some((event) => event.type === 'end')).toBe(false);
   });
 
-  it('gives up a reply that asks for more tools at once than a reply may', async () => {
+  it('keeps every request of a reply that asks for more tools than are run at once', async () => {
     const api = await standIn([
       [
         START,
@@ -329,9 +329,10 @@ describe('the Anthropic adapter and tools', () => {
       ],
     ]);
 
-    await expect(ask(api.model, [QUESTION])).rejects.toMatchObject({
-      message: 'the reply asked for more tools at once than a reply may',
-    });
+    const requests = toolRequestsOf(partsOf(await ask(api.model, [QUESTION])));
+
+    expect(requests).toHaveLength(MAX_TOOL_REQUESTS + 1);
+    expect(requests.every((request) => request.state === 'valid')).toBe(true);
   });
 
   it('reports a reply that waits for tools though none were offered', async () => {

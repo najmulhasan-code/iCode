@@ -10,6 +10,8 @@ import {
 import {
   type ToolDefinition,
   type ToolRequest,
+  MAX_TOOL_REQUESTS,
+  TOO_MANY_TOOL_REQUESTS,
   type ToolResult,
   isToolName,
   toolRequestsOf,
@@ -877,10 +879,13 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       await Promise.all(batch);
       batch = [];
     };
-    for (const request of requests) {
+    for (const [at, request] of requests.entries()) {
       const tool = tools.find((candidate) => candidate.definition.name === request.name);
       if (problem !== undefined) {
         await settle(request, 'refused', `Not run: ${problem}.`);
+      } else if (at >= MAX_TOOL_REQUESTS) {
+        // The ones before it are run, and the turn goes on.
+        await settle(request, 'refused', `Not run: ${TOO_MANY_TOOL_REQUESTS}.`);
       } else if (request.state !== 'valid') {
         await settle(request, 'refused', `Not run: ${request.problem}.`);
       } else if (tool === undefined) {
