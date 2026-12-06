@@ -5,6 +5,7 @@ import {
   type InitializeParams,
   type NotificationMessage,
   PROTOCOL_VERSION,
+  type StorageConfig,
   type WorkspaceConfig,
 } from '@icode/protocol';
 
@@ -27,6 +28,13 @@ export interface CoreProcessOptions {
    * nothing open, the model is offered no tools.
    */
   readonly workspace?: () => WorkspaceConfig | undefined;
+  /**
+   * Where the core may keep what it saves for what is open, asked each time
+   * the core is started. With nothing, or when it cannot be said, the core
+   * keeps nothing on disk: the changes of a turn are then kept in memory,
+   * and what a command changed cannot be put back.
+   */
+  readonly storage?: () => Promise<StorageConfig | undefined>;
 }
 
 /**
@@ -115,6 +123,13 @@ export class CoreProcess {
     });
 
     const workspace = this.#options.workspace?.();
+    let storage: StorageConfig | undefined;
+    try {
+      storage = await this.#options.storage?.();
+    } catch {
+      // Nothing of the failure is written down: it could hold a path.
+      log('the core is given no storage: the folder for it could not be made');
+    }
     const params: InitializeParams = {
       protocolVersion: PROTOCOL_VERSION,
       client: { name: 'icode-vscode', version: clientVersion },
@@ -123,6 +138,7 @@ export class CoreProcess {
       // And about every command, before it runs.
       commands: true,
       ...(workspace === undefined ? {} : { workspace }),
+      ...(storage === undefined ? {} : { storage }),
     };
     try {
       await connection.request(INITIALIZE_METHOD, params);

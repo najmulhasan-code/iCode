@@ -1,5 +1,6 @@
 import type { ModelProvider, StopReason } from '@icode/protocol';
 import { statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { ChatSession } from './chatSession';
 import {
@@ -21,6 +22,7 @@ import {
 } from './settings';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
+import { storageConfig } from './storageConfig';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
@@ -92,6 +94,23 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
+    // The editor's own folder for this extension, outside every project.
+    // The core keeps there what it needs to put files back.
+    storage: async () => {
+      const folders = (vscode.workspace.workspaceFolders ?? [])
+        .filter((folder) => folder.uri.scheme === 'file')
+        .map((folder) => folder.uri.fsPath);
+      if (folders.length === 0) {
+        return undefined;
+      }
+      await vscode.workspace.fs.createDirectory(context.globalStorageUri);
+      // As the disk spells each folder, so that one project has one name
+      // however the editor was given its path.
+      const spelled = await Promise.all(
+        folders.map((folder) => realpath(folder).catch(() => folder)),
+      );
+      return storageConfig(context.globalStorageUri.fsPath, spelled);
+    },
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>
       workspaceConfig(
