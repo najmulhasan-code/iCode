@@ -1472,6 +1472,9 @@ describe('whether a model can be reached', () => {
     expect(port.posted.at(-1)).toEqual({ type: 'models', models: { state: 'loading' } });
     controller.handle(port, { type: 'pickModel', id: 'model-a' });
     controller.handle(port, { type: 'pickModel', id: 5 });
+    // A key the page was not told of names no model.
+    controller.handle(port, { type: 'pickModel', id: 'model-b', key: 'id-of-another' });
+    controller.handle(port, { type: 'pickModel', id: 'model-b', key: 5 });
     expect(picked).toEqual(['model-a']);
     controller.handle(port, { type: 'modelsClosed' });
     expect(asked).toBe(110);
@@ -1509,6 +1512,7 @@ describe('the saved keys', () => {
           keepOld: (provider, place, address) =>
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
           removeOld: (provider) => done.push(`remove old ${provider}`),
+          show: (id, shown) => done.push(`show ${id} ${String(shown)}`),
         },
       },
     });
@@ -1627,6 +1631,10 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'useKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
     controller.handle(port, { type: 'useKey' });
+    // Whether the models of a key are listed is a yes or a no, of a key the page was told of.
+    controller.handle(port, { type: 'showKey', id: 'id-a', shown: false });
+    controller.handle(port, { type: 'showKey', id: 'id-a', shown: 'no' });
+    controller.handle(port, { type: 'showKey', id: 'id-of-another', shown: true });
 
     expect(done).toEqual([
       'save k-1 undefined undefined',
@@ -1636,6 +1644,7 @@ describe('the saved keys', () => {
       'remove id-a',
       'rename id-a Work',
       'save k-5 undefined undefined as Work',
+      'show id-a false',
     ]);
   });
 

@@ -9,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 import {
   type KnownModels,
   ModelChoice,
+  type ModelSource,
+  combinedNote,
   type ModelChoiceHost,
   isKnownModels,
   knownFrom,
@@ -40,7 +42,14 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
   const asked: { params: ListModelsParams; signal: AbortSignal }[] = [];
   /** Answers the list that was asked for last. Without a call, a list never answers. */
   let answer: () => void = () => undefined;
-  const state = { settings, id: 'id-1', failKeep: false, hold: false, failKey: false };
+  const state = {
+    settings,
+    id: 'id-1',
+    failKeep: false,
+    hold: false,
+    failKey: false,
+    others: [] as ModelSource[],
+  };
   const made: ModelChoiceHost = {
     current: () =>
       state.failKey
@@ -54,8 +63,19 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
                   baseUrl: state.settings.baseUrl ?? OWN,
                   apiKey: answers.key,
                   ...(state.settings.model === undefined ? {} : { model: state.settings.model }),
+                  label: 'A key',
+                  inUse: true as const,
                 },
           ),
+    sources: async () => {
+      const now = await made.current();
+      return [...(now === undefined ? [] : [now]), ...state.others];
+    },
+    use: (id) => {
+      done.push(`use ${id}`);
+      state.id = id;
+      return Promise.resolve();
+    },
     list: (params, signal) => {
       asked.push({ params, signal });
       const listed = answers.listed ?? LISTED;
@@ -363,6 +383,79 @@ describe('choosing the model', () => {
     await choice.pick('model-a');
 
     expect(done).toEqual(['warn The model could not be saved.']);
+  });
+});
+
+describe('the models of several saved keys', () => {
+  const OTHER: ModelSource = {
+    id: 'id-2',
+    provider: 'openai-compatible',
+    baseUrl: 'https://models.example/v1',
+    apiKey: 'k-2',
+    model: 'model-a',
+    label: 'Second',
+  };
+
+  it('are one list, under the name of each key, with only the model in use marked', async () => {
+    const { made, shown, asked, state } = host({ provider: 'anthropic' }, { key: 'k-1' });
+    state.others = [OTHER];
+
+    await new ModelChoice(made).open(true);
+
+    // Each key is asked in turn, with its own key and address.
+    expect(asked.map((one) => one.params.apiKey)).toEqual(['k-1', 'k-2']);
+    expect(shown.at(-1)).toEqual({
+      state: 'ready',
+      items: [
+        { id: 'model-b', name: 'Model B', inUse: true, standard: true, key: 'id-1' },
+        { id: 'model-a', key: 'id-1' },
+        // The model last chosen with a key that is not in use is not marked.
+        { id: 'model-b', name: 'Model B', standard: true, key: 'id-2' },
+        { id: 'model-a', key: 'id-2' },
+      ],
+      groups: [
+        { id: 'id-1', label: 'A key' },
+        { id: 'id-2', label: 'Second' },
+      ],
+    });
+    expect(JSON.stringify(shown)).not.toContain('k-2');
+  });
+
+  it('say of a key that could not be listed why, beside the models of the others', () => {
+    const first: ModelSource = { ...OTHER, id: 'id-1', label: 'First', inUse: true };
+    const note = combinedNote(
+      [first, OTHER],
+      new Map([['id-1', LISTED]]),
+      new Map([['id-2', 'The provider rejected the API key.']]),
+    );
+
+    expect(note).toMatchObject({
+      state: 'ready',
+      groups: [
+        { id: 'id-1', label: 'First' },
+        { id: 'id-2', label: 'Second', words: 'The provider rejected the API key.' },
+      ],
+    });
+    expect(combinedNote([first, OTHER], new Map(), new Map())).toBeUndefined();
+  });
+
+  it('make the key of a picked model the one in use, with that model, and take no key that was not listed', async () => {
+    const { made, done, state } = host({ provider: 'anthropic' }, { key: 'k-1' });
+    state.others = [OTHER];
+    const choice = new ModelChoice(made);
+
+    await choice.open(true);
+    await choice.pick('model-b', 'id-2');
+    expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
+      'keep model-b',
+      'use id-2',
+    ]);
+
+    done.length = 0;
+    state.id = 'id-1';
+    await choice.open(true);
+    await choice.pick('model-b', 'id-never-listed');
+    expect(done.filter((line) => !line.startsWith('learned'))).toEqual([]);
   });
 });
 

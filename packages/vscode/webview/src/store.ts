@@ -534,11 +534,16 @@ export class ChatStore {
   }
 
   /** The person picked a model of the list, or typed its name. The extension keeps it. */
-  pickModel(id: string): void {
+  pickModel(id: string, key?: string): void {
     if (this.#state.models !== null) {
       this.#set({ models: null });
-      this.#post({ type: 'pickModel', id });
+      this.#post({ type: 'pickModel', id, ...(key === undefined ? {} : { key }) });
     }
+  }
+
+  /** The person took the models of a saved key into the list of models, or left them out. */
+  showKey(id: string, shown: boolean): void {
+    this.#post({ type: 'showKey', id, shown });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

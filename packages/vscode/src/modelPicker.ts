@@ -9,7 +9,7 @@ import {
   type SentRequest,
   isListModelsResult,
 } from '@icode/protocol';
-import type { ModelsNote } from './panelProtocol';
+import type { ModelLine, ModelsNote } from './panelProtocol';
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;
@@ -86,6 +86,68 @@ function sentence(words: string): string {
   return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`;
 }
 
+/** The models of one list as the page shows them. */
+function modelLines(
+  listed: ListModelsResult,
+  inUse: string | undefined,
+  key?: string,
+): ModelLine[] {
+  return listed.models.map((model) => ({
+    id: model.id,
+    ...(model.name === undefined ? {} : { name: model.name }),
+    ...(model.id === inUse ? { inUse: true as const } : {}),
+    ...(model.id === listed.default ? { standard: true as const } : {}),
+    ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
+    ...(model.retires === undefined ? {} : { retires: model.retires }),
+    ...(key === undefined ? {} : { key }),
+  }));
+}
+
+/**
+ * The models of the saved keys that are shown, as one list: under each key
+ * its own models, the key in use first. Only the model in use is marked so.
+ * With one key the list is that key's alone, as `modelsNote` gives it.
+ * Nothing when no key has answered or failed yet.
+ */
+export function combinedNote(
+  sources: readonly ModelSource[],
+  lists: ReadonlyMap<string, ListModelsResult>,
+  failures: ReadonlyMap<string, string>,
+): ModelsNote | undefined {
+  const [only] = sources;
+  if (sources.length === 1 && only !== undefined) {
+    const listed = lists.get(only.id);
+    const words = failures.get(only.id);
+    return listed !== undefined
+      ? modelsNote(listed, only.model)
+      : words === undefined
+        ? undefined
+        : { state: 'failed', words };
+  }
+  if (!sources.some((source) => lists.has(source.id) || failures.has(source.id))) {
+    return undefined;
+  }
+  const items: ModelLine[] = [];
+  let more = false;
+  for (const source of sources) {
+    const listed = lists.get(source.id);
+    if (listed !== undefined) {
+      const inUse = source.inUse === true ? (source.model ?? listed.default) : undefined;
+      items.push(...modelLines(listed, inUse, source.id));
+      more ||= listed.more === true;
+    }
+  }
+  return {
+    state: 'ready',
+    items,
+    groups: sources.map((source) => {
+      const words = failures.get(source.id);
+      return { id: source.id, label: source.label, ...(words === undefined ? {} : { words }) };
+    }),
+    ...(more ? { more: true as const } : {}),
+  };
+}
+
 /** The list as the page shows it. The model in use and the one used when none is set are marked. */
 export function modelsNote(listed: ListModelsResult, current: string | undefined): ModelsNote {
   const inUse = current ?? listed.default;
@@ -112,6 +174,10 @@ export interface ModelSource {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model?: string;
+  /** The name the person reads for the key. */
+  readonly label: string;
+  /** Set on the key in use in this window. */
+  readonly inUse?: true;
 }
 
 /** What choosing a model needs of the editor and of the core. */
@@ -121,6 +187,12 @@ export interface ModelChoiceHost {
    * its model. Nothing when no key is in use.
    */
   current(): PromiseLike<ModelSource | undefined>;
+  /**
+   * Every saved key whose models belong in the list, the one in use first.
+   */
+  sources(): PromiseLike<readonly ModelSource[]>;
+  /** Makes a saved key the one in use in this window. */
+  use(id: string): PromiseLike<void>;
   /**
    * Asks the provider for its models. It ends soon after the signal is
    * aborted, and rejects with an error whose words are for the person.
@@ -137,7 +209,7 @@ export interface ModelChoiceHost {
 
 /** A list that is open, and the saved key it was asked with once that is known. */
 interface Asked {
-  of?: { readonly id: string };
+  of?: { readonly ids: ReadonlySet<string>; readonly inUse: string | undefined };
   readonly stop: AbortController;
 }
 
@@ -204,6 +276,10 @@ export class ModelChoice {
   /**
    * The person opened the list. One that was open before is closed.
    *
+   * The list holds the models of every saved key that is shown, the key in
+   * use first. Each key is asked in turn: the core answers one list at a
+   * time. What a key was answered with before is shown at once.
+   *
    * @param quiet Set when what shows the list already says that it is asked for.
    */
   async open(quiet = false): Promise<void> {
@@ -216,52 +292,73 @@ export class ModelChoice {
     if (!quiet) {
       this.#host.show({ state: 'loading' });
     }
-    let note: ModelsNote;
-    /** What was shown from memory in this opening, if anything was. */
-    let before: ListModelsResult | undefined;
+    let sources: readonly ModelSource[];
     try {
-      let source: ModelSource | undefined;
-      try {
-        source = await this.#host.current();
-      } catch (error) {
-        // Why it could not be read is the editor's to say, and not the list's.
-        throw new Error('the saved API key could not be read', { cause: error });
+      sources = await this.#host.sources();
+    } catch {
+      // Why it could not be read is the editor's to say, and not the list's.
+      sources = [];
+      if (this.#open === asked) {
+        this.#host.show({ state: 'failed', words: 'The saved API key could not be read.' });
       }
-      if (source === undefined) {
-        throw new Error('no API key is in use');
-      }
-      if (this.#open !== asked) {
-        return;
-      }
-      asked.of = { id: source.id };
-      before = this.#lists.get(source.id);
-      if (before !== undefined) {
-        this.#host.show(modelsNote(before, source.model));
-      }
-      const listed = await this.#host.list(
-        { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
-        asked.stop.signal,
-      );
-      this.#lists.set(source.id, listed);
-      this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
-      // The same list again would only move what the person is looking at.
-      if (before !== undefined && JSON.stringify(before) === JSON.stringify(listed)) {
-        return;
-      }
-      note = modelsNote(listed, source.model);
-    } catch (error) {
-      // A list that is shown stays as it is when it could not be asked for again.
-      if (before !== undefined) {
-        return;
-      }
-      note = {
-        state: 'failed',
-        words: sentence(error instanceof Error ? error.message : 'the models could not be listed'),
-      };
+      return;
     }
-    // A list that was closed meanwhile, or opened again, is not shown.
-    if (this.#open === asked) {
-      this.#host.show(note);
+    if (this.#open !== asked) {
+      return;
+    }
+    if (sources.length === 0) {
+      this.#host.show({ state: 'failed', words: 'No API key is in use.' });
+      return;
+    }
+    asked.of = {
+      ids: new Set(sources.map((source) => source.id)),
+      inUse: sources.find((source) => source.inUse === true)?.id,
+    };
+    /** What each key is known to list, and why one did not. */
+    const lists = new Map<string, ListModelsResult>();
+    const failures = new Map<string, string>();
+    for (const source of sources) {
+      const before = this.#lists.get(source.id);
+      if (before !== undefined) {
+        lists.set(source.id, before);
+      }
+    }
+    let last = '';
+    const show = (): void => {
+      const note = combinedNote(sources, lists, failures);
+      const written = JSON.stringify(note);
+      // The same list again would only move what the person is looking at.
+      if (note !== undefined && written !== last && this.#open === asked) {
+        last = written;
+        this.#host.show(note);
+      }
+    };
+    show();
+    for (const source of sources) {
+      try {
+        const listed = await this.#host.list(
+          { provider: source.provider, apiKey: source.apiKey, baseUrl: source.baseUrl },
+          asked.stop.signal,
+        );
+        if (this.#open !== asked) {
+          return;
+        }
+        this.#lists.set(source.id, listed);
+        lists.set(source.id, listed);
+        this.#host.learned(source.provider, source.baseUrl, knownFrom(listed));
+      } catch (error) {
+        if (this.#open !== asked) {
+          return;
+        }
+        // A list that is shown stays as it is when it could not be asked for again.
+        if (!lists.has(source.id)) {
+          failures.set(
+            source.id,
+            sentence(error instanceof Error ? error.message : 'the models could not be listed'),
+          );
+        }
+      }
+      show();
     }
   }
 
@@ -273,16 +370,24 @@ export class ModelChoice {
 
   /**
    * The person picked a model of the list, or typed a name. It counts only
-   * while a list is open, and closes it.
+   * while a list is open, and closes it. A model of another saved key than
+   * the one in use makes that key the one in use.
+   *
+   * @param key The saved key the model is of. Left out, it is the key in use.
    */
-  async pick(name: string): Promise<void> {
+  async pick(name: string, key?: string): Promise<void> {
     const asked = this.#open;
     if (asked === undefined) {
       return;
     }
     this.close();
     const model = name.trim();
-    if (model === '' || asked.of === undefined) {
+    const target = key ?? asked.of?.inUse;
+    if (model === '' || asked.of === undefined || target === undefined) {
+      return;
+    }
+    // Only a key whose models were in the list that was open.
+    if (!asked.of.ids.has(target)) {
       return;
     }
     const problem = nameProblem(model);
@@ -296,17 +401,25 @@ export class ModelChoice {
     } catch {
       now = undefined;
     }
-    if (now?.id !== asked.of.id) {
+    if (now?.id !== asked.of.inUse) {
       this.#host.warn('Another key is in use by now, so the model was not changed.');
       return;
     }
-    if (model === now.model) {
+    if (target === now?.id && model === now.model) {
       return;
     }
     try {
-      await this.#host.keepModel(asked.of.id, model);
+      await this.#host.keepModel(target, model);
     } catch {
       this.#host.warn('The model could not be saved.');
+      return;
+    }
+    if (target !== now?.id) {
+      try {
+        await this.#host.use(target);
+      } catch {
+        this.#host.warn('The key of this model could not be used.');
+      }
     }
   }
 }

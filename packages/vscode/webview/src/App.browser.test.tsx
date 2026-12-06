@@ -580,6 +580,42 @@ describe('the model, chosen above the message box', () => {
       .not.toBeInTheDocument();
   });
 
+  it('lists the models of several saved keys under the name of each, and says of which key a picked model is', async () => {
+    const { store, posted } = await withKey();
+    await model().click();
+    store.receive({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: [
+          { id: 'model-b', name: 'Model B', inUse: true, key: 'id-a' },
+          { id: 'shared', key: 'id-a' },
+          { id: 'shared', key: 'id-b' },
+          { id: 'model-z', name: 'Model Z', key: 'id-b' },
+        ],
+        groups: [
+          { id: 'id-a', label: 'Anthropic' },
+          { id: 'id-b', label: 'OpenAI' },
+          { id: 'id-c', label: 'Local', words: 'The provider could not be reached.' },
+        ],
+      },
+    });
+    const list = page.getByRole('listbox', { name: 'Models' });
+
+    await expect.element(list.getByText('Anthropic', { exact: true })).toBeVisible();
+    await expect.element(list.getByText('OpenAI', { exact: true })).toBeVisible();
+    await expect.element(list.getByText('Local: The provider could not be reached.')).toBeVisible();
+
+    // The same id under two keys is two models: the arrow keys tell them apart.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'shared', key: 'id-b' });
+
+    await model().click();
+    store.receive({ type: 'models', models: { state: 'ready', items: [{ id: 'model-a' }] } });
+    await row(/model-a/).click();
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+  });
+
   it('picks with the keyboard, and the message is not sent', async () => {
     const { store, posted, sends, box } = await withKey();
     // With a message typed: Enter in the list must not send it.
@@ -705,6 +741,28 @@ describe('the saved keys, listed above the message box', () => {
 
     expect(posted.at(-1)).toEqual({ type: 'useKey', id: 'id-b' });
     await expect.element(list()).not.toBeInTheDocument();
+  });
+
+  it('leaves the models of a key out of the list of models, and takes them in again, by its id', async () => {
+    const { store, posted } = await withKeys();
+
+    openList();
+    await page.getByRole('button', { name: 'Hide the models of OpenAI, work' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'showKey', id: 'id-b', shown: false });
+
+    // The list stays open, and says back what holds.
+    store.receive({
+      type: 'keys',
+      keys: {
+        items: [
+          { id: 'id-a', label: 'Anthropic', place: 'api.anthropic.com', inUse: true },
+          { id: 'id-b', label: 'OpenAI, work', place: 'api.openai.com', hidden: true },
+        ],
+        old: [],
+      },
+    });
+    await page.getByRole('button', { name: 'Show the models of OpenAI, work' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'showKey', id: 'id-b', shown: true });
   });
 
   it('asks to remove a key by its id, and names a key in its own line of the list', async () => {

@@ -153,13 +153,15 @@ export interface PanelActions {
     keepOld(provider: KeyProvider, place: OldKeyPlace, address?: string): void;
     /** The person asked to remove a key of an earlier version. */
     removeOld(provider: KeyProvider): void;
+    /** The person took the models of a saved key into the list of models, or left them out. */
+    show?(id: string, shown: boolean): void;
   };
   /** What the list of models above the message box asks for. */
   models?: {
     /** The person opened the list in the page, which already says that it is asked for. */
     open(): void;
-    /** The person picked a model of the list, or typed a name. */
-    pick(name: string): void;
+    /** The person picked a model of the list, or typed a name. `key` names the saved key a listed model is of. */
+    pick(name: string, key?: string): void;
     /** The person left the list. */
     close(): void;
   };
@@ -570,7 +572,10 @@ export class ChatPanelController {
         this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' || message.type === 'removeKey' || message.type === 'renameKey') &&
+      (message.type === 'useKey' ||
+        message.type === 'removeKey' ||
+        message.type === 'renameKey' ||
+        message.type === 'showKey') &&
       typeof message.id === 'string' &&
       message.id.length <= 64
     ) {
@@ -580,6 +585,10 @@ export class ChatPanelController {
           this.#actions?.keys?.use(message.id);
         } else if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
+        } else if (message.type === 'showKey') {
+          if (typeof message.shown === 'boolean') {
+            this.#actions?.keys?.show?.(message.id, message.shown);
+          }
         } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
           this.#actions?.keys?.rename(message.id, message.name);
         }
@@ -604,8 +613,14 @@ export class ChatPanelController {
     } else if (message.type === 'models') {
       this.#actions?.models?.open();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
-      this.#models = undefined;
-      this.#actions?.models?.pick(message.id);
+      const { key } = message;
+      // Only a key the page was told of is named by a page.
+      const known =
+        typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
+      if (key === undefined || known) {
+        this.#models = undefined;
+        this.#actions?.models?.pick(message.id, known ? key : undefined);
+      }
     } else if (message.type === 'modelsClosed') {
       this.#models = undefined;
       this.#actions?.models?.close();

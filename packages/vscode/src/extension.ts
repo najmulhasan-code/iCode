@@ -150,7 +150,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           baseUrl: now.connection.address,
           apiKey: now.connection.key,
           ...(now.info.model === undefined ? {} : { model: now.info.model }),
+          label: now.info.label,
+          inUse: true,
         };
+  };
+  /** The saved keys whose models are listed together, the one in use first. */
+  const sources = async (): Promise<ModelSource[]> => {
+    const inUse = (await keys.inUse())?.info.id;
+    return (await keys.shown())
+      .map(({ connection, info }) => ({
+        id: connection.id,
+        provider: connection.provider,
+        baseUrl: connection.address,
+        apiKey: connection.key,
+        ...(info.model === undefined ? {} : { model: info.model }),
+        label: info.label,
+        ...(connection.id === inUse ? { inUse: true as const } : {}),
+      }))
+      .sort((one, other) => Number(other.inUse === true) - Number(one.inUse === true));
   };
   const session = new ChatSession({
     core,
@@ -248,10 +265,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         removeOld: (provider) => {
           act(() => actions.removeOld(provider));
         },
+        show: (id, shown) => {
+          act(() => keys.show(id, shown));
+        },
       },
       models: {
         open: () => void late.choice?.open(true),
-        pick: (name) => void late.choice?.pick(name),
+        pick: (name, key) => void late.choice?.pick(name, key),
         close: () => late.choice?.close(),
       },
     },
@@ -307,6 +327,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
             label: one.label,
             place: hostOf(one.address),
             ...(one.id === now?.info.id ? { inUse: true as const } : {}),
+            ...(one.hidden === true ? { hidden: true as const } : {}),
           })),
           old: old.map((one) => ({
             provider: one.provider,
@@ -366,6 +387,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   };
   late.choice = new ModelChoice({
     current: source,
+    sources,
+    use: async (id) => {
+      await keys.use(id);
+      // Another key may be listed where the one before was refused.
+      tried.clear();
+      tellAccess();
+    },
     list: async (params, signal) => {
       let session;
       try {

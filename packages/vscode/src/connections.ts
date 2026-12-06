@@ -48,6 +48,7 @@ const RECORD = 'icode.connection.';
 /** Beside the records, and named so that neither is read as a record. */
 const LABEL = 'icode.connectionLabel.';
 const MODEL = 'icode.connectionModel.';
+const HIDDEN = 'icode.connectionHidden.';
 const IN_USE = 'icode.connection.inUse';
 const LAST_USED = 'icode.connection.lastUsed';
 /** Where the two keys of earlier versions are kept, by provider. */
@@ -69,6 +70,8 @@ export interface ConnectionInfo {
   readonly address: string;
   /** The name a person reads. */
   readonly label: string;
+  /** Set when the models of this key are left out of the list of models. */
+  readonly hidden?: true;
   /** The model last chosen with this key. */
   readonly model?: string;
 }
@@ -195,6 +198,7 @@ export class Connections {
   async #info(record: Connection): Promise<ConnectionInfo> {
     const label = await this.#beside(`${LABEL}${record.id}`);
     const model = await this.#beside(`${MODEL}${record.id}`);
+    const hidden = await this.#beside(`${HIDDEN}${record.id}`);
     return {
       id: record.id,
       provider: record.provider,
@@ -204,6 +208,7 @@ export class Connections {
           ? label
           : nameFor(record.provider, record.address),
       ...(isModel(model) ? { model } : {}),
+      ...(hidden === 'yes' ? { hidden: true as const } : {}),
     };
   }
 
@@ -355,8 +360,39 @@ export class Connections {
     };
     await forget(this.#host.here, IN_USE);
     await forget(this.#host.shared, LAST_USED);
-    for (const kept of [LABEL, MODEL]) {
+    for (const kept of [LABEL, MODEL, HIDDEN]) {
       await Promise.resolve(this.#host.secrets.delete(`${kept}${id}`)).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Every saved key whose models belong in the list of models, each with
+   * its key: the ones that are not left out, and the one in use.
+   */
+  async shown(): Promise<{ connection: Connection; info: ConnectionInfo }[]> {
+    const inUse = this.#inUseId();
+    const found: { connection: Connection; info: ConnectionInfo }[] = [];
+    for (const info of await this.list()) {
+      if (info.hidden === true && info.id !== inUse) {
+        continue;
+      }
+      const connection = await this.#read(info.id);
+      if (connection !== undefined) {
+        found.push({ connection, info });
+      }
+    }
+    return found;
+  }
+
+  /** Leaves the models of a saved key out of the list of models, or takes them in again. */
+  async show(id: string, shown: boolean): Promise<void> {
+    if ((await this.#read(id)) === undefined) {
+      return;
+    }
+    if (shown) {
+      await this.#host.secrets.delete(`${HIDDEN}${id}`);
+    } else {
+      await this.#host.secrets.store(`${HIDDEN}${id}`, 'yes');
     }
   }
 
