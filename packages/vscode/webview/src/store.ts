@@ -7,10 +7,13 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
-  type KeyPlace,
+  type KeyProvider,
+  type KeysNote,
   type ModelAccess,
   type ModelsNote,
+  type OldKeyPlace,
   isDiscardQuestion,
+  isKeysNote,
   isModelsNote,
   type PanelMessage,
   type ReplyPart,
@@ -67,8 +70,10 @@ export interface ChatState {
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
   readonly models: ModelsNote | null;
-  /** Whether the key form is open above the message box. */
-  readonly keyForm: boolean;
+  /** The saved keys, as the extension last said. Null until then. */
+  readonly keys: KeysNote | null;
+  /** Whether the list of saved keys is open above the message box. */
+  readonly keysOpen: boolean;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -105,7 +110,8 @@ const INITIAL: ChatState = {
   mode: null,
   access: null,
   models: null,
-  keyForm: false,
+  keys: null,
+  keysOpen: false,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -317,8 +323,13 @@ export class ChatStore {
           });
         }
         return;
-      case 'keyForm':
-        this.openKey();
+      case 'keys':
+        if (isKeysNote(data.keys)) {
+          this.#set({ keys: data.keys });
+          if (data.open === true) {
+            this.openKeys();
+          }
+        }
         return;
       case 'models':
         // The note that the list is asked for opens it, also when a command
@@ -328,7 +339,7 @@ export class ChatStore {
           isModelsNote(data.models) &&
           (data.models.state === 'loading' || this.#state.models !== null)
         ) {
-          this.#set({ models: data.models, keyForm: false });
+          this.#set({ models: data.models, keysOpen: false });
         }
         return;
       case 'changes':
@@ -419,28 +430,61 @@ export class ChatStore {
     });
   }
 
-  /** The person asked to give their key. It is typed above the message box. */
-  openKey(): void {
+  /** The person asked for their saved keys. The list opens above the message box. */
+  openKeys(): void {
+    if (this.#state.keys === null) {
+      return;
+    }
     this.closeModels();
-    // The form is above the message box, which the chat list hides.
+    // The list is above the message box, which the chat list hides.
     this.closeHistory();
-    this.#set({ keyForm: true });
+    this.#set({ keysOpen: true });
   }
 
-  /** The person left the key form. Nothing of what was typed is kept. */
-  closeKey(): void {
-    if (this.#state.keyForm) {
-      this.#set({ keyForm: false });
+  /** The person left the list of saved keys. */
+  closeKeys(): void {
+    if (this.#state.keysOpen) {
+      this.#set({ keysOpen: false });
     }
   }
 
   /**
-   * The person gave their key and said where it belongs. It is passed to
-   * the extension once and kept nowhere in the page.
+   * The person asked to add a key. It is typed in a box of the editor, and
+   * never in this page.
    */
-  saveKey(key: string, place: KeyPlace): void {
-    this.#set({ keyForm: false });
-    this.#post({ type: 'saveKey', key, place });
+  addKey(): void {
+    this.closeKeys();
+    this.#post({ type: 'addKey' });
+  }
+
+  /** The person chose the saved key to use in this window. */
+  useKey(id: string): void {
+    this.closeKeys();
+    this.#post({ type: 'useKey', id });
+  }
+
+  /** The person asked to remove a saved key. The editor asks once more before it does. */
+  removeKey(id: string): void {
+    this.closeKeys();
+    this.#post({ type: 'removeKey', id });
+  }
+
+  /** The person asked to give a saved key another name. */
+  renameKey(id: string): void {
+    this.closeKeys();
+    this.#post({ type: 'renameKey', id });
+  }
+
+  /** The person said where a key of an earlier version belongs. */
+  keepOldKey(provider: KeyProvider, place: OldKeyPlace): void {
+    this.closeKeys();
+    this.#post({ type: 'keepOldKey', provider, place });
+  }
+
+  /** The person asked to remove a key of an earlier version. */
+  removeOldKey(provider: KeyProvider): void {
+    this.closeKeys();
+    this.#post({ type: 'removeOldKey', provider });
   }
 
   /** The person asked to choose the model. The list opens at once and says that it is asked for. */

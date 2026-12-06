@@ -57,8 +57,10 @@ function setup(
         return { connection, generation: state.generation };
       },
     },
-    readSettings: () => state.settings,
-    readKey: () => key.promise,
+    readModel: async () => {
+      const apiKey = await key.promise;
+      return apiKey === undefined || apiKey === '' ? undefined : { ...state.settings, apiKey };
+    },
     ...(options.elapsed === undefined ? {} : { elapsed: options.elapsed }),
   });
   holder.chat = chat;
@@ -191,7 +193,7 @@ describe('ChatSession', () => {
 
     const failure = await chat.send('hi', () => undefined).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ChatError);
-    expect((failure as Error).message).toContain('No API key is set');
+    expect((failure as Error).message).toContain('No API key is in use');
     expect(sent).toEqual([]);
   });
 

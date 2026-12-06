@@ -1,187 +1,135 @@
 import type { ModelProvider } from '@icode/protocol';
-import { type KeyPlace, keyOwner } from './panelProtocol';
+import {
+  ANTHROPIC_ADDRESS,
+  type ConnectionInfo,
+  MAX_KEY,
+  OPENAI_ADDRESS,
+  addressProblem,
+  hostOf,
+  writtenAddress,
+} from './connections';
+import { keyOwner } from './panelProtocol';
 
-/** The providers as a person reads them. */
-export const PROVIDER_NAMES: Readonly<Record<ModelProvider, string>> = {
-  anthropic: 'Anthropic',
-  'openai-compatible': 'OpenAI or a compatible server',
-};
+// How a person gives iCode a key. The key is pasted into the password box
+// of the editor, which no page can read. While it is typed, the box says
+// where the key will be sent. A key that iCode recognises needs nothing
+// more. For any other, the person says where it belongs.
 
-/** The longest key and the longest address that are taken. */
-const MAX_KEY = 512;
-const MAX_ADDRESS = 2048;
+/** What the password box says below what is typed. */
+export interface KeyWords {
+  readonly words: string;
+  /** Whether what is typed can be taken as a key. */
+  readonly ok: boolean;
+}
 
-/** What saving a key needs of the editor. */
-export interface KeySaveHost {
-  /** The provider in use, and the address and the model of the person's own settings. */
-  settings(): { provider: ModelProvider; model?: string; baseUrl?: string };
-  /** Removes the saved key of a provider. */
-  forget(provider: ModelProvider): PromiseLike<void>;
+/** Where a key that is not recognised belongs, as the person says. */
+export type KeyPlace = 'openai' | 'openai-server' | 'anthropic-server';
+
+/** What giving a key needs of the editor. */
+export interface KeyEntryHost {
   /**
-   * Makes a provider and an address the ones in use, in the person's own
-   * settings, and takes the model out of them: it was for what was in use
-   * before. Without an address, the provider's own is used.
+   * The password box of the editor. `says` is asked for every change of
+   * what is typed. Gives the key, or nothing when the person left.
    */
-  pointAt(provider: ModelProvider, baseUrl: string | undefined): PromiseLike<void>;
-  store(provider: ModelProvider, key: string): PromiseLike<void>;
-  tell(message: string): void;
+  askKey(says: (typed: string) => KeyWords): PromiseLike<string | undefined>;
+  /** Asked only for a key that is not recognised. */
+  askPlace(): PromiseLike<KeyPlace | undefined>;
+  /** The address of a server, typed in a box of the editor. */
+  askAddress(problem: (typed: string) => string | undefined): PromiseLike<string | undefined>;
+  /** Saves the key for the address as a record of its own. */
+  add(provider: ModelProvider, address: string, key: string): Promise<ConnectionInfo>;
   warn(message: string): void;
 }
 
-/** What is wrong with the address of a server a person typed, or nothing. */
-export function addressProblem(typed: string): string | undefined {
-  const address = typed.trim();
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    return 'The address of a server begins with https:// or http://.';
+/** What is said of what is typed into the password box. Never a part of it. */
+export function keyWords(typed: string): KeyWords {
+  const key = typed.trim();
+  if (key === '') {
+    return { words: '', ok: false };
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return 'The address of a server begins with https:// or http://.';
+  if (key.length > MAX_KEY) {
+    return { words: 'This is longer than an API key.', ok: false };
   }
-  if (
-    address.length > MAX_ADDRESS ||
-    url.username !== '' ||
-    url.password !== '' ||
-    address.includes('?') ||
-    address.includes('#')
-  ) {
-    return 'The address of a server holds no user name, password, query or fragment.';
+  // A line of a settings file, or a key in quotes, is not a key: what
+  // stands around the key would be sent with it, and would hide whose it
+  // is. An equals sign is part of a key only at its end.
+  if (/[\s"'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
+    return { words: 'Paste the key alone, without a name, quotes or spaces.', ok: false };
   }
-  // The key travels with every request. The core refuses the same.
-  const host = url.hostname;
-  const here =
-    host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-  if (url.protocol === 'http:' && !here) {
-    return 'The address of a server begins with https://, unless the server is on this computer.';
+  if (key.startsWith('sk-admin-')) {
+    return {
+      words: 'This is a key for managing an OpenAI account, which no model answers to.',
+      ok: false,
+    };
   }
-  return undefined;
-}
-
-/** The host of an address, and never more of it: a path could hold a name. */
-function hostOf(address: string): string {
-  try {
-    return new URL(address).host;
-  } catch {
-    return 'the server';
+  const owner = keyOwner(key);
+  if (owner === 'anthropic') {
+    return {
+      words: `A key of Anthropic. It will be sent only to ${hostOf(ANTHROPIC_ADDRESS)}.`,
+      ok: true,
+    };
   }
+  if (owner === 'openai') {
+    return {
+      words: `A key of OpenAI. It will be sent only to ${hostOf(OPENAI_ADDRESS)}.`,
+      ok: true,
+    };
+  }
+  return {
+    words: 'iCode does not recognise this key. Press Enter to say where it belongs.',
+    ok: true,
+  };
 }
 
 /**
- * Saves a key the person gave, for the place it belongs to.
+ * Takes a key from the person and saves it for the place it belongs to.
  *
- * A key is sent to the address the settings name, so the place is settled
- * before the key is kept. A key that is recognised goes to the company it
- * is of, at that company's own address. A key that is not recognised goes
- * nowhere until the person has said where it belongs: to OpenAI, or to a
- * server whose address they give. A key of Anthropic is never saved for
- * OpenAI. What is not a key alone, such as a line with a name before the
- * key, is refused.
+ * A key that is recognised goes to the company it is of, at that company's
+ * own address. A key that is not recognised goes nowhere until the person
+ * has said where it belongs: to OpenAI, or to a server whose address they
+ * give. Nothing that was saved before is changed.
  *
- * When the provider or the address is another one than was in use, the key
- * that was saved for the provider is removed first, then the settings are
- * changed with the provider first, then the new key is kept. From the
- * removal until the new key is kept, no key is in place for the provider
- * the settings name, so no key is sent to an address it was not given for,
- * also when a step fails.
- *
- * @returns Whether the key was saved.
+ * @returns The saved key, or nothing when none was saved.
  */
-export async function saveKey(host: KeySaveHost, typed: string, place: KeyPlace): Promise<boolean> {
-  const key = typed.trim();
-  if (key === '') {
-    return false;
-  }
-  if (key.length > MAX_KEY) {
-    host.warn('This is longer than an API key. The key was not saved.');
-    return false;
-  }
-  // A line of a settings file, or a key in quotes, is not a key: what
-  // stands around the key would be sent with it, and would hide whose it is.
-  // An equals sign is part of a key only at its end.
-  if (/[\s"'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
-    host.warn('Paste the key alone, without a name, quotes or spaces. The key was not saved.');
-    return false;
+export async function enterKey(host: KeyEntryHost): Promise<ConnectionInfo | undefined> {
+  const key = (await host.askKey(keyWords))?.trim() ?? '';
+  // The box does not let through what is not a key. This holds also if it did.
+  if (!keyWords(key).ok) {
+    return undefined;
   }
   const owner = keyOwner(key);
-  if (key.startsWith('sk-admin-') && place.kind !== 'server') {
-    host.warn(
-      'This is a key for managing an OpenAI account, which no model answers to. The key was not saved.',
-    );
-    return false;
-  }
   let provider: ModelProvider;
-  let baseUrl: string | undefined;
-  let name: string;
-  if (place.kind === 'server') {
-    const problem = addressProblem(place.address);
-    if (problem !== undefined) {
-      host.warn(`${problem} The key was not saved.`);
-      return false;
-    }
-    provider = 'openai-compatible';
-    baseUrl = place.address.trim();
-    name = hostOf(baseUrl);
-  } else if (owner === 'anthropic') {
-    if (place.kind === 'openai') {
-      host.warn('This is a key of Anthropic, so it was not saved for OpenAI.');
-      return false;
-    }
+  let address: string;
+  if (owner === 'anthropic') {
     provider = 'anthropic';
-    name = 'Anthropic';
-  } else if (owner === 'openai' || place.kind === 'openai') {
+    address = ANTHROPIC_ADDRESS;
+  } else if (owner === 'openai') {
     provider = 'openai-compatible';
-    name = 'OpenAI';
+    address = OPENAI_ADDRESS;
   } else {
-    host.warn('iCode does not recognise this key. Say where it belongs, and it will be saved.');
-    return false;
-  }
-  const before = host.settings();
-  const moved = provider !== before.provider || baseUrl !== before.baseUrl;
-  if (moved) {
-    try {
-      await host.forget(provider);
-    } catch {
-      host.warn(
-        `The key that was saved before for ${PROVIDER_NAMES[provider]} could not be removed, so nothing was changed and the new key was not saved.`,
-      );
-      return false;
+    const place = await host.askPlace();
+    if (place === undefined) {
+      return undefined;
     }
-    try {
-      await host.pointAt(provider, baseUrl);
-    } catch {
-      host.warn(
-        `Your settings could not be changed, so the key was not saved. A key that was saved before for ${PROVIDER_NAMES[provider]} was removed. Look at the settings "icode.provider", "icode.baseUrl" and "icode.model": some may have been changed.`,
-      );
-      return false;
+    provider = place === 'anthropic-server' ? 'anthropic' : 'openai-compatible';
+    if (place === 'openai') {
+      address = OPENAI_ADDRESS;
+    } else {
+      const typed = await host.askAddress(addressProblem);
+      if (typed === undefined || addressProblem(typed) !== undefined) {
+        return undefined;
+      }
+      address = writtenAddress(typed);
     }
   }
   try {
-    await host.store(provider, key);
+    return await host.add(provider, address, key);
   } catch {
-    host.warn(`The API key for ${name} could not be saved in the secret storage of VS Code.`);
-    return false;
+    host.warn(
+      `The API key for ${hostOf(address)} could not be saved in the secret storage of the editor.`,
+    );
+    return undefined;
   }
-  // What was set for the place before is gone, and the person is told.
-  const gone = [
-    // An address the person gave now took the place of the one before, and they know it.
-    ...(moved && before.baseUrl !== undefined && baseUrl === undefined ? ['address'] : []),
-    ...(moved && before.model !== undefined ? ['model'] : []),
-  ];
-  host.tell(
-    `The API key for ${name} is saved.${
-      gone.length === 0
-        ? ''
-        : ` The ${gone.join(' and the ')} in your settings ${gone.length === 1 ? 'was' : 'were'} for what was in use before and ${gone.length === 1 ? 'was' : 'were'} cleared.`
-    }${
-      // A key that is recognised goes to its company's own address.
-      baseUrl === undefined && before.baseUrl !== undefined && before.provider === provider
-        ? ' To use an address of your own with this key, set "icode.baseUrl" again.'
-        : ''
-    }`,
-  );
-  return true;
 }
 
 /**

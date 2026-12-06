@@ -732,28 +732,84 @@ describe('how changes are made', () => {
   });
 });
 
+describe('the saved keys', () => {
+  const KEYS = {
+    items: [
+      { id: 'id-a', label: 'Anthropic', place: 'api.anthropic.com', inUse: true as const },
+      { id: 'id-b', label: 'OpenAI, work', place: 'api.openai.com' },
+    ],
+    old: [{ provider: 'anthropic' as const, own: 'api.anthropic.com' }],
+  };
+
+  it('are kept as the extension says them, and their list opens only once they are known', () => {
+    const page = open();
+    page.store.openKeys();
+    expect(page.state().keysOpen).toBe(false);
+
+    page.store.receive({ type: 'keys', keys: KEYS });
+    expect(page.state().keys).toEqual(KEYS);
+    expect(page.state().keysOpen).toBe(false);
+
+    page.store.openKeys();
+    expect(page.state().keysOpen).toBe(true);
+    page.store.closeKeys();
+    expect(page.state().keysOpen).toBe(false);
+
+    page.store.receive({ type: 'keys', keys: KEYS, open: true });
+    expect(page.state().keysOpen).toBe(true);
+  });
+
+  it('are not taken from a note that is not a list of keys', () => {
+    const page = open();
+
+    page.store.receive({ type: 'keys', keys: { items: [{ id: 'x' }], old: [] }, open: true });
+    page.store.receive({ type: 'keys', keys: { items: [] }, open: true });
+    page.store.receive({
+      type: 'keys',
+      keys: { items: [], old: [{ provider: 'other', own: 'x' }] },
+      open: true,
+    });
+
+    expect(page.state().keys).toBeNull();
+    expect(page.state().keysOpen).toBe(false);
+  });
+
+  it('close the list of models, and each wish of the person closes the list and is passed on by id alone', () => {
+    const page = open();
+    page.store.receive({ type: 'keys', keys: KEYS });
+    page.store.openModels();
+    page.store.openKeys();
+    expect(page.state().models).toBeNull();
+    const told = page.posted.length;
+
+    page.store.useKey('id-b');
+    expect(page.state().keysOpen).toBe(false);
+    page.store.openKeys();
+    page.store.removeKey('id-a');
+    page.store.renameKey('id-a');
+    page.store.addKey();
+    page.store.keepOldKey('anthropic', 'own');
+    page.store.removeOldKey('anthropic');
+
+    expect(page.posted.slice(told)).toEqual([
+      { type: 'useKey', id: 'id-b' },
+      { type: 'removeKey', id: 'id-a' },
+      { type: 'renameKey', id: 'id-a' },
+      { type: 'addKey' },
+      { type: 'keepOldKey', provider: 'anthropic', place: 'own' },
+      { type: 'removeOldKey', provider: 'anthropic' },
+    ]);
+    expect(page.state().keysOpen).toBe(false);
+  });
+});
+
 describe('whether a model can be reached', () => {
-  it('is kept as the extension says it, and the key is asked for outside the page', () => {
+  it('is kept as the extension says it', () => {
     const page = open();
     expect(page.state().access).toBeNull();
 
     page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: false } });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: false });
-
-    page.store.openKey();
-    expect(page.state().keyForm).toBe(true);
-    page.store.closeKey();
-    expect(page.state().keyForm).toBe(false);
-    const told = page.posted.length;
-
-    page.store.receive({ type: 'keyForm' });
-    expect(page.state().keyForm).toBe(true);
-    page.store.saveKey('k-1', { kind: 'known' });
-    expect(page.state().keyForm).toBe(false);
-    expect(page.posted.slice(told)).toEqual([
-      { type: 'saveKey', key: 'k-1', place: { kind: 'known' } },
-    ]);
-    expect(JSON.stringify(page.state())).not.toContain('k-1');
 
     page.store.receive({ type: 'access', access: { provider: 'Anthropic', hasKey: true } });
     expect(page.state().access).toEqual({ provider: 'Anthropic', hasKey: true });

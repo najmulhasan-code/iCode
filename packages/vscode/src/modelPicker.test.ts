@@ -25,6 +25,9 @@ interface Settings {
   baseUrl?: string;
 }
 
+/** The address of a company itself, which a saved key always names in full. */
+const OWN = 'https://own.example';
+
 const LISTED: ListModelsResult = {
   models: [{ id: 'model-b', name: 'Model B' }, { id: 'model-a' }],
   default: 'model-b',
@@ -37,13 +40,22 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
   const asked: { params: ListModelsParams; signal: AbortSignal }[] = [];
   /** Answers the list that was asked for last. Without a call, a list never answers. */
   let answer: () => void = () => undefined;
-  const state = { settings, failKeep: false, hold: false, failKey: false };
+  const state = { settings, id: 'id-1', failKeep: false, hold: false, failKey: false };
   const made: ModelChoiceHost = {
-    settings: () => state.settings,
-    readKey: () =>
+    current: () =>
       state.failKey
         ? Promise.reject(new Error('the keyring said k-secret'))
-        : Promise.resolve(answers.key),
+        : Promise.resolve(
+            answers.key === undefined || answers.key === ''
+              ? undefined
+              : {
+                  id: state.id,
+                  provider: state.settings.provider,
+                  baseUrl: state.settings.baseUrl ?? OWN,
+                  apiKey: answers.key,
+                  ...(state.settings.model === undefined ? {} : { model: state.settings.model }),
+                },
+          ),
     list: (params, signal) => {
       asked.push({ params, signal });
       const listed = answers.listed ?? LISTED;
@@ -63,7 +75,7 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
         }
       });
     },
-    keepModel: (model) => {
+    keepModel: (_id, model) => {
       if (state.failKeep) {
         return Promise.reject(new Error('read-only settings'));
       }
@@ -72,7 +84,7 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
     },
     show: (note) => shown.push(note),
     learned: (provider, baseUrl, known) =>
-      done.push(`learned ${provider} ${baseUrl ?? '-'} ${JSON.stringify(known)}`),
+      done.push(`learned ${provider} ${baseUrl === OWN ? '-' : baseUrl} ${JSON.stringify(known)}`),
     warn: (message) => done.push(`warn ${message}`),
   };
   return {
@@ -190,7 +202,7 @@ describe('choosing the model', () => {
     await new ModelChoice(keyless.made).open();
     expect(keyless.shown.at(-1)).toEqual({
       state: 'failed',
-      words: 'No API key is saved for this provider.',
+      words: 'No API key is in use.',
     });
     expect(keyless.asked).toEqual([]);
   });
@@ -292,7 +304,7 @@ describe('choosing the model', () => {
     const second = new ModelChoice(moved.made);
     await second.open();
     moved.done.length = 0;
-    moved.state.settings = { provider: 'openai-compatible', baseUrl: 'https://two.example/v1' };
+    moved.state.id = 'id-2';
     await second.pick('model-a');
     expect(moved.done).toHaveLength(1);
     expect(moved.done[0]).toContain('was not changed');
@@ -314,7 +326,7 @@ describe('choosing the model', () => {
 
     await choice.pick('model-a');
 
-    expect(done).toEqual(['warn The model could not be saved to your settings.']);
+    expect(done).toEqual(['warn The model could not be saved.']);
   });
 });
 

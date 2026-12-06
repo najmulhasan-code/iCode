@@ -23,7 +23,6 @@ import {
   type ChatUndoResult,
   type ContextSize,
   CoreErrorCode,
-  type ModelProvider,
   type RequestTiming,
   type NotificationMessage,
   type RequestId,
@@ -45,7 +44,6 @@ import type { ChangeQuestion } from './changeDecisions';
 import type { CommandQuestion } from './commandDecisions';
 import type { CoreSession } from './coreProcess';
 import type { ToolStep } from './panelProtocol';
-import type { ModelSettings } from './settings';
 
 /** A failure with a message written for the person using the editor. */
 export class ChatError extends Error {
@@ -96,18 +94,26 @@ export interface ConversationRef {
 export interface ChatSessionDependencies {
   /** Returns the running core, starting it when needed. */
   readonly core: { session(): Promise<CoreSession> };
-  /** Reads the model the user has chosen. */
-  readonly readSettings: () => ModelSettings;
-  /** Reads the saved API key of a provider, if there is one. */
-  readonly readKey: (provider: ModelProvider) => PromiseLike<string | undefined>;
+  /**
+   * Reads the saved key in use with its address and its model, as one: a
+   * key is never read apart from the address it is for. Nothing when no key
+   * is in use.
+   */
+  readonly readModel: () => PromiseLike<SetModelParams | undefined>;
   /** Milliseconds on a clock that only moves forward. By default the system's. */
   readonly elapsed?: () => number;
 }
 
 const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
-  ['authentication', 'The provider rejected the API key. Set it again with "iCode: Set API Key".'],
+  [
+    'authentication',
+    'The provider rejected the API key. Choose another saved key, or add the key again, with the key button below the message.',
+  ],
   ['permission', 'The provider refused the request. Check the account and its billing.'],
-  ['not_found', 'The provider does not know this model. Check the "iCode: Model" setting.'],
+  [
+    'not_found',
+    'The provider does not know this model. Choose another by its name below the message.',
+  ],
   ['invalid_request', 'The provider rejected the request as invalid.'],
   [
     'context_overflow',
@@ -333,12 +339,11 @@ export class ChatSession {
     });
     let turn: TurnRef | undefined;
     try {
-      const { core, readSettings, readKey } = this.#dependencies;
-      const settings = readSettings();
-      const apiKey = await readKey(settings.provider);
-      if (apiKey === undefined || apiKey === '') {
+      const { core, readModel } = this.#dependencies;
+      const params = await readModel();
+      if (params === undefined) {
         throw new ChatError(
-          `No API key is set for the provider "${settings.provider}". Run "iCode: Set API Key".`,
+          'No API key is in use. Add one, or choose one, with the key button below the message.',
         );
       }
       if (this.#wasCancelled()) {
@@ -348,7 +353,6 @@ export class ChatSession {
       if (this.#wasCancelled()) {
         return { stopReason: 'cancelled' };
       }
-      const params: SetModelParams = { ...settings, apiKey };
       const fingerprint = JSON.stringify(params);
       if (
         this.#applied?.generation !== session.generation ||

@@ -23,9 +23,12 @@ import {
   ASKED_UNSURE_PATHS,
   type ChangesNote,
   type DiscardQuestion,
-  type KeyPlace,
+  KEY_PROVIDERS,
+  type KeyProvider,
+  type KeysNote,
   type ModelAccess,
-  isKeyPlace,
+  OLD_KEY_PLACES,
+  type OldKeyPlace,
   type ModelsNote,
   COMMAND_ANSWERS,
   type CommandAnswer,
@@ -123,11 +126,24 @@ export interface PanelActions {
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
   /**
-   * Saves a key the person typed in the page, for the place it belongs to.
-   * The page is iCode's own and passes the key on once. It is kept in the
-   * editor's secret storage only, and is never told to a page again.
+   * What the list of saved keys above the message box asks for. A page
+   * names a key only by its id, and never passes a key or an address: both
+   * are typed in the editor's own boxes.
    */
-  saveKey?(key: string, place: KeyPlace): void;
+  keys?: {
+    /** The person asked to add a key. */
+    add(): void;
+    /** The person chose the key to use in this window. */
+    use(id: string): void;
+    /** The person asked to remove a saved key. */
+    remove(id: string): void;
+    /** The person asked to give a saved key another name. */
+    rename(id: string): void;
+    /** The person said where a key of an earlier version belongs. */
+    keepOld(provider: KeyProvider, place: OldKeyPlace): void;
+    /** The person asked to remove a key of an earlier version. */
+    removeOld(provider: KeyProvider): void;
+  };
   /** What the list of models above the message box asks for. */
   models?: {
     /** The person opened the list in the page, which already says that it is asked for. */
@@ -370,8 +386,10 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
-  /** Set when the key form was asked for while no page was open. */
-  #keyFormWanted = false;
+  /** The saved keys as the page lists them, once they are known. */
+  #keys: KeysNote | undefined;
+  /** Set when the list of keys was asked for while no page was open, or before the keys were known. */
+  #keysWanted = false;
   /** The list of models that is open, as it was shown last. */
   #models: ModelsNote | undefined;
 
@@ -429,9 +447,13 @@ export class ChatPanelController {
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
-    if (this.#keyFormWanted) {
-      this.#keyFormWanted = false;
-      port.post({ type: 'keyForm' });
+    if (this.#keys !== undefined) {
+      port.post({
+        type: 'keys',
+        keys: this.#keys,
+        ...(this.#keysWanted ? { open: true as const } : {}),
+      });
+      this.#keysWanted = false;
     }
     if (this.#models !== undefined) {
       // A page opens the list on the note that it is asked for, and takes
@@ -518,13 +540,34 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode);
       }
+    } else if (message.type === 'addKey') {
+      this.#actions?.keys?.add();
     } else if (
-      message.type === 'saveKey' &&
-      typeof message.key === 'string' &&
-      isKeyPlace(message.place)
+      (message.type === 'useKey' || message.type === 'removeKey' || message.type === 'renameKey') &&
+      typeof message.id === 'string' &&
+      message.id.length <= 64
     ) {
-      // The key goes on to the editor's secret storage and is kept nowhere here.
-      this.#actions?.saveKey?.(message.key, message.place);
+      // Only a key the page was told of is named by a page.
+      if (this.#keys?.items.some((item) => item.id === message.id) === true) {
+        if (message.type === 'useKey') {
+          this.#actions?.keys?.use(message.id);
+        } else if (message.type === 'removeKey') {
+          this.#actions?.keys?.remove(message.id);
+        } else {
+          this.#actions?.keys?.rename(message.id);
+        }
+      }
+    } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
+      const provider = KEY_PROVIDERS.find((one) => one === message.provider);
+      const place = OLD_KEY_PLACES.find((one) => one === message.place);
+      const old = this.#keys?.old.find((one) => one.provider === provider);
+      if (provider !== undefined && old !== undefined) {
+        if (message.type === 'removeOldKey') {
+          this.#actions?.keys?.removeOld(provider);
+        } else if (place !== undefined && (place !== 'suggested' || old.suggested !== undefined)) {
+          this.#actions?.keys?.keepOld(provider, place);
+        }
+      }
     } else if (message.type === 'models') {
       this.#actions?.models?.open();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
@@ -568,15 +611,28 @@ export class ChatPanelController {
     }
   }
 
+  /** The saved keys have changed, or are known for the first time. */
+  setKeys(keys: KeysNote): void {
+    this.#keys = keys;
+    if (this.#port !== undefined) {
+      this.#port.post({
+        type: 'keys',
+        keys,
+        ...(this.#keysWanted ? { open: true as const } : {}),
+      });
+      this.#keysWanted = false;
+    }
+  }
+
   /**
-   * Shows where the key is typed, above the message box. A page that is
-   * not open yet is shown it once it is.
+   * Shows the list of saved keys above the message box. A page that is not
+   * open yet is shown it once it is.
    */
-  showKeyForm(): void {
-    if (this.#port === undefined) {
-      this.#keyFormWanted = true;
+  showKeys(): void {
+    if (this.#port === undefined || this.#keys === undefined) {
+      this.#keysWanted = true;
     } else {
-      this.#port.post({ type: 'keyForm' });
+      this.#port.post({ type: 'keys', keys: this.#keys, open: true });
     }
   }
 

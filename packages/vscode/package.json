@@ -54,18 +54,13 @@
       },
       {
         "command": "icode.setApiKey",
-        "title": "Set API Key",
+        "title": "API Keys",
         "category": "iCode",
         "icon": "$(key)"
       },
       {
         "command": "icode.chooseModel",
         "title": "Choose Model",
-        "category": "iCode"
-      },
-      {
-        "command": "icode.clearApiKey",
-        "title": "Remove API Key",
         "category": "iCode"
       },
       {
@@ -121,19 +116,22 @@
             "OpenAI, another hosted provider, or a local server with an OpenAI-compatible API."
           ],
           "default": "anthropic",
-          "description": "The kind of API the model is reached through."
+          "description": "The kind of API the model is reached through.",
+          "deprecationMessage": "No longer used. Each saved key holds its own address and model: see \"iCode: API Keys\". This setting is read only to suggest where a key of an earlier version belongs."
         },
         "icode.model": {
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "The model id, as the provider names it. Leave empty to use the default of the Anthropic provider. The OpenAI-compatible provider needs one."
+          "description": "The model id, as the provider names it. Leave empty to use the default of the Anthropic provider. The OpenAI-compatible provider needs one.",
+          "deprecationMessage": "No longer used. Each saved key holds its own address and model: see \"iCode: API Keys\". This setting is read only to suggest where a key of an earlier version belongs."
         },
         "icode.baseUrl": {
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "The address of the API. Leave empty for the provider's own address. Set it for another host or a local server. It begins with https://, unless the server is on this computer."
+          "description": "The address of the API. Leave empty for the provider's own address. Set it for another host or a local server. It begins with https://, unless the server is on this computer.",
+          "deprecationMessage": "No longer used. Each saved key holds its own address and model: see \"iCode: API Keys\". This setting is read only to suggest where a key of an earlier version belongs."
         },
         "icode.edits": {
           "type": "string",

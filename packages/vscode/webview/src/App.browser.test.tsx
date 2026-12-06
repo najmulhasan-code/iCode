@@ -586,143 +586,146 @@ describe('the model, chosen above the message box', () => {
   });
 });
 
-describe('the API key, typed above the message box', () => {
-  // Put together here, so that no line of this file looks like a real key.
-  const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'test'].join('-');
-  const field = () => page.getByLabelText('API key', { exact: true });
-  const save = () => page.getByRole('button', { name: 'Save key' });
+describe('the saved keys, listed above the message box', () => {
+  const KEYS = {
+    items: [
+      { id: 'id-a', label: 'Anthropic', place: 'api.anthropic.com', inUse: true as const },
+      { id: 'id-b', label: 'OpenAI, work', place: 'api.openai.com' },
+    ],
+    old: [],
+  };
+  const keyButton = () => page.getByRole('button', { name: /^Key in use|^No key is in use/ });
+  const list = () => page.getByRole('list', { name: 'Saved keys' });
 
-  async function withForm() {
+  async function withKeys(keys: object = KEYS) {
     const opened = await open();
-    opened.store.receive({ type: 'keyForm' });
-    await expect.element(field()).toHaveFocus();
+    opened.store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 'Model B' },
+    });
+    opened.store.receive({ type: 'keys', keys });
+    await expect.element(keyButton()).toBeVisible();
     return opened;
   }
-  const saves = (posted: readonly PageMessage[]) =>
-    posted.filter((message) => message.type === 'saveKey');
 
-  it('hides what is typed, says whose key it recognises, and passes the key on once', async () => {
-    const { posted, sends, store } = await withForm();
-    await expect.element(field()).toHaveAttribute('type', 'password');
-    await expect.element(save()).toBeDisabled();
+  it('names the key in use beside the model, and lists every key with where it goes and no field to type in', async () => {
+    const { posted } = await withKeys();
+    await expect.element(keyButton()).toHaveAccessibleName(/Key in use: Anthropic/);
 
-    await field().fill(ANTHROPIC_KEY);
+    await keyButton().click();
+
+    await expect.element(list()).toBeVisible();
     await expect
-      .element(page.getByText('A key of Anthropic. It is sent only to Anthropic.'))
-      .toBeVisible();
-    await userEvent.keyboard('{Enter}');
-
-    expect(saves(posted)).toEqual([
-      { type: 'saveKey', key: ANTHROPIC_KEY, place: { kind: 'known' } },
-    ]);
-    expect(sends()).toEqual([]);
-    await expect.element(field()).not.toBeInTheDocument();
-    expect(JSON.stringify(store.getState())).not.toContain(ANTHROPIC_KEY);
-  });
-
-  it('chooses nothing for a key it does not recognise: the person says where it belongs', async () => {
-    // With a message typed before the form opens: nothing here may send it.
-    const { posted, sends, box, store } = await open();
-    await box.fill('not to be sent');
-    store.receive({ type: 'keyForm' });
-    await expect.element(field()).toHaveFocus();
-
-    await field().fill('sk-plain-test');
+      .element(page.getByRole('button', { name: /Anthropic.*api\.anthropic\.com.*in use/ }))
+      .toHaveAttribute('aria-pressed', 'true');
     await expect
-      .element(page.getByText('iCode does not recognise this key. Say where it belongs.'))
-      .toBeVisible();
-    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
-    await expect.element(page.getByRole('radio', { name: 'Another server' })).not.toBeChecked();
-    await expect.element(save()).toBeDisabled();
-    await userEvent.keyboard('{Enter}');
-    expect(saves(posted)).toEqual([]);
-    await expect.element(field()).toBeVisible();
-
-    await page.getByRole('radio', { name: 'OpenAI' }).click();
-    await expect.element(page.getByText('The key is sent only to OpenAI.')).toBeVisible();
-    // Enter on the choice itself sends no message either.
-    await userEvent.keyboard('{Enter}');
-    expect(sends()).toEqual([]);
-    await save().click();
-
-    expect(saves(posted)).toEqual([
-      { type: 'saveKey', key: 'sk-plain-test', place: { kind: 'openai' } },
-    ]);
-    expect(sends()).toEqual([]);
+      .element(page.getByRole('button', { name: /OpenAI, work.*api\.openai\.com/ }))
+      .toHaveAttribute('aria-pressed', 'false');
+    // A key is typed in a box of the editor, never in this page.
+    expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
+    expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });
 
-  it('asks again where a key belongs when another key is typed after OpenAI was said', async () => {
-    await withForm();
+  it('uses the key that is clicked, by its id, and closes', async () => {
+    const { posted } = await withKeys();
+    await keyButton().click();
 
-    await field().fill('sk-plain-test');
-    await page.getByRole('radio', { name: 'OpenAI' }).click();
-    await field().fill(ANTHROPIC_KEY);
-    await expect.element(page.getByRole('radio', { name: 'Anthropic' })).toBeChecked();
-    await field().fill('sk-other-test');
-
-    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
-    await expect.element(save()).toBeDisabled();
-  });
-
-  it('opens over the list of chats with the cursor in the key field, and stays open', async () => {
-    const { store, box } = await open();
-    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
-    store.receive({ type: 'keyForm' });
-
-    await expect.element(field()).toHaveFocus();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await expect.element(field()).toHaveFocus();
-    await expect.element(box).toHaveValue('');
-  });
-
-  it('asks again where a key belongs when the same kind of key is typed anew', async () => {
-    await withForm();
-
-    await field().fill('sk-plain-test');
-    await page.getByRole('radio', { name: 'OpenAI' }).click();
-    await field().fill('sk-other-test');
-
-    await expect.element(page.getByRole('radio', { name: 'OpenAI' })).not.toBeChecked();
-    await expect.element(save()).toBeDisabled();
-  });
-
-  it('gives a key to a server only once its address is typed', async () => {
-    const { posted } = await withForm();
-
-    await field().fill('sk-plain-test');
-    await page.getByRole('radio', { name: 'Another server' }).click();
-    await expect.element(save()).toBeDisabled();
     await page
-      .getByRole('textbox', { name: 'Address of the server' })
-      .fill('https://models.example/v1');
-    await save().click();
+      .getByRole('button', { name: /OpenAI, work/ })
+      .first()
+      .click();
 
-    expect(saves(posted)).toEqual([
-      {
-        type: 'saveKey',
-        key: 'sk-plain-test',
-        place: { kind: 'server', address: 'https://models.example/v1' },
-      },
+    expect(posted.at(-1)).toEqual({ type: 'useKey', id: 'id-b' });
+    await expect.element(list()).not.toBeInTheDocument();
+  });
+
+  it('asks the editor to remove, to rename and to add, and passes nothing but an id', async () => {
+    const { posted } = await withKeys();
+
+    await keyButton().click();
+    await page.getByRole('button', { name: 'Remove OpenAI, work' }).click();
+    await keyButton().click();
+    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
+    await keyButton().click();
+    await page.getByRole('button', { name: 'Add a key' }).click();
+
+    expect(posted.slice(-3)).toEqual([
+      { type: 'removeKey', id: 'id-b' },
+      { type: 'renameKey', id: 'id-a' },
+      { type: 'addKey' },
     ]);
   });
 
-  it('is left with Cancel, with Escape and with a press elsewhere, and nothing is passed on', async () => {
-    const { posted, store, box } = await withForm();
-    await field().fill('sk-plain-test');
+  it('offers a key of an earlier version only the places it may go, and uses it for nothing by itself', async () => {
+    const { posted } = await withKeys({
+      items: [],
+      old: [
+        { provider: 'openai-compatible', own: 'api.openai.com', suggested: 'models.example' },
+        { provider: 'anthropic', own: 'api.anthropic.com', suggested: 'api.anthropic.com' },
+      ],
+    });
+    const before = posted.length;
 
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    await expect.element(field()).not.toBeInTheDocument();
-    await expect.element(box).toHaveFocus();
+    await keyButton().click();
+    const server = page.getByRole('group', { name: /OpenAI or another server/ });
+    await expect
+      .element(server.getByRole('button', { name: 'Keep for models.example' }))
+      .toBeVisible();
+    await expect
+      .element(server.getByRole('button', { name: 'Keep for api.openai.com' }))
+      .toBeVisible();
+    // The company's own address is offered once when it is also what was suggested.
+    const anthropic = page.getByRole('group', { name: /Anthropic/ });
+    expect(
+      anthropic.getByRole('button', { name: 'Keep for api.anthropic.com' }).elements(),
+    ).toHaveLength(1);
+    expect(posted.slice(before)).toEqual([]);
 
-    store.receive({ type: 'keyForm' });
-    await expect.element(field()).toHaveValue('');
+    await server.getByRole('button', { name: 'Keep for models.example' }).click();
+    expect(posted.at(-1)).toEqual({
+      type: 'keepOldKey',
+      provider: 'openai-compatible',
+      place: 'suggested',
+    });
+
+    await keyButton().click();
+    await page
+      .getByRole('group', { name: /Anthropic/ })
+      .getByRole('button', { name: 'Remove' })
+      .click();
+    expect(posted.at(-1)).toEqual({ type: 'removeOldKey', provider: 'anthropic' });
+  });
+
+  it('is left with Escape and with a press elsewhere, and opens over the list of chats', async () => {
+    const { store, box } = await withKeys();
+
+    await keyButton().click();
     await userEvent.keyboard('{Escape}');
-    await expect.element(field()).not.toBeInTheDocument();
+    await expect.element(list()).not.toBeInTheDocument();
+    await expect.element(keyButton()).toHaveFocus();
 
-    store.receive({ type: 'keyForm' });
-    await expect.element(field()).toBeVisible();
+    await keyButton().click();
     await box.click();
-    await expect.element(field()).not.toBeInTheDocument();
-    expect(saves(posted)).toEqual([]);
+    await expect.element(list()).not.toBeInTheDocument();
+
+    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    store.receive({ type: 'keys', keys: KEYS, open: true });
+    await expect.element(list()).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(list()).toBeVisible();
+  });
+
+  it('says that no key is in use, and offers to add the first one from the empty chat', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    store.receive({ type: 'keys', keys: { items: [], old: [] } });
+
+    await expect.element(page.getByText('No key', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Add API key' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'addKey' });
+
+    store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[1]] } });
+    await page.getByRole('button', { name: 'Choose a key' }).click();
+    await expect.element(list()).toBeVisible();
   });
 });

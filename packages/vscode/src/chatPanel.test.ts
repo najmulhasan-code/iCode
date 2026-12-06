@@ -1440,15 +1440,11 @@ describe('whether a model can be reached', () => {
   it('is told to a page that opens and whenever it changes, and the page can ask for the key to be set', async () => {
     let asked = 0;
     const picked: string[] = [];
-    const saved: unknown[] = [];
     const chat = fakeChat();
     const controller = new ChatPanelController(chat.backend, {
       actions: {
         copy: () => Promise.resolve(),
         openLink: () => undefined,
-        saveKey: (key, place) => {
-          saved.push({ key, place });
-        },
         models: {
           open: () => {
             asked += 10;
@@ -1470,14 +1466,6 @@ describe('whether a model can be reached', () => {
 
     expect(told()).toEqual([{ provider: 'Anthropic', hasKey: false }]);
 
-    controller.handle(port, { type: 'saveKey', key: 'k-1', place: { kind: 'known' } });
-    controller.handle(port, { type: 'saveKey', key: 5, place: { kind: 'known' } });
-    controller.handle(port, { type: 'saveKey', key: 'k-2', place: { kind: 'server' } });
-    controller.handle(port, { type: 'saveKey', key: 'k-3' });
-    expect(saved).toEqual([{ key: 'k-1', place: { kind: 'known' } }]);
-    controller.showKeyForm();
-    expect(port.posted.at(-1)).toEqual({ type: 'keyForm' });
-
     controller.handle(port, { type: 'models' });
     expect(asked).toBe(10);
     controller.showModels({ state: 'loading' });
@@ -1493,21 +1481,122 @@ describe('whether a model can be reached', () => {
   });
 });
 
-describe('the key form asked for while no page is open', () => {
-  it('is shown to the page that opens next, once', async () => {
-    const chat = fakeChat();
-    const controller = new ChatPanelController(chat.backend);
-    controller.showKeyForm();
+describe('the saved keys', () => {
+  const KEYS = {
+    items: [
+      { id: 'id-a', label: 'Anthropic', place: 'api.anthropic.com', inUse: true as const },
+      { id: 'id-b', label: 'OpenAI, work', place: 'api.openai.com' },
+    ],
+    old: [{ provider: 'openai-compatible' as const, own: 'api.openai.com' }],
+  };
 
+  function withKeys() {
+    const done: string[] = [];
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        keys: {
+          add: () => done.push('add'),
+          use: (id) => done.push(`use ${id}`),
+          remove: (id) => done.push(`remove ${id}`),
+          rename: (id) => done.push(`rename ${id}`),
+          keepOld: (provider, place) => done.push(`keep ${provider} ${place}`),
+          removeOld: (provider) => done.push(`remove old ${provider}`),
+        },
+      },
+    });
+    return { controller, done };
+  }
+  const told = (port: ReturnType<typeof page>) => port.posted.filter((one) => one.type === 'keys');
+
+  it('are told to a page that opens and whenever they change, without any part of a key', async () => {
+    const { controller } = withKeys();
+    controller.setKeys(KEYS);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    expect(told(port)).toEqual([{ type: 'keys', keys: KEYS }]);
+
+    controller.setKeys({ items: [], old: [] });
+    expect(told(port).at(-1)).toEqual({ type: 'keys', keys: { items: [], old: [] } });
+  });
+
+  it('are shown when asked for, also to a page that opens later or before the keys are known, once', async () => {
+    const { controller } = withKeys();
+    controller.showKeys();
     const first = page(controller);
     controller.attach(first);
     await settle();
+    // Not known yet: nothing to show.
+    expect(told(first)).toEqual([]);
+
+    controller.setKeys(KEYS);
+    expect(told(first)).toEqual([{ type: 'keys', keys: KEYS, open: true }]);
+    controller.setKeys(KEYS);
+    expect(told(first).at(-1)).toEqual({ type: 'keys', keys: KEYS });
+
+    controller.showKeys();
+    expect(told(first).at(-1)).toEqual({ type: 'keys', keys: KEYS, open: true });
+
+    controller.detach();
+    controller.showKeys();
     const second = page(controller);
     controller.attach(second);
     await settle();
+    expect(told(second)).toEqual([{ type: 'keys', keys: KEYS, open: true }]);
+  });
 
-    expect(first.posted.filter((one) => one.type === 'keyForm')).toHaveLength(1);
-    expect(second.posted.filter((one) => one.type === 'keyForm')).toHaveLength(0);
+  it('take from a page only the id of a key it was told of, and never a key or an address', async () => {
+    const { controller, done } = withKeys();
+    controller.setKeys(KEYS);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    controller.handle(port, { type: 'addKey', key: 'k-1', address: 'https://elsewhere.example' });
+    controller.handle(port, { type: 'useKey', id: 'id-b' });
+    controller.handle(port, { type: 'removeKey', id: 'id-a' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
+    // Not keys the page was told of.
+    controller.handle(port, { type: 'useKey', id: 'id-of-another' });
+    controller.handle(port, { type: 'removeKey', id: 5 });
+    controller.handle(port, { type: 'useKey' });
+
+    expect(done).toEqual(['add', 'use id-b', 'remove id-a', 'rename id-a']);
+  });
+
+  it('take where a key of an earlier version belongs only as one of three words', async () => {
+    const { controller, done } = withKeys();
+    controller.setKeys(KEYS);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    controller.handle(port, { type: 'keepOldKey', provider: 'openai-compatible', place: 'own' });
+    controller.handle(port, { type: 'keepOldKey', provider: 'openai-compatible', place: 'other' });
+    controller.handle(port, { type: 'removeOldKey', provider: 'openai-compatible' });
+    // Nothing was suggested for this key, no such key is there, and an address is no place.
+    controller.handle(port, {
+      type: 'keepOldKey',
+      provider: 'openai-compatible',
+      place: 'suggested',
+    });
+    controller.handle(port, { type: 'keepOldKey', provider: 'anthropic', place: 'own' });
+    controller.handle(port, { type: 'removeOldKey', provider: 'anthropic' });
+    controller.handle(port, {
+      type: 'keepOldKey',
+      provider: 'openai-compatible',
+      place: 'https://elsewhere.example',
+    });
+
+    expect(done).toEqual([
+      'keep openai-compatible own',
+      'keep openai-compatible other',
+      'remove old openai-compatible',
+    ]);
   });
 });
 
