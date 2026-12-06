@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { openBuiltinTools } from './builtinTools.js';
+import { runCommandTool } from './commandTools.js';
 import { ReadLedger } from './fileTools.js';
 import { SnapshotChanges } from './snapshotChanges.js';
 import type { Snapshot } from './snapshotStore.js';
@@ -139,7 +140,10 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     await work.edit('a.txt', 'one', 'edited');
     await work.edit('b.txt', 'two', 'TWO');
     await work.run('node change.js');
+    // The tool goes on from what the command left in the file.
+    await work.edit('a.txt', 'ONE', 'last');
     work.changes.end('t1');
+    expect(work.text('a.txt')).toBe('last\n');
 
     await work.back('t1');
 
@@ -242,9 +246,100 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
   });
 });
 
+describe('what the person did while a turn ran', SLOW, () => {
+  it("is not the turn's: beside a command, it is not listed and never taken back", async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n', 'mine.txt': 'v1\n' });
+
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    // The person saves a file and makes one, before and after the command.
+    work.write('mine.txt', 'v2\n');
+    await work.run('node change.js');
+    work.write('notes.txt', 'notes\n');
+    work.changes.end('t1');
+
+    expect(await work.kept('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+    await work.back('t1');
+    expect(work.text('mine.txt')).toBe('v2\n');
+    expect(work.text('notes.txt')).toBe('notes\n');
+    expect(work.text('a.txt')).toBe('one\n');
+  });
+
+  it("is not the turn's in a turn that only edits", async () => {
+    const work = await project({ 'a.txt': 'one\n', 'mine.txt': 'v1\n' });
+
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    work.write('mine.txt', 'v2\n');
+    work.write('notes.txt', 'notes\n');
+    work.changes.end('t1');
+
+    expect(await work.back('t1')).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(work.text('mine.txt')).toBe('v2\n');
+    expect(work.has('notes.txt')).toBe(true);
+  });
+
+  it('keeps a file the turn edited from being put back, when the person wrote to it as well', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    await work.edit('b.txt', 'two', 'TWO');
+    work.write('a.txt', 'edited\nand a line of the person\n');
+    work.changes.end('t1');
+
+    expect(await work.back('t1')).toEqual([
+      { path: 'a.txt', state: 'left', why: 'it was changed by something else during the turn' },
+      { path: 'b.txt', state: 'restored' },
+    ]);
+    expect(work.text('a.txt')).toBe('edited\nand a line of the person\n');
+  });
+});
+
+describe('folders of the workspace that lie in one another', SLOW, () => {
+  it('answer for a file once, by the innermost folder', async () => {
+    made += 1;
+    const root = join(base, `work${String(made)}`);
+    mkdirSync(join(root, 'sub'), { recursive: true });
+    writeFileSync(join(root, 'sub', 'a.txt'), 'one\n');
+    writeFileSync(join(root, 'sub', 'gone.txt'), 'old\n');
+    writeFileSync(join(root, 'sub', 'change.js'), CHANGE);
+    const set = await openBuiltinTools({ folders: [join(root, 'sub'), root] }, undefined, {
+      changes: true,
+      commands: true,
+      snapshots: join(base, `snapshots${String(made)}`),
+    });
+    const own = set.forConversation();
+    const changes = own.changes as SnapshotChanges;
+    const signal = new AbortController().signal;
+    const command = own.tools.find((one) => one.definition.name === 'run_command');
+
+    changes.begin('t1');
+    const proposal = await command?.prepare?.({ command: 'node change.js' }, signal);
+    if (proposal === undefined || !('apply' in proposal)) {
+      throw new Error('no command was worked out');
+    }
+    await proposal.apply(signal);
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    if (typeof kept === 'string') {
+      throw new Error(kept);
+    }
+    expect(kept.files.map((one) => one.path).sort()).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+    const done = await changes.undo('t1', kept.stamp, []);
+    expect(typeof done === 'string' ? done : done.map((one) => one.state).sort()).toEqual([
+      'removed',
+      'restored',
+      'restored',
+    ]);
+    expect(readFileSync(join(root, 'sub', 'a.txt'), 'utf8')).toBe('one\n');
+  });
+});
+
 describe('when snapshots are taken', () => {
   /** A store that counts, and holds nothing. */
-  function counting() {
+  function counting(take?: (call: number) => Promise<Snapshot>) {
     const snapshot: Snapshot = { id: 'a'.repeat(40), tooLarge: [], leftOut: [] };
     const calls = { take: 0 };
     const changes = new SnapshotChanges(
@@ -255,17 +350,19 @@ describe('when snapshots are taken', () => {
           store: {
             take: () => {
               calls.take += 1;
-              return Promise.resolve(snapshot);
+              return take?.(calls.take) ?? Promise.resolve(snapshot);
             },
-            changed: () => Promise.resolve([]),
+            changed: () => Promise.resolve([{ path: 'a.txt', kind: 'modified' as const }]),
             restore: () => Promise.resolve([]),
             covers: () => Promise.resolve(true),
           },
         },
       ],
       new ReadLedger(),
+      undefined,
+      50,
     );
-    return { calls, changes };
+    return { calls, changes, snapshot };
   }
 
   it('none for a turn that changes nothing', async () => {
@@ -278,31 +375,109 @@ describe('when snapshots are taken', () => {
     expect(calls.take).toBe(0);
   });
 
-  it('one before the first change however many follow, and one when the turn has ended', async () => {
+  it('one before the first change however many are worked out, and none more when none was made', async () => {
     const { calls, changes } = counting();
 
     changes.begin('t1');
-    await Promise.all([
-      changes.canKeep(join(base, 'a.txt')),
-      changes.beforeChange(),
-      changes.canKeep(join(base, 'b.txt')),
-    ]);
-    expect(calls.take).toBe(1);
+    await Promise.all([changes.canKeep(join(base, 'a.txt')), changes.canKeep(join(base, 'b.txt'))]);
     changes.end('t1');
-    await changes.files('t1');
 
+    expect(await changes.files('t1')).toBe('nothing-kept');
+    expect(calls.take).toBe(1);
+  });
+
+  it('one after each command, and one when the turn has ended', async () => {
+    const { calls, changes } = counting();
+
+    changes.begin('t1');
+    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
+    // Before the turn and after the command.
     expect(calls.take).toBe(2);
+    await changes.aroundCommand(() => Promise.resolve('ran'));
+    // Before and after the second command.
+    expect(calls.take).toBe(4);
+    changes.end('t1');
+
+    expect(await changes.files('t1')).toMatchObject({ files: [{ path: 'a.txt' }] });
+    expect(calls.take).toBe(5);
   });
 
   it('none outside a turn, and a change is then one that cannot be taken back', async () => {
     const { calls, changes } = counting();
 
     expect(await changes.canKeep(join(base, 'a.txt'))).toBe(false);
+    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
     expect(calls.take).toBe(0);
+  });
+
+  it('a snapshot that fails makes a change one that cannot be taken back, and is tried again', async () => {
+    const { changes, snapshot } = counting((call) =>
+      call === 1 ? Promise.reject(new Error('held')) : Promise.resolve(snapshot),
+    );
+
+    changes.begin('t1');
+
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(false);
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
+  });
+
+  it('a command runs also when no snapshot can be taken', async () => {
+    const { changes } = counting(() => Promise.reject(new Error('held')));
+
+    changes.begin('t1');
+    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
+    changes.end('t1');
+
+    expect(await changes.files('t1')).toBe('nothing-kept');
+  });
+
+  it('a snapshot that takes long does not hold a change up: it cannot be taken back, the next can', async () => {
+    let finish: (taken: Snapshot) => void = () => undefined;
+    const { changes, snapshot } = counting(
+      () =>
+        new Promise<Snapshot>((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    changes.begin('t1');
+
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(false);
+    finish(snapshot);
+    expect(await changes.canKeep(join(base, 'a.txt'))).toBe(true);
   });
 });
 
-describe('without a place for snapshots', () => {
+describe('a command that only looks', () => {
+  it('runs without snapshots around it, and any other runs between them', async () => {
+    const around: string[] = [];
+    const tool = runCommandTool(
+      { root: base },
+      {
+        shell: 'posix',
+        run: () => Promise.resolve({ ended: 'exited', exitCode: 0, output: '', truncated: false }),
+        around: (run) => {
+          around.push('around');
+          return run();
+        },
+      },
+    );
+    const signal = new AbortController().signal;
+    const apply = async (command: string): Promise<void> => {
+      const proposal = await tool.prepare?.({ command }, signal);
+      if (proposal !== undefined && 'apply' in proposal) {
+        await proposal.apply(signal);
+      }
+    };
+
+    await apply('ls');
+    expect(around).toEqual([]);
+    await apply('node change.js');
+    expect(around).toEqual(['around']);
+  });
+});
+
+describe('without a usable place for snapshots', () => {
   it('what a turn changed is kept in memory, as before', async () => {
     const root = join(base, 'plain');
     mkdirSync(root);
@@ -310,5 +485,18 @@ describe('without a place for snapshots', () => {
     const set = await openBuiltinTools({ folders: [root] }, undefined, { changes: true });
 
     expect(set.forConversation().changes).toBeInstanceOf(TurnChanges);
+  });
+
+  it('a place inside the workspace is not used, and nothing is made there', async () => {
+    const root = join(base, 'holds-place');
+    mkdirSync(root);
+
+    const set = await openBuiltinTools({ folders: [root] }, undefined, {
+      changes: true,
+      snapshots: join(root, 'storage', 'snapshots'),
+    });
+
+    expect(set.forConversation().changes).toBeInstanceOf(TurnChanges);
+    expect(existsSync(join(root, 'storage'))).toBe(false);
   });
 });

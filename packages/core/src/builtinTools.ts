@@ -9,7 +9,7 @@ import { ReadLedger, readFileTool } from './fileTools.js';
 import { listFilesTool, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
 import { SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
-import { SnapshotStore } from './snapshotStore.js';
+import { SnapshotStore, liesIn } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 import { Workspace } from './workspace.js';
 
@@ -105,6 +105,13 @@ async function openSnapshots(
 ): Promise<readonly SnapshotFolder[] | undefined> {
   const folders: SnapshotFolder[] = [];
   try {
+    // Looked at before a store is made: none may lie in a folder of the workspace.
+    for (const { root } of workspace.folders) {
+      if (await liesIn(root, place)) {
+        log('snapshots are off: their place lies in the workspace');
+        return undefined;
+      }
+    }
     for (const { root, folder } of workspace.folders) {
       const name = createHash('sha256').update(root).digest('hex').slice(0, 32);
       const store = await SnapshotStore.open(join(place, name), root);
@@ -178,7 +185,9 @@ export async function openBuiltinTools(
               runCommandTool(workspace, {
                 shell: systemShell(platform),
                 // What a command changes is found by the snapshots around it.
-                ...(bySnapshots === undefined ? {} : { before: () => bySnapshots.beforeChange() }),
+                ...(bySnapshots === undefined
+                  ? {}
+                  : { around: (run) => bySnapshots.aroundCommand(run) }),
               }),
             ]
           : []),

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -105,6 +105,32 @@ interface RawChange extends ChangedPath {
   readonly afterId: string;
 }
 
+/**
+ * Whether a place lies in a folder, or is the folder, as the disk resolves
+ * both. The place need not be there yet: what is there of the way to it is
+ * resolved, and the rest is taken as written.
+ */
+export async function liesIn(folder: string, place: string): Promise<boolean> {
+  let there = place;
+  const rest: string[] = [];
+  let real: string | undefined;
+  while (real === undefined) {
+    try {
+      real = await realpath(there);
+    } catch {
+      const up = dirname(there);
+      if (up === there) {
+        // Nothing of the way is there: nothing can be said, so nothing is made.
+        return true;
+      }
+      rest.unshift(relative(up, there));
+      there = up;
+    }
+  }
+  const between = relative(await realpath(folder), join(real, ...rest));
+  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
+}
+
 /** The stores that are open, each once for its place: a store has one index. */
 const opened = new Map<string, SnapshotStore>();
 
@@ -141,10 +167,13 @@ export class SnapshotStore {
     if (!isAbsolute(store) || !isAbsolute(folder)) {
       throw new Error('a snapshot store and its folder are whole paths');
     }
+    // Looked at before anything is made: nothing of a store is ever put into the folder.
+    if (await liesIn(folder, store)) {
+      throw new Error('a snapshot store lies outside the folder it keeps');
+    }
     await mkdir(store, { recursive: true });
     const [realStore, realFolder] = [await realpath(store), await realpath(folder)];
-    const between = relative(realFolder, realStore);
-    if (between === '' || (!between.startsWith('..') && !isAbsolute(between))) {
+    if (await liesIn(realFolder, realStore)) {
       throw new Error('a snapshot store lies outside the folder it keeps');
     }
     const known = opened.get(realStore);
