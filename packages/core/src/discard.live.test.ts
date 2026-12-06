@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { type LoopEvent, runTurn } from './agentLoop.js';
 import { createAnthropicModel } from './anthropic.js';
@@ -11,9 +11,9 @@ import { SnapshotChanges } from './snapshotChanges.js';
 // It gives the model a small project and the tools of iCode with snapshots
 // on, and asks it to run a script of the project that changes files and to
 // edit one file itself. Then the turn is taken back, as a person does who
-// was shown the files and ticked those a command changed, and the project
-// must be as it was. A command that runs one script of the project with
-// Node is accepted here; any other is refused.
+// was shown the files and ticked those a command changed, and every file of
+// the project must be as it was. Only the one command and a change to the
+// one file that were asked for are accepted here; anything else is refused.
 // It is skipped unless both variables are set:
 //
 //   ICODE_LIVE_TESTS=1 ANTHROPIC_API_KEY=<key> npx vitest run packages/core/src/discard.live.test.ts
@@ -85,8 +85,12 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         onEvent,
         approve: (question) => {
           const ask = question.ask as { command?: unknown; path?: unknown };
-          // Nobody reads the commands of this run first, so only one kind is let through.
-          const accept = typeof ask.command !== 'string' || /^node [\w.]+$/.test(ask.command);
+          // Nobody reads what this run asks for first, so only what the
+          // message asked for is let through.
+          const accept =
+            typeof ask.command === 'string'
+              ? ask.command === 'node build.js'
+              : ask.path === 'title.txt';
           asked.push(
             `${question.name}: ${JSON.stringify(ask.command ?? ask.path)}${accept ? '' : ' (refused)'}`,
           );
@@ -95,6 +99,10 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
       });
       changes.end('t1');
       const turnMs = Date.now() - started;
+      // Told before anything is held: a run that fails is the one to read.
+      process.stderr.write(
+        `live asked:\n  ${asked.join('\n  ')}\nlive end: ${JSON.stringify(outcome.end)}\nlive usage: ${JSON.stringify(usage)}\n`,
+      );
 
       // What the turn did, before it is taken back.
       const after = {
@@ -107,16 +115,14 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         throw new Error(`nothing can be taken back: ${kept}`);
       }
       const listed = kept.files
-        .map(
-          (one) => `${one.path.split(sep).join('/')}${one.uncertain === true ? ' (command)' : ''}`,
-        )
+        .map((one) => `${one.path}${one.uncertain === true ? ' (command)' : ''}`)
         .sort();
       const undoing = Date.now();
       const undone = await changes.undo('t1', kept.stamp, [], true);
       const undoMs = Date.now() - undoing;
 
       process.stderr.write(
-        `live asked:\n  ${asked.join('\n  ')}\nlive end: ${JSON.stringify(outcome.end)}\nlive kept: ${listed.join(', ')}\nlive undone: ${JSON.stringify(undone)}\nlive times: turn ${String(turnMs)} ms, undo ${String(undoMs)} ms\nlive usage: ${JSON.stringify(usage)}\n`,
+        `live kept: ${listed.join(', ')}\nlive undone: ${JSON.stringify(undone)}\nlive times: turn ${String(turnMs)} ms, undo ${String(undoMs)} ms\n`,
       );
 
       expect(outcome.end).toEqual({ kind: 'reply', reason: 'end' });
@@ -126,14 +132,19 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         result: true,
       });
       expect(listed).toEqual(['notes.txt (command)', 'out/result.txt (command)', 'title.txt']);
-      // The project is as it was before the message.
+      // Every file of the project is as it was before the message.
       for (const [name, content] of Object.entries(FILES)) {
         expect(readFileSync(join(folder, name), 'utf8'), name).toBe(content);
       }
       expect(existsSync(join(folder, 'out', 'result.txt'))).toBe(false);
     } finally {
-      rmSync(folder, { recursive: true, force: true });
-      rmSync(place, { recursive: true, force: true });
+      for (const made of [folder, place]) {
+        try {
+          rmSync(made, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch {
+          // What the test found is told, and not that a folder was still held.
+        }
+      }
     }
   });
 });
