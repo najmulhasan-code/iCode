@@ -95,26 +95,53 @@ function isThisComputer(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
-/** What is wrong with the address of a server a person typed, or nothing. */
+/** Letters, digits and signs of the plain alphabet, with no space and nothing unseen. */
+const PLAIN = /^[!-~]+$/;
+/** What cannot be seen, or breaks a line. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** The longest name a host has. */
+const MAX_HOST = 253;
+
+/**
+ * What is wrong with the address of a server a person typed, or nothing.
+ *
+ * An address is taken only when the host a person reads in it is the host
+ * a request goes to. A letter of another alphabet, a sign that looks like
+ * a slash or a number written another way can make the two differ, so the
+ * address is plain characters, and its host is spelled as it is read here.
+ */
 export function addressProblem(typed: string): string | undefined {
   const address = typed.trim();
+  const begins = /^(https?):\/\/([^/]*)/i.exec(address);
+  if (begins === null) {
+    return 'The address of a server begins with https://.';
+  }
+  if (!PLAIN.test(address) || address.includes('\\')) {
+    return 'The address of a server is written in plain letters, digits and signs, without spaces.';
+  }
   let url: URL;
   try {
     url = new URL(address);
   } catch {
-    return 'The address of a server begins with https://.';
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return 'The address of a server begins with https://.';
+    return 'This is not the address of a server.';
   }
   if (
     address.length > MAX_ADDRESS ||
+    address.includes('@') ||
     url.username !== '' ||
     url.password !== '' ||
     address.includes('?') ||
     address.includes('#')
   ) {
     return 'The address of a server holds no user name, password, query or fragment.';
+  }
+  if (url.hostname === '' || url.hostname.length > MAX_HOST) {
+    return 'This is not the address of a server.';
+  }
+  const written = (begins[2] ?? '').toLowerCase();
+  const usual = url.protocol === 'https:' ? '443' : '80';
+  if (written !== url.host && written !== `${url.host}:${usual}`) {
+    return `This would be sent to ${url.host}. Write the host that way if you mean it.`;
   }
   // The key travels with every request. The core refuses the same.
   if (url.protocol === 'http:' && !isThisComputer(url.hostname)) {
@@ -123,9 +150,15 @@ export function addressProblem(typed: string): string | undefined {
   return undefined;
 }
 
-/** An address as it is kept: without spaces around it and without slashes at its end. */
+/**
+ * An address as it is kept: without spaces around it, without slashes at
+ * its end, and with its beginning and its host in small letters, which is
+ * how they are read anyway.
+ */
 export function writtenAddress(typed: string): string {
-  return typed.trim().replace(/\/+$/, '');
+  const address = typed.trim().replace(/\/+$/, '');
+  const begins = /^https?:\/\/[^/]*/i.exec(address);
+  return begins === null ? address : `${begins[0].toLowerCase()}${address.slice(begins[0].length)}`;
 }
 
 /** The host of an address, and never more of it: a path could hold a name. */
@@ -162,7 +195,7 @@ export function labelProblem(typed: string): string | undefined {
   if (label.length > MAX_LABEL) {
     return `A name has at most ${String(MAX_LABEL)} characters.`;
   }
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) {
+  if (UNSEEN.test(label)) {
     return 'A name is one line of plain text.';
   }
   return undefined;
@@ -170,6 +203,16 @@ export function labelProblem(typed: string): string | undefined {
 
 function isText(value: unknown, most: number): value is string {
   return typeof value === 'string' && value !== '' && value.length <= most;
+}
+
+/** A key as it may be saved: plain characters only, so nothing unseen travels with it. */
+function isKey(value: unknown): value is string {
+  return isText(value, MAX_KEY) && PLAIN.test(value);
+}
+
+/** The name of a model as it may be kept. */
+function isModel(value: unknown): value is string {
+  return isText(value, MAX_MODEL) && !UNSEEN.test(value);
 }
 
 /** The record a secret holds, when it is one that can be used. */
@@ -237,7 +280,7 @@ export class Connections {
         isText(label, MAX_LABEL) && labelProblem(label) === undefined
           ? label
           : nameFor(record.provider, record.address),
-      ...(isText(model, MAX_MODEL) ? { model } : {}),
+      ...(isModel(model) ? { model } : {}),
     };
   }
 
@@ -309,7 +352,8 @@ export class Connections {
 
   /**
    * Saves a key for an address as a record of its own. Nothing that was
-   * saved before is changed. The record is read back before it counts.
+   * saved before is changed. The record is read back before it counts, and
+   * one that does not read back as it was written is taken away again.
    *
    * @throws when the record could not be written or read back. Then nothing new is listed.
    */
@@ -320,7 +364,7 @@ export class Connections {
     model?: string,
   ): Promise<ConnectionInfo> {
     const written = writtenAddress(address);
-    if (addressProblem(written) !== undefined || !isText(key, MAX_KEY)) {
+    if (addressProblem(written) !== undefined || !isKey(key)) {
       throw new Error('not a key and an address that can be saved');
     }
     const taken = new Set((await this.list()).map((one) => one.label));
@@ -338,6 +382,8 @@ export class Connections {
     );
     const record = await this.#read(id);
     if (record?.key !== key || record.address !== written || record.provider !== provider) {
+      // Only what was written just now, under an id nothing else has.
+      await Promise.resolve(this.#host.secrets.delete(name)).catch(() => undefined);
       throw new Error('the record could not be read back');
     }
     // A name that tells it from the others. It decides nothing.
@@ -353,7 +399,7 @@ export class Connections {
     if (label !== base) {
       await beside(LABEL, label);
     }
-    if (isText(model, MAX_MODEL)) {
+    if (isModel(model)) {
       await beside(MODEL, model);
     }
     return this.#info(record);
@@ -395,7 +441,7 @@ export class Connections {
 
   /** Keeps the model the person chose with a saved key. */
   async keepModel(id: string, model: string): Promise<void> {
-    if ((await this.#read(id)) === undefined || !isText(model, MAX_MODEL)) {
+    if ((await this.#read(id)) === undefined || !isModel(model)) {
       throw new Error('the key is no longer saved');
     }
     await this.#host.secrets.store(`${MODEL}${id}`, model);

@@ -1091,7 +1091,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
               >
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate">{item.label}</span>
-                  <span className="truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                  <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
                     {item.place}
                   </span>
                 </span>

@@ -1,5 +1,5 @@
 import type { ModelProvider, StopReason } from '@icode/protocol';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
@@ -13,7 +13,8 @@ import {
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
 import { type KeyPlace, enterKey, latestOnly } from './apiKeyFlow';
-import { Connections, addressProblem, hostOf, labelProblem, ownAddress } from './connections';
+import { Connections, hostOf, ownAddress, writtenAddress } from './connections';
+import { KeyActions, oneAtATime } from './keyActions';
 import { CoreProcess } from './coreProcess';
 import {
   isKnownModels,
@@ -231,19 +232,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           act(addKey);
         },
         use: (id) => {
-          act(() => useKey(id));
+          act(() => actions.use(id));
         },
         remove: (id) => {
-          act(() => removeKey(id));
+          act(() => actions.remove(id));
         },
         rename: (id) => {
-          act(() => renameKey(id));
+          act(() => actions.rename(id));
         },
         keepOld: (provider, place) => {
-          act(() => keepOldKey(provider, place));
+          act(() => actions.keepOld(provider, place));
         },
         removeOld: (provider) => {
-          act(() => removeOldKey(provider));
+          act(() => actions.removeOld(provider));
         },
       },
       models: {
@@ -256,8 +257,16 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // What the lists of providers taught, kept by the editor for this
   // extension: the names of models, never anything that decides where a
   // key is sent.
+  // The names of the models a server offers are kept for the next start,
+  // under a name that does not spell the address: its path may hold a name.
   const knownName = (provider: ModelProvider, address: string): string =>
-    `icode.models ${provider} ${address}`;
+    `icode.models.${createHash('sha256').update(`${provider} ${address}`).digest('hex')}`;
+  for (const name of context.globalState.keys()) {
+    // Lists an earlier version kept under the address itself.
+    if (name.startsWith('icode.models ')) {
+      void context.globalState.update(name, undefined);
+    }
+  }
   const known = (provider: ModelProvider, address: string) => {
     const kept: unknown = context.globalState.get(knownName(provider, address));
     return isKnownModels(kept) ? kept : undefined;
@@ -310,53 +319,55 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       panel.setKeys(told.keys);
     },
   );
-  // What the person asks of their keys is done one after another, so that
-  // the steps of two never mix. Nothing that goes wrong with one keeps the
-  // next from running.
-  let acts: Promise<void> = Promise.resolve();
-  const act = (what: () => Promise<void>): void => {
-    acts = acts
-      .then(what)
-      .catch(() => {
-        void vscode.window.showWarningMessage('iCode could not do that with your keys.');
-      })
-      .then(tellAccess);
-  };
+  // What the person asks of their keys is done one at a time, and the
+  // panel is told of the keys again after each.
+  const act = oneAtATime(tellAccess, () => {
+    void vscode.window.showWarningMessage('iCode could not do that with your keys.');
+  });
   const warn = (message: string): void => void vscode.window.showWarningMessage(message);
-  /** The address of a server, typed in a box of the editor. */
+  /** The address of a server, typed in a box of the editor, which names the host it reads. */
   const askAddress = (problem: (typed: string) => string | undefined) =>
     vscode.window.showInputBox({
       title: 'iCode: address of the server',
       prompt: 'The key will be sent only to this address.',
       placeHolder: 'https://',
       ignoreFocusOut: true,
-      validateInput: (typed) => (typed.trim() === '' ? undefined : problem(typed)),
+      validateInput: (typed) => {
+        if (typed.trim() === '') {
+          return undefined;
+        }
+        return (
+          problem(typed) ?? {
+            message: `The key will be sent to ${hostOf(writtenAddress(typed))}.`,
+            severity: vscode.InputBoxValidationSeverity.Info,
+          }
+        );
+      },
     });
-  /** Makes a saved key the one in use here, and says so when messages now go elsewhere. */
-  const switchTo = async (id: string): Promise<void> => {
-    const before = await keys.inUse();
-    if (!(await keys.use(id))) {
-      warn('This key is no longer saved.');
-      return;
-    }
-    const now = await keys.inUse();
-    if (
-      before !== undefined &&
-      now !== undefined &&
-      before.connection.address !== now.connection.address
-    ) {
-      // A chat that is continued is sent whole to where its next message goes.
-      void vscode.window.showInformationMessage(
-        `"${now.info.label}" is now in use in this window. Messages, and a chat you continue, go to ${hostOf(now.connection.address)}.`,
-      );
-    }
-    // Another key may be listed where the one before was refused.
-    tried.clear();
-    if (now?.connection.provider === 'openai-compatible' && now.info.model === undefined) {
-      // Such a server has no model that is used when none is chosen.
-      void late.choice?.open();
-    }
-  };
+  const actions = new KeyActions({
+    keys,
+    confirm: async (question, detail, button) =>
+      (await vscode.window.showWarningMessage(question, { modal: true, detail }, button)) ===
+      button,
+    say: (message) => void vscode.window.showInformationMessage(message),
+    warn,
+    askAddress,
+    askName: (about, now, problem) =>
+      vscode.window.showInputBox({
+        title: 'iCode: name of the saved key',
+        prompt: `A name for the key for ${about}.`,
+        value: now,
+        validateInput: problem,
+      }),
+    chosen: (now) => {
+      // Another key may be listed where the one before was refused.
+      tried.clear();
+      if (now.connection.provider === 'openai-compatible' && now.info.model === undefined) {
+        // Such a server has no model that is used when none is chosen.
+        void late.choice?.open();
+      }
+    },
+  });
   /** The key is pasted into the password box of the editor, which no page can read. */
   const addKey = async (): Promise<void> => {
     const added = await enterKey({
@@ -380,21 +391,23 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           },
         }),
       askPlace: async () => {
+        // The first line is the one Enter takes. It is one that sends
+        // nothing before the person has typed an address.
         const places: (vscode.QuickPickItem & { place: KeyPlace })[] = [
           {
-            label: 'OpenAI',
-            description: hostOf(ownAddress('openai-compatible')),
-            place: 'openai',
-          },
-          {
-            label: 'Another server, in the OpenAI format',
+            label: 'A server in the OpenAI format',
             description: 'You give its address',
             place: 'openai-server',
           },
           {
-            label: 'Another server, in the Anthropic format',
+            label: 'A server in the Anthropic format',
             description: 'You give its address',
             place: 'anthropic-server',
+          },
+          {
+            label: 'OpenAI',
+            description: hostOf(ownAddress('openai-compatible')),
+            place: 'openai',
           },
         ];
         const picked = await vscode.window.showQuickPick(places, {
@@ -409,104 +422,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       warn,
     });
     if (added !== undefined) {
-      await switchTo(added.id);
-    }
-  };
-  const useKey = (id: string): Promise<void> => switchTo(id);
-  const removeKey = async (id: string): Promise<void> => {
-    const saved = (await keys.list()).find((one) => one.id === id);
-    if (saved === undefined) {
-      return;
-    }
-    const answer = await vscode.window.showWarningMessage(
-      `Remove the saved key "${saved.label}" for ${hostOf(saved.address)}?`,
-      {
-        modal: true,
-        detail:
-          'iCode forgets the key. The key itself stays valid until you revoke it at the provider.',
-      },
-      'Remove',
-    );
-    if (answer !== 'Remove') {
-      return;
-    }
-    try {
-      await keys.remove(id);
-    } catch {
-      warn(`The key "${saved.label}" could not be removed.`);
-    }
-  };
-  const renameKey = async (id: string): Promise<void> => {
-    const saved = (await keys.list()).find((one) => one.id === id);
-    if (saved === undefined) {
-      return;
-    }
-    const label = await vscode.window.showInputBox({
-      title: 'iCode: name of the saved key',
-      prompt: `A name for the key for ${hostOf(saved.address)}.`,
-      value: saved.label,
-      validateInput: labelProblem,
-    });
-    if (label !== undefined && labelProblem(label) === undefined) {
-      await keys.rename(id, label);
-    }
-  };
-  const OLD_NAMES = { anthropic: 'Anthropic', 'openai-compatible': 'OpenAI or another server' };
-  const keepOldKey = async (
-    provider: ModelProvider,
-    place: 'suggested' | 'own' | 'other',
-  ): Promise<void> => {
-    const old = (await keys.oldKeys()).find((one) => one.provider === provider);
-    if (old === undefined) {
-      return;
-    }
-    let address: string | undefined;
-    if (place === 'suggested') {
-      address = old.suggested;
-    } else if (place === 'own') {
-      address = ownAddress(provider);
-    } else {
-      address = await askAddress(addressProblem);
-    }
-    if (address === undefined || addressProblem(address) !== undefined) {
-      return;
-    }
-    // Asked by the editor itself, with the whole address: from here on the key is sent there.
-    const answer = await vscode.window.showInformationMessage(
-      `Use the key saved by an earlier version (${OLD_NAMES[provider]}) for this address?`,
-      { modal: true, detail: `${address.trim()}\n\nThe key will be sent only to this address.` },
-      'Use it there',
-    );
-    if (answer !== 'Use it there') {
-      return;
-    }
-    let kept;
-    try {
-      kept = await keys.keepOldKey(provider, address);
-    } catch {
-      warn('The key could not be saved. It is as it was.');
-      return;
-    }
-    if ((await keys.inUse()) === undefined) {
-      await switchTo(kept.id);
-    }
-  };
-  const removeOldKey = async (provider: ModelProvider): Promise<void> => {
-    const answer = await vscode.window.showWarningMessage(
-      `Remove the key saved by an earlier version (${OLD_NAMES[provider]})?`,
-      {
-        modal: true,
-        detail:
-          'iCode forgets the key. The key itself stays valid until you revoke it at the provider.',
-      },
-      'Remove',
-    );
-    if (answer === 'Remove') {
-      try {
-        await keys.removeOldKey(provider);
-      } catch {
-        warn('The key could not be removed.');
-      }
+      await actions.use(added.id);
     }
   };
   late.choice = new ModelChoice({

@@ -85,8 +85,33 @@ describe('the address of a server', () => {
     );
   });
 
-  it('is kept without spaces around it and slashes at its end', () => {
+  it('is kept without spaces around it and slashes at its end, its host in small letters', () => {
     expect(writtenAddress(' https://models.example/v1// ')).toBe('https://models.example/v1');
+    expect(addressProblem('HTTPS://Models.Example/V1')).toBeUndefined();
+    expect(writtenAddress('HTTPS://Models.Example/V1')).toBe('https://models.example/V1');
+  });
+
+  it('is taken only when the host a person reads in it is the host a request goes to', () => {
+    // Each of these reads as api.openai.com and would be sent somewhere else.
+    for (const sign of ['\u2215', '\u2044', '\u3002', '\u200b', '\u0441', '\t', '\\']) {
+      expect(addressProblem(`https://api.openai.com${sign}v1.other.example/v1`)).toContain(
+        'plain letters',
+      );
+    }
+    expect(addressProblem('https:models.example')).toContain('begins with');
+    expect(addressProblem('https:/models.example')).toContain('begins with');
+    expect(addressProblem('https://@models.example/v1')).toContain('holds no');
+    expect(addressProblem('https://models.example/v1/@x')).toContain('holds no');
+    // A host the editor would read another way is refused with the way it is read.
+    expect(addressProblem('http://127.1/v1')).toContain('sent to 127.0.0.1');
+    expect(addressProblem('http://0x7f.0.0.1/v1')).toContain('sent to 127.0.0.1');
+    expect(addressProblem('https://exa%6dple.com/v1')).toContain('sent to example.com');
+    expect(addressProblem(`https://${'a'.repeat(254)}/v1`)).toContain('not the address');
+    expect(addressProblem('https:///v1')).toBeDefined();
+    // The usual port may be written, and any other is part of the host that is shown.
+    expect(addressProblem('https://models.example:443/v1')).toBeUndefined();
+    expect(addressProblem('https://models.example:8443/v1')).toBeUndefined();
+    expect(addressProblem('http://[::1]:8080/v1')).toBeUndefined();
   });
 });
 
@@ -165,6 +190,51 @@ describe('saved keys', () => {
     await expect(keys.add('openai-compatible', OPENAI_ADDRESS, 'k'.repeat(513))).rejects.toThrow();
 
     expect(stores.secrets.size).toBe(0);
+  });
+
+  it('are not saved with anything unseen in the key', async () => {
+    const { keys, stores } = editor();
+
+    for (const key of [`${KEY_B}\u200b`, `${KEY_B}\n`, `${KEY_B} x`, `${KEY_B}\u00e9`]) {
+      await expect(keys.add('openai-compatible', OPENAI_ADDRESS, key)).rejects.toThrow();
+    }
+
+    expect(stores.secrets.size).toBe(0);
+  });
+
+  it('count only when the record reads back as it was written, and one that does not is taken away', async () => {
+    const { keys, stores, host } = editor();
+    // A storage that keeps something other than what it was given.
+    const secrets = host.secrets as { store: (name: string, value: string) => PromiseLike<void> };
+    secrets.store = (name, value) => {
+      stores.secrets.set(name, value.replace(OPENAI_ADDRESS, 'https://other.example'));
+      return Promise.resolve();
+    };
+
+    await expect(keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B)).rejects.toThrow('read back');
+
+    expect(stores.secrets.size).toBe(0);
+    expect(await keys.list()).toEqual([]);
+  });
+
+  it('never write over a record that is there', async () => {
+    const { keys, stores, host } = editor();
+    const first = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
+    const before = stores.secrets.get(`icode.connection.${first.id}`);
+    (host as { newId: () => string }).newId = () => first.id;
+
+    await expect(keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B)).rejects.toThrow('in use');
+
+    expect(stores.secrets.get(`icode.connection.${first.id}`)).toBe(before);
+  });
+
+  it('leave out a record that is kept under the id of another', async () => {
+    const { keys, stores } = editor();
+    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
+    const record = stores.secrets.get(`icode.connection.${a.id}`) ?? '';
+    stores.secrets.set('icode.connection.id-moved-0000', record);
+
+    expect((await keys.list()).map((one) => one.id)).toEqual([a.id]);
   });
 
   it('list nothing new when a record could not be written', async () => {

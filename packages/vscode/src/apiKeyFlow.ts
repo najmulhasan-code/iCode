@@ -53,7 +53,8 @@ export function keyWords(typed: string): KeyWords {
   // A line of a settings file, or a key in quotes, is not a key: what
   // stands around the key would be sent with it, and would hide whose it
   // is. An equals sign is part of a key only at its end.
-  if (/[\s"'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
+  // Nor is anything that cannot be seen: every key is plain characters.
+  if (!/^[!-~]+$/.test(key) || /["'`]/.test(key) || /=(?!=*$)/.test(key) || /.sk-ant-/.test(key)) {
     return { words: 'Paste the key alone, without a name, quotes or spaces.', ok: false };
   }
   if (key.startsWith('sk-admin-')) {

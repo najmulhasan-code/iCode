@@ -94,6 +94,17 @@ describe('what the password box says of what is typed', () => {
   });
 });
 
+describe('a key with something unseen in it', () => {
+  it('is refused, since every key is plain characters', () => {
+    for (const typed of [`sk-plain\u200b-test`, `sk-plain\u0000test`, `sk-pl\u0430in-test`]) {
+      expect(keyWords(typed)).toEqual({
+        words: 'Paste the key alone, without a name, quotes or spaces.',
+        ok: false,
+      });
+    }
+  });
+});
+
 describe('giving a key', () => {
   it('saves a recognised key for its company at once, and asks nothing more', async () => {
     const anthropic = host({ key: ` ${ANTHROPIC_KEY} ` });
