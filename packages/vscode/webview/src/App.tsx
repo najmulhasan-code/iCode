@@ -32,7 +32,10 @@ import {
   type KeyPlace,
   addressProblem,
   hostOf,
+  ANTHROPIC_ADDRESS,
+  OPENAI_ADDRESS,
   keyWords,
+  nameProblem,
   writtenAddress,
 } from '../../src/keyRules';
 import { CopyButton } from './copy';
@@ -982,6 +985,10 @@ function Sheet({
     // nothing more, wherever the cursor is, also while a reply is running.
     const escape = (event: globalThis.KeyboardEvent): void => {
       if (event.key === 'Escape' && !event.isComposing) {
+        // A line inside the sheet that is typed in is left first, by its own handler.
+        if (event.target instanceof Element && event.target.closest('[data-own-escape]') !== null) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         close.current();
@@ -1090,19 +1097,23 @@ const PLACE_NAMES: Record<KeyPlace, string> = {
  * field is emptied when the key is passed on.
  */
 function KeyForm({
+  taken,
   onSave,
   onCancel,
 }: {
-  onSave: (key: string, place?: KeyPlace, address?: string) => void;
+  /** The hosts that already have a saved key. */
+  taken: readonly string[];
+  onSave: (key: string, place?: KeyPlace, address?: string, name?: string) => void;
   onCancel: () => void;
 }): ReactNode {
   const key = useRef<HTMLInputElement>(null);
   // What is said of the key that is typed, and whether its place is known. Never a part of it.
-  const [said, setSaid] = useState<{ words: string; ok: boolean; known: boolean }>({
+  const [said, setSaid] = useState<{ words: string; ok: boolean; known: boolean; host?: string }>({
     words: '',
     ok: false,
     known: false,
   });
+  const [name, setName] = useState('');
   const [place, setPlace] = useState<KeyPlace | undefined>(undefined);
   const [address, setAddress] = useState('');
   useEffect(() => {
@@ -1112,9 +1123,23 @@ function KeyForm({
   const server = asksPlace && place !== undefined && place !== 'openai';
   const typedAddress = address.trim();
   const wrong = server && typedAddress !== '' ? addressProblem(typedAddress) : undefined;
-  const ready =
+  const placed =
     said.ok &&
     (said.known || place === 'openai' || (server && typedAddress !== '' && wrong === undefined));
+  // Where the key will go, once that is known.
+  const host = !placed
+    ? undefined
+    : said.known
+      ? said.host
+      : place === 'openai'
+        ? hostOf(OPENAI_ADDRESS)
+        : hostOf(writtenAddress(typedAddress));
+  // A name is offered only for a further key of a place: the first needs none to be told apart.
+  const further = host !== undefined && taken.includes(host);
+  const typedName = further ? name.trim() : '';
+  const badName = typedName === '' || host === undefined ? undefined : nameProblem(typedName, host);
+  const ready = placed && badName === undefined;
+  const named = typedName === '' ? undefined : typedName;
   const save = (): void => {
     const field = key.current;
     if (field === null || !ready) {
@@ -1123,11 +1148,11 @@ function KeyForm({
     const value = field.value;
     field.value = '';
     if (said.known) {
-      onSave(value);
+      onSave(value, undefined, undefined, named);
     } else if (server) {
-      onSave(value, place, typedAddress);
+      onSave(value, place, typedAddress, named);
     } else {
-      onSave(value, place);
+      onSave(value, place, undefined, named);
     }
   };
   const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -1159,7 +1184,14 @@ function KeyForm({
           spellCheck={false}
           onChange={(event) => {
             const now = keyWords(event.target.value);
-            setSaid({ ...now, known: now.ok && keyOwner(event.target.value) !== undefined });
+            const owner = now.ok ? keyOwner(event.target.value) : undefined;
+            setSaid({
+              ...now,
+              known: owner !== undefined,
+              ...(owner === undefined
+                ? {}
+                : { host: hostOf(owner === 'anthropic' ? ANTHROPIC_ADDRESS : OPENAI_ADDRESS) }),
+            });
           }}
           onKeyDown={onEnter}
           className={FIELD}
@@ -1213,6 +1245,30 @@ function KeyForm({
             </>
           )}
         </fieldset>
+      )}
+      {further && (
+        <label className="flex flex-col gap-1">
+          <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+            Another key for {host}. Name (optional)
+          </span>
+          <input
+            type="text"
+            aria-label="Name of the key"
+            autoComplete="off"
+            spellCheck={false}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+            onKeyDown={onEnter}
+            className={FIELD}
+          />
+          {badName !== undefined && (
+            <span role="status" className="text-[0.92em] text-[var(--vscode-errorForeground)]">
+              {badName}
+            </span>
+          )}
+        </label>
       )}
       <div className="flex justify-end gap-2">
         <button
@@ -1281,13 +1337,22 @@ function TextLine({
           onChange={(event) => {
             setTyped(event.target.value);
           }}
+          data-own-escape
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if (event.nativeEvent.isComposing) {
+              return;
+            }
+            if (event.key === 'Enter') {
               // Never a message sent by the form around the sheet.
               event.preventDefault();
               if (ready) {
                 onDone(typed.trim());
               }
+            } else if (event.key === 'Escape') {
+              // Only this line is left. The list stays.
+              event.preventDefault();
+              event.stopPropagation();
+              onCancel();
             }
           }}
           className={`${FIELD} min-w-0 flex-1`}
@@ -1320,7 +1385,20 @@ function TextLine({
  * part of a key.
  */
 function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
-  // The earlier key an address is being typed for.
+  // The key that is being named, and the earlier key an address is being typed for.
+  const [naming, setNaming] = useState<string | null>(null);
+  // When a name was saved or left, the cursor goes back to the line of that key.
+  const rows = useRef<HTMLUListElement>(null);
+  const named = useRef<string | null>(null);
+  useEffect(() => {
+    if (naming !== null) {
+      named.current = naming;
+    } else if (named.current !== null) {
+      const id = named.current;
+      named.current = null;
+      rows.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus();
+    }
+  }, [naming]);
   const [placing, setPlacing] = useState<string | null>(null);
   return (
     <div className="flex flex-col p-1">
@@ -1330,39 +1408,68 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
         </p>
       )}
       {keys.items.length > 0 && (
-        <ul aria-label="Saved keys" className="flex flex-col">
+        <ul ref={rows} aria-label="Saved keys" className="flex flex-col">
           {keys.items.map((item) => (
-            <li key={item.id} className="flex items-center gap-0.5">
-              <button
-                type="button"
-                aria-pressed={item.inUse === true}
-                title={item.inUse === true ? 'In use' : 'Use this key'}
-                onClick={() => {
-                  store.useKey(item.id);
-                }}
-                className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
-              >
-                {/* A tick marks the key in use. Its place is kept free on the other lines. */}
-                <span className="flex w-4 shrink-0 justify-center">
-                  {item.inUse === true && <Icon name="check" />}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{item.label}</span>
-                  {/* A server that goes by its host is not named twice. */}
-                  {item.place !== item.label && (
-                    <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                      {item.place}
+            <li key={item.id} className="group flex items-center gap-0.5">
+              {naming === item.id ? (
+                <TextLine
+                  label={`Name of ${item.label}`}
+                  start={item.label}
+                  problem={(typed) => nameProblem(typed, item.place)}
+                  action="Save the name"
+                  onDone={(name) => {
+                    setNaming(null);
+                    store.renameKey(item.id, name);
+                  }}
+                  onCancel={() => {
+                    setNaming(null);
+                  }}
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={item.inUse === true}
+                    data-key={item.id}
+                    title={item.inUse === true ? 'In use' : 'Use this key'}
+                    onClick={() => {
+                      store.useKey(item.id);
+                    }}
+                    className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
+                  >
+                    {/* A tick marks the key in use. Its place is kept free on the other lines. */}
+                    <span className="flex w-4 shrink-0 justify-center">
+                      {item.inUse === true && <Icon name="check" />}
                     </span>
-                  )}
-                </span>
-              </button>
-              <IconButton
-                label={`Remove ${item.label}`}
-                icon="trash"
-                onClick={() => {
-                  store.removeKey(item.id);
-                }}
-              />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{item.label}</span>
+                      {/* A server that goes by its host is not named twice. */}
+                      {item.place !== item.label && (
+                        <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                          {item.place}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  {/* Both shown when the pointer or the keyboard is on the line, so the list reads as names. */}
+                  <span className="flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                    <IconButton
+                      label={`Rename ${item.label}`}
+                      icon="edit"
+                      onClick={() => {
+                        setNaming(item.id);
+                      }}
+                    />
+                    <IconButton
+                      label={`Remove ${item.label}`}
+                      icon="trash"
+                      onClick={() => {
+                        store.removeKey(item.id);
+                      }}
+                    />
+                  </span>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -1575,14 +1682,18 @@ function ModelList({
             }}
           >
             {row.line === undefined ? (
-              <span className="truncate">Use the name "{row.id}"</span>
+              <span className="truncate pl-6">Use the name "{row.id}"</span>
             ) : (
               <>
+                {/* A tick marks the model in use, as it marks the key in use. */}
+                <span className="flex w-4 shrink-0 justify-center self-center">
+                  {row.line.inUse === true && <Icon name="check" />}
+                </span>
                 <span className="truncate">{row.line.name ?? row.line.id}</span>
+                {row.line.inUse === true && <span className="sr-only">, in use, </span>}
                 <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
                   {[
                     ...(row.line.name === undefined ? [] : [row.line.id]),
-                    ...(row.line.inUse === true ? ['in use'] : []),
                     ...(row.line.standard === true ? ['default'] : []),
                   ].join(', ')}
                 </span>
@@ -1675,8 +1786,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         >
           {state.keyForm ? (
             <KeyForm
-              onSave={(key, place, address) => {
-                store.saveKey(key, place, address);
+              taken={state.keys.items.map((item) => item.place)}
+              onSave={(key, place, address, name) => {
+                store.saveKey(key, place, address, name);
               }}
               onCancel={() => {
                 store.leaveKeyForm();

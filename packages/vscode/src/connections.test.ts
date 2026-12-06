@@ -191,6 +191,45 @@ describe('saved keys', () => {
     expect(stores.secrets.size).toBe(0);
   });
 
+  it('take the name the person gave, and one no key may have gives the usual name', async () => {
+    const { keys } = editor();
+    await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
+
+    const named = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, ' Work ');
+    const unnamed = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, '   ');
+
+    // A name that reads as another place, a name that is a key, and a name of nothing seen.
+    const other = await keys.add(
+      'openai-compatible',
+      OPENAI_ADDRESS,
+      KEY_B,
+      undefined,
+      'Anthropic',
+    );
+    const host = await keys.add(
+      'openai-compatible',
+      OPENAI_ADDRESS,
+      KEY_B,
+      undefined,
+      'api.x.example',
+    );
+    const key = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, 'sk-plain');
+    const blank = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, '\u3164');
+    expect([other.label, host.label, key.label, blank.label]).toEqual([
+      'OpenAI 3',
+      'OpenAI 4',
+      'OpenAI 5',
+      'OpenAI 6',
+    ]);
+    // Its own company and its own host are names it may have.
+    const own = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, 'OpenAI');
+    expect(own.label).toBe('OpenAI');
+
+    expect(named.label).toBe('Work');
+    expect(unnamed.label).toBe('OpenAI 2');
+    expect((await keys.list()).map((one) => one.label)).toContain('Work');
+  });
+
   it('are not saved with anything unseen in the key', async () => {
     const { keys, stores } = editor();
 

@@ -58,7 +58,6 @@ function editor(answers: { yes?: boolean } = {}) {
       shown.push(`confirm: ${question} | ${detail} | ${button}`);
       return Promise.resolve(answers.yes === true);
     },
-    say: (message) => shown.push(`say: ${message}`),
     warn: (message) => shown.push(`warn: ${message}`),
     chosen: (now) => shown.push(`chosen: ${now.info.label}`),
   };
@@ -66,7 +65,7 @@ function editor(answers: { yes?: boolean } = {}) {
 }
 
 describe('choosing a saved key', () => {
-  it('says where messages go from now on when that is another place, or was none', async () => {
+  it('makes the key the one in use and says nothing: the list shows which key that is', async () => {
     const { actions, keys, shown } = editor();
     const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
     const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
@@ -74,24 +73,22 @@ describe('choosing a saved key', () => {
     await actions.use(a.id);
     await actions.use(b.id);
 
-    expect(shown).toEqual([
-      'say: "Anthropic" is now in use in this window. Messages, and a chat you continue, go to api.anthropic.com.',
-      'chosen: Anthropic',
-      'say: "OpenAI" is now in use in this window. Messages, and a chat you continue, go to api.openai.com.',
-      'chosen: OpenAI',
-    ]);
-    expect((await keys.inUse())?.info.id).toBe(b.id);
+    expect(shown).toEqual(['chosen: Anthropic', 'chosen: OpenAI']);
   });
 
-  it('says nothing when messages go where they went', async () => {
-    const { actions, keys, shown } = editor();
-    const a = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
-    const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
-    await keys.use(a.id);
+  it('gives a key the name the person typed, and keeps the name it has for one no key may have', async () => {
+    const { actions, keys } = editor();
+    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
 
-    await actions.use(b.id);
+    await actions.rename(a.id, ' Work ');
+    await actions.rename(a.id, '   ');
+    await actions.rename(a.id, 'x'.repeat(61));
+    // A name that reads as another place than the one the key goes to.
+    await actions.rename(a.id, 'OpenAI');
+    await actions.rename(a.id, 'api.openai.com');
+    await actions.rename('id-that-never-was', 'Other');
 
-    expect(shown).toEqual(['chosen: OpenAI 2']);
+    expect((await keys.list()).map((one) => one.label)).toEqual(['Work']);
   });
 
   it('takes no key that is gone, and leaves the one in use as it was', async () => {

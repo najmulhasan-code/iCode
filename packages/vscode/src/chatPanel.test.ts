@@ -1497,9 +1497,13 @@ describe('the saved keys', () => {
       actions: {
         copy: () => Promise.resolve(),
         openLink: () => undefined,
+        say: (message) => done.push(`say ${message}`),
         keys: {
-          save: (key, place, address) =>
-            done.push(`save ${key} ${String(place)} ${String(address)}`),
+          save: (key, place, address, name) =>
+            done.push(
+              `save ${key} ${String(place)} ${String(address)}${name === undefined ? '' : ` as ${name}`}`,
+            ),
+          rename: (id, name) => done.push(`rename ${id} ${name}`),
           use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
           keepOld: (provider, place, address) =>
@@ -1508,8 +1512,48 @@ describe('the saved keys', () => {
         },
       },
     });
-    return { controller, done };
+    return { controller, done, chat };
   }
+
+  it('say so when a chat with messages goes on at another place, however that chat was reached', async () => {
+    const { controller, done, chat } = withKeys();
+    controller.setDestination('api.anthropic.com');
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    const first = port.key ?? -1;
+
+    port.send(1, 'hello');
+    chat.sends[0]?.end('end');
+    await settle();
+    // The same place again says nothing.
+    port.send(2, 'more');
+    chat.sends[1]?.end('end');
+    await settle();
+    expect(done).toEqual([]);
+
+    // Another key is chosen while a new chat is shown, and the first chat is opened from the list.
+    await controller.newChat();
+    controller.setDestination('api.openai.com');
+    port.send(3, 'a new chat');
+    chat.sends[2]?.end('end');
+    await settle();
+    expect(done).toEqual([]);
+
+    await controller.open(first);
+    port.send(4, 'and on');
+    chat.sends[3]?.end('end');
+    await settle();
+    expect(done).toEqual([
+      'say This chat now goes to api.openai.com. Its earlier messages are sent there too.',
+    ]);
+
+    // Said once: the chat now belongs to that place.
+    port.send(5, 'again');
+    chat.sends[4]?.end('end');
+    await settle();
+    expect(done).toHaveLength(1);
+  });
   const told = (port: ReturnType<typeof page>) => port.posted.filter((one) => one.type === 'keys');
 
   it('are told to a page that opens and whenever they change, without any part of a key', async () => {
@@ -1572,8 +1616,13 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey' });
     controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
-    // No message gives a key another name.
-    controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', name: 'Work' });
+    // A name is text, and only a key the page was told of is named.
+    controller.handle(port, { type: 'renameKey', id: 'id-a' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', name: 5 });
+    controller.handle(port, { type: 'renameKey', id: 'id-of-another', name: 'Work' });
+    controller.handle(port, { type: 'saveKey', key: 'k-5', name: 'Work' });
+    controller.handle(port, { type: 'saveKey', key: 'k-6', name: 5 });
     // Not keys the page was told of.
     controller.handle(port, { type: 'useKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
@@ -1585,6 +1634,8 @@ describe('the saved keys', () => {
       'save k-3 undefined undefined',
       'use id-b',
       'remove id-a',
+      'rename id-a Work',
+      'save k-5 undefined undefined as Work',
     ]);
   });
 

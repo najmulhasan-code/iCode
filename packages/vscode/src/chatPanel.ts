@@ -129,6 +129,8 @@ export interface PanelActions {
   copy(text: string): Promise<void>;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
+  /** Tells the person something they should know, beside the chat. */
+  say?(message: string): void;
   /**
    * What the list of saved keys above the message box asks for. A page
    * names a saved key only by its id. A new key comes from the form of the
@@ -140,7 +142,9 @@ export interface PanelActions {
      * that is not recognised and the address of a server. All of it is
      * checked again by what saves it.
      */
-    save(key: string, place?: KeyPlace, address?: string): void;
+    save(key: string, place?: KeyPlace, address?: string, name?: string): void;
+    /** The person gave a saved key another name. It is checked by what keeps it. */
+    rename(id: string, name: string): void;
     /** The person chose the key to use in this window. */
     use(id: string): void;
     /** The person asked to remove a saved key. */
@@ -211,6 +215,8 @@ interface ChatRecord {
   /** The core's conversation, while the chat is not the current one. */
   conversation: ConversationRef | undefined;
   lastUsed: number;
+  /** The host the last message of the chat went to. */
+  sentTo?: string;
   lost: boolean;
   /** How full the context is, once a reply has ended. */
   context: ContextState | undefined;
@@ -392,6 +398,7 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
+  #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
   /** Set when the list of keys was asked for while no page was open, or before the keys were known. */
@@ -434,6 +441,14 @@ export class ChatPanelController {
     this.#changes = options.changes;
     this.#mode = options.changes?.mode() ?? 'ask';
     this.#current = this.#create();
+  }
+
+  /**
+   * The host that messages go to with the key in use, or nothing when no
+   * key is. Each chat remembers where its last message went.
+   */
+  setDestination(host: string | undefined): void {
+    this.#destination = host;
   }
 
   /** Whether a page of the panel is open. */
@@ -547,17 +562,15 @@ export class ChatPanelController {
         this.#switchMode(mode);
       }
     } else if (message.type === 'saveKey') {
-      const { key, address } = message;
+      const { key, address, name } = message;
       const place = KEY_PLACES.find((one) => one === message.place);
-      if (
-        typeof key === 'string' &&
-        key.length <= LONGEST_TYPED &&
-        (address === undefined || (typeof address === 'string' && address.length <= LONGEST_TYPED))
-      ) {
-        this.#actions?.keys?.save(key, place, address);
+      const typed = (one: unknown): one is string | undefined =>
+        one === undefined || (typeof one === 'string' && one.length <= LONGEST_TYPED);
+      if (typeof key === 'string' && key.length <= LONGEST_TYPED && typed(address) && typed(name)) {
+        this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' || message.type === 'removeKey') &&
+      (message.type === 'useKey' || message.type === 'removeKey' || message.type === 'renameKey') &&
       typeof message.id === 'string' &&
       message.id.length <= 64
     ) {
@@ -565,8 +578,10 @@ export class ChatPanelController {
       if (this.#keys?.items.some((item) => item.id === message.id) === true) {
         if (message.type === 'useKey') {
           this.#actions?.keys?.use(message.id);
-        } else {
+        } else if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
+        } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
+          this.#actions?.keys?.rename(message.id, message.name);
         }
       }
     } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
@@ -1191,6 +1206,18 @@ export class ChatPanelController {
       const record = this.#current;
       // A question about a discard is not left open over a new reply.
       this.#withdrawQuestions(record);
+      // A chat is sent whole with its next message. When that goes to
+      // another place than its last one did, the person is told, however
+      // the chat was reached: after another key was chosen, or from the list.
+      const to = this.#destination;
+      if (to !== undefined) {
+        if (record.sentTo !== undefined && record.sentTo !== to) {
+          this.#actions?.say?.(
+            `This chat now goes to ${to}. Its earlier messages are sent there too.`,
+          );
+        }
+        record.sentTo = to;
+      }
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
       this.#activeDone = this.#run(port, id, trimmed, record, this.#elapsed());
