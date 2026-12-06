@@ -1221,7 +1221,11 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === LIST_MODELS_METHOD) {
       // Kept among the work the end waits for, a bounded time.
-      const task: Promise<void> = listModels(request).finally(() => tasks.delete(task));
+      const task: Promise<void> = listModels(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
       tasks.add(task);
       return;
     }

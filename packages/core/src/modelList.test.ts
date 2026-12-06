@@ -142,6 +142,10 @@ describe('the models a key can use', () => {
           made('line\nbreak', 3),
           made('turned‮round', 3),
           made('', 3),
+          made(' spaced', 3),
+          made('   ', 3),
+          made('no\u00a0break', 3),
+          made('half\ud800', 3),
           made(7, 3),
           made('x'.repeat(201), 3),
           null,
@@ -154,6 +158,17 @@ describe('the models a key can use', () => {
 
     expect(listed).toEqual({ models: [{ id: 'good' }] });
   });
+
+  it.each([[ANTHROPIC], [COMPATIBLE]])(
+    'fail when the answer of $provider holds no list',
+    async (params) => {
+      const { fake } = network(() => ({ body: { data: 'x', has_more: true } }));
+
+      const said = await failure(listModels(params, { fetch: fake }));
+
+      expect(said).toBe('the models could not be listed');
+    },
+  );
 
   it('are counted only where they can be offered', async () => {
     const { fake } = network(() => ({

@@ -36,6 +36,8 @@ type Ended = 'time' | 'size' | 'stopped';
  * among them line breaks and the marks that turn the direction of text.
  */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** Spaces of any kind, and halves of a character that stand alone. */
+const ODD = /[\p{Zs}\p{Cs}]/u;
 const UNSEEN_RUNS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
 
 /** What a failure means for the person. Nothing of its text is passed on. */
@@ -72,6 +74,14 @@ function refusal(error: unknown, ended: Ended | undefined): ModelListError {
   return new ModelListError('the models could not be listed');
 }
 
+/** The entries of an answer, which is refused when it holds no list. */
+function listed(data: unknown): unknown[] {
+  if (!Array.isArray(data)) {
+    throw new Error('no list');
+  }
+  return data as unknown[];
+}
+
 /** One entry of a provider's answer, of which nothing is taken for granted. */
 function entry(value: unknown): { id: string; name?: string; created: number } | undefined {
   if (typeof value !== 'object' || value === null) {
@@ -81,6 +91,10 @@ function entry(value: unknown): { id: string; name?: string; created: number } |
   // An id is given back to the provider as it is, so one that would not be
   // shown as it is cannot be offered.
   if (typeof id !== 'string' || id === '' || id.length > MAX_MODEL_TEXT || UNSEEN.test(id)) {
+    return undefined;
+  }
+  // Nor one with a space at an end, a space that is not the plain one, or half a character.
+  if (id !== id.trim() || ODD.test(id.replaceAll(' ', ''))) {
     return undefined;
   }
   const shown =
@@ -194,15 +208,13 @@ export async function listModels(
         { limit: MAX_LISTED_MODELS },
         { signal: stop.signal },
       );
-      const found: unknown[] = Array.isArray(page.data) ? page.data : [];
-      return { found, more: (page as { has_more?: unknown }).has_more === true };
+      return { found: listed(page.data), more: (page as { has_more?: unknown }).has_more === true };
     }
     const page = await new OpenAI({
       ...shared,
       ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
     }).models.list({ signal: stop.signal });
-    const found: unknown[] = Array.isArray(page.data) ? page.data : [];
-    return { found, more: false };
+    return { found: listed(page.data), more: false };
   };
 
   let answer: { found: unknown[]; more: boolean };
