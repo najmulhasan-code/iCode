@@ -530,3 +530,20 @@ describe('readChangedByTurn', () => {
     }
   });
 });
+
+describe('a file of which it is not known that the turn changed it', () => {
+  it('is marked in the answer about the files of a turn, and asked for in so many words', () => {
+    const file = { root: '/work', path: 'a.ts' };
+
+    expect(
+      isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: true }, file] }),
+    ).toBe(true);
+    expect(isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: false }] })).toBe(
+      false,
+    );
+    const params = { conversationId: 'c', requestId: 1, checkpoint: 'x', unsaved: [] };
+    expect(isChatUndoParams({ ...params, uncertain: true })).toBe(true);
+    expect(isChatUndoParams({ ...params, uncertain: 'yes' })).toBe(false);
+    expect(isChatUndoParams({ ...params, uncertain: false })).toBe(false);
+  });
+});

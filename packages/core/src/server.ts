@@ -145,6 +145,26 @@ export interface ToolSet {
 }
 
 /** What of the tools a connection can use. */
+/** The files kept of a turn, or why none are named. */
+export type KeptFiles =
+  | {
+      readonly stamp: string;
+      readonly files: readonly {
+        readonly folder: string;
+        readonly path: string;
+        /** Set for a file of which it is not known that the turn changed it. */
+        readonly uncertain?: true;
+      }[];
+    }
+  | 'running'
+  | 'nothing-kept';
+
+/**
+ * How long the answer to a turn waits to learn what the turn changed in
+ * the files. When that takes longer, the answer says nothing of it.
+ */
+export const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
+
 export interface ToolOffer {
   /**
    * Whether tools that change files are offered: the client shows a change
@@ -171,10 +191,15 @@ export interface ConversationTools {
    * change files: told when a turn begins and ends, and asked to take a
    * turn back.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'keeps' | 'onlyLast'> & {
-    files(
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'keeps' | 'onlyLast'> & {
+    files(turn: string): KeptFiles | Promise<KeptFiles>;
+    /** @param uncertain Whether the files marked uncertain are taken back as well. */
+    undo(
       turn: string,
-    ): ReturnType<TurnChanges['files']> | Promise<ReturnType<TurnChanges['files']>>;
+      stamp: string,
+      unsaved: readonly { readonly folder: string; readonly path: string }[],
+      uncertain?: boolean,
+    ): ReturnType<TurnChanges['undo']>;
   };
 }
 
@@ -215,6 +240,8 @@ export interface ServerOptions {
   readonly openTools?: (workspace: WorkspaceConfig, offer: ToolOffer) => Promise<ToolSet>;
   /** Bounds of a turn that differ from the usual ones. */
   readonly bounds?: Partial<LoopBounds>;
+  /** How long an answer waits to learn what its turn changed. By default `CHANGES_WAIT_MS`. */
+  readonly changesWaitMs?: number;
   /** Names a new conversation. By default a random id. */
   readonly createConversationId?: () => string;
   readonly info: PeerInfo;
@@ -809,7 +836,24 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       try {
         changes.end(turnKey(request.id));
-        const kept = await changes.files(turnKey(request.id));
+        // The answer is not held up for long by this, and never for good:
+        // a turn that was stopped must end.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<undefined>((resolve) => {
+          timer = setTimeout(
+            () => {
+              resolve(undefined);
+            },
+            options.changesWaitMs ??
+              (controller.signal.aborted ? CHANGES_WAIT_MS.stopped : CHANGES_WAIT_MS.ended),
+          );
+        });
+        const kept = await Promise.race([changes.files(turnKey(request.id)), late]);
+        clearTimeout(timer);
+        if (kept === undefined) {
+          log('what a turn changed was not known in time for its answer');
+          return {};
+        }
         if (typeof kept === 'string' || kept.files.length === 0) {
           return {};
         }
@@ -966,7 +1010,11 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const result: ChatUndoFilesResult = {
       checkpoint: kept.stamp,
-      files: kept.files.map(({ folder, path }) => ({ root: folder, path })),
+      files: kept.files.map(({ folder, path, uncertain }) => ({
+        root: folder,
+        path,
+        ...(uncertain === true ? { uncertain } : {}),
+      })),
     };
     await reply(request.id, result);
   };
@@ -1008,7 +1056,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     // No turn of the conversation begins while one is taken back.
     undoing.add(conversation);
     try {
-      const done = await changes.undo(turnKey(request.params.requestId), checkpoint, unsaved);
+      const done = await changes.undo(
+        turnKey(request.params.requestId),
+        checkpoint,
+        unsaved,
+        request.params.uncertain === true,
+      );
       if (done === 'out-of-date') {
         await fail(
           request.id,
