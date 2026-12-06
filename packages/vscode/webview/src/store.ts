@@ -7,6 +7,7 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
+  isDiscardQuestion,
   type PanelMessage,
   type ReplyPart,
   type ThinkingNote,
@@ -363,7 +364,11 @@ export class ChatStore {
 
   /** What became of the changes of a reply, as the extension says. */
   #noteChanges(data: Extract<PanelMessage, { type: 'changes' }>): void {
-    if (data.chat !== this.#state.chatKey || typeof data.changes.key !== 'number') {
+    if (
+      data.chat !== this.#state.chatKey ||
+      typeof data.changes.key !== 'number' ||
+      (data.changes.asking !== undefined && !isDiscardQuestion(data.changes.asking))
+    ) {
       return;
     }
     this.#set({

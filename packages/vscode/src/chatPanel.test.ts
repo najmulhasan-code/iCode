@@ -19,7 +19,7 @@ import {
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
 import type { CommandQuestion } from './commandDecisions';
-import { ASKED_PATHS, type ChangeMode, type ToolStep } from './panelProtocol';
+import { ASKED_PATHS, ASKED_UNSURE_PATHS, type ChangeMode, type ToolStep } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -56,10 +56,11 @@ function fakeChat() {
     unsaved: (root: string, path: string) => boolean;
     uncertain: boolean;
   }[] = [];
-  /** `kept`: what the engine keeps of a turn. Naming no file, it is asked to put back at once. */
+  /** `kept`: what the engine keeps of a turn. */
   const undo: { kept: () => Promise<ChatUndoFilesResult>; answer: () => Promise<ChatUndoResult> } =
     {
-      kept: () => Promise.resolve({ checkpoint: 'k', files: [] }),
+      kept: () =>
+        Promise.resolve({ checkpoint: 'k', files: [{ root: '/work', path: 'src/a.ts' }] }),
       answer: () => Promise.resolve({ files: [], again: false }),
     };
   const state: {
@@ -1901,6 +1902,19 @@ describe('what a reply changed in the files', () => {
     send.end('end', undefined, undefined, told);
     await settle();
   }
+  /** The person asks to discard, is shown the files, and says yes. */
+  async function discard(context: Context, key: number) {
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key });
+    await settle();
+    context.controller.handle(context.port, {
+      type: 'discardConfirm',
+      chat: context.port.key,
+      key,
+      uncertain: false,
+    });
+    await settle();
+  }
+
   const noted = (context: Context) =>
     context.port.posted.flatMap((message) => (message.type === 'changes' ? [message] : []));
 
@@ -1926,8 +1940,7 @@ describe('what a reply changed in the files', () => {
     await changed(context);
     context.editor.unsaved.add('src/a.ts');
 
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
 
     expect(context.discards).toHaveLength(1);
     expect(context.discards[0]?.turn).toEqual({
@@ -1936,16 +1949,13 @@ describe('what a reply changed in the files', () => {
       requestId: 1,
     });
     expect(context.discards[0]?.unsaved('/work', 'src/a.ts')).toBe(true);
-    expect(noted(context)).toEqual([
-      {
-        type: 'changes',
-        chat: context.port.key,
-        changes: { key: 1, files: 1, state: 'discarded' },
-      },
-    ]);
+    expect(noted(context).at(-1)).toEqual({
+      type: 'changes',
+      chat: context.port.key,
+      changes: { key: 1, files: 1, state: 'discarded' },
+    });
     // Discarded once, it is not asked for again.
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     expect(context.discards).toHaveLength(1);
   });
 
@@ -2064,6 +2074,90 @@ describe('what a reply changed in the files', () => {
       });
     });
 
+    it('too many uncertain files to name are not named, and a yes to them does not count', async () => {
+      const context = await setup('auto');
+      await changed(context);
+      const many: ChatUndoFilesResult = {
+        checkpoint: 'k2',
+        files: Array.from({ length: ASKED_UNSURE_PATHS + 1 }, (_, at) => ({
+          root: '/work',
+          path: `out/${String(at)}.js`,
+          uncertain: true as const,
+        })),
+      };
+      context.undo.kept = () => Promise.resolve(many);
+      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+      await settle();
+
+      expect(noted(context).at(-1)?.changes.asking).toEqual({
+        sure: [],
+        sureCount: 0,
+        unsure: [],
+        unsureCount: ASKED_UNSURE_PATHS + 1,
+      });
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: true,
+      });
+      await settle();
+      expect(context.discards[0]).toMatchObject({ uncertain: false });
+    });
+
+    it('every uncertain file is named while they are not too many', () => {
+      const files = Array.from({ length: ASKED_UNSURE_PATHS }, (_, at) => ({
+        root: '/work',
+        path: `out/${String(at)}.js`,
+        uncertain: true as const,
+      }));
+
+      expect(questionOf({ checkpoint: 'k', files }).unsure).toHaveLength(ASKED_UNSURE_PATHS);
+    });
+
+    it('with several folders, each file is named with its folder', () => {
+      const question = questionOf({
+        checkpoint: 'k',
+        files: [
+          { root: '/work/app', path: 'a.ts' },
+          { root: 'C:\\work\\lib', path: 'a.ts' },
+        ],
+      });
+
+      expect(question.sure).toEqual(['app: a.ts', 'lib: a.ts']);
+    });
+
+    it('an engine that names no file is not asked to put anything back', async () => {
+      const context = await setup('auto');
+      await changed(context);
+      context.undo.kept = () => Promise.resolve({ checkpoint: 'k', files: [] });
+
+      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+      await settle();
+
+      expect(context.discards).toEqual([]);
+      expect(noted(context).at(-1)?.changes).toMatchObject({ state: 'kept', final: true });
+    });
+
+    it('the question is taken back when a new message is sent, and a late yes counts no longer', async () => {
+      const context = await setup('auto');
+      await asked(context);
+
+      context.port.send(2, 'go on');
+      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept' });
+      context.sends.at(-1)?.end('end');
+      await settle();
+      context.controller.handle(context.port, {
+        type: 'discardConfirm',
+        chat: context.port.key,
+        key: 1,
+        uncertain: true,
+      });
+      await settle();
+
+      expect(context.discards).toEqual([]);
+    });
+
     it('names at most so many paths of a kind, and counts them all', () => {
       const files = Array.from({ length: ASKED_PATHS + 3 }, (_, at) => ({
         root: '/work',
@@ -2087,8 +2181,7 @@ describe('what a reply changed in the files', () => {
         again: false,
       });
 
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
 
     // Asking again can put nothing more back, so it cannot be asked for again.
     expect(noted(context).at(-1)?.changes).toEqual({
@@ -2098,8 +2191,7 @@ describe('what a reply changed in the files', () => {
       note: 'src/a.ts: it was changed since',
       final: true,
     });
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     expect(context.discards).toHaveLength(1);
   });
 
@@ -2116,15 +2208,13 @@ describe('what a reply changed in the files', () => {
         ],
         again: true,
       });
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     expect(noted(context).at(-1)?.changes).not.toHaveProperty('final');
 
     // The engine names only what it still keeps: the file it gave up is named no longer.
     context.undo.answer = () =>
       Promise.resolve({ files: [{ ...a, state: 'restored' }], again: false });
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
 
     expect(noted(context).at(-1)?.changes).toEqual({
       key: 1,
@@ -2153,10 +2243,8 @@ describe('what a reply changed in the files', () => {
     await changed(context, 2, { files: 1 });
 
     expect(noted(context)).toEqual([]);
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 2 });
-    await settle();
+    await discard(context, 1);
+    await discard(context, 2);
 
     expect(context.discards.map((one) => one.turn.requestId)).toEqual([1, 2]);
   });
@@ -2173,11 +2261,9 @@ describe('what a reply changed in the files', () => {
         changes: { key: 1, files: 1, state: 'kept', final: true },
       },
     ]);
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     expect(context.discards).toEqual([]);
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 2 });
-    await settle();
+    await discard(context, 2);
     expect(context.discards).toHaveLength(1);
   });
 
@@ -2186,8 +2272,7 @@ describe('what a reply changed in the files', () => {
     await changed(context);
     context.undo.answer = () => Promise.reject(new Error('The engine restarted.'));
 
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
 
     expect(noted(context).at(-1)?.changes).toEqual({
       key: 1,
@@ -2216,8 +2301,7 @@ describe('what a reply changed in the files', () => {
     await changed(context);
 
     context.port.send(2, 'more');
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     expect(context.discards).toEqual([]);
     context.sends.at(-1)?.end('end');
     await settle();
@@ -2227,8 +2311,7 @@ describe('what a reply changed in the files', () => {
       new Promise((resolve) => {
         finish = resolve;
       });
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-    await settle();
+    await discard(context, 1);
     const before = context.sends.length;
     context.port.send(3, 'too early');
     await settle();

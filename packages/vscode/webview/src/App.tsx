@@ -427,7 +427,15 @@ function ChangesLine({
       </div>
       {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
       {changes.asking !== undefined && (
-        <DiscardAsk asking={changes.asking} onConfirm={onConfirm} onCancel={onCancel} />
+        // A new question begins with the box unticked: a tick never carries over.
+        <DiscardAsk
+          key={[String(changes.key), ...changes.asking.sure, '', ...changes.asking.unsure].join(
+            '\n',
+          )}
+          asking={changes.asking}
+          onConfirm={onConfirm}
+          onCancel={onCancel}
+        />
       )}
     </div>
   );
@@ -436,9 +444,9 @@ function ChangesLine({
 /** Paths of files, one to a line, and how many more there are than are named. */
 function Paths({ paths, count }: { paths: readonly string[]; count: number }): ReactNode {
   return (
-    <ul className="pl-4" dir="ltr">
-      {paths.map((path) => (
-        <li key={path}>{path}</li>
+    <ul className="max-h-40 overflow-y-auto pl-4" dir="ltr">
+      {paths.map((path, at) => (
+        <li key={at}>{path}</li>
       ))}
       {count > paths.length && <li>and {String(count - paths.length)} more</li>}
     </ul>
@@ -460,6 +468,8 @@ function DiscardAsk({
   onCancel: () => void;
 }): ReactNode {
   const [uncertain, setUncertain] = useState(false);
+  // The box is offered only when every file it stands for is named under it.
+  const named = asking.unsure.length === asking.unsureCount;
   const files = (count: number): string => (count === 1 ? '1 file' : `${String(count)} files`);
   return (
     <div
@@ -473,7 +483,13 @@ function DiscardAsk({
           <Paths paths={asking.sure} count={asking.sureCount} />
         </>
       )}
-      {asking.unsureCount > 0 && (
+      {asking.unsureCount > 0 && !named && (
+        <span>
+          {files(asking.unsureCount)} changed while a command ran. That is too many to name here, so
+          they are left as they are.
+        </span>
+      )}
+      {asking.unsureCount > 0 && named && (
         <>
           <label className="flex items-start gap-1.5">
             <input

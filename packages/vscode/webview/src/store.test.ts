@@ -760,6 +760,21 @@ describe('what a reply changed in the files', () => {
     expect(page.state().entries.at(-1)).toMatchObject({ changes: { state: 'discarded' } });
   });
 
+  it('is not taken with a question that is not well formed', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'end', id, stopReason: 'end', changes });
+
+    page.store.receive({
+      type: 'changes',
+      chat: 1,
+      changes: { ...changes, asking: { sure: 'a.ts' } },
+    });
+
+    expect(page.state().entries.at(-1)).toMatchObject({ changes });
+  });
+
   it('is not asked to be discarded while a reply is being written', () => {
     const page = open();
     page.show(1);
