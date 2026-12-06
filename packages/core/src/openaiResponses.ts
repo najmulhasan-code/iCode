@@ -14,6 +14,7 @@ import {
   type ModelRequest,
   type ModelStopReason,
   type ModelUsage,
+  type ProviderBlock,
   checkedUsage,
 } from './model.js';
 import { redact } from './modelErrors.js';
@@ -39,14 +40,16 @@ export interface OpenAIResponsesModelOptions {
   readonly maxRetries?: number;
   /** In place of the network, for tests. */
   readonly fetch?: typeof fetch;
+  /** Writes a line to the core's log. Never given content from a reply. */
+  readonly log?: (text: string) => void;
 }
 
 /** The name this adapter puts on the provider blocks it keeps. */
 const ADAPTER = 'openai-responses';
 
 /** The most reasoning items of one reply that are kept, and the most characters of one. */
-const MAX_REASONING_ITEMS = 64;
-const MAX_REASONING_CHARS = 4 * 1024 * 1024;
+const MAX_REASONING_ITEMS = 16;
+const MAX_REASONING_CHARS = 1024 * 1024;
 
 /**
  * Creates a model that talks to the Responses API of OpenAI. It is the API
@@ -75,12 +78,16 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
       }),
   );
+  const log = options.log ?? (() => undefined);
   /**
-   * Whether requests ask for the thinking: its readable summary and its
-   * encrypted item. A model that does not think refuses the fields, and is
-   * then asked without them from there on.
+   * How much of the thinking requests ask for: its readable summary and
+   * its encrypted item, the item alone, or nothing. An account may be
+   * refused the summary, and a model that does not think refuses both; it
+   * is then asked for less from there on.
    */
-  let asksThinking = true;
+  let asks: Asks = 'all';
+  /** Noted with a conversation whose kept thinking the API no longer takes. */
+  const noReplay = `${ADAPTER}|${baseURL}|no-replay`;
 
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
@@ -95,6 +102,8 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
       const calls = new Map<number, WrittenCall>();
       const texts = new Map<number, string>();
       const reasoning = new Map<number, unknown>();
+      /** The phase the server gave a message of the reply, to go back with it. */
+      const phases = new Map<number, string>();
       /** The thinking blocks that have started and not ended. */
       const thinking = new Set<number>();
       let servedBy: string | undefined;
@@ -107,14 +116,14 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         texts.set(place, (texts.get(place) ?? '') + text);
       };
       try {
-        const send = (thinks: boolean) =>
+        const send = (asked: Asks, input: OpenAI.Responses.ResponseInputItem[]) =>
           client.responses.create(
             {
               model: options.model,
               ...(request.system === undefined || request.system === ''
                 ? {}
                 : { instructions: request.system }),
-              input: toInput(request.messages, baseURL, options.model, thinks),
+              input,
               // In the order given, which stays the same from request to request.
               ...(offered.length === 0
                 ? {}
@@ -130,24 +139,38 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
               stream: true,
               // The conversation lives here, and no copy of it at the provider.
               store: false,
-              ...(thinks
-                ? {
-                    reasoning: { summary: 'auto' as const },
-                    include: ['reasoning.encrypted_content' as const],
-                  }
-                : {}),
+              ...(asked === 'all' ? { reasoning: { summary: 'auto' as const } } : {}),
+              ...(asked === 'none' ? {} : { include: ['reasoning.encrypted_content' as const] }),
             },
             { signal: request.signal },
           );
         let events: Awaited<ReturnType<typeof send>>;
-        try {
-          events = await send(asksThinking);
-        } catch (error) {
-          if (!asksThinking || !refusesThinking(error)) {
-            throw error;
+        let replays = request.memory?.get(noReplay) === undefined;
+        for (;;) {
+          const { input, replayed } = toInput(request.messages, baseURL, options.model, replays);
+          try {
+            events = await send(asks, input);
+            if (!replays) {
+              request.memory?.set(noReplay, 'yes');
+            }
+            break;
+          } catch (error) {
+            const refusedField = refusedThinkingField(error);
+            if (refusedField !== undefined && asks !== 'none') {
+              // The summary goes first: the item is what the model goes on from.
+              asks = refusedField === 'reasoning' && asks === 'all' ? 'sealed' : 'none';
+              log(`the API refused a thinking field; from now on it is asked for: ${asks}`);
+            } else if (replayed && isRefusal(error)) {
+              // Kept thinking is sealed for the account that received it. With
+              // another key it is refused, and the conversation goes on without it.
+              replays = false;
+              log(
+                'the API refused a request that replayed kept thinking; it is sent again without',
+              );
+            } else {
+              throw error;
+            }
           }
-          asksThinking = false;
-          events = await send(false);
         }
         for await (const event of events) {
           // Every field is read defensively: what a server sends is not trusted.
@@ -240,6 +263,12 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
               }
               break;
             case 'response.output_item.done':
+              if (place !== undefined && item?.type === 'message') {
+                const phase = phaseOf(item);
+                if (phase !== undefined) {
+                  phases.set(place, phase);
+                }
+              }
               if (place === undefined || item?.type !== 'reasoning') {
                 break;
               }
@@ -332,7 +361,21 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         }
         const text = texts.get(place);
         if (text !== undefined && text !== '') {
-          parts.push({ kind: 'text', text });
+          const phase = phases.get(place);
+          parts.push({
+            kind: 'text',
+            text,
+            ...(phase === undefined
+              ? {}
+              : {
+                  source: {
+                    adapter: ADAPTER,
+                    endpoint: baseURL,
+                    model: options.model,
+                    block: { phase },
+                  },
+                }),
+          });
         }
         const made = requests.get(place);
         if (made !== undefined) {
@@ -344,8 +387,10 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         reason,
         ...(usage === undefined ? {} : { usage }),
         ...(servedBy === undefined ? {} : { model: servedBy }),
-        // A reply of text alone is kept as the text it streamed.
-        ...(parts.some((part) => part.kind !== 'text') ? { parts } : {}),
+        // A reply of text alone, with nothing to go back, is kept as the text it streamed.
+        ...(parts.some((part) => part.kind !== 'text' || part.source !== undefined)
+          ? { parts }
+          : {}),
       };
     },
   };
@@ -364,6 +409,7 @@ interface LooseEvent {
     readonly id?: unknown;
     readonly call_id?: unknown;
     readonly name?: unknown;
+    readonly phase?: unknown;
     readonly summary?: unknown;
     readonly encrypted_content?: unknown;
   } | null;
@@ -397,10 +443,13 @@ function nameOf(response: LooseEvent['response']): string | undefined {
  * encrypted content, and nothing else a server put in it. Without encrypted
  * content there is nothing to go back, and nothing is kept.
  */
-function keptReasoning(item: NonNullable<LooseEvent['item']>): unknown {
+function keptReasoning(
+  item: NonNullable<LooseEvent['item']>,
+): OpenAI.Responses.ResponseReasoningItem | undefined {
   const { id, encrypted_content: content, summary } = item;
   if (
     typeof id !== 'string' ||
+    id === '' ||
     id.length > MAX_ID_LENGTH ||
     typeof content !== 'string' ||
     content === '' ||
@@ -423,15 +472,25 @@ function keptReasoning(item: NonNullable<LooseEvent['item']>): unknown {
   return { type: 'reasoning', id, summary: lines, encrypted_content: content };
 }
 
-/** Whether a request was refused because the model takes no thinking fields. */
-function refusesThinking(error: unknown): boolean {
-  if (!(error instanceof OpenAI.APIError) || (error.status as unknown) !== 400) {
-    return false;
+/** How much of the thinking a request asks for. */
+type Asks = 'all' | 'sealed' | 'none';
+
+/** Whether the API refused a request as it was written. */
+function isRefusal(error: unknown): error is InstanceType<typeof OpenAI.APIError> {
+  return error instanceof OpenAI.APIError && (error.status as unknown) === 400;
+}
+
+/** The thinking field a request was refused for, if it was refused for one. */
+function refusedThinkingField(error: unknown): 'reasoning' | 'include' | undefined {
+  const param: unknown = isRefusal(error) ? error.param : undefined;
+  if (typeof param !== 'string') {
+    return undefined;
   }
-  const param: unknown = error.param;
-  return (
-    typeof param === 'string' && (param.startsWith('reasoning') || param.startsWith('include'))
-  );
+  return param.startsWith('reasoning')
+    ? 'reasoning'
+    : param.startsWith('include')
+      ? 'include'
+      : undefined;
 }
 
 /** A failure the server told of inside the stream. */
@@ -440,8 +499,13 @@ function failure(
   apiKey: string,
 ): ModelError {
   const code = typeof error?.code === 'string' ? error.code : '';
-  const message = typeof error?.message === 'string' ? error.message : 'the reply failed';
-  return new ModelError(KIND_BY_ERROR_CODE.get(code) ?? 'unexpected', redact(message, apiKey));
+  const said = typeof error?.message === 'string' ? redact(error.message, apiKey) : undefined;
+  return new ModelError(
+    KIND_BY_ERROR_CODE.get(code) ?? 'unexpected',
+    said ?? 'the reply failed',
+    undefined,
+    said,
+  );
 }
 
 function stopReason(
@@ -474,33 +538,44 @@ function stopReason(
  * The history as the Responses API takes it: what was said as messages, a
  * tool request and its result as items of their own that name each other,
  * and the thinking this adapter kept, each item before what it led to. The
- * thinking of another adapter, address or model is left out.
+ * thinking of another adapter, address or model is left out, and so is
+ * thinking that nothing of its reply follows, which the API refuses.
  */
 function toInput(
   messages: ModelRequest['messages'],
   endpoint: string,
   model: string,
-  thinks: boolean,
-): OpenAI.Responses.ResponseInputItem[] {
+  replays: boolean,
+): { readonly input: OpenAI.Responses.ResponseInputItem[]; readonly replayed: boolean } {
   const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Responses.ResponseInputItem[] = [];
+  let replayed = false;
+  const mine = (source: ProviderBlock | undefined): boolean =>
+    source?.adapter === ADAPTER && source.endpoint === endpoint && source.model === model;
   for (const message of messages) {
     if (message.role === 'assistant') {
+      /** Thinking that waits for what it led to. */
+      let waiting: OpenAI.Responses.ResponseInputItem[] = [];
+      const follow = (item: OpenAI.Responses.ResponseInputItem): void => {
+        replayed ||= waiting.length > 0;
+        sent.push(...waiting, item);
+        waiting = [];
+      };
       for (const part of message.parts) {
         if (part.kind === 'text' && part.text !== '') {
-          sent.push({ role: 'assistant', content: part.text });
+          const phase = mine(part.source) ? phaseOf(part.source?.block) : undefined;
+          follow({
+            role: 'assistant',
+            content: part.text,
+            ...(phase === undefined ? {} : { phase }),
+          });
         } else if (part.kind === 'provider') {
-          const { source } = part;
-          if (
-            thinks &&
-            source.adapter === ADAPTER &&
-            source.endpoint === endpoint &&
-            source.model === model
-          ) {
-            sent.push(source.block as OpenAI.Responses.ResponseReasoningItem);
+          const item = replays && mine(part.source) ? sealedThinking(part.source.block) : undefined;
+          if (item !== undefined) {
+            waiting.push(item);
           }
         } else if (part.kind === 'tool-request') {
-          sent.push({
+          follow({
             type: 'function_call',
             call_id: idOf(part.request),
             name: part.request.name,
@@ -532,5 +607,17 @@ function toInput(
       sent.push({ role: 'user', content: text });
     }
   }
-  return sent;
+  return { input: sent, replayed };
+}
+
+/** The phase OpenAI gave a message of a reply, when it is one it names. */
+function phaseOf(block: unknown): 'commentary' | 'final_answer' | undefined {
+  const phase = (block as { phase?: unknown } | null | undefined)?.phase;
+  return phase === 'commentary' || phase === 'final_answer' ? phase : undefined;
+}
+
+/** An item of thinking read back from what was kept, checked again before it is sent. */
+function sealedThinking(block: unknown): OpenAI.Responses.ResponseReasoningItem | undefined {
+  const kept = keptReasoning(block ?? {});
+  return (block as { type?: unknown } | null)?.type === 'reasoning' ? kept : undefined;
 }

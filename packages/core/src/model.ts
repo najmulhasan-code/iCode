@@ -258,11 +258,17 @@ export class ModelError extends Error {
   readonly kind: ModelErrorKind;
   /** HTTP status of the provider's answer, when there was one. */
   readonly status: number | undefined;
+  /**
+   * What the provider itself said was wrong, with credentials taken out,
+   * when an adapter has it. The message may be this code's own words.
+   */
+  readonly said: string | undefined;
 
-  constructor(kind: ModelErrorKind, message: string, status?: number) {
+  constructor(kind: ModelErrorKind, message: string, status?: number, said?: string) {
     super(message);
     this.name = 'ModelError';
     this.kind = kind;
     this.status = status;
+    this.said = said;
   }
 }

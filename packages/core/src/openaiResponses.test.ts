@@ -288,30 +288,144 @@ describe('the OpenAI Responses adapter', () => {
     expect(toolRequestsOf(partsOf(cutOff))[0]?.state).toBe('incomplete');
   });
 
-  it('asks a model that takes no thinking fields again without them, and from there on', async () => {
-    const api = await standIn((response, request) => {
+  it('asks for less of the thinking when a field is refused, the summary first, and from there on', async () => {
+    const refuse = (response: ServerResponse, param: string): void => {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'Unsupported parameter.', param } }));
+    };
+    const noSummary = await standIn((response, request) => {
       if ('reasoning' in request.body) {
+        refuse(response, 'reasoning.summary');
+      } else {
+        send(response, [words('ok'), completed]);
+      }
+    });
+    const noThinking = await standIn((response, request) => {
+      if ('reasoning' in request.body) {
+        refuse(response, 'reasoning.summary');
+      } else if ('include' in request.body) {
+        refuse(response, 'include');
+      } else {
+        send(response, [words('ok'), completed]);
+      }
+    });
+    const lines: string[] = [];
+    const first = createOpenAIResponsesModel({
+      apiKey: 'test-key',
+      model: 'some-model',
+      baseURL: noSummary.url,
+      maxRetries: 0,
+      log: (line) => lines.push(line),
+    });
+    const second = modelFor(noThinking.url);
+
+    await ask(first, [QUESTION]);
+    await ask(first, [QUESTION]);
+    await ask(second, [QUESTION]);
+
+    const asked = (body: Body) =>
+      `${'reasoning' in body ? 'summary ' : ''}${'include' in body ? 'sealed' : ''}`;
+    // The sealed item is what the model goes on from, so it is kept when only the summary is refused.
+    expect(noSummary.requests.map((request) => asked(request.body))).toEqual([
+      'summary sealed',
+      'sealed',
+      'sealed',
+    ]);
+    expect(noThinking.requests.map((request) => asked(request.body))).toEqual([
+      'summary sealed',
+      'sealed',
+      '',
+    ]);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('sends a conversation again without its kept thinking when that is refused, and from there on', async () => {
+    const api = await standIn((response, request) => {
+      if (JSON.stringify(request.body.input).includes('sealed')) {
         response.writeHead(400, { 'content-type': 'application/json' });
-        response.end(
-          JSON.stringify({
-            error: { message: 'Unsupported parameter.', param: 'reasoning.summary' },
-          }),
-        );
+        response.end(JSON.stringify({ error: { message: 'The item could not be verified.' } }));
         return;
       }
       send(response, [words('ok'), completed]);
     });
+    const history: ChatMessage[] = [
+      QUESTION,
+      {
+        role: 'assistant',
+        parts: [
+          {
+            kind: 'provider',
+            source: {
+              adapter: 'openai-responses',
+              endpoint: api.url,
+              model: 'some-model',
+              block: { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'sealed' },
+            },
+          },
+          { kind: 'text', text: 'It holds a function.' },
+        ],
+      },
+      textMessage('user', 'Which one?'),
+    ];
+    const memory = new Map<string, string>();
     const model = modelFor(api.url);
+    const run = async (): Promise<void> => {
+      for await (const event of model.stream({
+        messages: history,
+        signal: new AbortController().signal,
+        memory,
+      })) {
+        expect(event.type).not.toBe('tool');
+      }
+    };
 
-    await ask(model, [QUESTION]);
-    await ask(model, [QUESTION]);
+    await run();
+    await run();
 
-    expect(api.requests.map((request) => 'reasoning' in request.body)).toEqual([
-      true,
-      false,
-      false,
+    // Refused once, sent again without, and never with it again in this conversation.
+    expect(api.requests).toHaveLength(3);
+    expect(memory.size).toBe(1);
+    // A refusal that no kept thinking explains is told as it is.
+    const other = await standIn((response) => {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'Bad request for test-key.' } }));
+    });
+    const failed = await ask(modelFor(other.url), [QUESTION]).catch((error: unknown) => error);
+    expect(other.requests).toHaveLength(1);
+    expect(failed).toMatchObject({ kind: 'invalid_request', said: 'Bad request for [redacted].' });
+  });
+
+  it('sends back the phase of a message, and no thinking that nothing of its reply follows', async () => {
+    const api = await standIn((response, _request, count) => {
+      send(
+        response,
+        count === 1
+          ? [
+              words('Done.', 0),
+              {
+                type: 'response.output_item.done',
+                output_index: 0,
+                item: { type: 'message', phase: 'final_answer' },
+              },
+              ...thought(1, 'rs_last', 'sealed'),
+              completed,
+            ]
+          : [words('ok'), completed],
+      );
+    });
+    const first = await ask(modelFor(api.url), [QUESTION]);
+
+    await ask(modelFor(api.url), [
+      QUESTION,
+      { role: 'assistant', parts: partsOf(first) },
+      textMessage('user', 'And then?'),
     ]);
-    expect(api.requests[2]?.body).not.toHaveProperty('include');
+
+    expect(api.requests[1]?.body.input).toEqual([
+      { role: 'user', content: 'Read a.ts' },
+      { role: 'assistant', content: 'Done.', phase: 'final_answer' },
+      { role: 'user', content: 'And then?' },
+    ]);
   });
 
   it('tells an input that is too large as invalid, and a refusal as text of a reply that was refused', async () => {

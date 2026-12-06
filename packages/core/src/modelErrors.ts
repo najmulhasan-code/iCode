@@ -52,16 +52,18 @@ const MAX_REASON = 300;
  * line, nothing unseen, cut to a length, and only for a kind of failure
  * where it is needed. Credentials were taken out where the error was made.
  */
-export function shownReason(kind: string, message: string): string | undefined {
-  if (!KINDS_WITH_REASON.has(kind)) {
+export function shownReason(kind: string, said: string | undefined): string | undefined {
+  if (said === undefined || !KINDS_WITH_REASON.has(kind)) {
     return undefined;
   }
-  const line = message
+  const line = said
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
     .replace(/ +/g, ' ')
     .trim();
   if (line === '') {
     return undefined;
   }
-  return line.length > MAX_REASON ? `${line.slice(0, MAX_REASON - 3)}...` : line;
+  // Cut by whole characters, so that none is left in halves.
+  const letters = Array.from(line);
+  return letters.length > MAX_REASON ? `${letters.slice(0, MAX_REASON - 3).join('')}...` : line;
 }

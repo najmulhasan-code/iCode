@@ -50,7 +50,10 @@ describe.skipIf(!enabled)('the Responses API of OpenAI', () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ name: 'read_file', state: 'valid', input: { path: 'r.txt' } });
 
-    const second = await ask([
+    // When the model thought, its thinking is kept before the request, to go back.
+    expect(parts.at(-1)?.kind).toBe('tool-request');
+
+    const answered: ChatMessage[] = [
       question,
       { role: 'assistant', parts },
       {
@@ -62,18 +65,55 @@ describe.skipIf(!enabled)('the Responses API of OpenAI', () => {
           },
         ],
       },
+    ];
+    const second = await ask(answered);
+    const textOf = (events: readonly ModelEvent[]): string =>
+      events
+        .filter((event) => event.type === 'text')
+        .map((event) => event.text)
+        .join('');
+    const secondEnd = second.at(-1);
+    expect(textOf(second).toLowerCase()).toContain('marmalade');
+    expect(secondEnd).toMatchObject({ type: 'end', reason: 'end' });
+
+    // The finished reply goes back as it was kept, with a harder question after it.
+    const kept: readonly MessagePart[] =
+      secondEnd?.type === 'end' && secondEnd.parts !== undefined
+        ? secondEnd.parts
+        : [{ kind: 'text', text: textOf(second) }];
+    const third = await ask([
+      ...answered,
+      { role: 'assistant', parts: kept },
+      {
+        role: 'user',
+        parts: [
+          {
+            kind: 'text',
+            text: 'Take that word, count its letters, and reply with only the number times 7. Do not use a tool.',
+          },
+        ],
+      },
     ]);
-    const text = second
-      .filter((event) => event.type === 'text')
-      .map((event) => event.text)
-      .join('');
-    const kinds = parts.map((part) => part.kind).join(', ');
-    const thought = first.filter((event) => event.type === 'thinking').length;
+    const thirdEnd = third.at(-1);
+    const thirdParts = thirdEnd?.type === 'end' ? (thirdEnd.parts ?? []) : [];
+    const fourth = await ask([
+      ...answered,
+      { role: 'assistant', parts: kept },
+      { role: 'user', parts: [{ kind: 'text', text: 'Count its letters times 7.' }] },
+      {
+        role: 'assistant',
+        parts: thirdParts.length > 0 ? thirdParts : [{ kind: 'text', text: textOf(third) }],
+      },
+      { role: 'user', parts: [{ kind: 'text', text: 'Reply with the single word: ready' }] },
+    ]);
     process.stderr.write(
-      `live parts: ${kinds}\nlive thinking events: ${String(thought)}\nlive reply: ${JSON.stringify(text)}\nlive end: ${JSON.stringify(second.at(-1))}\n`,
+      `live kept parts: ${kept.map((part) => part.kind).join(', ')}
+live third: ${JSON.stringify(textOf(third))} parts: ${thirdParts.map((part) => part.kind).join(', ')}
+live fourth: ${JSON.stringify(textOf(fourth))}
+`,
     );
 
-    expect(text.toLowerCase()).toContain('marmalade');
-    expect(second.at(-1)).toMatchObject({ type: 'end', reason: 'end' });
+    expect(textOf(third)).toContain('63');
+    expect(textOf(fourth).toLowerCase()).toContain('ready');
   });
 });

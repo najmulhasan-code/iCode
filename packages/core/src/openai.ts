@@ -342,16 +342,11 @@ const TOOL_ID = /^[A-Za-z0-9_-]{1,40}$/;
 export const TOOL_FAILURE_MARK = 'ERROR: ';
 
 /**
- * The history as Chat Completions takes it. A reply with tool requests
- * carries them as tool calls. Each result is a message of its own with the
- * role `tool`, naming its request, and what the person wrote comes after.
- * A request keeps the id its provider gave it when that has the form these
+ * The ids the tool requests of one conversation are sent with: `idOf` gives
+ * a request its id, and `ids` holds them by the key of the request. A
+ * request keeps the id its provider gave it when that has the form these
  * servers take and no other request of the conversation has it; otherwise
  * it gets one made from a digest of its key.
- */
-/**
- * The ids the tool requests of one conversation are sent with: `idOf` gives
- * a request its id, and `ids` holds them by the key of the request.
  */
 export function toolCallIds(): {
   readonly ids: ReadonlyMap<string, string>;
@@ -377,6 +372,11 @@ export function toolCallIds(): {
   return { ids, idOf };
 }
 
+/**
+ * The history as Chat Completions takes it. A reply with tool requests
+ * carries them as tool calls. Each result is a message of its own with the
+ * role `tool`, naming its request, and what the person wrote comes after.
+ */
 function toChatMessages(
   messages: ModelRequest['messages'],
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
@@ -475,7 +475,10 @@ export function toModelError(error: unknown, apiKey: string): ModelError {
     const named =
       KIND_BY_ERROR_CODE.get(error.code ?? '') ?? KIND_BY_ERROR_CODE.get(error.type ?? '');
     const kind = named ?? (status === undefined ? 'unexpected' : kindForStatus(status));
-    return new ModelError(kind, message, status);
+    // What the server wrote, without the status the SDK puts before it.
+    const body = (error.error as { message?: unknown } | null | undefined)?.message;
+    const said = typeof body === 'string' ? redact(body, apiKey) : undefined;
+    return new ModelError(kind, message, status, said);
   }
   return new ModelError('unexpected', message);
 }

@@ -49,7 +49,7 @@ function createModel(params: SetModelParams): Model {
   // may think and ask for tools in one reply. Any other server of this
   // format is asked through Chat Completions, which they all have.
   if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
-    return createOpenAIResponsesModel({ ...shared, model: params.model });
+    return createOpenAIResponsesModel({ ...shared, model: params.model, log: writeLog });
   }
   return createOpenAICompatibleModel({ ...shared, model: params.model });
 }

@@ -1001,7 +1001,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         // The provider's own wording is in the log. The client gets the
         // kind, and one line of that wording where only it says what to change.
         log(`model request failed (${error.kind}): ${error.message}`);
-        const reason = shownReason(error.kind, error.message);
+        const reason = shownReason(error.kind, error.said);
         const data: ModelRequestFailedData = {
           kind: error.kind,
           ...(reason === undefined ? {} : { reason }),

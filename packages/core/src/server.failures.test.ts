@@ -261,9 +261,10 @@ describe('a model request that fails', () => {
         await Promise.resolve();
         throw new ModelError(
           'invalid_request',
+          'words of this code',
+          400,
           `Unsupported parameter:
   'x' is not supported with this model. ${'y'.repeat(400)}`,
-          400,
         );
       },
     };
