@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -7,7 +7,11 @@ interface Manifest {
     readonly configuration: {
       readonly properties: Readonly<Record<string, { readonly scope?: string }>>;
     };
-    readonly commands: readonly { readonly command: string; readonly icon?: string }[];
+    readonly commands: readonly {
+      readonly command: string;
+      readonly icon?: string | { readonly light: string; readonly dark: string };
+    }[];
+    readonly keybindings?: unknown;
     readonly viewsContainers: Readonly<Record<string, readonly { readonly title: string }[]>>;
     readonly views: Readonly<
       Record<string, readonly { readonly id: string; readonly name: string }[]>
@@ -57,6 +61,28 @@ describe('the extension manifest', () => {
       when: 'view == icode.chat',
       group,
     });
+  });
+
+  it('offers one way to the chat from the title bar of the editor', () => {
+    const command = manifest.contributes.commands.find((entry) => entry.command === 'icode.open');
+    // One plain shape in the colour of the theme, as the editor asks of such an icon.
+    expect(command?.icon).toEqual({
+      light: 'media/icode-light.svg',
+      dark: 'media/icode-dark.svg',
+    });
+    expect(manifest.contributes.menus['editor/title']).toEqual([
+      { command: 'icode.open', group: 'navigation' },
+    ]);
+    for (const file of ['icode-light.svg', 'icode-dark.svg']) {
+      expect(existsSync(join(__dirname, '..', 'media', file)), file).toBe(true);
+    }
+  });
+
+  // Every key that suggests itself is the editor's own on some system, and
+  // an extension's key would take it without a word. The person can give
+  // the command a key of their choice.
+  it('takes no key of its own', () => {
+    expect(manifest.contributes.keybindings).toBeUndefined();
   });
 
   // VS Code shows "Container: View" when the two names differ, and one name when they match.

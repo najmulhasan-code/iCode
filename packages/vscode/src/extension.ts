@@ -194,6 +194,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
     vscode.commands.registerCommand('icode.setApiKey', () => setApiKey(context.secrets)),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
+    // One step to the chat from the title bar of an open editor, also while
+    // the side bar that holds it is closed.
+    vscode.commands.registerCommand('icode.open', () =>
+      vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`),
+    ),
     vscode.commands.registerCommand('icode.newChat', () => newChat(panel)),
     vscode.commands.registerCommand('icode.chatHistory', () => showChatHistory(panel)),
   );

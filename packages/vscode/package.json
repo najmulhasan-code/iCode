@@ -44,6 +44,15 @@
     },
     "commands": [
       {
+        "command": "icode.open",
+        "title": "Open iCode",
+        "category": "iCode",
+        "icon": {
+          "light": "media/icode-light.svg",
+          "dark": "media/icode-dark.svg"
+        }
+      },
+      {
         "command": "icode.setApiKey",
         "title": "Set API Key",
         "category": "iCode"
@@ -67,6 +76,12 @@
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "icode.open",
+          "group": "navigation"
+        }
+      ],
       "view/title": [
         {
           "command": "icode.newChat",

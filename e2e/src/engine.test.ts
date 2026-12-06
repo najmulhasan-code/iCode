@@ -263,6 +263,8 @@ export const engineTests: readonly TestCase[] = [
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
             const commands = await vscode.commands.getCommands(true);
+            assert.ok(commands.includes('icode.open'));
+            await vscode.commands.executeCommand('icode.open');
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 
