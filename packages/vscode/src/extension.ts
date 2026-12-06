@@ -21,6 +21,7 @@ import {
 } from './settings';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
+import { storageConfig } from './storageConfig';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
@@ -92,6 +93,18 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
+    // The editor's own folder for this extension, outside every project.
+    // The core keeps there what it needs to put files back.
+    storage: async () => {
+      const folders = (vscode.workspace.workspaceFolders ?? [])
+        .filter((folder) => folder.uri.scheme === 'file')
+        .map((folder) => folder.uri.fsPath);
+      if (folders.length === 0) {
+        return undefined;
+      }
+      await vscode.workspace.fs.createDirectory(context.globalStorageUri);
+      return storageConfig(context.globalStorageUri.fsPath, folders);
+    },
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>
       workspaceConfig(

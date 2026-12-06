@@ -34,6 +34,22 @@ describe('CoreProcess', { timeout: 30_000 }, () => {
     expect(await core.session()).toBe(session);
   });
 
+  it('starts the core without storage when the place for it cannot be said, and names no path', async () => {
+    const logged: string[] = [];
+    const core = new CoreProcess({
+      corePath: require.resolve('@icode/core'),
+      clientVersion: '0.0.0',
+      log: (text) => logged.push(text),
+      onNotification: () => undefined,
+      storage: () => Promise.reject(new Error('EACCES: a-private-place')),
+    });
+    cores.push(core);
+
+    expect((await core.session()).generation).toBe(1);
+    expect(logged.join(' ')).toContain('the core is given no storage');
+    expect(logged.join(' ')).not.toContain('a-private-place');
+  });
+
   it('answers requests through the connection it hands out', async () => {
     const { core } = createCore();
     const { connection } = await core.session();
