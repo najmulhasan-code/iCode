@@ -12,6 +12,7 @@ import {
   CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
+  type ChangedByTurn,
   type ChatApproveParams,
   type ChatDeltaParams,
   type ChatSendParams,
@@ -36,6 +37,7 @@ import {
   isChatUndoFilesResult,
   isChatUndoResult,
   isConversationCreateResult,
+  readChangedByTurn,
   readRequestTiming,
 } from '@icode/protocol';
 import type { ChangeQuestion } from './changeDecisions';
@@ -50,6 +52,8 @@ export class ChatError extends Error {
   readonly timing: Partial<RequestTiming>;
   /** The turn the request was in the core, when it had reached the core. */
   turn: TurnRef | undefined;
+  /** What the core said the turn changed in the files, when it said so. */
+  changes: ChangedByTurn | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -138,6 +142,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly context?: ContextSize;
   /** The turn in the core. Left out when the message never reached it. */
   readonly turn?: TurnRef;
+  /** What the turn changed in the files that the core can put back. */
+  readonly changes?: ChangedByTurn;
 }
 
 function isCount(value: unknown): value is number {
@@ -156,6 +162,12 @@ function readContext(value: unknown): ContextSize | undefined {
   return { usedTokens, ...(isCount(limitTokens) && limitTokens > 0 ? { limitTokens } : {}) };
 }
 
+/** A failure with what the core said, in its data, of the files the turn changed. */
+function withChanges(failure: ChatError, data: unknown): ChatError {
+  failure.changes = readChangedByTurn((data as { changes?: unknown } | undefined)?.changes);
+  return failure;
+}
+
 function toChatError(error: unknown): ChatError {
   if (error instanceof ChatError) {
     return error;
@@ -164,14 +176,17 @@ function toChatError(error: unknown): ChatError {
     if (error.code === CoreErrorCode.ModelRequestFailed) {
       const data = error.data as { kind?: unknown } | undefined;
       const kind = typeof data?.kind === 'string' ? data.kind : '';
-      return new ChatError(
-        MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.',
-        readRequestTiming(error.data),
+      return withChanges(
+        new ChatError(
+          MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.',
+          readRequestTiming(error.data),
+        ),
+        error.data,
       );
     }
     // Other error answers carry messages written in the core, which are safe to
     // show, and what the core measured when the request had reached a model.
-    return new ChatError(error.message, readRequestTiming(error.data));
+    return withChanges(new ChatError(error.message, readRequestTiming(error.data)), error.data);
   }
   return new ChatError(error instanceof Error ? error.message : 'The request failed.');
 }
@@ -393,7 +408,9 @@ export class ChatSession {
       try {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
+        const changes = readChangedByTurn(result.changes);
         return {
+          ...(changes === undefined ? {} : { changes }),
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),

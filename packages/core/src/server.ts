@@ -17,6 +17,7 @@ import {
   type ChatCommandApprovalParams,
   type ProposedCommand,
   type ChatDeltaParams,
+  type ChangedByTurn,
   type ChatSendResult,
   type ChatThinkingParams,
   type ChatToolParams,
@@ -144,6 +145,26 @@ export interface ToolSet {
 }
 
 /** What of the tools a connection can use. */
+/** The files kept of a turn, or why none are named. */
+export type KeptFiles =
+  | {
+      readonly stamp: string;
+      readonly files: readonly {
+        readonly folder: string;
+        readonly path: string;
+        /** Set for a file of which it is not known that the turn changed it. */
+        readonly uncertain?: true;
+      }[];
+    }
+  | 'running'
+  | 'nothing-kept';
+
+/**
+ * How long the answer to a turn waits to learn what the turn changed in
+ * the files. When that takes longer, the answer says nothing of it.
+ */
+export const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
+
 export interface ToolOffer {
   /**
    * Whether tools that change files are offered: the client shows a change
@@ -170,10 +191,15 @@ export interface ConversationTools {
    * change files: told when a turn begins and ends, and asked to take a
    * turn back.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'undo' | 'turn'> & {
-    files(
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'keeps' | 'onlyLast'> & {
+    files(turn: string): KeptFiles | Promise<KeptFiles>;
+    /** @param uncertain Whether the files marked uncertain are taken back as well. */
+    undo(
       turn: string,
-    ): ReturnType<TurnChanges['files']> | Promise<ReturnType<TurnChanges['files']>>;
+      stamp: string,
+      unsaved: readonly { readonly folder: string; readonly path: string }[],
+      uncertain?: boolean,
+    ): ReturnType<TurnChanges['undo']>;
   };
 }
 
@@ -214,6 +240,8 @@ export interface ServerOptions {
   readonly openTools?: (workspace: WorkspaceConfig, offer: ToolOffer) => Promise<ToolSet>;
   /** Bounds of a turn that differ from the usual ones. */
   readonly bounds?: Partial<LoopBounds>;
+  /** How long an answer waits to learn what its turn changed. By default `CHANGES_WAIT_MS`. */
+  readonly changesWaitMs?: number;
   /** Names a new conversation. By default a random id. */
   readonly createConversationId?: () => string;
   readonly info: PeerInfo;
@@ -798,6 +826,47 @@ export async function serve(options: ServerOptions): Promise<void> {
     };
     askLimits(model);
     let changes: ConversationTools['changes'];
+    /**
+     * What the turn changed in the files, for its answer. The turn is over
+     * for the files from here on: what it changed is worked out now.
+     */
+    const told = async (): Promise<{ changes?: ChangedByTurn }> => {
+      if (changes === undefined) {
+        return {};
+      }
+      try {
+        changes.end(turnKey(request.id));
+        // The answer is not held up for long by this, and never for good:
+        // a turn that was stopped must end.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<undefined>((resolve) => {
+          timer = setTimeout(
+            () => {
+              resolve(undefined);
+            },
+            options.changesWaitMs ??
+              (controller.signal.aborted ? CHANGES_WAIT_MS.stopped : CHANGES_WAIT_MS.ended),
+          );
+        });
+        const kept = await Promise.race([changes.files(turnKey(request.id)), late]);
+        clearTimeout(timer);
+        if (kept === undefined) {
+          log('what a turn changed was not known in time for its answer');
+          return {};
+        }
+        if (typeof kept === 'string' || kept.files.length === 0) {
+          return {};
+        }
+        return {
+          changes: {
+            files: kept.files.length,
+            ...(changes.onlyLast ? { only: true as const } : {}),
+          },
+        };
+      } catch {
+        return {};
+      }
+    };
     try {
       const contextTokens = limits.get(model)?.contextTokens;
       let own = toolsOf.get(conversation);
@@ -844,6 +913,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(stopReason === 'limit' && end.kind === 'bound' ? { limit: end.bound } : {}),
         ...timing(),
         ...(counts === undefined ? {} : { usage: counts }),
+        ...(await told()),
       };
       // A turn the conversation did not keep, such as a reply without text,
       // adds nothing to it, so its counts say nothing about its size.
@@ -854,7 +924,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       await reply(request.id, result);
     } catch (error) {
       if (controller.signal.aborted) {
-        const result: ChatSendResult = { stopReason: 'cancelled', ...timing() };
+        const result: ChatSendResult = {
+          stopReason: 'cancelled',
+          ...timing(),
+          ...(await told()),
+        };
         await reply(request.id, result);
       } else if (error instanceof ModelError) {
         // The provider's own wording stays in the log. The client gets the kind.
@@ -862,6 +936,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         const data: ModelRequestFailedData = {
           kind: error.kind,
           ...timing(),
+          ...(await told()),
           ...(keptThoughFailed ? { kept: true as const } : {}),
         };
         await send({
@@ -878,6 +953,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         // The time and the thinking are told with this failure too.
         const data: TurnFailedData = {
           ...timing(),
+          ...(await told()),
           ...(keptThoughFailed ? { kept: true as const } : {}),
         };
         await send({
@@ -934,7 +1010,11 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const result: ChatUndoFilesResult = {
       checkpoint: kept.stamp,
-      files: kept.files.map(({ folder, path }) => ({ root: folder, path })),
+      files: kept.files.map(({ folder, path, uncertain }) => ({
+        root: folder,
+        path,
+        ...(uncertain === true ? { uncertain } : {}),
+      })),
     };
     await reply(request.id, result);
   };
@@ -976,7 +1056,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     // No turn of the conversation begins while one is taken back.
     undoing.add(conversation);
     try {
-      const done = await changes.undo(turnKey(request.params.requestId), checkpoint, unsaved);
+      const done = await changes.undo(
+        turnKey(request.params.requestId),
+        checkpoint,
+        unsaved,
+        request.params.uncertain === true,
+      );
       if (done === 'out-of-date') {
         await fail(
           request.id,
@@ -1009,7 +1094,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           state,
           ...(why === undefined ? {} : { why }),
         })),
-        again: changes.turn !== undefined,
+        again: changes.keeps(turnKey(request.params.requestId)),
       };
       await reply(request.id, result);
     } catch {

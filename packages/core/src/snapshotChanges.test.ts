@@ -4,10 +4,11 @@ import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { openBuiltinTools } from './builtinTools.js';
+import { hashOf } from './editTools.js';
 import { runCommandTool } from './commandTools.js';
 import { ReadLedger } from './fileTools.js';
 import { SnapshotChanges } from './snapshotChanges.js';
-import type { Snapshot } from './snapshotStore.js';
+import { type Snapshot, SnapshotStore } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 
 // The real tools and the real git program work here, on folders of the test.
@@ -28,6 +29,9 @@ const CHANGE = [
   "fs.rmSync('gone.txt');",
 ].join('\n');
 
+/** A program of the project that adds a line to the file it is given. */
+const APPEND = "require('node:fs').appendFileSync(process.argv[2], 'command\\n');";
+
 let made = 0;
 /** A project, and the tools of one conversation in it, with snapshots beside it. */
 async function project(files: Record<string, string> = {}) {
@@ -38,7 +42,11 @@ async function project(files: Record<string, string> = {}) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
-  for (const [path, content] of Object.entries({ 'change.js': CHANGE, ...files })) {
+  for (const [path, content] of Object.entries({
+    'change.js': CHANGE,
+    'append.js': APPEND,
+    ...files,
+  })) {
     write(path, content);
   }
   const set = await openBuiltinTools({ folders: [root] }, undefined, {
@@ -89,13 +97,25 @@ async function project(files: Record<string, string> = {}) {
       const kept = await changes.files(turn);
       return typeof kept === 'string' ? kept : kept.files.map((one) => one.path).sort();
     },
-    /** Takes a turn back as a client does: asks for its files, then for them to be taken back. */
-    back: async (turn: string, unsaved: readonly string[] = []) => {
+    /** The paths of a turn of which it is not known that the turn changed them. */
+    uncertain: async (turn: string): Promise<string[] | string> => {
+      const kept = await changes.files(turn);
+      return typeof kept === 'string'
+        ? kept
+        : kept.files.flatMap((one) => (one.uncertain === true ? [one.path] : [])).sort();
+    },
+    /**
+     * Takes a turn back as a client does: asks for its files, then for them
+     * to be taken back. Also those that changed while a command ran, as a
+     * person asks who was shown them, unless told otherwise.
+     */
+    back: async (turn: string, unsaved: readonly string[] = [], uncertain = true) => {
       const kept = await changes.files(turn);
       const done = await changes.undo(
         turn,
         typeof kept === 'string' ? 'none' : kept.stamp,
         typeof kept === 'string' ? [] : kept.files.filter((one) => unsaved.includes(one.path)),
+        uncertain,
       );
       return typeof done === 'string'
         ? done
@@ -129,7 +149,7 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     expect(work.has('made.txt')).toBe(false);
     expect(work.text('same.txt')).toBe('same\n');
     // Nothing of the turn is kept any longer.
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
     expect(await work.kept('t1')).toBe('nothing-kept');
   });
 
@@ -196,7 +216,7 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
       { path: 'made.txt', state: 'removed' },
     ]);
     expect(work.text('a.txt')).toBe('the person wrote this\n');
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
   });
 
   it('keeps a file with unsaved changes for a second try, and answers for nothing twice', async () => {
@@ -210,12 +230,12 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
       { path: 'gone.txt', state: 'restored' },
       { path: 'made.txt', state: 'removed' },
     ]);
-    expect(work.changes.turn).toBe('t1');
+    expect(work.changes.keeps('t1')).toBe(true);
     expect(await work.kept('t1')).toEqual(['a.txt']);
 
     expect(await work.back('t1')).toEqual([{ path: 'a.txt', state: 'restored' }]);
     expect(work.text('a.txt')).toBe('one\n');
-    expect(work.changes.turn).toBeUndefined();
+    expect(work.changes.keeps('t1')).toBe(false);
   });
 
   it('refuses a list that is no longer the one that was looked at', async () => {
@@ -243,6 +263,51 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
 
     expect(await work.kept('t2')).toBe('nothing-kept');
     expect(await work.kept('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+  });
+});
+
+describe('the turns of a conversation', SLOW, () => {
+  it('are each kept: an earlier one is taken back after a later one, but for what the later one changed', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n', 'gone.txt': 'old\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'first');
+    await work.edit('b.txt', 'two', 'first');
+    work.changes.end('t1');
+    work.changes.begin('t2');
+    await work.edit('b.txt', 'first', 'second');
+    await work.run('node change.js');
+    work.changes.end('t2');
+    expect(work.text('a.txt')).toBe('ONE\n');
+
+    // Both the later turn wrote since: they are left.
+    expect(await work.back('t1')).toEqual([
+      { path: 'a.txt', state: 'left', why: 'it was changed since' },
+      { path: 'b.txt', state: 'left', why: 'it was changed since' },
+    ]);
+    expect(work.changes.keeps('t1')).toBe(false);
+    // The later turn is still kept, and is taken back to where it began.
+    expect(await work.back('t2')).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'b.txt', state: 'restored' },
+      { path: 'gone.txt', state: 'restored' },
+      { path: 'made.txt', state: 'removed' },
+    ]);
+    expect(work.text('a.txt')).toBe('first\n');
+    expect(work.text('b.txt')).toBe('first\n');
+  });
+
+  it('are taken back one by one, the latest first, to where the conversation began', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'first');
+    work.changes.end('t1');
+    work.changes.begin('t2');
+    await work.edit('a.txt', 'first', 'second');
+    work.changes.end('t2');
+
+    expect(await work.back('t2')).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(await work.back('t1')).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(work.text('a.txt')).toBe('one\n');
   });
 });
 
@@ -296,6 +361,276 @@ describe('what the person did while a turn ran', SLOW, () => {
   });
 });
 
+describe('what the person saved before the turn first wrote a file', SLOW, () => {
+  it('is never lost: the file is left, since the turn did not start from what the snapshot holds', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    // After the snapshot from before the turn, and before the turn touches b.
+    work.write('b.txt', 'the person wrote this\n');
+    await work.edit('b.txt', 'wrote', 'WROTE');
+    work.changes.end('t1');
+
+    expect(await work.back('t1')).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'b.txt', state: 'left', why: 'it was changed by something else during the turn' },
+    ]);
+    expect(work.text('b.txt')).toBe('the person WROTE this\n');
+  });
+
+  it('is never lost after a command either: the edit must start from what the command left', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n' });
+
+    work.changes.begin('t1');
+    await work.run('node change.js');
+    work.write('a.txt', 'ONE\nand a line of the person\n');
+    await work.edit('a.txt', 'ONE', 'edited');
+    work.changes.end('t1');
+
+    const done = await work.back('t1');
+
+    expect(Array.isArray(done) ? done.find((one) => one.path === 'a.txt') : done).toEqual({
+      path: 'a.txt',
+      state: 'left',
+      why: 'it was changed by something else during the turn',
+    });
+    expect(work.text('a.txt')).toBe('edited\nand a line of the person\n');
+  });
+
+  it('does not count for a file the turn made and then wrote again', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+
+    work.changes.begin('t1');
+    await (await work.propose('create_file', { path: 'new.txt', content: 'new\n' })).apply();
+    await work.edit('new.txt', 'new', 'newer');
+    work.changes.end('t1');
+
+    expect(await work.back('t1')).toEqual([{ path: 'new.txt', state: 'removed' }]);
+  });
+});
+
+describe('what the person saved while the last snapshot of a turn was taken', SLOW, () => {
+  /** A turn in which a tool wrote b.txt, with a store that calls the test before each snapshot. */
+  async function toolWrote() {
+    made += 1;
+    const root = join(base, `work${String(made)}`);
+    mkdirSync(root);
+    const file = join(root, 'b.txt');
+    writeFileSync(file, 'old\n');
+    const store = await SnapshotStore.open(join(base, `snapshots${String(made)}`), root);
+    if (store === undefined) {
+      throw new Error('the git program is needed for these tests');
+    }
+    const hook: { beforeTake?: (() => void) | undefined } = {};
+    const changes = new SnapshotChanges(
+      [
+        {
+          root,
+          folder: root,
+          store: {
+            take: () => {
+              const call = hook.beforeTake;
+              hook.beforeTake = undefined;
+              call?.();
+              return store.take();
+            },
+            changed: (before, after) => store.changed(before, after),
+            restore: (before, after, keep) => store.restore(before, after, keep),
+            covers: (before, path) => store.covers(before, path),
+            holds: (snapshot, paths) => store.holds(snapshot, paths),
+            idOf: (bytes) => store.idOf(bytes),
+          },
+        },
+      ],
+      new ReadLedger(),
+    );
+    changes.begin('t1');
+    expect(await changes.canKeep(file)).toBe(true);
+    // As a tool that edits does: it writes the file, and says what it found and left.
+    const [before, after] = [Buffer.from('old\n'), Buffer.from('agent\n')];
+    writeFileSync(file, after);
+    changes.made({
+      real: file,
+      before,
+      after,
+      hashBefore: hashOf(before),
+      hashAfter: hashOf(after),
+      mark: changes.mark(),
+    });
+    return { file, hook, changes };
+  }
+
+  it('is never lost: the snapshot holds it, so the file is left', async () => {
+    const { file, hook, changes } = await toolWrote();
+    hook.beforeTake = () => {
+      writeFileSync(file, 'the person saved this\n');
+    };
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    const done = await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(done).toEqual([
+      {
+        folder: expect.any(String) as string,
+        path: 'b.txt',
+        state: 'left',
+        why: 'it was changed by something else during the turn',
+      },
+    ]);
+    expect(readFileSync(file, 'utf8')).toBe('the person saved this\n');
+  });
+
+  it('is never lost when the snapshot fails first and is taken again', async () => {
+    const { file, hook, changes } = await toolWrote();
+    hook.beforeTake = () => {
+      writeFileSync(file, 'the person saved this\n');
+      throw new Error('held');
+    };
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(readFileSync(file, 'utf8')).toBe('the person saved this\n');
+  });
+
+  it('does not keep a file from being taken back that holds what the tool left', async () => {
+    const { file, changes } = await toolWrote();
+    changes.end('t1');
+
+    const kept = await changes.files('t1');
+    const done = await changes.undo('t1', typeof kept === 'string' ? '' : kept.stamp, []);
+
+    expect(done).toMatchObject([{ path: 'b.txt', state: 'restored' }]);
+    expect(readFileSync(file, 'utf8')).toBe('old\n');
+  });
+});
+
+describe('what the person saved after a command of the turn had ended', SLOW, () => {
+  it('is never lost, also when the uncertain paths are asked for', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n' });
+    work.changes.begin('t1');
+    await work.run('node change.js');
+    // After the command, and before the turn ends.
+    work.write('a.txt', 'ONE\nand a line of the person\n');
+    work.changes.end('t1');
+
+    const done = await work.back('t1', [], true);
+
+    expect(Array.isArray(done) ? done.find((one) => one.path === 'a.txt') : done).toEqual({
+      path: 'a.txt',
+      state: 'left',
+      why: 'it was changed by something else during the turn',
+    });
+    expect(work.text('a.txt')).toBe('ONE\nand a line of the person\n');
+  });
+});
+
+describe('what the person saved before a command of the turn changed the same file', SLOW, () => {
+  const left = (path: string) => ({
+    path,
+    state: 'left',
+    why: 'it was changed by something else during the turn',
+  });
+
+  it('is never lost, between an edit and the command', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    work.write('a.txt', 'edited\nthe person\n');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([left('a.txt')]);
+    expect(work.text('a.txt')).toBe('edited\nthe person\ncommand\n');
+  });
+
+  it('is never lost, between two commands', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.run('node append.js a.txt');
+    work.write('a.txt', 'one\ncommand\nthe person\n');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([left('a.txt')]);
+    expect(work.text('a.txt')).toBe('one\ncommand\nthe person\ncommand\n');
+  });
+
+  it('is never lost, in a file the turn had not touched before the command', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    work.write('b.txt', 'the person\n');
+    await work.run('node append.js b.txt');
+    work.changes.end('t1');
+
+    expect(await work.back('t1', [], true)).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      left('b.txt'),
+    ]);
+    expect(work.text('b.txt')).toBe('the person\ncommand\n');
+  });
+
+  it('does not keep the file from being taken back when nothing else wrote it', async () => {
+    const work = await project({ 'a.txt': 'one\n' });
+    work.changes.begin('t1');
+    await work.edit('a.txt', 'one', 'edited');
+    await work.run('node append.js a.txt');
+    await work.run('node append.js a.txt');
+    work.changes.end('t1');
+    expect(work.text('a.txt')).toBe('edited\ncommand\ncommand\n');
+
+    expect(await work.back('t1', [], true)).toEqual([{ path: 'a.txt', state: 'restored' }]);
+    expect(work.text('a.txt')).toBe('one\n');
+  });
+});
+
+describe('what changed while a command ran', SLOW, () => {
+  it('is named as uncertain, and left until it is asked for in so many words', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n', 'b.txt': 'two\n' });
+    work.changes.begin('t1');
+    await work.edit('b.txt', 'two', 'TWO');
+    await work.run('node change.js');
+    work.changes.end('t1');
+
+    expect(await work.uncertain('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+    const why = 'it changed while a command ran, and your own work may be in it';
+    expect(await work.back('t1', [], false)).toEqual([
+      { path: 'a.txt', state: 'left', why },
+      { path: 'b.txt', state: 'restored' },
+      { path: 'gone.txt', state: 'left', why },
+      { path: 'made.txt', state: 'left', why },
+    ]);
+    expect(work.text('a.txt')).toBe('ONE\n');
+    // They stay kept, and are taken back when the person says so.
+    expect(await work.kept('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);
+    expect(await work.back('t1', [], true)).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'gone.txt', state: 'restored' },
+      { path: 'made.txt', state: 'removed' },
+    ]);
+    expect(work.text('a.txt')).toBe('one\n');
+  });
+
+  it('holds what the person saved in that time, which is left with the rest', async () => {
+    const work = await project({ 'mine.txt': 'v1\n' });
+    work.changes.begin('t1');
+    // A command that changes nothing, during which the person saves a file.
+    await work.changes.aroundCommand(() => {
+      work.write('mine.txt', 'v2\n');
+      return Promise.resolve();
+    });
+    work.changes.end('t1');
+
+    expect(await work.uncertain('t1')).toEqual(['mine.txt']);
+    await work.back('t1', [], false);
+    expect(work.text('mine.txt')).toBe('v2\n');
+  });
+});
+
 describe('folders of the workspace that lie in one another', SLOW, () => {
   it('answer for a file once, by the innermost folder', async () => {
     made += 1;
@@ -327,7 +662,7 @@ describe('folders of the workspace that lie in one another', SLOW, () => {
       throw new Error(kept);
     }
     expect(kept.files.map((one) => one.path).sort()).toEqual(['a.txt', 'gone.txt', 'made.txt']);
-    const done = await changes.undo('t1', kept.stamp, []);
+    const done = await changes.undo('t1', kept.stamp, [], true);
     expect(typeof done === 'string' ? done : done.map((one) => one.state).sort()).toEqual([
       'removed',
       'restored',
@@ -355,6 +690,8 @@ describe('when snapshots are taken', () => {
             changed: () => Promise.resolve([{ path: 'a.txt', kind: 'modified' as const }]),
             restore: () => Promise.resolve([]),
             covers: () => Promise.resolve(true),
+            holds: () => Promise.resolve(new Map<string, string | undefined>()),
+            idOf: () => 'b'.repeat(40),
           },
         },
       ],

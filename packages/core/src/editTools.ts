@@ -60,6 +60,8 @@ export interface ChangeRecorder {
     readonly folder: string;
     readonly path: string;
     readonly before: Uint8Array | undefined;
+    /** What the file holds now. */
+    readonly after: Uint8Array;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
     /** The mark taken when the change was worked out. */
@@ -550,6 +552,7 @@ export function editFileTool(
             folder: located.folder,
             path: located.relative,
             before: read.bytes,
+            after: bytes,
             hashBefore,
             hashAfter,
             mark,
@@ -745,6 +748,7 @@ export function createFileTool(
             folder: located.folder,
             path: located.relative,
             before: undefined,
+            after: bytes,
             hashBefore: undefined,
             hashAfter,
             mark,

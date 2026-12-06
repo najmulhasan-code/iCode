@@ -130,8 +130,43 @@ export interface ContextSize {
   readonly limitTokens?: number;
 }
 
+/**
+ * What a turn changed in the files of the workspace, as far as the core
+ * keeps it and can take it back: told when the turn ends, however it ends.
+ */
+export interface ChangedByTurn {
+  /** How many files. At least one. */
+  readonly files: number;
+  /**
+   * Set by a core that keeps the changes of one turn only: what it kept of
+   * the turns before this one is given up, and they can no longer be taken
+   * back.
+   */
+  readonly only?: true;
+}
+
+/** What a core told of the changes of a turn, when it is whole. */
+export function readChangedByTurn(value: unknown): ChangedByTurn | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { files, only } = value as { files?: unknown; only?: unknown };
+  if (
+    typeof files !== 'number' ||
+    !Number.isSafeInteger(files) ||
+    files < 1 ||
+    files > MAX_UNDONE_FILES ||
+    (only !== undefined && only !== true)
+  ) {
+    return undefined;
+  }
+  return { files, ...(only === true ? { only } : {}) };
+}
+
 export interface ChatSendResult extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
+  /** Left out when the turn changed no file that can be taken back. */
+  readonly changes?: ChangedByTurn;
   /** Which limit it was, when `stopReason` is `limit`. */
   readonly limit?: TurnLimit;
   /**
@@ -371,6 +406,13 @@ export interface TurnFile {
   readonly root: string;
   /** The path of the file from that folder, with forward slashes. */
   readonly path: string;
+  /**
+   * Set in the answer of `chat/undoFiles` for a file that changed while a
+   * command of the turn ran. That the command changed it is not known: the
+   * person may have saved it in that time. It is left as it is unless
+   * `chat/undo` is asked with `uncertain`.
+   */
+  readonly uncertain?: true;
 }
 
 export interface ChatUndoFilesResult {
@@ -397,6 +439,11 @@ export interface ChatUndoParams {
    * never asked for without having looked.
    */
   readonly unsaved: readonly TurnFile[];
+  /**
+   * Set to take back the files marked `uncertain` as well. Only for a
+   * person who was shown those files and said so.
+   */
+  readonly uncertain?: true;
 }
 
 /** What became of a file when a turn was taken back. */
@@ -718,7 +765,8 @@ function isTurnFile(value: unknown): value is TurnFile {
     typeof value.root === 'string' &&
     value.root !== '' &&
     value.root.length <= MAX_CHANGE_PATH &&
-    isPathFromFolder(value.path)
+    isPathFromFolder(value.path) &&
+    (value.uncertain === undefined || value.uncertain === true)
   );
 }
 
@@ -750,8 +798,12 @@ export function isChatUndoParams(value: unknown): value is ChatUndoParams {
   if (!isChatUndoFilesParams(value)) {
     return false;
   }
-  const more = value as { checkpoint?: unknown; unsaved?: unknown };
-  return isCheckpointName(more.checkpoint) && isTurnFiles(more.unsaved);
+  const more = value as { checkpoint?: unknown; unsaved?: unknown; uncertain?: unknown };
+  return (
+    isCheckpointName(more.checkpoint) &&
+    isTurnFiles(more.unsaved) &&
+    (more.uncertain === undefined || more.uncertain === true)
+  );
 }
 
 function isUndoneFile(value: unknown): value is UndoneFile {
@@ -879,6 +931,8 @@ export const CoreErrorCode = {
  */
 export interface TurnFailedData extends Partial<RequestTiming> {
   readonly kept?: true;
+  /** As in the answer to a turn that ended well. */
+  readonly changes?: ChangedByTurn;
 }
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */

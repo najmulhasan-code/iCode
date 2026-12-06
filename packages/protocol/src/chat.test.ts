@@ -16,6 +16,7 @@ import {
   isChatToolParams,
   isProposedChange,
   wholeChange,
+  readChangedByTurn,
   readRequestTiming,
   readWaitedMs,
 } from './chat.js';
@@ -498,5 +499,51 @@ describe('what a command wrote, told with the end of its tool', () => {
     expect(isChatToolParams({ ...end, output: 'a'.repeat(32_000) })).toBe(true);
     expect(isChatToolParams({ ...end, output: 'a'.repeat(32_001) })).toBe(false);
     expect(isChatToolParams({ ...end, output: 7 })).toBe(false);
+  });
+});
+
+describe('readChangedByTurn', () => {
+  it('takes a count of files, and the word that earlier turns are given up', () => {
+    expect(readChangedByTurn({ files: 3 })).toEqual({ files: 3 });
+    expect(readChangedByTurn({ files: 1, only: true, more: 'x' })).toEqual({
+      files: 1,
+      only: true,
+    });
+    expect(readChangedByTurn({ files: MAX_UNDONE_FILES })).toEqual({ files: MAX_UNDONE_FILES });
+  });
+
+  it('takes nothing that is not whole', () => {
+    for (const value of [
+      undefined,
+      null,
+      3,
+      {},
+      { files: 0 },
+      { files: -1 },
+      { files: 1.5 },
+      { files: '1' },
+      { files: MAX_UNDONE_FILES + 1 },
+      { files: 1, only: false },
+      { files: 1, only: 'yes' },
+    ]) {
+      expect(readChangedByTurn(value)).toBeUndefined();
+    }
+  });
+});
+
+describe('a file of which it is not known that the turn changed it', () => {
+  it('is marked in the answer about the files of a turn, and asked for in so many words', () => {
+    const file = { root: '/work', path: 'a.ts' };
+
+    expect(
+      isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: true }, file] }),
+    ).toBe(true);
+    expect(isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: false }] })).toBe(
+      false,
+    );
+    const params = { conversationId: 'c', requestId: 1, checkpoint: 'x', unsaved: [] };
+    expect(isChatUndoParams({ ...params, uncertain: true })).toBe(true);
+    expect(isChatUndoParams({ ...params, uncertain: 'yes' })).toBe(false);
+    expect(isChatUndoParams({ ...params, uncertain: false })).toBe(false);
   });
 });

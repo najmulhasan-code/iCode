@@ -225,7 +225,12 @@ describe('taking a turn back at the request of the client', () => {
 
   it('puts the files back, and answers what became of each', async () => {
     const client = await connect(CHANGES);
-    expect((await client.chat(3)).result).toMatchObject({ stopReason: 'end' });
+    // The answer to the turn says how many files it changed, and that this
+    // engine keeps the changes of one turn only.
+    expect((await client.chat(3)).result).toMatchObject({
+      stopReason: 'end',
+      changes: { files: 1, only: true },
+    });
     expect(await client.text()).toBe('two\n');
 
     const answer = await client.undo(4, { conversationId: 'c1', requestId: 3 });
@@ -405,7 +410,7 @@ describe('taking a turn back at the request of the client', () => {
   it('takes a turn back once, and no turn that changed nothing or is not known', async () => {
     const client = await connect([...CHANGES, ENDS]);
     await client.chat(3);
-    await client.chat(4);
+    expect((await client.chat(4)).result).not.toHaveProperty('changes');
 
     // The turn of request 4 changed nothing, and what request 3 changed is still kept.
     for (const requestId of [4, 99, '3']) {

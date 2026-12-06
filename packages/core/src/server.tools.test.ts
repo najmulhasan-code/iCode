@@ -13,7 +13,7 @@ import type { Tool, ToolOutcome } from './agentLoop.js';
 import { instructionsFor, openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
-import { type ServerOptions, serve } from './server.js';
+import { type KeptFiles, type ServerOptions, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 import { unpairedTools } from './tools.js';
 
@@ -53,7 +53,7 @@ function tool(
 function connect(
   replies: readonly ScriptedReply[],
   tools: readonly Tool[],
-  more: Pick<ServerOptions, 'bounds' | 'openTools'> = {},
+  more: Pick<ServerOptions, 'bounds' | 'openTools' | 'changesWaitMs'> = {},
   workspace?: { readonly folders: readonly string[]; readonly searchProgram?: string },
 ) {
   const model = createScriptedModel(replies);
@@ -676,5 +676,68 @@ describe('what a conversation keeps of a turn with tools', () => {
     expect(turn.endWith([said], false)).toBe(false);
     expect(turn.end([{ kind: 'text', text: 'again' }])).toBe(false);
     expect(conversation.messages).toHaveLength(2);
+  });
+});
+
+describe('what a turn changed in the files, told with its answer', () => {
+  /** A core whose record of changes answers with what the test gives it. */
+  function withChanges(files: () => Promise<KeptFiles>, changesWaitMs?: number) {
+    return connect(
+      [{ steps: [{ text: 'Done.' }] }, { steps: [{ text: 'Done again.' }] }],
+      [],
+      {
+        ...(changesWaitMs === undefined ? {} : { changesWaitMs }),
+        openTools: () =>
+          Promise.resolve({
+            names: [],
+            forConversation: () => ({
+              tools: [],
+              changes: {
+                onlyLast: false,
+                begin: () => undefined,
+                end: () => undefined,
+                keeps: () => true,
+                files,
+                undo: () => Promise.resolve([]),
+              },
+            }),
+          }),
+      },
+      { folders: [process.cwd()] },
+    );
+  }
+
+  it('is the number of files kept of it', async () => {
+    const client = withChanges(() =>
+      Promise.resolve({
+        stamp: 's',
+        files: [
+          { folder: 'f', path: 'a.ts' },
+          { folder: 'f', path: 'b.ts', uncertain: true },
+        ],
+      }),
+    );
+    await client.ready;
+
+    client.send(chat(3, 'Change it'));
+
+    expect(await client.response(3)).toMatchObject({ result: { changes: { files: 2 } } });
+    await client.end();
+  });
+
+  it('is left out when it is not known in time, and the answer is not held up', async () => {
+    // A snapshot that never ends.
+    const client = withChanges(() => new Promise<KeptFiles>(() => undefined), 20);
+    await client.ready;
+
+    client.send(chat(3, 'Change it'));
+    const answer = await client.response(3);
+
+    expect(answer).toMatchObject({ result: { stopReason: 'end' } });
+    expect(answer).not.toHaveProperty('result.changes');
+    // The conversation goes on.
+    client.send(chat(4, 'Again'));
+    expect(await client.response(4)).toMatchObject({ result: { stopReason: 'end' } });
+    await client.end();
   });
 });

@@ -1,8 +1,7 @@
 import { MAX_UNDONE_FILES } from '@icode/protocol';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { type ChangeRecorder, alone, hashOf } from './editTools.js';
+import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
 import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore } from './snapshotStore.js';
 import type { UndoneFile } from './turnChanges.js';
@@ -12,15 +11,28 @@ import type { UndoneFile } from './turnChanges.js';
 // first change of the turn, and one when the turn has ended.
 //
 // Not everything that differs between the two is the turn's: the person
-// goes on working while a turn runs. A path counts as changed by the turn
-// only when the turn is known to have touched it: a tool that edits wrote
-// it, or it changed while a command of the turn ran, which two more
-// snapshots around each command show. Every other path is never taken
-// back. A file a tool wrote that something else changed during the turn as
-// well is left, and named.
+// goes on working while a turn runs. So a path is taken back only when
+// every step from what the first snapshot holds to what the last one holds
+// is known to be the turn's:
 //
-// A turn that changes nothing takes no snapshot. Kept for the last turn
-// that changed something.
+// - A tool that edits wrote it. What the tool found there must be what the
+//   turn last knew of the path: what the snapshot from before holds, what
+//   the tool before it left, or what the snapshot after a command holds.
+//   Otherwise something else wrote it in between, and it is left.
+// - What the last snapshot holds of a path must be what the turn last knew
+//   of it as well: what the last tool left there, or what the snapshot
+//   after the last command holds. The last snapshot itself is asked, and
+//   never the disk a moment before: the person may save in between.
+// - It changed while a command of the turn ran, which two more snapshots
+//   around each command show. That the command changed it is not known:
+//   the person may have saved it in that time. Such a path is uncertain.
+//   It is named as such, and left unless the one who asks says to take
+//   uncertain paths back as well.
+//
+// Every other path is never taken back.
+//
+// A turn that changes nothing takes no snapshot. Kept for every turn that
+// changed something, up to a number of turns: then the oldest is let go.
 
 /** One folder of the workspace, and the store of its snapshots. */
 export interface SnapshotFolder {
@@ -28,8 +40,11 @@ export interface SnapshotFolder {
   readonly root: string;
   /** The folder as the client gave it. */
   readonly folder: string;
-  readonly store: Pick<SnapshotStore, 'take' | 'changed' | 'restore' | 'covers'>;
+  readonly store: Pick<SnapshotStore, 'take' | 'changed' | 'restore' | 'covers' | 'holds' | 'idOf'>;
 }
+
+/** How many turns of a conversation are kept. */
+export const MAX_KEPT_TURNS = 100;
 
 export const SNAPSHOT_WAITS = {
   /**
@@ -43,6 +58,7 @@ export const SNAPSHOT_WAITS = {
 const UNSAVED = 'it has unsaved changes in the editor';
 const FAILED = 'it could not be taken back for now';
 const CHANGED_DURING = 'it was changed by something else during the turn';
+const UNCERTAIN = 'it changed while a command ran, and your own work may be in it';
 /** Said to the store of a path that is not the turn's, or was answered for before. Never told. */
 const NOT_ASKED = 'not asked';
 
@@ -55,8 +71,27 @@ interface RunningTurn {
   readonly paths: readonly Set<string>[];
   /** For each folder, the hash the last tool that edits left in a path, while nothing else is known of it. */
   readonly last: readonly Map<string, string>[];
+  /** For each folder, the name the store gives what the last tool left in a path, kept as `last` is. */
+  readonly lastId: readonly Map<string, string>[];
+  /** For each folder, the snapshot after the last command during which a path changed. */
+  readonly byCommand: readonly Map<string, Snapshot>[];
+  /**
+   * What a tool found in a path that no tool had written since the turn
+   * last knew of it: to be held against the snapshot that says what the
+   * turn knew, once the turn has ended.
+   */
+  readonly found: {
+    readonly at: number;
+    readonly path: string;
+    /** The snapshot after a command, or nothing for the one from before the turn. */
+    readonly known: Snapshot | undefined;
+    /** The name the store gives what the tool found, or nothing for a file that was not there. */
+    readonly id: string | undefined;
+  }[];
   /** For each folder, the paths something else changed as well. */
   readonly foreign: readonly Set<string>[];
+  /** For each folder, the paths that changed while a command ran. */
+  readonly uncertain: readonly Set<string>[];
 }
 
 interface KeptTurn {
@@ -67,6 +102,7 @@ interface KeptTurn {
   /** For each folder, the paths that can still be asked for. */
   readonly paths: readonly Set<string>[];
   readonly foreign: readonly Set<string>[];
+  readonly uncertain: readonly Set<string>[];
   /** A name for the paths kept as they are now: a new one whenever one leaves. */
   stamp: string;
 }
@@ -74,8 +110,8 @@ interface KeptTurn {
 const newStamp = (): string => randomBytes(12).toString('hex');
 
 /**
- * The changes of the last turn of one conversation that changed something
- * in the workspace, and the way to take them back.
+ * The changes of the turns of one conversation that changed something in
+ * the workspace, and the way to take each of them back.
  */
 export class SnapshotChanges implements ChangeRecorder {
   readonly #folders: readonly SnapshotFolder[];
@@ -85,7 +121,10 @@ export class SnapshotChanges implements ChangeRecorder {
   #running: RunningTurn | undefined;
   /** The work after the turns that ended: over when what they changed is known. */
   #settling: Promise<void> = Promise.resolve();
-  #kept: KeptTurn | undefined;
+  /** By the name of the turn, the oldest first. */
+  readonly #kept = new Map<string, KeptTurn>();
+  /** The changes of every turn are kept, within a number of turns. */
+  readonly onlyLast: boolean = false;
 
   constructor(
     folders: readonly SnapshotFolder[],
@@ -101,15 +140,18 @@ export class SnapshotChanges implements ChangeRecorder {
 
   /** Says that a turn begins. Nothing is taken yet. */
   begin(turn: string): void {
-    if (this.#kept?.turn === turn) {
-      this.#kept = undefined;
-    }
+    // A name that is used again names the new turn.
+    this.#kept.delete(turn);
     this.#running = {
       turn,
       before: undefined,
       paths: this.#folders.map(() => new Set<string>()),
       last: this.#folders.map(() => new Map<string, string>()),
+      lastId: this.#folders.map(() => new Map<string, string>()),
+      byCommand: this.#folders.map(() => new Map<string, Snapshot>()),
+      found: [],
       foreign: this.#folders.map(() => new Set<string>()),
+      uncertain: this.#folders.map(() => new Set<string>()),
     };
   }
 
@@ -162,14 +204,33 @@ export class SnapshotChanges implements ChangeRecorder {
       if (before === undefined || running.paths.every((paths) => paths.size === 0)) {
         return;
       }
-      // A file a tool wrote must still hold what the tool left: the last
-      // look for something else that changed it during the turn.
-      for (const [at, { root }] of this.#folders.entries()) {
-        for (const [path, hash] of running.last[at] ?? []) {
-          const now = await readFile(join(root, path)).then(hashOf, () => undefined);
-          if (now !== hash) {
-            running.foreign[at]?.add(path);
+      // What a tool found in a path must be what the turn knew of it.
+      // Otherwise something else wrote it before the tool did.
+      const known = new Map<Snapshot, Map<number, string[]>>();
+      for (const { at, path, known: from } of running.found) {
+        const snapshot = from ?? before[at];
+        if (snapshot !== undefined) {
+          const ofSnapshot = known.get(snapshot) ?? new Map<number, string[]>();
+          known.set(snapshot, ofSnapshot);
+          ofSnapshot.set(at, [...(ofSnapshot.get(at) ?? []), path]);
+        }
+      }
+      const held = new Map<Snapshot, Map<number, ReadonlyMap<string, string | undefined>>>();
+      for (const [snapshot, ofSnapshot] of known) {
+        const ofFolders = new Map<number, ReadonlyMap<string, string | undefined>>();
+        held.set(snapshot, ofFolders);
+        for (const [at, paths] of ofSnapshot) {
+          const store = this.#folders[at]?.store;
+          if (store !== undefined) {
+            ofFolders.set(at, await store.holds(snapshot, paths));
           }
+        }
+      }
+      for (const { at, path, known: from, id } of running.found) {
+        const snapshot = from ?? before[at];
+        const holds = snapshot === undefined ? undefined : held.get(snapshot)?.get(at);
+        if (holds === undefined || holds.get(path) !== id) {
+          running.foreign[at]?.add(path);
         }
       }
       let after: readonly Snapshot[];
@@ -178,6 +239,34 @@ export class SnapshotChanges implements ChangeRecorder {
       } catch {
         // Once more: another program may have held the store for a moment.
         after = await this.#takeAll();
+      }
+      // What the last snapshot holds of a path must be what the turn last
+      // knew of it: what the last tool left, or what the snapshot after the
+      // last command holds. Otherwise something else wrote it since.
+      for (const [at, { store }] of this.#folders.entries()) {
+        const last = after[at];
+        const byTool = running.lastId[at] ?? new Map<string, string>();
+        const byCommand = new Map<Snapshot, string[]>();
+        for (const [path, snapshot] of running.byCommand[at] ?? []) {
+          if (!byTool.has(path)) {
+            byCommand.set(snapshot, [...(byCommand.get(snapshot) ?? []), path]);
+          }
+        }
+        const expected = new Map<string, string | undefined>(byTool);
+        for (const [snapshot, paths] of byCommand) {
+          for (const [path, id] of await store.holds(snapshot, paths)) {
+            expected.set(path, id);
+          }
+        }
+        if (last === undefined || expected.size === 0) {
+          continue;
+        }
+        const holds = await store.holds(last, [...expected.keys()]);
+        for (const [path, id] of expected) {
+          if (holds.get(path) !== id) {
+            running.foreign[at]?.add(path);
+          }
+        }
       }
       const paths: Set<string>[] = [];
       let count = 0;
@@ -192,23 +281,28 @@ export class SnapshotChanges implements ChangeRecorder {
         paths.push(kept);
         count += kept.size;
       }
-      // A turn that changed nothing leaves what is kept of the one before.
       if (count === 0) {
         return;
       }
       if (count > MAX_UNDONE_FILES) {
         this.#log('a turn changed more files than can be taken back');
-        this.#kept = undefined;
         return;
       }
-      this.#kept = {
+      this.#kept.set(running.turn, {
         turn: running.turn,
         before,
         after,
         paths,
         foreign: running.foreign,
+        uncertain: running.uncertain,
         stamp: newStamp(),
-      };
+      });
+      for (const oldest of this.#kept.keys()) {
+        if (this.#kept.size <= MAX_KEPT_TURNS) {
+          break;
+        }
+        this.#kept.delete(oldest);
+      }
     } catch {
       this.#log('what a turn changed could not be kept');
     }
@@ -233,8 +327,8 @@ export class SnapshotChanges implements ChangeRecorder {
 
   /**
    * Runs a command of the turn between two snapshots, so that what changed
-   * while it ran counts as the turn's. The command runs also when no
-   * snapshot can be taken: what it changed is then not taken back.
+   * while it ran is known. The command runs also when no snapshot can be
+   * taken: what it changed is then not taken back.
    */
   async aroundCommand<T>(run: () => Promise<T>): Promise<T> {
     const running = this.#running;
@@ -257,10 +351,57 @@ export class SnapshotChanges implements ChangeRecorder {
           const changed = await store
             .changed(start[at]?.id ?? '', end[at]?.id ?? '')
             .catch(() => []);
+          // What a path held when the command started must be what the turn
+          // last knew of it: what the last tool left, what the snapshot
+          // after the command before holds, or what the one from before
+          // the turn holds. Otherwise something else wrote it in between,
+          // and it is left whatever is asked.
+          const startOf = start[at];
+          const byTool = running.lastId[at];
+          const known = new Map<Snapshot, string[]>();
+          for (const { path } of changed) {
+            const from = running.byCommand[at]?.get(path) ?? before?.[at];
+            if (byTool?.has(path) !== true && from !== undefined) {
+              known.set(from, [...(known.get(from) ?? []), path]);
+            }
+          }
+          try {
+            const expected = new Map<string, string | undefined>();
+            for (const [from, paths] of known) {
+              for (const [path, id] of await store.holds(from, paths)) {
+                expected.set(path, id);
+              }
+            }
+            const held =
+              startOf === undefined
+                ? undefined
+                : await store.holds(
+                    startOf,
+                    changed.map((one) => one.path),
+                  );
+            for (const { path } of changed) {
+              const was = byTool?.get(path) ?? expected.get(path);
+              if (held === undefined || held.get(path) !== was) {
+                running.foreign[at]?.add(path);
+              }
+            }
+          } catch {
+            // What cannot be looked up is not taken back.
+            for (const { path } of changed) {
+              running.foreign[at]?.add(path);
+            }
+          }
           for (const { path } of changed) {
             running.paths[at]?.add(path);
-            // The command may have written it: what a tool left there counts no longer.
+            running.uncertain[at]?.add(path);
+            // The command may have written it: what a tool left there counts
+            // no longer, and what the path holds is what this snapshot holds.
             running.last[at]?.delete(path);
+            running.lastId[at]?.delete(path);
+            const ended = end[at];
+            if (ended !== undefined) {
+              running.byCommand[at]?.set(path, ended);
+            }
           }
         }
       }
@@ -300,6 +441,8 @@ export class SnapshotChanges implements ChangeRecorder {
 
   made(change: {
     readonly real: string;
+    readonly before: Uint8Array | undefined;
+    readonly after: Uint8Array;
     readonly hashBefore: string | undefined;
     readonly hashAfter: string;
     readonly mark: unknown;
@@ -311,23 +454,36 @@ export class SnapshotChanges implements ChangeRecorder {
     }
     const { at, path } = found;
     const last = running.last[at]?.get(path);
-    // Each change of a tool starts from what the one before it left. When
-    // it does not, something else changed the file in between.
-    if (last !== undefined && last !== change.hashBefore) {
+    if (last === undefined) {
+      // The first change of a tool since the turn last knew of the path:
+      // what it found is held against that once the turn has ended.
+      running.found.push({
+        at,
+        path,
+        known: running.byCommand[at]?.get(path),
+        id: change.before === undefined ? undefined : this.#folders[at]?.store.idOf(change.before),
+      });
+    } else if (last !== change.hashBefore) {
+      // Each change of a tool starts from what the one before it left. When
+      // it does not, something else changed the file in between.
       running.foreign[at]?.add(path);
     }
     running.last[at]?.set(path, change.hashAfter);
+    const store = this.#folders[at]?.store;
+    if (store !== undefined) {
+      running.lastId[at]?.set(path, store.idOf(change.after));
+    }
     running.paths[at]?.add(path);
   }
 
   /** Lets go of everything that is kept, as when the conversation is closed. */
   drop(): void {
-    this.#kept = undefined;
+    this.#kept.clear();
   }
 
-  /** The turn whose changes are kept, when there is one. */
-  get turn(): string | undefined {
-    return this.#kept?.turn;
+  /** Whether anything is kept of a turn. Asked once `files` or `undo` has answered. */
+  keeps(turn: string): boolean {
+    return this.#kept.has(turn);
   }
 
   /** What is kept of a turn, once the work after the turns that ended is over. */
@@ -341,7 +497,7 @@ export class SnapshotChanges implements ChangeRecorder {
     if (runs()) {
       return 'running';
     }
-    return this.#kept?.turn === turn ? this.#kept : 'nothing-kept';
+    return this.#kept.get(turn) ?? 'nothing-kept';
   }
 
   /**
@@ -351,7 +507,12 @@ export class SnapshotChanges implements ChangeRecorder {
   async files(turn: string): Promise<
     | {
         readonly stamp: string;
-        readonly files: readonly { readonly folder: string; readonly path: string }[];
+        readonly files: readonly {
+          readonly folder: string;
+          readonly path: string;
+          /** Set for a path that changed while a command ran. */
+          readonly uncertain?: true;
+        }[];
       }
     | 'running'
     | 'nothing-kept'
@@ -363,7 +524,11 @@ export class SnapshotChanges implements ChangeRecorder {
     return {
       stamp: kept.stamp,
       files: this.#folders.flatMap(({ folder }, at) =>
-        [...(kept.paths[at] ?? [])].map((path) => ({ folder, path })),
+        [...(kept.paths[at] ?? [])].map((path) => ({
+          folder,
+          path,
+          ...(kept.uncertain[at]?.has(path) === true ? { uncertain: true as const } : {}),
+        })),
       ),
     };
   }
@@ -374,16 +539,21 @@ export class SnapshotChanges implements ChangeRecorder {
    * turn left there. Every other path is left as it is and named with the
    * reason.
    *
-   * A path that could not be taken back for now, or is open with changes
-   * that are not saved, stays kept: the turn can be taken back again for
-   * what is left of it. Afterwards `turn` says whether anything is.
+   * A path that could not be taken back for now, is open with changes that
+   * are not saved, or is uncertain and was not asked for, stays kept: the
+   * turn can be taken back again for what is left of it. Afterwards
+   * `keeps` says whether anything is.
    *
+   * @param uncertain Whether the paths that changed while a command ran are
+   *   taken back as well. The person may have saved such a path in that
+   *   time, so only they can say so.
    * @returns As `TurnChanges.undo` does.
    */
   undo(
     turn: string,
     stamp: string,
     unsaved: readonly { readonly folder: string; readonly path: string }[],
+    uncertain = false,
   ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept' | 'out-of-date'> {
     return alone(async () => {
       const kept = await this.#keptOf(turn);
@@ -424,7 +594,9 @@ export class SnapshotChanges implements ChangeRecorder {
               ? CHANGED_DURING
               : open[at]?.has(path) === true
                 ? UNSAVED
-                : undefined;
+                : !uncertain && kept.uncertain[at]?.has(path) === true
+                  ? UNCERTAIN
+                  : undefined;
         try {
           for (const result of await store.restore(before, after, why)) {
             const { path, state } = result;
@@ -440,7 +612,7 @@ export class SnapshotChanges implements ChangeRecorder {
             const forNow =
               state === 'left' &&
               result.why !== undefined &&
-              (result.why === UNSAVED || LEFT_FOR_NOW.has(result.why));
+              (result.why === UNSAVED || result.why === UNCERTAIN || LEFT_FOR_NOW.has(result.why));
             if (!forNow) {
               paths.delete(path);
             }
@@ -456,8 +628,8 @@ export class SnapshotChanges implements ChangeRecorder {
           }
         }
       }
-      if (this.#kept === kept && kept.paths.every((paths) => paths.size === 0)) {
-        this.#kept = undefined;
+      if (this.#kept.get(turn) === kept && kept.paths.every((paths) => paths.size === 0)) {
+        this.#kept.delete(turn);
       }
       return done;
     });

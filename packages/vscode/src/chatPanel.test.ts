@@ -1,5 +1,6 @@
 import type {
   ApprovalAnswer,
+  ChangedByTurn,
   ChatUndoResult,
   ContextSize,
   ProposedChange,
@@ -37,7 +38,12 @@ function fakeChat() {
     change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
     /** Asks about a command, as the engine does. */
     command: (question: CommandQuestion) => Promise<ApprovalAnswer>;
-    end: (stopReason: StopReason, context?: ContextSize, timing?: Partial<RequestTiming>) => void;
+    end: (
+      stopReason: StopReason,
+      context?: ContextSize,
+      timing?: Partial<RequestTiming>,
+      changes?: ChangedByTurn,
+    ) => void;
     fail: (message: string, timing?: Partial<RequestTiming>) => void;
   }[] = [];
   let cancels = 0;
@@ -74,10 +80,11 @@ function fakeChat() {
           tool: (step) => onTool?.(step),
           change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
           command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
-          end: (stopReason, context, timing) => {
+          end: (stopReason, context, timing, changes) => {
             resolve({
               stopReason,
               ...timing,
+              ...(changes === undefined ? {} : { changes }),
               ...(context === undefined ? {} : { context }),
               turn: { generation: 1, conversationId: conversation, requestId: number },
             });
@@ -1857,7 +1864,12 @@ describe('what a reply changed in the files', () => {
     guarded: false,
   };
   /** A reply in which one file was changed, and one tool request was refused. */
-  async function changed(context: Context, id = 1) {
+  async function changed(
+    context: Context,
+    id = 1,
+    // As an engine says it that keeps the changes of one turn only.
+    told: ChangedByTurn = { files: 1, only: true },
+  ) {
     context.port.send(id, 'change it');
     const send = context.sends.at(-1);
     if (send === undefined) {
@@ -1876,13 +1888,13 @@ describe('what a reply changed in the files', () => {
       });
       send.tool({ call, step: 'end', name: 'edit_file', state });
     }
-    send.end('end');
+    send.end('end', undefined, undefined, told);
     await settle();
   }
   const noted = (context: Context) =>
     context.port.posted.flatMap((message) => (message.type === 'changes' ? [message] : []));
 
-  it('is told with the end of the reply: the files of the requests that made their change', async () => {
+  it('is told with the end of the reply: as many files as the engine says', async () => {
     const context = await setup('auto');
     await changed(context);
 
@@ -1984,7 +1996,33 @@ describe('what a reply changed in the files', () => {
     });
   });
 
-  it('can no longer be discarded once a later reply changed files, and the page is told', async () => {
+  it('is told for a reply in which only a command changed files', async () => {
+    const context = await setup('auto');
+    context.port.send(1, 'format it');
+    context.sends.at(-1)?.end('end', undefined, undefined, { files: 3 });
+    await settle();
+
+    expect(context.port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      changes: { key: 1, files: 3, state: 'kept' },
+    });
+  });
+
+  it('can be discarded under every reply, with an engine that keeps the changes of every turn', async () => {
+    const context = await setup('auto');
+    await changed(context, 1, { files: 1 });
+    await changed(context, 2, { files: 1 });
+
+    expect(noted(context)).toEqual([]);
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
+    await settle();
+    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 2 });
+    await settle();
+
+    expect(context.discards.map((one) => one.turn.requestId)).toEqual([1, 2]);
+  });
+
+  it('can no longer be discarded once a later reply changed files, with an engine that keeps one turn', async () => {
     const context = await setup('auto');
     await changed(context, 1);
     await changed(context, 2);

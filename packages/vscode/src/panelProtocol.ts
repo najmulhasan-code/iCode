@@ -118,28 +118,16 @@ export type ToolStep =
  * reply. `key` names it when the person asks to discard the changes.
  * `kept`: the files hold the changes. `discarded`: every file was put back.
  * `partly`: some were put back, and `note` says which were not and why.
- * With `final`, the changes can no longer be discarded: the engine keeps
- * what is needed for the latest reply that changed files only, and gives
- * up a file it cannot put back.
+ * With `final`, the changes can no longer be discarded: the engine gave
+ * up what it kept of the reply, or a file it cannot put back.
  */
 export interface ChangesNote {
   readonly key: number;
-  /** How many files the reply changed. */
+  /** How many files the reply changed, as the engine counted them: also those a command changed. */
   readonly files: number;
   readonly state: 'kept' | 'discarded' | 'partly';
   readonly note?: string;
   readonly final?: true;
-}
-
-/** The files a reply changed: those of its tool requests that made their change. */
-export function changedFiles(parts: readonly ReplyPart[]): number {
-  const names = new Set<string>();
-  for (const part of parts) {
-    if (part.kind === 'tool' && part.state === 'succeeded' && part.change !== undefined) {
-      names.add(`${part.change.change.root}\n${part.change.change.path}`);
-    }
-  }
-  return names.size;
 }
 
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */

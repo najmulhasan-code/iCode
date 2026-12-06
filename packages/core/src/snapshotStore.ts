@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
+import { putInPlace } from './editTools.js';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -13,8 +15,9 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 // repository inside the folder, and a folder that is a link.
 //
 // Taking a change back is held to one rule: a path is written or removed
-// only when the disk shows, at that moment, exactly what the change left
-// there. Anything else is left as it is and named. So nothing the person
+// only when the disk shows, directly before that path is touched, exactly
+// what the change left there. Each path is looked at by itself: what was
+// seen of one is never carried over the work on another. Anything else is left as it is and named. So nothing the person
 // did since is overwritten, and nothing is removed that the snapshot from
 // before could not see.
 //
@@ -70,6 +73,8 @@ const OTHER_REPOSITORY = 'it lies in another repository';
 const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
+/** What putting a file in place says when the file was no longer what it had been. */
+const CHANGED_MEANWHILE = 'it was changed by something else in the meantime';
 
 /** The reasons a path is left only for now: taking it back can be tried again. */
 export const LEFT_FOR_NOW: ReadonlySet<string> = new Set([NOT_PUT_BACK, NOT_REMOVED]);
@@ -139,6 +144,7 @@ export class SnapshotStore {
   readonly #store: string;
   readonly #folder: string;
   readonly #maxNewFileBytes: number;
+  #format: 'sha1' | 'sha256' = 'sha1';
   /** One call at a time. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -200,6 +206,9 @@ export class SnapshotStore {
     // The settings of the person and of the machine are not read: this file is empty.
     await writeFile(join(realStore, 'config'), '');
     await made.#run(['init', '-q']);
+    // The way this store names content, so that a name can be worked out here.
+    const format = (await made.#run(['rev-parse', '--show-object-format'])).toString('utf8').trim();
+    made.#format = format === 'sha256' ? 'sha256' : 'sha1';
     // Every file is kept byte for byte, whatever the folder says of line
     // ends, filters or encodings. What is written here goes before what
     // the folder's own files of attributes say.
@@ -495,43 +504,94 @@ export class SnapshotStore {
     return changes;
   }
 
+  /** The name the store gives some content. */
+  idOf(bytes: Uint8Array): string {
+    return createHash(this.#format)
+      .update(`blob ${String(bytes.length)}\0`)
+      .update(bytes)
+      .digest('hex');
+  }
+
   /**
-   * What each of some paths holds on the disk now, as the name the store
-   * gives that content, or nothing for a path that is no plain file there.
+   * What a path holds on the disk now, as the name the store gives that
+   * content, or nothing when no plain file is there or it cannot be read.
    */
-  async #held(paths: readonly string[]): Promise<Map<string, string | undefined>> {
-    const held = new Map<string, string | undefined>();
-    const plain: string[] = [];
-    for (const path of paths) {
-      held.set(path, undefined);
-      try {
-        // A name over two lines cannot be asked about below.
-        if ((await lstat(join(this.#folder, path))).isFile() && !/[\r\n]/.test(path)) {
-          plain.push(path);
-        }
-      } catch {
-        // Not there.
-      }
+  async #idAt(path: string): Promise<string | undefined> {
+    const real = join(this.#folder, path);
+    try {
+      return (await lstat(real)).isFile() ? this.idOf(await readFile(real)) : undefined;
+    } catch {
+      return undefined;
     }
-    if (plain.length > 0) {
-      try {
-        const ids = (
-          await this.#run(
-            ['hash-object', '--no-filters', '--stdin-paths'],
-            plain.map((path) => `${join(this.#folder, path)}\n`).join(''),
-          )
-        )
-          .toString('utf8')
-          .split('\n');
-        plain.forEach((path, at) => {
-          const id = (ids[at] ?? '').trim();
-          held.set(path, isId(id) ? id : undefined);
-        });
-      } catch {
-        // One of them went away meanwhile: none is taken as known.
+  }
+
+  /** The contents the store holds under some names. One it does not hold is left out. */
+  async #contents(ids: readonly string[]): Promise<Map<string, Buffer>> {
+    const wanted = [...new Set(ids)].filter(isId);
+    const held = new Map<string, Buffer>();
+    if (wanted.length === 0) {
+      return held;
+    }
+    const out = await this.#run(['cat-file', '--batch'], wanted.map((id) => `${id}\n`).join(''));
+    let at = 0;
+    for (const id of wanted) {
+      // "<name> blob <size>", a line end, the content and a line end; or "<name> missing".
+      const lineEnd = out.indexOf(10, at);
+      if (lineEnd < 0) {
+        break;
       }
+      const [name, kind, size] = out.subarray(at, lineEnd).toString('latin1').split(' ');
+      at = lineEnd + 1;
+      if (kind !== 'blob') {
+        continue;
+      }
+      const length = Number(size);
+      const body = out.subarray(at, at + length);
+      // Whole, ended as it must be, and the content the name stands for:
+      // anything else is not put into a file.
+      if (
+        name !== id ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        body.length !== length ||
+        out[at + length] !== 10 ||
+        this.idOf(body) !== id
+      ) {
+        throw new Error('the snapshot store gave content that is not whole');
+      }
+      held.set(id, Buffer.from(body));
+      at += length + 1;
     }
     return held;
+  }
+
+  /**
+   * What a snapshot holds at some paths: for each, the name of the content
+   * of the plain file there, or nothing when it holds no plain file there.
+   */
+  holds(
+    snapshot: Snapshot,
+    paths: readonly string[],
+  ): Promise<ReadonlyMap<string, string | undefined>> {
+    return this.#alone(async () => {
+      if (!isId(snapshot.id)) {
+        throw new Error('that is no snapshot');
+      }
+      const held = new Map<string, string | undefined>(paths.map((path) => [path, undefined]));
+      if (held.size === 0) {
+        return held;
+      }
+      for (const entry of listed(await this.#run(['ls-tree', '-r', '-z', snapshot.id]))) {
+        // "100644 blob <name>", a tab and the path.
+        const tab = entry.indexOf('\t');
+        const path = entry.slice(tab + 1);
+        if (held.has(path)) {
+          const [mode = '', , id = ''] = entry.slice(0, tab).split(' ');
+          held.set(path, isPlainFile(mode) && isId(id) ? id : undefined);
+        }
+      }
+      return held;
+    });
   }
 
   /**
@@ -560,7 +620,7 @@ export class SnapshotStore {
       const candidates: RawChange[] = [];
       for (const change of changes) {
         const { path } = change;
-        const why = path.includes('�')
+        const why = path.includes('\ufffd')
           ? NAME_NOT_READ
           : // What the earlier snapshot could not see may have been there all along.
             isLeftOut(path, before.leftOut)
@@ -577,57 +637,89 @@ export class SnapshotStore {
           candidates.push(change);
         }
       }
-      // What the disk holds now, asked of the disk itself.
-      const now = await this.#held(candidates.map((one) => one.path));
-      const remove: RawChange[] = [];
-      const back: RawChange[] = [];
+      // What to put back, read from the store before anything is touched.
+      const contents = await this.#contents(
+        candidates.filter((one) => one.kind !== 'added').map((one) => one.beforeId),
+      );
+      // One path at a time, each looked at directly before it is touched:
+      // what the person saves while another path is worked on is seen.
       for (const change of candidates) {
         const { path } = change;
+        const real = join(this.#folder, path);
+        const bytes = contents.get(change.beforeId);
+        const executable = change.beforeMode === '100755';
+        // The way to the path is looked at anew, and never taken from what
+        // was seen before another path was worked on.
+        const way = (): Promise<string | undefined> => this.#wayTo(path, new Map());
+        const blocked = await way();
+        if (blocked !== undefined) {
+          leave(path, blocked);
+          continue;
+        }
         if (change.kind === 'removed') {
-          // Nothing may stand there now, in any case of its letters.
-          if (await this.#exists(join(this.#folder, path))) {
-            leave(path, CHANGED_SINCE);
-          } else {
-            back.push(change);
-          }
-        } else if (now.get(path) !== change.afterId) {
-          leave(path, CHANGED_SINCE);
-        } else if (change.kind === 'added') {
-          remove.push(change);
-        } else {
-          back.push(change);
-        }
-      }
-      for (const { path } of remove) {
-        try {
-          await unlink(join(this.#folder, path));
-          done.push({ path, state: 'removed' });
-        } catch {
-          leave(path, NOT_REMOVED);
-        }
-      }
-      if (back.length > 0) {
-        try {
-          await this.#run(
-            [
-              'restore',
-              `--source=${before.id}`,
-              '--worktree',
-              '--pathspec-from-file=-',
-              '--pathspec-file-nul',
-            ],
-            back.map(({ path }) => `:(top,literal)${path}`).join('\0'),
-          );
-        } catch {
-          // Some may have been put back before it failed: each is looked at below.
-        }
-        const then = await this.#held(back.map((one) => one.path));
-        for (const { path, beforeId } of back) {
-          if (then.get(path) === beforeId) {
-            done.push({ path, state: 'restored' });
-          } else {
+          if (bytes === undefined) {
             leave(path, NOT_PUT_BACK);
+            continue;
           }
+          try {
+            // Nothing may stand there now, in any case of its letters.
+            if (await this.#exists(real)) {
+              leave(path, CHANGED_SINCE);
+              continue;
+            }
+            await mkdir(dirname(real), { recursive: true });
+            // Once more, now that every folder on the way is there.
+            const now = await way();
+            if (now !== undefined) {
+              leave(path, now);
+              continue;
+            }
+            // Made only when nothing is there: never written over what appeared meanwhile.
+            await writeFile(real, bytes, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+            done.push({ path, state: 'restored' });
+          } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            leave(path, code === 'EEXIST' ? CHANGED_SINCE : NOT_PUT_BACK);
+          }
+          continue;
+        }
+        const still = async (): Promise<boolean> =>
+          (await way()) === undefined && (await this.#idAt(path)) === change.afterId;
+        if (!(await still())) {
+          leave(path, CHANGED_SINCE);
+          continue;
+        }
+        if (change.kind === 'added') {
+          try {
+            await unlink(real);
+            done.push({ path, state: 'removed' });
+          } catch {
+            leave(path, NOT_REMOVED);
+          }
+          continue;
+        }
+        if (bytes === undefined) {
+          leave(path, NOT_PUT_BACK);
+          continue;
+        }
+        let mode: number;
+        try {
+          mode = (await lstat(real)).mode & 0o777;
+        } catch {
+          leave(path, CHANGED_SINCE);
+          continue;
+        }
+        const problem = await putInPlace(
+          real,
+          bytes,
+          executable ? mode | 0o111 : mode & ~0o111,
+          still,
+          () => false,
+        );
+        if (problem === undefined) {
+          done.push({ path, state: 'restored' });
+        } else {
+          leave(path, problem === CHANGED_MEANWHILE ? CHANGED_SINCE : NOT_PUT_BACK);
         }
       }
       return done;
