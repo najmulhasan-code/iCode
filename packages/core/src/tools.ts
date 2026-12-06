@@ -25,6 +25,12 @@ export interface ToolDefinition {
  * was not, so that the model asks for it again and the turn goes on.
  */
 export const MAX_TOOL_REQUESTS = 16;
+/**
+ * The most tool requests of one reply that are kept at all. No model asks
+ * for so many: a reply with more is given up, so that a server that sends
+ * requests without end is not listened to without end.
+ */
+export const MAX_KEPT_TOOL_REQUESTS = 128;
 /** What a request past the most is answered. */
 export const TOO_MANY_TOOL_REQUESTS = `the reply asked for more than ${String(MAX_TOOL_REQUESTS)} tools at once, and this one came after them. Ask for it again`;
 /** The most bytes the input of one tool request may have, as the model wrote it. */

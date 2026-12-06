@@ -221,8 +221,9 @@ const CUT_WORDS_BYTES = 96;
 /**
  * What every request keeps for its result even when no room is left: enough
  * to say that the tool ran, or why it did not. So the results of a step can
- * be larger than its room by this much for each request and no more, which
- * the room kept for the reply of the model covers many times over.
+ * be larger than its room by this much for each request and no more. A
+ * reply keeps a bounded number of requests, so the room kept for the reply
+ * of the model covers it.
  */
 const MIN_RESULT_BYTES = 256;
 
@@ -885,7 +886,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'refused', `Not run: ${problem}.`);
       } else if (at >= MAX_TOOL_REQUESTS) {
         // The ones before it are run, and the turn goes on.
-        await settle(request, 'refused', `Not run: ${TOO_MANY_TOOL_REQUESTS}.`);
+        await settle(request, 'refused', `Not run: ${TOO_MANY_TOOL_REQUESTS}.`, 'asked for again');
       } else if (request.state !== 'valid') {
         await settle(request, 'refused', `Not run: ${request.problem}.`);
       } else if (tool === undefined) {
