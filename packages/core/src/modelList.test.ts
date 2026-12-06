@@ -12,7 +12,9 @@ interface Answer {
 /** A network that answers every request with one body, and keeps what was asked. */
 function network(answer: (url: string) => Answer) {
   const asked: { url: string; key: string | null }[] = [];
+  const redirects: (string | undefined)[] = [];
   const fake: typeof fetch = (input, init) => {
+    redirects.push(input instanceof Request ? input.redirect : init?.redirect);
     const url = input instanceof Request ? input.url : String(input);
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
     asked.push({ url, key: headers.get('x-api-key') ?? headers.get('authorization') });
@@ -24,7 +26,7 @@ function network(answer: (url: string) => Answer) {
       }),
     );
   };
-  return { fake, asked };
+  return { fake, asked, redirects };
 }
 
 const ANTHROPIC = {
@@ -88,6 +90,31 @@ describe('the models a key can use', () => {
       },
     ]);
   });
+
+  it.each([
+    ['anthropic' as const, 'ANTHROPIC_BASE_URL', 'https://api.anthropic.com/v1/models?limit=500'],
+    ['openai-compatible' as const, 'OPENAI_BASE_URL', 'https://api.openai.com/v1/models'],
+  ])(
+    'are asked of the own address of %s when none is given, whatever %s says, and of no other a server names',
+    async (provider, variable, url) => {
+      const { fake, asked, redirects } = network(() => ({ body: { data: [], has_more: false } }));
+      const before = process.env[variable];
+      process.env[variable] = 'https://elsewhere.example/v1';
+      try {
+        await listModels({ provider, apiKey: 'k' }, { fetch: fake });
+      } finally {
+        if (before === undefined) {
+          // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+          delete process.env[variable];
+        } else {
+          process.env[variable] = before;
+        }
+      }
+
+      expect(asked.map((one) => one.url)).toEqual([url]);
+      expect(redirects).toEqual(['error']);
+    },
+  );
 
   it('are asked of Anthropic once, also when it says that it has more', async () => {
     const { fake, asked } = network(() => ({

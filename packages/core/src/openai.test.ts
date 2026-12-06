@@ -100,6 +100,27 @@ describeModelContract('OpenAI-compatible adapter', {
 });
 
 describe('OpenAI-compatible adapter', () => {
+  it('does not follow a redirect: the key goes to no address a server names', async () => {
+    const other = await standIn((response) => {
+      sendReply(response, ['ok'], 'stop');
+    });
+    const api = await standIn((response) => {
+      response.writeHead(307, { location: `${other.url}/chat/completions` });
+      response.end();
+    });
+
+    await expect(collect(modelFor(api.url))).rejects.toMatchObject({ kind: 'connection' });
+
+    expect(api.requests).toHaveLength(1);
+    expect(other.requests).toEqual([]);
+  });
+
+  it('is not made for an address without https on another computer', () => {
+    expect(() => modelFor('http://models.example/v1')).toThrow(
+      'the address of the API must begin with https://, unless the server is on this computer',
+    );
+  });
+
   it('sends the key, the model, the conversation and asks for usage', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'stop');

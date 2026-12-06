@@ -10,6 +10,7 @@ import {
   checkedUsage,
   messageText,
 } from './model.js';
+import { OPENAI_ADDRESS, REQUEST_OPTIONS, requestAddress } from './endpoint.js';
 import { kindForStatus, redact } from './modelErrors.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -46,7 +47,9 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
     apiKey: options.apiKey,
     // The SDK's own logging would go to standard output, which carries the protocol.
     logLevel: 'off',
-    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+    // Always stated, so that the environment never decides where the key goes.
+    baseURL: requestAddress(options.baseURL, OPENAI_ADDRESS),
+    fetchOptions: REQUEST_OPTIONS,
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endpointId } from './endpoint.js';
+import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS, endpointId, requestAddress } from './endpoint.js';
 import { ModelConfigError } from './model.js';
 
 /** The refusal of an address, or nothing when it was accepted. */
@@ -160,5 +160,44 @@ describe('endpointId', () => {
   it('names where the address came from when it is told', () => {
     const error = refusal('api.example.com', 'the address in SOME_VARIABLE');
     expect((error as Error).message).toBe('the address in SOME_VARIABLE is not a valid URL');
+  });
+});
+
+describe('the address requests are sent to', () => {
+  it("is the one given, in its written form, else the company's own", () => {
+    expect(requestAddress('https://Models.Example/v1/', OPENAI_ADDRESS)).toBe(
+      'https://models.example/v1',
+    );
+    expect(requestAddress(undefined, OPENAI_ADDRESS)).toBe('https://api.openai.com/v1');
+    expect(requestAddress(undefined, ANTHROPIC_ADDRESS)).toBe('https://api.anthropic.com');
+  });
+
+  it.each([
+    'http://localhost:11434/v1',
+    'http://127.0.0.1:8080',
+    'http://127.8.9.10/v1',
+    'http://[::1]:8080/v1',
+    'http://models.localhost/v1',
+  ])('may be without https for a server on this computer: %s', (address) => {
+    expect(requestAddress(address, OPENAI_ADDRESS)).toBe(address);
+  });
+
+  it.each([
+    'http://models.example/v1',
+    'http://192.168.1.20:11434/v1',
+    'http://10.0.0.5/v1',
+    'http://127.0.0.1.example/v1',
+    'http://localhost.example/v1',
+  ])('begins with https for any other computer: %s', (address) => {
+    let error: unknown;
+    try {
+      requestAddress(address, OPENAI_ADDRESS);
+    } catch (thrown) {
+      error = thrown;
+    }
+    expect(error).toBeInstanceOf(ModelConfigError);
+    expect((error as Error).message).toBe(
+      'the address of the API must begin with https://, unless the server is on this computer',
+    );
   });
 });

@@ -65,3 +65,48 @@ export function endpointId(address: string, what = 'the address of the API'): st
   }
   return written;
 }
+
+/** The address of each company's own API, written out. */
+export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
+export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
+
+/** Whether a host is this computer itself. */
+function isThisComputer(host: string): boolean {
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '[::1]' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/**
+ * The address the requests of a model are sent to, in its written form.
+ *
+ * It is always stated: the one that was given, else the company's own. The
+ * provider libraries would otherwise take an address from the environment,
+ * and a key would go where a variable of the computer points, which nobody
+ * chose for that key.
+ *
+ * A key travels with every request, so the address begins with https://.
+ * Only a server on this computer may be reached without it.
+ *
+ * @param own The company's own address, used when none was given.
+ * @throws ModelConfigError with words that are safe to show and never repeat the address.
+ */
+export function requestAddress(given: string | undefined, own: string): string {
+  const written = endpointId(given ?? own);
+  if (written.startsWith('http://') && !isThisComputer(new URL(written).hostname)) {
+    throw new ModelConfigError(
+      'the address of the API must begin with https://, unless the server is on this computer',
+    );
+  }
+  return written;
+}
+
+/**
+ * What every request of a model is made with. A request that is answered
+ * with a redirect fails: the key is for the address it was given for, and
+ * goes to no other that a server names.
+ */
+export const REQUEST_OPTIONS = { redirect: 'error' } as const;
