@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -8,7 +9,9 @@ import {
   useSyncExternalStore,
 } from 'react';
 import {
+  CHANGE_MODES,
   type ChangeAnswer,
+  type ChangeMode,
   type ChangeNote,
   type CommandAnswer,
   type CommandNote,
@@ -121,9 +124,8 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
             Add API key
           </button>
         </>
-      ) : (
-        <p>Describe a task</p>
-      )}
+      ) : // The logo alone: the message box below says what to do.
+      null}
     </div>
   );
 }
@@ -915,6 +917,134 @@ function IconButton({
   );
 }
 
+/** The two ways changes are made, as the person reads them. */
+const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: string }>> = {
+  auto: {
+    name: 'Auto',
+    icon: 'zap',
+    says: 'Changes to files are made at once. One that cannot be undone is still shown first.',
+  },
+  ask: { name: 'Ask', icon: 'eye', says: 'Each change to a file is shown to you first.' },
+};
+
+/**
+ * A small sheet that opens just above the message box. It closes when the
+ * person presses Escape, presses anywhere else in the page, or moves the
+ * cursor out of it. After Escape the cursor goes back to what opened it.
+ * It stays open while the person is in another window.
+ */
+function Sheet({
+  opener,
+  onClose,
+  children,
+}: {
+  opener: RefObject<HTMLElement | null>;
+  onClose: () => void;
+  children: ReactNode;
+}): ReactNode {
+  const sheet = useRef<HTMLDivElement>(null);
+  // The latest one is called, and the listeners are set once.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const inside = (target: EventTarget | null): boolean =>
+      target instanceof Node &&
+      (sheet.current?.contains(target) === true || opener.current?.contains(target) === true);
+    // A press on the opener is its own to handle: it closes the sheet.
+    const elsewhere = (event: Event): void => {
+      if (!inside(event.target)) {
+        close.current();
+      }
+    };
+    // Before anything else hears the key: Escape closes the sheet and does
+    // nothing more, wherever the cursor is, also while a reply is running.
+    const escape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        close.current();
+        opener.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', elsewhere);
+    document.addEventListener('focusin', elsewhere);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', elsewhere);
+      document.removeEventListener('focusin', elsewhere);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [opener]);
+  return (
+    <div
+      ref={sheet}
+      className="sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]"
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The two modes to choose from, each with what it does. The arrow keys move between them. */
+function ModeMenu({
+  mode,
+  onPick,
+}: {
+  mode: ChangeMode;
+  onPick: (mode: ChangeMode) => void;
+}): ReactNode {
+  const items = useRef<(HTMLButtonElement | null)[]>([]);
+  useEffect(() => {
+    items.current[CHANGE_MODES.indexOf(mode)]?.focus();
+    // Only when the menu opens: the cursor is not moved under the person later.
+  }, []);
+  return (
+    <div
+      role="menu"
+      aria-label="How changes are made"
+      className="flex flex-col p-1"
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const at = items.current.indexOf(document.activeElement as HTMLButtonElement);
+          const next =
+            (at + (event.key === 'ArrowDown' ? 1 : -1) + CHANGE_MODES.length) % CHANGE_MODES.length;
+          items.current[next]?.focus();
+        }
+      }}
+    >
+      {CHANGE_MODES.map((one, index) => (
+        <button
+          key={one}
+          ref={(element) => {
+            items.current[index] = element;
+          }}
+          type="button"
+          role="menuitemradio"
+          // Reached with the arrow keys. The Tab key leaves the menu, which closes it.
+          tabIndex={-1}
+          aria-checked={one === mode}
+          onClick={() => {
+            onPick(one);
+          }}
+          className="sheet-item flex items-start gap-2 rounded px-2 py-1.5 text-left"
+        >
+          <Icon name={MODES[one].icon} className="mt-0.5" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span>{MODES[one].name}</span>
+            <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+              {MODES[one].says}
+            </span>
+          </span>
+          {one === mode && <Icon name="check" className="mt-0.5" />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
@@ -937,11 +1067,12 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       input.current?.focus();
     }
   }, [state.replyEnded]);
-  const placeholder =
-    state.entries.length === 0 ? 'Describe a task' : 'Ask a follow-up or describe a task';
+  const placeholder = state.entries.length === 0 ? 'What should iCode do?' : 'Reply to iCode';
+  const [sheet, setSheet] = useState<'mode' | null>(null);
+  const modeButton = useRef<HTMLButtonElement>(null);
   return (
     <form
-      className="px-3 pt-1 pb-3"
+      className="relative px-3 pt-1 pb-3"
       onSubmit={(event) => {
         event.preventDefault();
         store.send();
@@ -950,6 +1081,25 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         input.current?.focus();
       }}
     >
+      {sheet === 'mode' && state.mode !== null && (
+        <Sheet
+          opener={modeButton}
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          <ModeMenu
+            mode={state.mode}
+            onPick={(mode) => {
+              if (mode !== state.mode) {
+                store.setMode(mode);
+              }
+              setSheet(null);
+              modeButton.current?.focus();
+            }}
+          />
+        </Sheet>
+      )}
       <div className="composer flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">
         <textarea
           ref={input}
@@ -979,19 +1129,20 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         />
         <div className="flex items-center justify-end gap-2">
           {state.mode !== null && (
-            <span className="mr-auto">
-              <IconButton
-                label={
-                  state.mode === 'ask'
-                    ? 'Each change to a file is shown first. Click to have changes made at once.'
-                    : 'Changes to files are made at once. Click to be shown each change first.'
-                }
-                icon={state.mode === 'ask' ? 'eye' : 'zap'}
-                onClick={() => {
-                  store.setMode(state.mode === 'ask' ? 'auto' : 'ask');
-                }}
-              />
-            </span>
+            <button
+              ref={modeButton}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={sheet === 'mode'}
+              title="How changes to files are made. Click to choose."
+              onClick={() => {
+                setSheet(sheet === 'mode' ? null : 'mode');
+              }}
+              className="text-button mr-auto flex items-center gap-1 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+            >
+              <Icon name={MODES[state.mode].icon} />
+              {MODES[state.mode].name}
+            </button>
           )}
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
@@ -1022,7 +1173,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 // The button goes away, so the cursor returns to the text.
                 input.current?.focus();
               }}
-              className="round-button flex h-[26px] w-[26px] items-center justify-center rounded-full"
+              className="send-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
             >
               <Icon name="primitive-square" />
             </button>
@@ -1033,7 +1184,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               aria-label="Send"
               title="Send"
               disabled={!canSend}
-              className="round-button flex h-[26px] w-[26px] items-center justify-center rounded-full"
+              className="send-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
             >
               <Icon name="arrow-up" />
             </button>

@@ -198,7 +198,7 @@ body {
 .text-button:focus-visible,
 .icon-button:focus-visible,
 .thought-toggle:focus-visible,
-.round-button:focus-visible {
+.send-button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
@@ -285,16 +285,16 @@ body {
   border-color: var(--vscode-focusBorder);
 }
 
-.round-button {
+.send-button {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
 }
 
-.round-button:hover:not(:disabled) {
+.send-button:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
 }
 
-.round-button:disabled {
+.send-button:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -462,4 +462,21 @@ body {
   .shimmer {
     animation: none;
   }
+}
+
+/* The sheet above the message box, and a line of it. */
+
+.sheet {
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
+}
+
+.sheet-item:hover,
+.sheet-item:focus-visible {
+  background: var(--vscode-list-hoverBackground);
+  outline: none;
+}
+
+.sheet-item:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
 }
