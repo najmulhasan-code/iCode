@@ -285,6 +285,7 @@ export class Connections {
     address: string,
     key: string,
     model?: string,
+    given?: string,
   ): Promise<ConnectionInfo> {
     const written = writtenAddress(address);
     if (addressProblem(written) !== undefined || !isKey(key)) {
@@ -312,8 +313,13 @@ export class Connections {
     // A name that tells it from the others. It decides nothing.
     const base = nameFor(provider, written);
     let label = base;
-    for (let count = 2; taken.has(label); count += 1) {
-      label = `${base} ${String(count)}`;
+    if (given !== undefined && labelProblem(given) === undefined) {
+      // The name the person gave it.
+      label = given.trim();
+    } else {
+      for (let count = 2; taken.has(label); count += 1) {
+        label = `${base} ${String(count)}`;
+      }
     }
     const beside = async (kept: string, value: string): Promise<void> => {
       // The key is saved by now. A failure here leaves it with its plain name.
@@ -352,6 +358,14 @@ export class Connections {
     for (const kept of [LABEL, MODEL]) {
       await Promise.resolve(this.#host.secrets.delete(`${kept}${id}`)).catch(() => undefined);
     }
+  }
+
+  /** Gives a saved key another name. One that no key may have changes nothing. */
+  async rename(id: string, label: string): Promise<void> {
+    if ((await this.#read(id)) === undefined || labelProblem(label) !== undefined) {
+      return;
+    }
+    await this.#host.secrets.store(`${LABEL}${id}`, label.trim());
   }
 
   /** Keeps the model the person chose with a saved key. */

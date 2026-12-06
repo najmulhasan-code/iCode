@@ -514,7 +514,7 @@ describe('the model, chosen above the message box', () => {
 
     store.receive(READY);
     await expect.element(row(/Model B/)).toHaveAttribute('aria-selected', 'true');
-    await expect.element(page.getByText('model-b, in use, default')).toBeVisible();
+    await expect.element(page.getByText('model-b, default')).toBeVisible();
   });
 
   it('picks with the keyboard, and the message is not sent', async () => {
@@ -644,15 +644,55 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).not.toBeInTheDocument();
   });
 
-  it('asks to remove a key by its id, and has no way to give a key another name', async () => {
+  it('asks to remove a key by its id, and names a key in its own line of the list', async () => {
     const { posted } = await withKeys();
 
     openList();
-    await expect.element(list()).toBeVisible();
-    expect(page.getByRole('button', { name: /^Rename/ }).elements()).toEqual([]);
     await page.getByRole('button', { name: 'Remove OpenAI, work' }).click();
-
     expect(posted.at(-1)).toEqual({ type: 'removeKey', id: 'id-b' });
+    const before = posted.length;
+
+    openList();
+    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
+    const name = page.getByLabelText('Name of Anthropic');
+    await expect.element(name).toHaveFocus();
+    await expect.element(name).toHaveValue('Anthropic');
+
+    // Left without a change, and nothing was passed on.
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    expect(posted.slice(before)).toEqual([]);
+
+    await page.getByRole('button', { name: 'Rename Anthropic' }).click();
+    await name.fill('x'.repeat(61));
+    await expect.element(page.getByText('A name has at most 60 characters.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Save the name' })).toBeDisabled();
+    await name.fill(' Work ');
+    await page.getByRole('button', { name: 'Save the name' }).click();
+
+    expect(posted.slice(before)).toEqual([{ type: 'renameKey', id: 'id-a', name: 'Work' }]);
+    await expect.element(list()).toBeVisible();
+  });
+
+  it('offers a name only for a further key of a place that has one', async () => {
+    const { posted } = await withKeys();
+    const before = posted.length;
+    const second = ['sk', 'ant', 'api03', 'test'].join('-');
+
+    openList();
+    await page.getByRole('button', { name: 'Add a key' }).click();
+    const form = page.getByRole('group', { name: 'Add a key' });
+    await form.getByPlaceholder('Paste your API key').fill('sk-plain-test');
+    await form.getByRole('radio', { name: 'OpenAI-compatible server' }).click();
+    await form.getByLabelText('Address of the server').fill('https://models.example/v1');
+    // The first key of a place needs no name.
+    expect(form.getByLabelText('Name of the key').elements()).toEqual([]);
+
+    await form.getByPlaceholder('Paste your API key').fill(second);
+    await expect.element(form.getByText(/Another key for api.anthropic.com/)).toBeVisible();
+    await form.getByLabelText('Name of the key').fill(' Work ');
+    await form.getByRole('button', { name: 'Save' }).click();
+
+    expect(posted.slice(before)).toEqual([{ type: 'saveKey', key: second, name: 'Work' }]);
   });
 
   it('takes another address for a key of an earlier version in the list itself', async () => {

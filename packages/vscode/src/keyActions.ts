@@ -25,7 +25,7 @@ export interface KeyInUse {
 export interface KeyActionsHost {
   readonly keys: Pick<
     Connections,
-    'inUse' | 'use' | 'list' | 'remove' | 'oldKeys' | 'keepOldKey' | 'removeOldKey'
+    'inUse' | 'use' | 'list' | 'remove' | 'rename' | 'oldKeys' | 'keepOldKey' | 'removeOldKey'
   >;
   /**
    * A question of the editor itself, over everything else, with one button
@@ -34,6 +34,8 @@ export interface KeyActionsHost {
   confirm(question: string, detail: string, button: string): PromiseLike<boolean>;
   say(message: string): void;
   warn(message: string): void;
+  /** Whether the chat that is open has messages, which a next message sends along. */
+  chatHasMessages(): boolean;
   /** A key was made the one in use in this window. */
   chosen(now: KeyInUse): void;
 }
@@ -54,8 +56,8 @@ export class KeyActions {
   }
 
   /**
-   * Makes a saved key the one in use in this window. When messages go to
-   * another address from now on, or went nowhere before, that is said.
+   * Makes a saved key the one in use in this window. When the open chat
+   * has messages and they go to another address from now on, that is said.
    */
   async use(id: string): Promise<void> {
     const { keys } = this.#host;
@@ -68,13 +70,17 @@ export class KeyActions {
     if (now === undefined) {
       return;
     }
-    if (before?.connection.address !== now.connection.address) {
-      // A chat that is continued is sent whole to where its next message goes.
-      this.#host.say(
-        `"${now.info.label}" is now in use in this window. Messages, and a chat you continue, go to ${hostOf(now.connection.address)}.`,
-      );
+    if (before?.connection.address !== now.connection.address && this.#host.chatHasMessages()) {
+      // The list shows which key is in use. This is said only when it
+      // matters: a chat that is continued is sent whole to another place.
+      this.#host.say(`This chat now goes to ${hostOf(now.connection.address)}.`);
     }
     this.#host.chosen(now);
+  }
+
+  /** Gives a saved key the name the person typed. */
+  async rename(id: string, label: string): Promise<void> {
+    await this.#host.keys.rename(id, label);
   }
 
   /** Removes a saved key, when the person says so to the editor itself. */

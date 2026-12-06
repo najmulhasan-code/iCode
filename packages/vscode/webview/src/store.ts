@@ -474,14 +474,20 @@ export class ChatStore {
    * nowhere in this page. A place is said only for a key that is not
    * recognised, and an address only for a server.
    */
-  saveKey(key: string, place?: KeyPlace, address?: string): void {
+  saveKey(key: string, place?: KeyPlace, address?: string, name?: string): void {
     this.closeKeys();
     this.#post({
       type: 'saveKey',
       key,
       ...(place === undefined ? {} : { place }),
       ...(address === undefined ? {} : { address }),
+      ...(name === undefined ? {} : { name }),
     });
+  }
+
+  /** The person gave a saved key another name. The list stays, and shows it once it is kept. */
+  renameKey(id: string, name: string): void {
+    this.#post({ type: 'renameKey', id, name });
   }
 
   /** The person chose the saved key to use in this window. */

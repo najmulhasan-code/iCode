@@ -19,7 +19,12 @@ import { keyOwner } from './panelProtocol';
 /** What saving a key needs. */
 export interface KeySaveHost {
   /** Saves the key for the address as a record of its own. */
-  add(provider: ModelProvider, address: string, key: string): Promise<ConnectionInfo>;
+  add(
+    provider: ModelProvider,
+    address: string,
+    key: string,
+    name?: string,
+  ): Promise<ConnectionInfo>;
   warn(message: string): void;
 }
 
@@ -39,6 +44,7 @@ export async function saveKey(
   typed: string,
   place?: KeyPlace,
   typedAddress?: string,
+  name?: string,
 ): Promise<ConnectionInfo | undefined> {
   const key = typed.trim();
   if (!keyWords(key).ok) {
@@ -67,7 +73,8 @@ export async function saveKey(
     }
   }
   try {
-    return await host.add(provider, address, key);
+    // A name is only what a person reads. One that no key may have is left out by what saves it.
+    return await host.add(provider, address, key, name);
   } catch {
     host.warn(`The key for ${hostOf(address)} could not be saved.`);
     return undefined;

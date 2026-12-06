@@ -1498,8 +1498,11 @@ describe('the saved keys', () => {
         copy: () => Promise.resolve(),
         openLink: () => undefined,
         keys: {
-          save: (key, place, address) =>
-            done.push(`save ${key} ${String(place)} ${String(address)}`),
+          save: (key, place, address, name) =>
+            done.push(
+              `save ${key} ${String(place)} ${String(address)}${name === undefined ? '' : ` as ${name}`}`,
+            ),
+          rename: (id, name) => done.push(`rename ${id} ${name}`),
           use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
           keepOld: (provider, place, address) =>
@@ -1572,8 +1575,13 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey' });
     controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
-    // No message gives a key another name.
-    controller.handle(port, { type: 'renameKey', id: 'id-a', label: 'x' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', name: 'Work' });
+    // A name is text, and only a key the page was told of is named.
+    controller.handle(port, { type: 'renameKey', id: 'id-a' });
+    controller.handle(port, { type: 'renameKey', id: 'id-a', name: 5 });
+    controller.handle(port, { type: 'renameKey', id: 'id-of-another', name: 'Work' });
+    controller.handle(port, { type: 'saveKey', key: 'k-5', name: 'Work' });
+    controller.handle(port, { type: 'saveKey', key: 'k-6', name: 5 });
     // Not keys the page was told of.
     controller.handle(port, { type: 'useKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
@@ -1585,6 +1593,8 @@ describe('the saved keys', () => {
       'save k-3 undefined undefined',
       'use id-b',
       'remove id-a',
+      'rename id-a Work',
+      'save k-5 undefined undefined as Work',
     ]);
   });
 

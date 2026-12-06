@@ -229,8 +229,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
       keys: {
-        save: (key, place, address) => {
-          saveTyped(key, place, address);
+        save: (key, place, address, name) => {
+          saveTyped(key, place, address, name);
+        },
+        rename: (id, name) => {
+          act(() => actions.rename(id, name));
         },
         use: (id) => {
           act(() => actions.use(id));
@@ -330,6 +333,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       button,
     say: (message) => void vscode.window.showInformationMessage(message),
     warn,
+    chatHasMessages: () => panel.chatHasMessages,
     chosen: (now) => {
       // Another key may be listed where the one before was refused.
       tried.clear();
@@ -340,13 +344,17 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
   });
   /** A key typed in the form of the panel is checked and saved, and is then the one in use. */
-  const saveTyped = (key: string, place?: KeyPlace, address?: string): void => {
+  const saveTyped = (key: string, place?: KeyPlace, address?: string, name?: string): void => {
     const started = act(async () => {
       const added = await saveKey(
-        { add: (provider, to, secret) => keys.add(provider, to, secret), warn },
+        {
+          add: (provider, to, secret, named) => keys.add(provider, to, secret, undefined, named),
+          warn,
+        },
         key,
         place,
         address,
+        name,
       );
       if (added !== undefined) {
         await actions.use(added.id);

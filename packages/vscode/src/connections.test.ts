@@ -191,6 +191,18 @@ describe('saved keys', () => {
     expect(stores.secrets.size).toBe(0);
   });
 
+  it('take the name the person gave, and one no key may have gives the usual name', async () => {
+    const { keys } = editor();
+    await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
+
+    const named = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, ' Work ');
+    const unnamed = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B, undefined, '   ');
+
+    expect(named.label).toBe('Work');
+    expect(unnamed.label).toBe('OpenAI 2');
+    expect((await keys.list()).map((one) => one.label)).toEqual(['OpenAI', 'OpenAI 2', 'Work']);
+  });
+
   it('are not saved with anything unseen in the key', async () => {
     const { keys, stores } = editor();
 

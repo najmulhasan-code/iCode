@@ -140,7 +140,9 @@ export interface PanelActions {
      * that is not recognised and the address of a server. All of it is
      * checked again by what saves it.
      */
-    save(key: string, place?: KeyPlace, address?: string): void;
+    save(key: string, place?: KeyPlace, address?: string, name?: string): void;
+    /** The person gave a saved key another name. It is checked by what keeps it. */
+    rename(id: string, name: string): void;
     /** The person chose the key to use in this window. */
     use(id: string): void;
     /** The person asked to remove a saved key. */
@@ -436,6 +438,11 @@ export class ChatPanelController {
     this.#current = this.#create();
   }
 
+  /** Whether the chat that is shown has messages. */
+  get chatHasMessages(): boolean {
+    return this.#current.entries.length > 0;
+  }
+
   /** Whether a page of the panel is open. */
   get isOpen(): boolean {
     return this.#port !== undefined;
@@ -547,17 +554,15 @@ export class ChatPanelController {
         this.#switchMode(mode);
       }
     } else if (message.type === 'saveKey') {
-      const { key, address } = message;
+      const { key, address, name } = message;
       const place = KEY_PLACES.find((one) => one === message.place);
-      if (
-        typeof key === 'string' &&
-        key.length <= LONGEST_TYPED &&
-        (address === undefined || (typeof address === 'string' && address.length <= LONGEST_TYPED))
-      ) {
-        this.#actions?.keys?.save(key, place, address);
+      const typed = (one: unknown): one is string | undefined =>
+        one === undefined || (typeof one === 'string' && one.length <= LONGEST_TYPED);
+      if (typeof key === 'string' && key.length <= LONGEST_TYPED && typed(address) && typed(name)) {
+        this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' || message.type === 'removeKey') &&
+      (message.type === 'useKey' || message.type === 'removeKey' || message.type === 'renameKey') &&
       typeof message.id === 'string' &&
       message.id.length <= 64
     ) {
@@ -565,8 +570,10 @@ export class ChatPanelController {
       if (this.#keys?.items.some((item) => item.id === message.id) === true) {
         if (message.type === 'useKey') {
           this.#actions?.keys?.use(message.id);
-        } else {
+        } else if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
+        } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
+          this.#actions?.keys?.rename(message.id, message.name);
         }
       }
     } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
