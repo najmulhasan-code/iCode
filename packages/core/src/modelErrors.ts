@@ -37,3 +37,31 @@ export function redact(text: string, apiKey: string): string {
     .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]');
 }
+
+/** The kinds of failure where only the provider's own words say what to change. */
+const KINDS_WITH_REASON: ReadonlySet<string> = new Set([
+  'invalid_request',
+  'not_found',
+  'permission',
+]);
+/** The most of a provider's wording that is passed on. */
+const MAX_REASON = 300;
+
+/**
+ * What a provider said was wrong, as it may be shown to the person: one
+ * line, nothing unseen, cut to a length, and only for a kind of failure
+ * where it is needed. Credentials were taken out where the error was made.
+ */
+export function shownReason(kind: string, message: string): string | undefined {
+  if (!KINDS_WITH_REASON.has(kind)) {
+    return undefined;
+  }
+  const line = message
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/ +/g, ' ')
+    .trim();
+  if (line === '') {
+    return undefined;
+  }
+  return line.length > MAX_REASON ? `${line.slice(0, MAX_REASON - 3)}...` : line;
+}

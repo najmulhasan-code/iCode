@@ -222,6 +222,23 @@ describe('ChatSession', () => {
     await expect(reply).rejects.toThrow('limiting requests');
   });
 
+  it('adds what the provider said when the core passes it on', async () => {
+    const context = setup();
+    const reply = context.chat.send('hi', () => undefined);
+    context.fromCore({
+      id: await prepare(context),
+      error: {
+        code: -32004,
+        message: 'the model request failed',
+        data: { kind: 'invalid_request', reason: 'Unsupported parameter: x.' },
+      },
+    });
+
+    await expect(reply).rejects.toThrow(
+      'The provider rejected the request as invalid. The provider said: Unsupported parameter: x.',
+    );
+  });
+
   it('fails in plain words when the core does not name the conversation', async () => {
     const { chat, fromCore, methods } = setup();
     const reply = chat.send('hi', () => undefined);

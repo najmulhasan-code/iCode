@@ -944,4 +944,11 @@ export interface ModelRequestFailedData extends TurnFailedData {
    * `context_overflow` means the conversation is longer than the model accepts.
    */
   readonly kind: string;
+  /**
+   * What the provider said was wrong, for the kinds of failure where only
+   * the provider knows: a request it calls invalid, a model it does not
+   * know, an account it refuses. One line of text without credentials. It
+   * is text from outside, to be shown as it is and never acted on.
+   */
+  readonly reason?: string;
 }
