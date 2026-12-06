@@ -23,6 +23,7 @@ import {
   ASKED_UNSURE_PATHS,
   type ChangesNote,
   type DiscardQuestion,
+  type ModelAccess,
   COMMAND_ANSWERS,
   type CommandAnswer,
   type ChatEntry,
@@ -118,6 +119,11 @@ export interface PanelActions {
   copy(text: string): Promise<void>;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
+  /**
+   * Asks the person for the key of their provider, in the editor's own
+   * box for secrets. The key never passes through a page.
+   */
+  setKey?(): void;
 }
 
 /** What the controller needs to decide about changes to the person's files. */
@@ -318,7 +324,8 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * unsent text of the chat it shows, to open a chat from the list, to copy
  * text, to open a link that passes the link check, to answer a change that
  * waits in the reply being written, to switch the mode in which changes
- * are made, and to discard what a reply changed in the files. A discard is
+ * are made, to be asked for the key of the provider in the editor's own
+ * box, and to discard what a reply changed in the files. A discard is
  * two requests: one that makes the panel ask the engine for the files and
  * show them, and one that says yes to the list the panel holds from that.
  * The page is iCode's own, and the yes of the person is taken from it.
@@ -349,6 +356,7 @@ export class ChatPanelController {
   #nextChanges = 1;
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
+  #access: ModelAccess | undefined;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
@@ -401,6 +409,9 @@ export class ChatPanelController {
     this.detach();
     this.#port = port;
     port.post({ type: 'mode', mode: this.#mode });
+    if (this.#access !== undefined) {
+      port.post({ type: 'access', access: this.#access });
+    }
     void this.#serialize(async () => {
       await this.#activeDone;
       if (this.#port === port) {
@@ -472,6 +483,8 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode);
       }
+    } else if (message.type === 'setKey') {
+      this.#actions?.setKey?.();
     } else if (message.type === 'discard' && typeof message.key === 'number') {
       void this.#askDiscard(message.chat, message.key);
     } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
@@ -505,6 +518,12 @@ export class ChatPanelController {
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(message.token, { error: 'The chat panel did not accept the message.' });
     }
+  }
+
+  /** Whether a model can be reached has changed, or is known for the first time. */
+  setAccess(access: ModelAccess): void {
+    this.#access = access;
+    this.#port?.post({ type: 'access', access });
   }
 
   /**

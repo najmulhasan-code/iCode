@@ -7,6 +7,7 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
+  type ModelAccess,
   isDiscardQuestion,
   type PanelMessage,
   type ReplyPart,
@@ -59,6 +60,8 @@ export interface ChatState {
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
+  /** Whether a model can be reached, as the extension last said. Null until then. */
+  readonly access: ModelAccess | null;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /**
@@ -93,6 +96,7 @@ const INITIAL: ChatState = {
   context: null,
   history: null,
   mode: null,
+  access: null,
   focusComposer: 0,
   replyEnded: 0,
   toReport: [],
@@ -292,6 +296,11 @@ export class ChatStore {
           this.#set({ mode: data.mode });
         }
         return;
+      case 'access':
+        if (typeof data.access.provider === 'string' && typeof data.access.hasKey === 'boolean') {
+          this.#set({ access: { provider: data.access.provider, hasKey: data.access.hasKey } });
+        }
+        return;
       case 'changes':
         this.#noteChanges(data);
         return;
@@ -378,6 +387,11 @@ export class ChatStore {
           : entry,
       ),
     });
+  }
+
+  /** The person asked to set the key of their provider. The editor asks for it, outside the page. */
+  setKey(): void {
+    this.#post({ type: 'setKey' });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

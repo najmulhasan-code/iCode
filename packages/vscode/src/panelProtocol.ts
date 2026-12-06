@@ -170,6 +170,16 @@ export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
   );
 }
 
+/**
+ * Whether iCode can reach a model: the provider the person's settings
+ * name, and whether a key for it is saved. The key itself is never told to
+ * a page.
+ */
+export interface ModelAccess {
+  readonly provider: string;
+  readonly hasKey: boolean;
+}
+
 /** A piece of a reply in which tools were used: text of the model, or one tool request. */
 export type ReplyPart =
   { readonly kind: 'text'; readonly text: string } | ({ readonly kind: 'tool' } & ToolNote);
@@ -329,6 +339,8 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
+  /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
+  | { readonly type: 'access'; readonly access: ModelAccess }
   | {
       readonly type: 'end';
       readonly id: number;

@@ -1436,6 +1436,35 @@ describe('the chat list in the panel', () => {
   });
 });
 
+describe('whether a model can be reached', () => {
+  it('is told to a page that opens and whenever it changes, and the page can ask for the key to be set', async () => {
+    let asked = 0;
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        setKey: () => {
+          asked += 1;
+        },
+      },
+    });
+    controller.setAccess({ provider: 'Anthropic', hasKey: false });
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    const told = () => port.posted.flatMap((one) => (one.type === 'access' ? [one.access] : []));
+
+    expect(told()).toEqual([{ provider: 'Anthropic', hasKey: false }]);
+
+    controller.handle(port, { type: 'setKey' });
+    expect(asked).toBe(1);
+
+    controller.setAccess({ provider: 'Anthropic', hasKey: true });
+    expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });
+  });
+});
+
 describe('copying and links asked for by the page', () => {
   async function withActions(copy: (text: string) => Promise<void> = () => Promise.resolve()) {
     const copied: string[] = [];

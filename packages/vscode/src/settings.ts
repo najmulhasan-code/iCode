@@ -38,6 +38,20 @@ export function readModelSettings(): ModelSettings {
 }
 
 /**
+ * Makes another provider the one in use, in the person's own settings, and
+ * takes the address and the model out of them: both were for the provider
+ * before, and a key is sent to the address the settings name.
+ */
+export async function useProvider(provider: ModelProvider): Promise<void> {
+  const config = vscode.workspace.getConfiguration('icode');
+  const own = vscode.ConfigurationTarget.Global;
+  // The address first: while it is there, no key of the new provider is in use.
+  await config.update('baseUrl', undefined, own);
+  await config.update('model', undefined, own);
+  await config.update('provider', provider, own);
+}
+
+/**
  * How the person wants changes to their files made, from their own
  * settings only: a project they open must not be able to choose for them
  * that its changes are made without being shown.
