@@ -389,7 +389,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     current: source,
     sources,
     use: async (id) => {
-      await keys.use(id);
+      if (!(await keys.use(id))) {
+        throw new Error('the key is no longer saved');
+      }
       // Another key may be listed where the one before was refused.
       tried.clear();
       tellAccess();

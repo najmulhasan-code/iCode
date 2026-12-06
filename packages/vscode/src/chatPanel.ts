@@ -617,9 +617,12 @@ export class ChatPanelController {
       // Only a key the page was told of is named by a page.
       const known =
         typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
+      this.#models = undefined;
       if (key === undefined || known) {
-        this.#models = undefined;
         this.#actions?.models?.pick(message.id, known ? key : undefined);
+      } else {
+        // The page has closed its list. A key that is gone names no model.
+        this.#actions?.models?.close();
       }
     } else if (message.type === 'modelsClosed') {
       this.#models = undefined;

@@ -594,7 +594,7 @@ describe('the model, chosen above the message box', () => {
           { id: 'model-z', name: 'Model Z', key: 'id-b' },
         ],
         groups: [
-          { id: 'id-a', label: 'Anthropic' },
+          { id: 'id-a', label: 'Anthropic', inUse: true },
           { id: 'id-b', label: 'OpenAI' },
           { id: 'id-c', label: 'Local', words: 'The provider could not be reached.' },
         ],
@@ -606,6 +606,12 @@ describe('the model, chosen above the message box', () => {
     await expect.element(list.getByText('OpenAI', { exact: true })).toBeVisible();
     await expect.element(list.getByText('Local: The provider could not be reached.')).toBeVisible();
 
+    // Who cannot see the headings hears of each model whose it is.
+    await expect.element(row(/shared.*of OpenAI/)).toBeVisible();
+    // A name that is typed goes to the key in use, and the row says so.
+    await search().fill('my-model');
+    await expect.element(row(/Use the name "my-model" with Anthropic/)).toBeVisible();
+    await search().fill('');
     // The same id under two keys is two models: the arrow keys tell them apart.
     await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
     expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'shared', key: 'id-b' });
@@ -747,6 +753,10 @@ describe('the saved keys, listed above the message box', () => {
     const { store, posted } = await withKeys();
 
     openList();
+    // The models of the key in use are always listed, so it has no such control.
+    await expect
+      .element(page.getByRole('button', { name: 'Hide the models of Anthropic' }))
+      .not.toBeInTheDocument();
     await page.getByRole('button', { name: 'Hide the models of OpenAI, work' }).click();
     expect(posted.at(-1)).toEqual({ type: 'showKey', id: 'id-b', shown: false });
 

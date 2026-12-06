@@ -1456,17 +1456,20 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                   </button>
                   {/* Both shown when the pointer or the keyboard is on the line, so the list reads as names. */}
                   <span className="flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-                    <IconButton
-                      label={
-                        item.hidden === true
-                          ? `Show the models of ${item.label}`
-                          : `Hide the models of ${item.label}`
-                      }
-                      icon={item.hidden === true ? 'eye-closed' : 'eye'}
-                      onClick={() => {
-                        store.showKey(item.id, item.hidden === true);
-                      }}
-                    />
+                    {/* The models of the key in use are always listed. */}
+                    {item.inUse !== true && (
+                      <IconButton
+                        label={
+                          item.hidden === true
+                            ? `Show the models of ${item.label}`
+                            : `Hide the models of ${item.label}`
+                        }
+                        icon={item.hidden === true ? 'eye-closed' : 'eye'}
+                        onClick={() => {
+                          store.showKey(item.id, item.hidden === true);
+                        }}
+                      />
+                    )}
                     <IconButton
                       label={`Rename ${item.label}`}
                       icon="edit"
@@ -1616,7 +1619,10 @@ function ModelList({
     line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
   // With the models of several saved keys, each key keeps its own together.
   const groups = models.state === 'ready' && models.groups !== undefined ? models.groups : [];
-  const groupOf = (line: ModelLine): number => groups.findIndex((group) => group.id === line.key);
+  const places = new Map(groups.map((group, place) => [group.id, place]));
+  const groupOf = (line: ModelLine): number => places.get(line.key ?? '') ?? -1;
+  // A name that is typed goes to the key in use. Without one, none is offered.
+  const typedFor = groups.find((group) => group.inUse === true);
   const found = matchingModels(items, query)
     .filter((line) => wide || line.shelf === undefined || line.inUse === true)
     .map((line, place) => ({ line, place }))
@@ -1630,7 +1636,9 @@ function ModelList({
   // A model is told apart by its id and the key it is of.
   const rows: readonly { id: string; mark: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, mark: `${line.key ?? ''} ${line.id}`, line })),
-    ...(typed !== '' && !items.some((item) => item.id === typed)
+    ...(typed !== '' &&
+    !items.some((item) => item.id === typed) &&
+    (groups.length === 0 || typedFor !== undefined)
       ? [{ id: typed, mark: 'typed' }]
       : []),
   ];
@@ -1749,7 +1757,9 @@ function ModelList({
               }}
             >
               {row.line === undefined ? (
-                <span className="truncate pl-6">Use the name "{row.id}"</span>
+                <span className="truncate pl-6">
+                  Use the name "{row.id}"{typedFor === undefined ? '' : ` with ${typedFor.label}`}
+                </span>
               ) : (
                 <>
                   {/* A tick marks the model in use, as it marks the key in use. */}
@@ -1758,6 +1768,10 @@ function ModelList({
                   </span>
                   <span className="truncate">{row.line.name ?? row.line.id}</span>
                   {row.line.inUse === true && <span className="sr-only">, in use, </span>}
+                  {/* The name of the key is a heading for the eye. The words say it of each model. */}
+                  {groups.length > 0 && (
+                    <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
+                  )}
                   <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
                     {[
                       ...(row.line.name === undefined ? [] : [row.line.id]),

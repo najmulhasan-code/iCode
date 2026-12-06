@@ -1476,8 +1476,10 @@ describe('whether a model can be reached', () => {
     controller.handle(port, { type: 'pickModel', id: 'model-b', key: 'id-of-another' });
     controller.handle(port, { type: 'pickModel', id: 'model-b', key: 5 });
     expect(picked).toEqual(['model-a']);
+    // The page had closed its list each time: the list is told to close for a key that is gone.
+    expect(asked).toBe(210);
     controller.handle(port, { type: 'modelsClosed' });
-    expect(asked).toBe(110);
+    expect(asked).toBe(310);
 
     controller.setAccess({ provider: 'Anthropic', hasKey: true });
     expect(told().at(-1)).toEqual({ provider: 'Anthropic', hasKey: true });

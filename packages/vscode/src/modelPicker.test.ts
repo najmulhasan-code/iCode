@@ -414,7 +414,7 @@ describe('the models of several saved keys', () => {
         { id: 'model-a', key: 'id-2' },
       ],
       groups: [
-        { id: 'id-1', label: 'A key' },
+        { id: 'id-1', label: 'A key', inUse: true },
         { id: 'id-2', label: 'Second' },
       ],
     });
@@ -437,6 +437,54 @@ describe('the models of several saved keys', () => {
       ],
     });
     expect(combinedNote([first, OTHER], new Map(), new Map())).toBeUndefined();
+  });
+
+  it('name the key of each model also when one key is listed and none is in use, so that a pick says whose it is', async () => {
+    const { made, shown, done, state } = host({ provider: 'anthropic' }, {});
+    state.others = [OTHER];
+    const choice = new ModelChoice(made);
+
+    await choice.open(true);
+    expect(shown.at(-1)).toMatchObject({
+      items: [
+        { id: 'model-b', key: 'id-2' },
+        { id: 'model-a', key: 'id-2' },
+      ],
+      groups: [{ id: 'id-2', label: 'Second' }],
+    });
+    // No model is marked as in use: no key is.
+    expect(JSON.stringify(shown.at(-1))).not.toContain('inUse');
+
+    // A name that is typed has no key to go to, and the person is told.
+    await choice.pick('typed-name');
+    expect(done.at(-1)).toBe('warn No key is in use. Pick a model of the list.');
+
+    await choice.open(true);
+    await choice.pick('model-a', 'id-2');
+    expect(done.slice(-2)).toEqual(['keep model-a', 'use id-2']);
+  });
+
+  it('change nothing when the key in use cannot be read, and say what was kept when the key could not be used', async () => {
+    const { made, done, state } = host({ provider: 'anthropic' }, { key: 'k-1' });
+    state.others = [OTHER];
+    const choice = new ModelChoice(made);
+
+    await choice.open(true);
+    state.failKey = true;
+    await choice.pick('model-b', 'id-2');
+    expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
+      'warn The saved API key could not be read, so the model was not changed.',
+    ]);
+
+    state.failKey = false;
+    done.length = 0;
+    made.use = () => Promise.reject(new Error('the key is no longer saved'));
+    await choice.open(true);
+    await choice.pick('model-b', 'id-2');
+    expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
+      'keep model-b',
+      'warn The model was kept with its key, but that key could not be made the one in use.',
+    ]);
   });
 
   it('make the key of a picked model the one in use, with that model, and take no key that was not listed', async () => {

@@ -303,6 +303,8 @@ export interface ModelLine {
 export interface ModelGroup {
   readonly id: string;
   readonly label: string;
+  /** Set on the key in use in this window. A typed name goes to it. */
+  readonly inUse?: true;
   /** Why its models could not be listed, when they could not. */
   readonly words?: string;
 }
@@ -325,8 +327,8 @@ export type ModelsNote =
   | { readonly state: 'failed'; readonly words: string };
 
 /** The bounds the core keeps for a list: how many models, and how long an id or a name. */
-/** The models of several saved keys are listed together. */
-const MOST_MODELS = 4000;
+/** The most models of one list. The models of several saved keys are listed together. */
+export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
 const MOST_GROUPS = 200;
 
@@ -372,6 +374,7 @@ export function isModelsNote(value: unknown): value is ModelsNote {
             text((group as { id?: unknown }).id) &&
             typeof (group as { label?: unknown }).label === 'string' &&
             (group as { label: string }).label.length <= LONGEST_KEY_TEXT &&
+            [undefined, true].includes((group as { inUse?: unknown }).inUse as undefined) &&
             ((group as { words?: unknown }).words === undefined ||
               (typeof (group as { words?: unknown }).words === 'string' &&
                 (group as { words: string }).words.length <= LONGEST_KEY_TEXT)),

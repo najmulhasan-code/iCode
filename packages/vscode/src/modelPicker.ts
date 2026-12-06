@@ -9,7 +9,7 @@ import {
   type SentRequest,
   isListModelsResult,
 } from '@icode/protocol';
-import type { ModelLine, ModelsNote } from './panelProtocol';
+import { MOST_MODELS, type ModelLine, type ModelsNote } from './panelProtocol';
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;
@@ -106,7 +106,7 @@ function modelLines(
 /**
  * The models of the saved keys that are shown, as one list: under each key
  * its own models, the key in use first. Only the model in use is marked so.
- * With one key the list is that key's alone, as `modelsNote` gives it.
+ * With the key in use alone the list is that key's, as `modelsNote` gives it.
  * Nothing when no key has answered or failed yet.
  */
 export function combinedNote(
@@ -115,7 +115,7 @@ export function combinedNote(
   failures: ReadonlyMap<string, string>,
 ): ModelsNote | undefined {
   const [only] = sources;
-  if (sources.length === 1 && only !== undefined) {
+  if (sources.length === 1 && only?.inUse === true) {
     const listed = lists.get(only.id);
     const words = failures.get(only.id);
     return listed !== undefined
@@ -133,8 +133,10 @@ export function combinedNote(
     const listed = lists.get(source.id);
     if (listed !== undefined) {
       const inUse = source.inUse === true ? (source.model ?? listed.default) : undefined;
-      items.push(...modelLines(listed, inUse, source.id));
-      more ||= listed.more === true;
+      // No more than the page takes: what is left out can be typed.
+      const lines = modelLines(listed, inUse, source.id).slice(0, MOST_MODELS - items.length);
+      items.push(...lines);
+      more ||= listed.more === true || lines.length < listed.models.length;
     }
   }
   return {
@@ -142,7 +144,12 @@ export function combinedNote(
     items,
     groups: sources.map((source) => {
       const words = failures.get(source.id);
-      return { id: source.id, label: source.label, ...(words === undefined ? {} : { words }) };
+      return {
+        id: source.id,
+        label: source.label,
+        ...(source.inUse === true ? { inUse: true as const } : {}),
+        ...(words === undefined ? {} : { words }),
+      };
     }),
     ...(more ? { more: true as const } : {}),
   };
@@ -191,7 +198,7 @@ export interface ModelChoiceHost {
    * Every saved key whose models belong in the list, the one in use first.
    */
   sources(): PromiseLike<readonly ModelSource[]>;
-  /** Makes a saved key the one in use in this window. */
+  /** Makes a saved key the one in use in this window. Rejects when it could not. */
   use(id: string): PromiseLike<void>;
   /**
    * Asks the provider for its models. It ends soon after the signal is
@@ -297,7 +304,6 @@ export class ModelChoice {
       sources = await this.#host.sources();
     } catch {
       // Why it could not be read is the editor's to say, and not the list's.
-      sources = [];
       if (this.#open === asked) {
         this.#host.show({ state: 'failed', words: 'The saved API key could not be read.' });
       }
@@ -383,7 +389,11 @@ export class ModelChoice {
     this.close();
     const model = name.trim();
     const target = key ?? asked.of?.inUse;
-    if (model === '' || asked.of === undefined || target === undefined) {
+    if (model === '' || asked.of === undefined) {
+      return;
+    }
+    if (target === undefined) {
+      this.#host.warn('No key is in use. Pick a model of the list.');
       return;
     }
     // Only a key whose models were in the list that was open.
@@ -399,7 +409,8 @@ export class ModelChoice {
     try {
       now = await this.#host.current();
     } catch {
-      now = undefined;
+      this.#host.warn('The saved API key could not be read, so the model was not changed.');
+      return;
     }
     if (now?.id !== asked.of.inUse) {
       this.#host.warn('Another key is in use by now, so the model was not changed.');
@@ -418,7 +429,9 @@ export class ModelChoice {
       try {
         await this.#host.use(target);
       } catch {
-        this.#host.warn('The key of this model could not be used.');
+        this.#host.warn(
+          'The model was kept with its key, but that key could not be made the one in use.',
+        );
       }
     }
   }
