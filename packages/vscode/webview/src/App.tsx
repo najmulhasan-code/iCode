@@ -113,7 +113,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
           </p>
           <button
             type="button"
-            className="rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
+            className="text-button rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
             onClick={() => {
               store.setKey();
             }}

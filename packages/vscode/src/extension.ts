@@ -1,4 +1,4 @@
-import { MODEL_PROVIDERS, type ModelProvider, type StopReason } from '@icode/protocol';
+import type { ModelProvider, StopReason } from '@icode/protocol';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
@@ -11,12 +11,12 @@ import {
   type SubmitResult,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
+import { askForApiKey, latestOnly, oneAtATime, PROVIDER_NAMES } from './apiKeyFlow';
 import { CoreProcess } from './coreProcess';
 import {
   keepAllowedCommands,
   keepChangeMode,
-  keepProvider,
-  PROVIDER_NAMES,
+  useProvider,
   readAllowedCommands,
   readChangeMode,
   readModelSettings,
@@ -40,43 +40,26 @@ export interface TestApi {
   openChat(key: number): Promise<OpenResult>;
 }
 
-async function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
-  // The provider first: a key is of one provider, and is sent to no other.
-  const current = readModelSettings().provider;
-  const picked = await vscode.window.showQuickPick(
-    MODEL_PROVIDERS.map((provider) => ({
-      label: PROVIDER_NAMES[provider],
-      description: provider === current ? 'in use' : '',
-      provider,
-    })),
-    { title: 'iCode: whose API key is it?', ignoreFocusOut: true },
-  );
-  if (picked === undefined) {
-    return;
-  }
-  const { provider } = picked;
-  const apiKey = await vscode.window.showInputBox({
-    title: `iCode: API key for ${PROVIDER_NAMES[provider]}`,
-    prompt: 'The key is kept in the secret storage of VS Code and is sent only to this provider.',
-    password: true,
-    ignoreFocusOut: true,
+function setApiKey(secrets: vscode.SecretStorage): Promise<void> {
+  return askForApiKey({
+    settings: readModelSettings,
+    pick: (items, options) =>
+      vscode.window.showQuickPick([...items], { ...options, ignoreFocusOut: true }),
+    askKey: (options) =>
+      vscode.window.showInputBox({ ...options, password: true, ignoreFocusOut: true }),
+    store: (provider, key) => secrets.store(secretName(provider), key),
+    useProvider,
+    tell: (message) => void vscode.window.showInformationMessage(message),
+    warn: (message) => void vscode.window.showWarningMessage(message),
   });
-  if (apiKey === undefined || apiKey.trim() === '') {
-    return;
-  }
-  await secrets.store(secretName(provider), apiKey.trim());
-  if (provider !== current) {
-    await keepProvider(provider);
-  }
-  void vscode.window.showInformationMessage(
-    `The API key for ${PROVIDER_NAMES[provider]} is saved.`,
-  );
 }
 
 async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
   const { provider } = readModelSettings();
   await secrets.delete(secretName(provider));
-  void vscode.window.showInformationMessage(`The API key for ${provider} is removed.`);
+  void vscode.window.showInformationMessage(
+    `The API key for ${PROVIDER_NAMES[provider]} is removed.`,
+  );
 }
 
 /** Brings the chat panel into view. An opening panel shows the current chat. */
@@ -218,15 +201,18 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   });
   // The panel is told whether a key is saved for the provider in use, at
   // the start and whenever the key or the provider changes.
-  const tellAccess = async (): Promise<void> => {
-    const { provider } = readModelSettings();
-    const key = await context.secrets.get(secretName(provider));
-    panel.setAccess({
-      provider: PROVIDER_NAMES[provider],
-      hasKey: key !== undefined && key !== '',
-    });
-  };
-  void tellAccess();
+  // Only the latest look counts: one that answers late is not told.
+  const tellAccess = latestOnly(
+    async () => {
+      const { provider } = readModelSettings();
+      const key = await context.secrets.get(secretName(provider));
+      return { provider: PROVIDER_NAMES[provider], hasKey: key !== undefined && key !== '' };
+    },
+    (access) => {
+      panel.setAccess(access);
+    },
+  );
+  tellAccess();
   const chatView = new ChatViewProvider(context.extensionUri, panel);
 
   context.subscriptions.push(
@@ -240,16 +226,20 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    context.secrets.onDidChange(() => void tellAccess()),
+    context.secrets.onDidChange(tellAccess),
     vscode.workspace.onDidChangeConfiguration((changed) => {
       if (changed.affectsConfiguration('icode.provider')) {
-        void tellAccess();
+        tellAccess();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
       }
     }),
-    vscode.commands.registerCommand('icode.setApiKey', () => setApiKey(context.secrets)),
+    // One set of boxes at a time, whoever asks: a second request does not close the first.
+    vscode.commands.registerCommand(
+      'icode.setApiKey',
+      oneAtATime(() => setApiKey(context.secrets)),
+    ),
     vscode.commands.registerCommand('icode.clearApiKey', () => clearApiKey(context.secrets)),
     // One step to the chat from the title bar of an open editor, also while
     // the side bar that holds it is closed.

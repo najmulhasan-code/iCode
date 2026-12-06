@@ -195,6 +195,7 @@ body {
   border-left: 2px solid var(--vscode-widget-border, var(--vscode-input-border, currentColor));
 }
 
+.text-button:focus-visible,
 .icon-button:focus-visible,
 .thought-toggle:focus-visible,
 .round-button:focus-visible {

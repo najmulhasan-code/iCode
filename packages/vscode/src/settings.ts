@@ -37,17 +37,18 @@ export function readModelSettings(): ModelSettings {
   };
 }
 
-/** The providers as a person reads them. */
-export const PROVIDER_NAMES: Readonly<Record<ModelProvider, string>> = {
-  anthropic: 'Anthropic',
-  'openai-compatible': 'OpenAI or a compatible server',
-};
-
-/** Keeps the provider the person chose, in their own settings. */
-export async function keepProvider(provider: ModelProvider): Promise<void> {
-  await vscode.workspace
-    .getConfiguration('icode')
-    .update('provider', provider, vscode.ConfigurationTarget.Global);
+/**
+ * Makes another provider the one in use, in the person's own settings, and
+ * takes the address and the model out of them: both were for the provider
+ * before, and a key is sent to the address the settings name.
+ */
+export async function useProvider(provider: ModelProvider): Promise<void> {
+  const config = vscode.workspace.getConfiguration('icode');
+  const own = vscode.ConfigurationTarget.Global;
+  // The address first: while it is there, no key of the new provider is in use.
+  await config.update('baseUrl', undefined, own);
+  await config.update('model', undefined, own);
+  await config.update('provider', provider, own);
 }
 
 /**
