@@ -578,8 +578,8 @@ export class ChatPanelController {
   /**
    * The person asked to discard what a reply changed. Nothing is put back
    * yet: the engine is asked which files it keeps of the reply, and the
-   * page shows them with the question. An engine that names no file is
-   * asked to put back at once, and says what there is to say.
+   * page shows them with the question. When the engine names no file,
+   * nothing more is asked of it, and the note says that nothing is kept.
    */
   async #askDiscard(chat: unknown, key: number): Promise<void> {
     const found = this.#discardable(chat, key);
