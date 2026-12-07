@@ -31,6 +31,7 @@ import {
 import {
   KEY_PLACES,
   KNOWN_SERVERS,
+  keyServer,
   type KeyPlace,
   addressProblem,
   placeAddress,
@@ -1195,12 +1196,19 @@ function KeyForm({
           onChange={(event) => {
             const now = keyWords(event.target.value);
             const owner = now.ok ? keyOwner(event.target.value) : undefined;
+            const server = now.ok ? keyServer(event.target.value) : undefined;
+            const own =
+              owner === 'anthropic'
+                ? ANTHROPIC_ADDRESS
+                : owner === 'openai'
+                  ? OPENAI_ADDRESS
+                  : server === undefined
+                    ? undefined
+                    : KNOWN_SERVERS[server].address;
             setSaid({
               ...now,
-              known: owner !== undefined,
-              ...(owner === undefined
-                ? {}
-                : { host: hostOf(owner === 'anthropic' ? ANTHROPIC_ADDRESS : OPENAI_ADDRESS) }),
+              known: own !== undefined,
+              ...(own === undefined ? {} : { host: hostOf(own) }),
             });
           }}
           onKeyDown={onEnter}

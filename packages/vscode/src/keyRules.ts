@@ -103,24 +103,44 @@ export interface KeyWords {
 
 /**
  * Providers whose servers take requests in the format of OpenAI, each with
- * the address its own documentation gives. None of them documents a form
- * of its keys, so a key of theirs is never recognised by how it looks: the
- * person says whose it is.
+ * the address its own documentation gives, and the beginning all its keys
+ * have, where that is known. A key with such a beginning is taken as the
+ * provider's own and sent nowhere else. The keys of Together AI have no
+ * known beginning, and those of DeepSeek begin as some of OpenAI's do, so
+ * for these the person says whose a key is.
  */
-export const KNOWN_SERVERS = {
-  openrouter: { name: 'OpenRouter', address: 'https://openrouter.ai/api/v1' },
-  groq: { name: 'Groq', address: 'https://api.groq.com/openai/v1' },
+export const KNOWN_SERVERS: Record<
+  'openrouter' | 'groq' | 'together' | 'fireworks' | 'cerebras' | 'deepseek' | 'xai' | 'gemini',
+  { readonly name: string; readonly address: string; readonly starts?: string }
+> = {
+  openrouter: { name: 'OpenRouter', address: 'https://openrouter.ai/api/v1', starts: 'sk-or-v1-' },
+  groq: { name: 'Groq', address: 'https://api.groq.com/openai/v1', starts: 'gsk_' },
   together: { name: 'Together AI', address: 'https://api.together.ai/v1' },
-  fireworks: { name: 'Fireworks AI', address: 'https://api.fireworks.ai/inference/v1' },
-  cerebras: { name: 'Cerebras', address: 'https://api.cerebras.ai/v1' },
+  fireworks: {
+    name: 'Fireworks AI',
+    address: 'https://api.fireworks.ai/inference/v1',
+    starts: 'fw_',
+  },
+  cerebras: { name: 'Cerebras', address: 'https://api.cerebras.ai/v1', starts: 'csk-' },
   deepseek: { name: 'DeepSeek', address: 'https://api.deepseek.com' },
-  xai: { name: 'xAI', address: 'https://api.x.ai/v1' },
+  xai: { name: 'xAI', address: 'https://api.x.ai/v1', starts: 'xai-' },
+  // Every key of a Google API begins so. Whichever it is, it goes to Google.
   gemini: {
     name: 'Google Gemini',
     address: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    starts: 'AIza',
   },
-} as const;
+};
 export type KnownServer = keyof typeof KNOWN_SERVERS;
+
+/** The provider a key is of by how it begins, among those above, or nothing. */
+export function keyServer(key: string): KnownServer | undefined {
+  const text = key.trim();
+  return (Object.keys(KNOWN_SERVERS) as KnownServer[]).find((one) => {
+    const starts = KNOWN_SERVERS[one].starts;
+    return starts !== undefined && text.startsWith(starts) && text.length > starts.length;
+  });
+}
 
 /** Where a key that is not recognised belongs, as the person says. */
 export const KEY_PLACES = [
@@ -188,6 +208,11 @@ export function keyWords(typed: string): KeyWords {
       ok: true,
     };
   }
+  const server = keyServer(key);
+  if (server !== undefined) {
+    const { name, address } = KNOWN_SERVERS[server];
+    return { words: `${name} key. Sent only to ${hostOf(address)}.`, ok: true };
+  }
   return {
     words: 'Choose the provider of this key.',
     ok: true,
@@ -207,7 +232,7 @@ export function labelProblem(typed: string): string | undefined {
     return 'A name is one line of plain text.';
   }
   // A key pasted into the wrong field would be shown in clear ever after.
-  if (/^sk-/i.test(label) || keyOwner(label) !== undefined) {
+  if (/^sk-/i.test(label) || keyOwner(label) !== undefined || keyServer(label) !== undefined) {
     return 'This looks like a key. A name is a word of your own.';
   }
   return undefined;

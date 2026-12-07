@@ -817,6 +817,22 @@ describe('the saved keys, listed above the message box', () => {
     ]);
   });
 
+  it('recognises the key of a provider by its beginning, and asks nothing more', async () => {
+    const { posted } = await withKeys();
+    const before = posted.length;
+
+    openList();
+    await page.getByRole('button', { name: 'Add a key' }).click();
+    const form = page.getByRole('group', { name: 'Add a key' });
+    await form.getByPlaceholder('Paste your API key').fill('gsk_test');
+
+    await expect.element(form.getByText('Groq key. Sent only to api.groq.com.')).toBeVisible();
+    expect(form.getByRole('radio').elements()).toEqual([]);
+    await form.getByRole('button', { name: 'Save' }).click();
+
+    expect(posted.slice(before)).toEqual([{ type: 'saveKey', key: 'gsk_test' }]);
+  });
+
   it('offers a name only for a further key of a place that has one', async () => {
     const { posted } = await withKeys();
     const before = posted.length;

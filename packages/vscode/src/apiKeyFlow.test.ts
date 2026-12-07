@@ -1,7 +1,7 @@
 import type { ModelProvider } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type KeySaveHost, latestOnly, saveKey } from './apiKeyFlow';
-import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS, keyWords } from './keyRules';
+import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS, keyServer, keyWords, labelProblem } from './keyRules';
 import { keyOwner } from './panelProtocol';
 
 // Put together here, so that no line of this file looks like a real key.
@@ -39,6 +39,24 @@ describe('whose key it is', () => {
     expect(keyOwner('sk-or-v1-x')).toBeUndefined();
     expect(keyOwner('')).toBeUndefined();
   });
+
+  it('is said for a provider it knows by the beginning its keys have, and never by that beginning alone', () => {
+    const keys: Record<string, string> = {
+      openrouter: 'sk-or-v1-test',
+      groq: 'gsk_test',
+      fireworks: 'fw_test',
+      cerebras: 'csk-test',
+      xai: 'xai-test',
+      gemini: 'AIzatest',
+    };
+    for (const [server, key] of Object.entries(keys)) {
+      expect(keyServer(` ${key} `), key).toBe(server);
+    }
+    for (const other of ['sk-or-v1-', 'gsk_', 'aiza-test', PLAIN_KEY, OPENAI_KEY, ANTHROPIC_KEY]) {
+      expect(keyServer(other), other).toBeUndefined();
+    }
+    expect(labelProblem('gsk_test')).toBe('This looks like a key. A name is a word of your own.');
+  });
 });
 
 describe('what is said of a key while it is typed', () => {
@@ -49,6 +67,10 @@ describe('what is said of a key while it is typed', () => {
     });
     expect(keyWords(` ${OPENAI_KEY} `)).toEqual({
       words: 'OpenAI key. Sent only to api.openai.com.',
+      ok: true,
+    });
+    expect(keyWords('gsk_test')).toEqual({
+      words: 'Groq key. Sent only to api.groq.com.',
       ok: true,
     });
     expect(keyWords(PLAIN_KEY)).toEqual({
@@ -105,6 +127,13 @@ describe('saving a key that was typed', () => {
       `add anthropic ${ANTHROPIC_ADDRESS} ${ANTHROPIC_KEY}`,
     ]);
     expect(openai.done).toEqual([`add openai-compatible ${OPENAI_ADDRESS} ${OPENAI_KEY}`]);
+
+    // So is a key of a provider known by its beginning, whatever place the page names.
+    const xai = host();
+    await saveKey(xai.made, 'xai-test', 'openai-server', 'https://elsewhere.example/v1');
+    await saveKey(xai.made, 'xai-test', 'groq');
+    await saveKey(xai.made, 'xai-test');
+    expect(xai.done).toEqual(Array(3).fill('add openai-compatible https://api.x.ai/v1 xai-test'));
   });
 
   it('saves a key for a provider it knows at the address that provider documents, whatever address comes with it', async () => {
