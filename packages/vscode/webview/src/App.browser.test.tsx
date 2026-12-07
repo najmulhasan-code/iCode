@@ -1178,3 +1178,45 @@ describe('the saved keys, listed above the message box', () => {
       .toBeVisible();
   });
 });
+
+describe('an empty chat', () => {
+  it('shows the full logo, named iCode, with no name written beside it', async () => {
+    await open();
+    const logo = page.getByRole('img', { name: 'iCode' });
+    await expect.element(logo).toBeVisible();
+    // The logo is drawn, so no text of the panel says the name a second time.
+    expect(document.body.textContent).not.toContain('iCode');
+    // Big enough to read, and drawn at the brand's proportions.
+    const box = (logo.element() as SVGSVGElement).getBoundingClientRect();
+    expect(box.height).toBeGreaterThanOrEqual(20);
+    expect(box.width / box.height).toBeCloseTo(659.7 / 161.1, 1);
+  });
+
+  // VS Code marks a high contrast light theme with vscode-high-contrast as well.
+  it.each([
+    ['vscode-light', 'rgb(11, 15, 20)', 'rgb(10, 158, 110)'],
+    ['vscode-dark', 'rgb(255, 255, 255)', 'rgb(25, 227, 162)'],
+    ['vscode-high-contrast', 'rgb(255, 255, 255)', 'rgb(25, 227, 162)'],
+    ['vscode-high-contrast vscode-high-contrast-light', 'rgb(11, 15, 20)', 'rgb(10, 158, 110)'],
+  ])('draws its letters and its dot in the colours of a %s theme', async (kind, letters, dot) => {
+    const before = document.body.className;
+    document.body.className = kind;
+    try {
+      await open();
+      const logo = page.getByRole('img', { name: 'iCode' });
+      await expect.element(logo).toBeVisible();
+      const svg = logo.element() as SVGSVGElement;
+      const fill = (selector: string): string => {
+        const part = svg.querySelector(selector);
+        if (part === null) {
+          throw new Error(`the logo has no ${selector}`);
+        }
+        return getComputedStyle(part).fill;
+      };
+      expect(fill('g')).toBe(letters);
+      expect(fill('.mark-dot')).toBe(dot);
+    } finally {
+      document.body.className = before;
+    }
+  });
+});
