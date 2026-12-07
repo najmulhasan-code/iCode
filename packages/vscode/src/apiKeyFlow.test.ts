@@ -52,7 +52,7 @@ describe('what is said of a key while it is typed', () => {
       ok: true,
     });
     expect(keyWords(PLAIN_KEY)).toEqual({
-      words: 'Unrecognised key. Choose where it is for.',
+      words: 'Choose the provider of this key.',
       ok: true,
     });
   });

@@ -802,7 +802,7 @@ describe('the saved keys, listed above the message box', () => {
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
     await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
-    await expect.element(form.getByText('Unrecognised key. Choose where it is for.')).toBeVisible();
+    await expect.element(form.getByText('Choose the provider of this key.')).toBeVisible();
     await form.getByRole('radio', { name: 'OpenRouter' }).click();
 
     await expect.element(form.getByText('Sent only to openrouter.ai.')).toBeVisible();
@@ -904,7 +904,7 @@ describe('the saved keys, listed above the message box', () => {
     const form = page.getByRole('group', { name: 'Add a key' });
     const save = form.getByRole('button', { name: 'Save' });
     await form.getByLabelText('Add a key').fill('sk-plain-test');
-    await expect.element(form.getByText('Unrecognised key. Choose where it is for.')).toBeVisible();
+    await expect.element(form.getByText('Choose the provider of this key.')).toBeVisible();
     await expect.element(save).toBeDisabled();
 
     await form.getByRole('radio', { name: 'Other OpenAI-compatible server' }).click();

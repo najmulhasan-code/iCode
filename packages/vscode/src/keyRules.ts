@@ -189,7 +189,7 @@ export function keyWords(typed: string): KeyWords {
     };
   }
   return {
-    words: 'Unrecognised key. Choose where it is for.',
+    words: 'Choose the provider of this key.',
     ok: true,
   };
 }

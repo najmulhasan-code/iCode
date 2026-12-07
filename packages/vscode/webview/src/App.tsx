@@ -1212,10 +1212,14 @@ function KeyForm({
         {said.words === '' ? 'Stored in the secret storage of the editor.' : said.words}
       </p>
       {asksPlace && (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="sr-only">Where the key is for</legend>
+        <fieldset className="grid grid-cols-2 gap-x-2 gap-y-1">
+          <legend className="sr-only">The provider of the key</legend>
           {KEY_PLACES.map((one) => (
-            <label key={one} className="flex items-center gap-1.5">
+            <label
+              key={one}
+              // The two kinds of other server have long names, and a line each.
+              className={`flex min-w-0 items-center gap-1.5 ${one.endsWith('-server') ? 'col-span-2' : ''}`}
+            >
               <input
                 type="radio"
                 name="key-place"
@@ -1228,12 +1232,15 @@ function KeyForm({
             </label>
           ))}
           {fixed !== undefined && (
-            <p role="status" className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+            <p
+              role="status"
+              className="col-span-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
+            >
               Sent only to {hostOf(fixed)}.
             </p>
           )}
           {server && (
-            <>
+            <div className="col-span-2 flex flex-col gap-1">
               <input
                 type="text"
                 aria-label="Address of the server"
@@ -1255,7 +1262,7 @@ function KeyForm({
                   {wrong ?? `Sent only to ${hostOf(writtenAddress(typedAddress))}.`}
                 </p>
               )}
-            </>
+            </div>
           )}
         </fieldset>
       )}
