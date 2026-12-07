@@ -356,6 +356,7 @@ export function Reply({
       }}
     />
   );
+  const thought = foldThinking(thinking);
   // After a tool request the model has not written yet: it is still at work.
   const afterTool = ordered?.at(-1)?.kind === 'tool';
   // While a question waits for the person, iCode is not at work: nothing
@@ -369,12 +370,8 @@ export function Reply({
     ) ?? false;
   return (
     <div className="group flex flex-col gap-1">
-      {/* Thinking that has ended folds into one line each, in the order it started. */}
-      {thinking.map((block, index) =>
-        block.elapsedMs === undefined ? null : (
-          <Thought key={index} note={{ summary: block.summary, elapsedMs: block.elapsedMs }} />
-        ),
-      )}
+      {/* All thinking that has ended folds into one line, its summaries in the order they came. */}
+      {thought !== undefined && <Thought note={thought} />}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
       <div ref={shownRef} className={ordered === undefined ? undefined : 'flex flex-col gap-1'}>
         {ordered === undefined
@@ -868,9 +865,32 @@ function workingLabel(thinking: string | undefined): string {
 }
 
 /**
- * A stretch of thinking that has ended: one quiet line with its time. With a
- * summary it opens and closes on a click or a key. Without one it is plain
- * text, so there is never a line that opens onto nothing.
+ * The thinking of a reply that has ended, as one note: the time of every
+ * stretch added up, and their summaries one after another. Nothing when no
+ * stretch has ended.
+ */
+export function foldThinking(
+  thinking: readonly { readonly summary: string; readonly elapsedMs?: number | undefined }[],
+): ThinkingNote | undefined {
+  const ended = thinking.filter(
+    (block): block is { summary: string; elapsedMs: number } => block.elapsedMs !== undefined,
+  );
+  if (ended.length === 0) {
+    return undefined;
+  }
+  return {
+    summary: ended
+      .map((block) => block.summary.trim())
+      .filter((summary) => summary !== '')
+      .join('\n\n'),
+    elapsedMs: ended.reduce((total, block) => total + block.elapsedMs, 0),
+  };
+}
+
+/**
+ * The thinking of a reply that has ended so far, folded: one quiet line with
+ * its time. With a summary it opens and closes on a click or a key. Without
+ * one it is plain text, so there is never a line that opens onto nothing.
  */
 function Thought({ note }: { note: ThinkingNote }): ReactNode {
   const [open, setOpen] = useState(false);
