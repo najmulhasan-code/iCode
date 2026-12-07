@@ -336,6 +336,26 @@ function codeOf(error: unknown): string | undefined {
  * write does. In every case all running model requests are aborted first, and
  * nothing is written after a failed write.
  */
+/**
+ * Who a chosen model is: what tells two apart, and the name it goes by, when
+ * it was named. A named model is told apart by its name alone: the same model
+ * reached through another server or provider is still the same model.
+ */
+interface Who {
+  readonly key: string;
+  readonly name?: string;
+}
+
+/**
+ * What a model is told when it goes on from replies another model wrote.
+ * Without it, it reads those replies, and what they say was done, as its own.
+ */
+export function switchNote(before: Who, now: Who): string {
+  const earlier = before.name === undefined ? 'another model' : `another model, ${before.name}`;
+  const you = now.name === undefined ? '' : ` You are ${now.name}.`;
+  return `Note: the earlier assistant replies in this conversation, and the tool calls in them, were written by ${earlier}.${you} Continue from here.`;
+}
+
 export async function serve(options: ServerOptions): Promise<void> {
   const { input, write, info, createModel, openStore, openTools } = options;
   const given = options.tools ?? [];
@@ -349,6 +369,13 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The conversations of which a turn is being taken back. */
   const undoing = new WeakSet<Conversation>();
   let model = options.model;
+  /**
+   * Who each chosen model is: what tells two apart, and its name. A model
+   * given by the options, which was not chosen by name, is nobody here.
+   */
+  const whoIs = new WeakMap<Model, Who>();
+  /** Who wrote the last reply that each conversation kept. */
+  const repliedBy = new WeakMap<Conversation, Who>();
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
   const decoder = new LineDecoder();
@@ -550,7 +577,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     try {
-      model = createModel(request.params);
+      const made = createModel(request.params);
+      const { provider, baseUrl, model: id } = request.params;
+      whoIs.set(made, {
+        key: id ?? JSON.stringify([provider, baseUrl ?? '']),
+        ...(id === undefined ? {} : { name: id }),
+      });
+      model = made;
     } catch (error) {
       if (error instanceof ModelConfigError) {
         void fail(request.id, ErrorCode.InvalidParams, error.message);
@@ -731,7 +764,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     const controller = new AbortController();
     running.set(request.id, controller);
     const cancelled = whenAborted(controller.signal);
-    const turn = conversation.begin(text);
+    // A model that goes on from replies another model wrote is told so,
+    // or it takes them, and what they say it did, as its own.
+    const who = whoIs.get(model);
+    const before = repliedBy.get(conversation);
+    const switched = who !== undefined && before !== undefined && before.key !== who.key;
+    const turn = conversation.begin(text, switched ? [switchNote(before, who)] : []);
     let rerouted = false;
     let leftOut = false;
     /** Whether a turn that failed is part of the conversation all the same. */
@@ -962,6 +1000,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       const end = outcome.end;
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
+      if (kept && who !== undefined) {
+        repliedBy.set(conversation, who);
+      }
       if (end.kind === 'failed' && !controller.signal.aborted) {
         keptThoughFailed = kept;
         throw end.error;

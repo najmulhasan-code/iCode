@@ -157,4 +157,20 @@ describe('what the model is told with the next message', () => {
 
     expect(conversation.begin('And now?').messages.at(-1)?.parts).toHaveLength(2);
   });
+
+  it('tells notes for one message after the kept notes, and never keeps them', () => {
+    const conversation = new Conversation();
+    conversation.note('[a file was put back]');
+    conversation.begin('Go on.', ['[for now]']).end();
+
+    const next = conversation.begin('Go on.', ['[for now]']);
+    expect(next.messages.at(-1)?.parts).toStrictEqual([
+      { kind: 'text', text: '[a file was put back]\n\n' },
+      { kind: 'text', text: '[for now]\n\n' },
+      { kind: 'text', text: 'Go on.' },
+    ]);
+    next.end(reply);
+
+    expect(conversation.begin('And now?').messages.at(-1)?.parts).toHaveLength(1);
+  });
 });

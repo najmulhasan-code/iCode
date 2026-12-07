@@ -10,7 +10,7 @@ import {
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { createFixedModel } from './fixedModel.js';
-import { type Model, ModelConfigError } from './model.js';
+import { type ChatMessage, type Model, ModelConfigError, messageText } from './model.js';
 import { ModelListError } from './modelList.js';
 import { type ServerOptions, serve } from './server.js';
 
@@ -122,6 +122,44 @@ describe('model/set', () => {
     ]);
 
     expect(run.reply()).toBe('reply from anthropicreply from openai-compatible');
+  });
+
+  it('tells a model that goes on from replies of another model so, once, by name', async () => {
+    // Each model keeps the last user message it was sent.
+    const seen: string[] = [];
+    const createModel = (params: SetModelParams): Model => ({
+      async *stream(request) {
+        await Promise.resolve();
+        const last: ChatMessage | undefined = request.messages.at(-1);
+        seen.push(`${params.model ?? 'default'}: ${last === undefined ? '' : messageText(last)}`);
+        yield { type: 'text', text: 'ok' };
+        yield { type: 'end', reason: 'end' };
+      },
+    });
+    const a = { provider: 'anthropic', apiKey: KEY, model: 'model-a' };
+    const b = { provider: 'openai-compatible', apiKey: KEY, model: 'model-b' };
+    await exchange({ createModel }, [
+      INITIALIZE,
+      CREATE,
+      setModel(2, a),
+      chat(3),
+      setModel(4, b),
+      chat(5),
+      chat(6),
+      setModel(7, a),
+      chat(8),
+      // The same model through another server: nothing to tell.
+      setModel(9, { ...b, model: 'model-a', baseUrl: 'http://127.0.0.1:1234/v1' }),
+      chat(10),
+    ]);
+
+    expect(seen).toEqual([
+      'model-a: hi',
+      'model-b: Note: the earlier assistant replies in this conversation, and the tool calls in them, were written by another model, model-a. You are model-b. Continue from here.\n\nhi',
+      'model-b: hi',
+      'model-a: Note: the earlier assistant replies in this conversation, and the tool calls in them, were written by another model, model-b. You are model-a. Continue from here.\n\nhi',
+      'model-a: hi',
+    ]);
   });
 
   it.each([

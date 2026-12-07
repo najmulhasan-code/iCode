@@ -67,8 +67,12 @@ export class Conversation {
     return this.#messages;
   }
 
-  /** Begins a turn with a message from the user. */
-  begin(text: string): Turn {
+  /**
+   * Begins a turn with a message from the user. `once` are notes for this
+   * message alone: told before what the person wrote, and not kept to be
+   * told again when the turn is not kept, because they hold only for now.
+   */
+  begin(text: string, once: readonly string[] = []): Turn {
     if (this.#current !== undefined) {
       throw new Error('a turn is already in progress');
     }
@@ -79,7 +83,8 @@ export class Conversation {
     const before = this.#messages.at(-1);
     const joins = before?.role === 'user';
     // Notes come before what the person wrote, each as a text of its own.
-    const notes = [...this.#notes];
+    const pending = this.#notes.length;
+    const notes = [...this.#notes, ...once];
     // An empty line after each: a model is given the texts of a message as one.
     const said: MessagePart[] = [...notes.map((note) => `${note}\n\n`), text].map((part) => ({
       kind: 'text',
@@ -107,7 +112,7 @@ export class Conversation {
       }
       this.#messages.push(user, ...added);
       // Told now. A note that came while the turn ran waits for the next.
-      this.#notes = this.#notes.slice(notes.length);
+      this.#notes = this.#notes.slice(pending);
       return true;
     };
     const turn: Turn = {
