@@ -9,8 +9,9 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { createFixedModel } from './fixedModel.js';
-import { type Model, ModelConfigError } from './model.js';
+import { type ChatMessage, type Model, ModelConfigError, messageText } from './model.js';
 import { ModelListError } from './modelList.js';
 import { type ServerOptions, serve } from './server.js';
 
@@ -122,6 +123,108 @@ describe('model/set', () => {
     ]);
 
     expect(run.reply()).toBe('reply from anthropicreply from openai-compatible');
+  });
+
+  it('tells a model that goes on from replies of another model so, once, by name', async () => {
+    // Each model keeps the last user message it was sent. "quiet" ends
+    // without a reply, so its turns are not kept; "rerouting" has its reply
+    // written by "stand-in", as a provider names it.
+    const seen: string[] = [];
+    const createModel = (params: SetModelParams): Model => ({
+      async *stream(request) {
+        await Promise.resolve();
+        const last: ChatMessage | undefined = request.messages.at(-1);
+        seen.push(`${params.model ?? 'unnamed'}: ${last === undefined ? '' : messageText(last)}`);
+        if (params.model === 'quiet') {
+          yield { type: 'end', reason: 'end' };
+          return;
+        }
+        yield { type: 'text', text: 'ok' };
+        if (params.model === 'rerouting') {
+          yield { type: 'end', reason: 'end', model: 'stand-in', rerouted: true };
+          return;
+        }
+        yield { type: 'end', reason: 'end' };
+      },
+    });
+    const note = (before: string, now?: string) =>
+      `[The model was changed. The assistant replies since the last change, or since the start when there was none, were written by another model, "${before}", and so were the tool calls in them.${now === undefined ? '' : ` You are "${now}".`}]\n\nhi`;
+    const a = { provider: 'anthropic', apiKey: KEY, model: 'model-a' };
+    const b = { provider: 'openai-compatible', apiKey: KEY, model: 'model-b' };
+    const local = {
+      provider: 'openai-compatible',
+      apiKey: KEY,
+      baseUrl: 'http://127.0.0.1:1234/v1',
+    };
+    await exchange({ createModel }, [
+      INITIALIZE,
+      CREATE,
+      setModel(2, a),
+      chat(3),
+      setModel(4, b),
+      chat(5),
+      chat(6),
+      setModel(7, a),
+      chat(8),
+      // The same model through another server: nothing to tell.
+      setModel(9, { ...local, model: 'model-a' }),
+      chat(10),
+      // A turn that is not kept tells the note again, and a return to the
+      // model of the last kept reply tells nothing.
+      setModel(11, { ...b, model: 'quiet' }),
+      chat(12),
+      chat(13),
+      setModel(14, a),
+      chat(15),
+      // A reply another model took over counts as written by that model.
+      setModel(16, { ...b, model: 'rerouting' }),
+      chat(17),
+      chat(18),
+      // A model without a name is not named; Anthropic's is its default.
+      setModel(19, local),
+      chat(20),
+      setModel(21, { provider: 'anthropic', apiKey: KEY }),
+      chat(22),
+    ]);
+
+    expect(seen).toEqual([
+      'model-a: hi',
+      `model-b: ${note('model-a', 'model-b')}`,
+      'model-b: hi',
+      `model-a: ${note('model-b', 'model-a')}`,
+      'model-a: hi',
+      `quiet: ${note('model-a', 'quiet')}`,
+      `quiet: ${note('model-a', 'quiet')}`,
+      'model-a: hi',
+      `rerouting: ${note('model-a', 'rerouting')}`,
+      `rerouting: ${note('stand-in', 'rerouting')}`,
+      `unnamed: ${note('stand-in')}`,
+      `unnamed: [The model was changed. The assistant replies since the last change, or since the start when there was none, were written by another model, and so were the tool calls in them. You are "${DEFAULT_ANTHROPIC_MODEL}".]\n\nhi`,
+    ]);
+  });
+
+  it('tells a chosen model that the replies before were written by the model it was given', async () => {
+    const seen: string[] = [];
+    const createModel = (): Model => ({
+      async *stream(request) {
+        await Promise.resolve();
+        const last: ChatMessage | undefined = request.messages.at(-1);
+        seen.push(last === undefined ? '' : messageText(last));
+        yield { type: 'text', text: 'ok' };
+        yield { type: 'end', reason: 'end' };
+      },
+    });
+    await exchange({ model: createFixedModel(['given']), createModel }, [
+      INITIALIZE,
+      CREATE,
+      chat(2),
+      setModel(3, { provider: 'anthropic', apiKey: KEY, model: 'model-a' }),
+      chat(4),
+    ]);
+
+    expect(seen).toEqual([
+      '[The model was changed. The assistant replies since the last change, or since the start when there was none, were written by another model, and so were the tool calls in them. You are "model-a".]\n\nhi',
+    ]);
   });
 
   it.each([
