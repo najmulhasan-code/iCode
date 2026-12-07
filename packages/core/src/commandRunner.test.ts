@@ -9,7 +9,8 @@ import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
 
 const folder = mkdtempSync(join(tmpdir(), 'icode-run-'));
 afterAll(() => {
-  rmSync(folder, { recursive: true, force: true });
+  // A program that was just ended may hold its files for a moment on Windows.
+  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /** Writes a script and returns the command that runs it. */
