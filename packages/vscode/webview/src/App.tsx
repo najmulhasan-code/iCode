@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -1427,22 +1428,36 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                 />
               ) : (
                 <>
+                  {/* A tick takes the models of the key into the list of models. The model picked decides the key that is used. */}
                   <button
                     type="button"
-                    aria-pressed={item.inUse === true}
+                    role="checkbox"
+                    aria-checked={item.hidden !== true}
                     data-key={item.id}
-                    title={item.inUse === true ? 'In use' : 'Use this key'}
+                    title={
+                      item.hidden === true
+                        ? 'Show the models of this key'
+                        : 'Leave the models of this key out'
+                    }
                     onClick={() => {
-                      store.useKey(item.id);
+                      store.showKey(item.id, item.hidden === true);
                     }}
                     className="sheet-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
                   >
-                    {/* A tick marks the key in use. Its place is kept free on the other lines. */}
                     <span className="flex w-4 shrink-0 justify-center">
-                      {item.inUse === true && <Icon name="check" />}
+                      {item.hidden !== true && <Icon name="check" />}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">
+                        {item.label}
+                        {/* Which key a reply is sent with, in words beside the name. */}
+                        {item.inUse === true && keys.items.length > 1 && (
+                          <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                            {' '}
+                            (in use)
+                          </span>
+                        )}
+                      </span>
                       {/* A server that goes by its host is not named twice. */}
                       {item.place !== item.label && (
                         <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
@@ -1580,7 +1595,7 @@ function ModelList({
   onPick,
 }: {
   models: ModelsNote;
-  onPick: (id: string) => void;
+  onPick: (id: string, key?: string) => void;
 }): ReactNode {
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
@@ -1600,21 +1615,65 @@ function ModelList({
   // The models usually chosen stay on top, then the older ones, then the rest.
   const rank = (line: ModelLine): number =>
     line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
+  // With the models of several saved keys, each key keeps its own together.
+  const groups = models.state === 'ready' && models.groups !== undefined ? models.groups : [];
+  const places = new Map(groups.map((group, place) => [group.id, place]));
+  const groupOf = (line: ModelLine): number => places.get(line.key ?? '') ?? -1;
+  // A name that is typed goes to the key in use. Without one, none is offered.
+  const typedFor = groups.find((group) => group.inUse === true);
   const found = matchingModels(items, query)
     .filter((line) => wide || line.shelf === undefined || line.inUse === true)
     .map((line, place) => ({ line, place }))
-    .sort((one, other) => rank(one.line) - rank(other.line) || one.place - other.place)
+    .sort(
+      (one, other) =>
+        groupOf(one.line) - groupOf(other.line) ||
+        rank(one.line) - rank(other.line) ||
+        one.place - other.place,
+    )
     .map(({ line }) => line);
-  const rows: readonly { id: string; line?: ModelLine }[] = [
-    ...found.map((line) => ({ id: line.id, line })),
-    ...(typed !== '' && !items.some((item) => item.id === typed) ? [{ id: typed }] : []),
+  // A model is told apart by its id and the key it is of.
+  const rows: readonly { id: string; mark: string; line?: ModelLine }[] = [
+    ...found.map((line) => ({ id: line.id, mark: `${line.key ?? ''} ${line.id}`, line })),
+    // Only when nothing listed matches, and what is typed can be an id.
+    ...(typed !== '' &&
+    found.length === 0 &&
+    !/\s/.test(typed) &&
+    (groups.length === 0 || typedFor !== undefined)
+      ? [{ id: typed, mark: 'typed' }]
+      : []),
   ];
+  /** The group a row is of, by its place. A typed name is of none. */
+  const groupAt = (place: number): number => {
+    const line = rows[place]?.line;
+    return line === undefined ? groups.length : groupOf(line);
+  };
+  /**
+   * The names of the keys that stand before a row: its own when it is the
+   * first of its key, and any key before it that could not be listed.
+   */
+  const heads = (index: number): ReactNode =>
+    groups
+      .slice(
+        index === 0 ? 0 : groupAt(index - 1) + 1,
+        Math.min(groupAt(index), groups.length - 1) + 1,
+      )
+      .filter((group) => group.words !== undefined || group.id === rows[index]?.line?.key)
+      .map((group) => (
+        <li
+          key={`group ${group.id}`}
+          role="presentation"
+          className="px-3 pt-1.5 pb-0.5 text-[0.85em] text-[var(--vscode-descriptionForeground)]"
+        >
+          {group.label}
+          {group.words !== undefined && `: ${group.words}`}
+        </li>
+      ));
   // Until the person moves it, the highlight is on the model in use, or on the first line.
   const start = Math.max(
     0,
     rows.findIndex((row) => row.line?.inUse === true),
   );
-  const kept = moved === null ? -1 : rows.findIndex((row) => row.id === moved);
+  const kept = moved === null ? -1 : rows.findIndex((row) => row.mark === moved);
   const highlighted = Math.min(kept === -1 ? start : kept, rows.length - 1);
   const active = rows[highlighted];
   useEffect(() => {
@@ -1651,13 +1710,13 @@ function ModelList({
             event.preventDefault();
             if (rows.length > 0) {
               const step = event.key === 'ArrowDown' ? 1 : -1;
-              setMoved(rows[(highlighted + step + rows.length) % rows.length]?.id ?? null);
+              setMoved(rows[(highlighted + step + rows.length) % rows.length]?.mark ?? null);
             }
           } else if (event.key === 'Enter') {
             // Never a message sent by the form around the sheet.
             event.preventDefault();
             if (active !== undefined) {
-              onPick(active.id);
+              onPick(active.id, active.line?.key);
             }
           }
         }}
@@ -1686,42 +1745,52 @@ function ModelList({
         className="min-h-0 overflow-y-auto pb-1"
       >
         {rows.map((row, index) => (
-          <li
-            key={row.line === undefined ? 'typed' : `listed ${row.id}`}
-            id={`model-row-${String(index)}`}
-            role="option"
-            aria-selected={index === highlighted}
-            className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
-            onClick={() => {
-              onPick(row.id);
-            }}
-          >
-            {row.line === undefined ? (
-              <span className="truncate pl-6">Use the name "{row.id}"</span>
-            ) : (
-              <>
-                {/* A tick marks the model in use, as it marks the key in use. */}
-                <span className="flex w-4 shrink-0 justify-center self-center">
-                  {row.line.inUse === true && <Icon name="check" />}
+          <Fragment key={row.mark}>
+            {heads(index)}
+            <li
+              id={`model-row-${String(index)}`}
+              role="option"
+              aria-selected={index === highlighted}
+              className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
+              onClick={() => {
+                onPick(row.id, row.line?.key);
+              }}
+            >
+              {row.line === undefined ? (
+                <span className="truncate pl-6">
+                  Use the name "{row.id}"{typedFor === undefined ? '' : ` with ${typedFor.label}`}
                 </span>
-                <span className="truncate">{row.line.name ?? row.line.id}</span>
-                {row.line.inUse === true && <span className="sr-only">, in use, </span>}
-                <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
-                  {[
-                    ...(row.line.name === undefined ? [] : [row.line.id]),
-                    ...(row.line.standard === true ? ['default'] : []),
-                    ...(row.line.shelf === 'other' ? ['not for chat'] : []),
-                    ...(row.line.retires !== undefined
-                      ? [`retires ${row.line.retires}`]
-                      : row.line.shelf === 'older'
-                        ? ['older']
-                        : []),
-                  ].join(', ')}
-                </span>
-              </>
-            )}
-          </li>
+              ) : (
+                <>
+                  {/* A tick marks the model in use, as it marks the key in use. */}
+                  <span className="flex w-4 shrink-0 justify-center self-center">
+                    {row.line.inUse === true && <Icon name="check" />}
+                  </span>
+                  <span className="truncate">{row.line.name ?? row.line.id}</span>
+                  {row.line.inUse === true && <span className="sr-only">, in use, </span>}
+                  {/* The name of the key is a heading for the eye. The words say it of each model. */}
+                  {groups.length > 0 && (
+                    <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
+                  )}
+                  <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                    {[
+                      // Why a model is apart comes first: a long id is cut at its end.
+                      ...(row.line.shelf === 'other' ? ['not for chat'] : []),
+                      ...(row.line.retires !== undefined
+                        ? [`retires ${row.line.retires}`]
+                        : row.line.shelf === 'older'
+                          ? ['older']
+                          : []),
+                      ...(row.line.name === undefined ? [] : [row.line.id]),
+                      ...(row.line.standard === true ? ['default'] : []),
+                    ].join(', ')}
+                  </span>
+                </>
+              )}
+            </li>
+          </Fragment>
         ))}
+        {heads(rows.length)}
       </ul>
       {apart > 0 && apart < items.length && typed === '' && (
         <button
@@ -1844,8 +1913,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         >
           <ModelList
             models={state.models}
-            onPick={(id) => {
-              store.pickModel(id);
+            onPick={(id, key) => {
+              store.pickModel(id, key);
               modelButton.current?.focus();
             }}
           />

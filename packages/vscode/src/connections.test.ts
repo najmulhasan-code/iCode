@@ -124,6 +124,35 @@ describe('the name of a saved key', () => {
   });
 });
 
+describe('the saved keys whose models are listed', () => {
+  it('are all of them, until the person leaves one out, and always the one in use', async () => {
+    const { keys, stores } = editor();
+    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
+    const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
+    await keys.use(a.id);
+    const shown = async () => (await keys.shown()).map((one) => one.info.label);
+
+    expect(await shown()).toEqual(['Anthropic', 'OpenAI']);
+    expect((await keys.shown())[1]?.connection.key).toBe(KEY_B);
+
+    await keys.show(b.id, false);
+    expect(await shown()).toEqual(['Anthropic']);
+    expect((await keys.list()).find((one) => one.id === b.id)?.hidden).toBe(true);
+    // The key in use is listed even when it was left out.
+    await keys.show(a.id, false);
+    expect(await shown()).toEqual(['Anthropic']);
+
+    await keys.show(b.id, true);
+    await keys.show('id-that-never-was', false);
+    expect(await shown()).toEqual(['Anthropic', 'OpenAI']);
+
+    // Nothing of it stays when the key is removed.
+    await keys.show(b.id, false);
+    await keys.remove(b.id);
+    expect([...stores.secrets.keys()].some((name) => name.includes(b.id))).toBe(false);
+  });
+});
+
 describe('saved keys', () => {
   it('are kept side by side, also several of one provider, each with a name that tells it apart', async () => {
     const { keys, stores } = editor();

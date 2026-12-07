@@ -215,6 +215,8 @@ export interface KeyLine {
   readonly place: string;
   /** Set on the key in use in this window. */
   readonly inUse?: true;
+  /** Set when the models of this key are left out of the list of models. */
+  readonly hidden?: true;
 }
 
 /** A key that an earlier version saved, which has no address of its own yet. */
@@ -260,7 +262,8 @@ export function isKeysNote(value: unknown): value is KeysNote {
         text(line.id) &&
         text(line.label) &&
         text(line.place) &&
-        (line.inUse === undefined || line.inUse === true)
+        (line.inUse === undefined || line.inUse === true) &&
+        (line.hidden === undefined || line.hidden === true)
       );
     }) &&
     Array.isArray(old) &&
@@ -292,6 +295,18 @@ export interface ModelLine {
   readonly shelf?: 'older' | 'other';
   /** The day the provider takes the model away, when it says. */
   readonly retires?: string;
+  /** The saved key the model is of, when the list holds the models of several. */
+  readonly key?: string;
+}
+
+/** One saved key whose models are in a list, by the name the person gave it. */
+export interface ModelGroup {
+  readonly id: string;
+  readonly label: string;
+  /** Set on the key in use in this window. A typed name goes to it. */
+  readonly inUse?: true;
+  /** Why its models could not be listed, when they could not. */
+  readonly words?: string;
 }
 
 /**
@@ -306,12 +321,16 @@ export type ModelsNote =
       readonly items: readonly ModelLine[];
       /** Set when the provider has more models than are listed. */
       readonly more?: true;
+      /** The saved keys the models are of, in order, when there are several. */
+      readonly groups?: readonly ModelGroup[];
     }
   | { readonly state: 'failed'; readonly words: string };
 
 /** The bounds the core keeps for a list: how many models, and how long an id or a name. */
-const MOST_MODELS = 500;
+/** The most models of one list. The models of several saved keys are listed together. */
+export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
+const MOST_GROUPS = 200;
 
 /** Whether a value from the extension is a list of models for the page. */
 export function isModelsNote(value: unknown): value is ModelsNote {
@@ -342,8 +361,24 @@ export function isModelsNote(value: unknown): value is ModelsNote {
         [undefined, 'older', 'other'].includes((item as { shelf?: unknown }).shelf as undefined) &&
         ((item as { retires?: unknown }).retires === undefined ||
           (typeof (item as { retires?: unknown }).retires === 'string' &&
-            /^\d{4}-\d{2}-\d{2}$/.test((item as { retires: string }).retires))),
-    )
+            /^\d{4}-\d{2}-\d{2}$/.test((item as { retires: string }).retires))) &&
+        ((item as { key?: unknown }).key === undefined || text((item as { key?: unknown }).key)),
+    ) &&
+    (note.groups === undefined ||
+      (Array.isArray(note.groups) &&
+        note.groups.length <= MOST_GROUPS &&
+        note.groups.every(
+          (group: unknown) =>
+            typeof group === 'object' &&
+            group !== null &&
+            text((group as { id?: unknown }).id) &&
+            typeof (group as { label?: unknown }).label === 'string' &&
+            (group as { label: string }).label.length <= LONGEST_KEY_TEXT &&
+            [undefined, true].includes((group as { inUse?: unknown }).inUse as undefined) &&
+            ((group as { words?: unknown }).words === undefined ||
+              (typeof (group as { words?: unknown }).words === 'string' &&
+                (group as { words: string }).words.length <= LONGEST_KEY_TEXT)),
+        )))
   );
 }
 

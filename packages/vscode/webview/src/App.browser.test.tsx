@@ -580,6 +580,48 @@ describe('the model, chosen above the message box', () => {
       .not.toBeInTheDocument();
   });
 
+  it('lists the models of several saved keys under the name of each, and says of which key a picked model is', async () => {
+    const { store, posted } = await withKey();
+    await model().click();
+    store.receive({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: [
+          { id: 'model-b', name: 'Model B', inUse: true, key: 'id-a' },
+          { id: 'shared', key: 'id-a' },
+          { id: 'shared', key: 'id-b' },
+          { id: 'model-z', name: 'Model Z', key: 'id-b' },
+        ],
+        groups: [
+          { id: 'id-a', label: 'Anthropic', inUse: true },
+          { id: 'id-b', label: 'OpenAI' },
+          { id: 'id-c', label: 'Local', words: 'The provider could not be reached.' },
+        ],
+      },
+    });
+    const list = page.getByRole('listbox', { name: 'Models' });
+
+    await expect.element(list.getByText('Anthropic', { exact: true })).toBeVisible();
+    await expect.element(list.getByText('OpenAI', { exact: true })).toBeVisible();
+    await expect.element(list.getByText('Local: The provider could not be reached.')).toBeVisible();
+
+    // Who cannot see the headings hears of each model whose it is.
+    await expect.element(row(/shared.*of OpenAI/)).toBeVisible();
+    // A name that is typed goes to the key in use, and the row says so.
+    await search().fill('my-model');
+    await expect.element(row(/Use the name "my-model" with Anthropic/)).toBeVisible();
+    await search().fill('');
+    // The same id under two keys is two models: the arrow keys tell them apart.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'shared', key: 'id-b' });
+
+    await model().click();
+    store.receive({ type: 'models', models: { state: 'ready', items: [{ id: 'model-a' }] } });
+    await row(/model-a/).click();
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+  });
+
   it('picks with the keyboard, and the message is not sent', async () => {
     const { store, posted, sends, box } = await withKey();
     // With a message typed: Enter in the list must not send it.
@@ -604,9 +646,9 @@ describe('the model, chosen above the message box', () => {
     await search().fill('MODEL-C');
     await expect.element(row(/Model C/)).toHaveAttribute('aria-selected', 'true');
     await expect.element(row(/Model B/)).not.toBeInTheDocument();
-    await expect.element(row(/Use the name/)).toBeVisible();
-
-    await search().fill('model-a');
+    // A name is offered only when nothing listed matches, and only one that can be an id.
+    await expect.element(row(/Use the name/)).not.toBeInTheDocument();
+    await search().fill('model x');
     await expect.element(row(/Use the name/)).not.toBeInTheDocument();
 
     await search().fill(' local-model ');
@@ -677,34 +719,45 @@ describe('the saved keys, listed above the message box', () => {
     current?.openKeys();
   };
 
-  it('lists every key with where it goes, marks the one in use, and has no field to type in', async () => {
+  it('lists every key with where it goes, a tick on each whose models are listed, and no field to type in', async () => {
     const { posted } = await withKeys();
 
     openList();
 
     await expect.element(list()).toBeVisible();
     await expect
-      .element(page.getByRole('button', { name: /Anthropic.*api\.anthropic\.com/ }))
-      .toHaveAttribute('aria-pressed', 'true');
+      .element(page.getByRole('checkbox', { name: /Anthropic \(in use\).*api\.anthropic\.com/ }))
+      .toBeChecked();
     await expect
-      .element(page.getByRole('button', { name: /OpenAI, work.*api\.openai\.com/ }))
-      .toHaveAttribute('aria-pressed', 'false');
+      .element(page.getByRole('checkbox', { name: /OpenAI, work.*api\.openai\.com/ }))
+      .toBeChecked();
     // A key is typed in a box of the editor, never in this page.
     expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
     expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });
 
-  it('uses the key that is clicked, by its id, and closes', async () => {
-    const { posted } = await withKeys();
+  it('leaves the models of a key out with its tick, and takes them in again, by its id, and stays open', async () => {
+    const { store, posted } = await withKeys();
+
     openList();
+    await page.getByRole('checkbox', { name: /OpenAI, work/ }).click();
+    expect(posted.at(-1)).toEqual({ type: 'showKey', id: 'id-b', shown: false });
 
-    await page
-      .getByRole('button', { name: /OpenAI, work/ })
-      .first()
-      .click();
-
-    expect(posted.at(-1)).toEqual({ type: 'useKey', id: 'id-b' });
-    await expect.element(list()).not.toBeInTheDocument();
+    // The list stays open, and says back what holds.
+    store.receive({
+      type: 'keys',
+      keys: {
+        items: [
+          { id: 'id-a', label: 'Anthropic', place: 'api.anthropic.com', inUse: true },
+          { id: 'id-b', label: 'OpenAI, work', place: 'api.openai.com', hidden: true },
+        ],
+        old: [],
+      },
+    });
+    await expect.element(list()).toBeVisible();
+    await expect.element(page.getByRole('checkbox', { name: /OpenAI, work/ })).not.toBeChecked();
+    await page.getByRole('checkbox', { name: /OpenAI, work/ }).click();
+    expect(posted.at(-1)).toEqual({ type: 'showKey', id: 'id-b', shown: true });
   });
 
   it('asks to remove a key by its id, and names a key in its own line of the list', async () => {
@@ -724,7 +777,7 @@ describe('the saved keys, listed above the message box', () => {
     // Left without a change, and nothing was passed on. Escape leaves the line, and the list stays.
     await userEvent.keyboard('{Escape}');
     await expect.element(list()).toBeVisible();
-    await expect.element(page.getByRole('button', { name: /^Anthropic/ })).toHaveFocus();
+    await expect.element(page.getByRole('checkbox', { name: /^Anthropic/ })).toHaveFocus();
     expect(posted.slice(before)).toEqual([]);
 
     await page.getByRole('button', { name: 'Rename Anthropic' }).click();

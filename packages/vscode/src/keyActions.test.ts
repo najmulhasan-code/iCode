@@ -103,6 +103,31 @@ describe('choosing a saved key', () => {
   });
 });
 
+describe('ticking the keys whose models are listed', () => {
+  it('leaves a key out, switches away from it when it is in use, and keeps the last one', async () => {
+    const { actions, keys, shown } = editor();
+    const a = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
+    const b = await keys.add('openai-compatible', OPENAI_ADDRESS, KEY_B);
+    await keys.use(a.id);
+    const listed = async () => (await keys.shown()).map((one) => one.info.label);
+
+    await actions.show(a.id, false);
+    expect(await listed()).toEqual(['OpenAI']);
+    expect((await keys.inUse())?.info.id).toBe(b.id);
+    expect(shown).toEqual(['chosen: OpenAI']);
+
+    await actions.show(b.id, false);
+    expect(shown.at(-1)).toBe('warn: At least one key stays ticked.');
+    expect(await listed()).toEqual(['OpenAI']);
+
+    await actions.show(a.id, true);
+    expect(await listed()).toEqual(['Anthropic', 'OpenAI']);
+    // A key that is not in use is left out without a switch.
+    await actions.show(a.id, false);
+    expect((await keys.inUse())?.info.id).toBe(b.id);
+  });
+});
+
 describe('removing a saved key', () => {
   it('is done only when the person says so to the editor itself', async () => {
     const no = editor({ yes: false });

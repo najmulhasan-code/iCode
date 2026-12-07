@@ -25,7 +25,16 @@ export interface KeyInUse {
 export interface KeyActionsHost {
   readonly keys: Pick<
     Connections,
-    'inUse' | 'use' | 'list' | 'remove' | 'rename' | 'oldKeys' | 'keepOldKey' | 'removeOldKey'
+    | 'inUse'
+    | 'use'
+    | 'list'
+    | 'shown'
+    | 'show'
+    | 'remove'
+    | 'rename'
+    | 'oldKeys'
+    | 'keepOldKey'
+    | 'removeOldKey'
   >;
   /**
    * A question of the editor itself, over everything else, with one button
@@ -68,6 +77,30 @@ export class KeyActions {
       return;
     }
     this.#host.chosen(now);
+  }
+
+  /**
+   * Takes the models of a saved key into the list of models, or leaves
+   * them out. A key that is left out is not used: when it is the key in
+   * use, the first other key in the list takes its place. The last key in
+   * the list stays in it.
+   */
+  async show(id: string, shown: boolean): Promise<void> {
+    const { keys } = this.#host;
+    if (shown) {
+      await keys.show(id, true);
+      return;
+    }
+    const listed = (await keys.shown()).filter((one) => one.info.hidden !== true);
+    const other = listed.find((one) => one.info.id !== id);
+    if (other === undefined) {
+      this.#host.warn('At least one key stays ticked.');
+      return;
+    }
+    await keys.show(id, false);
+    if ((await keys.inUse())?.info.id === id) {
+      await this.use(other.info.id);
+    }
   }
 
   /** Gives a saved key the name the person typed. */
