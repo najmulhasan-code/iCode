@@ -443,6 +443,8 @@ export class ChatStore {
     // The list is above the message box, which the chat list hides.
     this.closeHistory();
     this.#set({ keysOpen: true, keyForm: false });
+    // So that what is found on this computer is looked for again.
+    this.#post({ type: 'keysOpened' });
   }
 
   /** The person left the list of saved keys, or the form for a new one. */

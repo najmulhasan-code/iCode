@@ -51,13 +51,29 @@ describe('a model server on this computer', () => {
     ]);
   });
 
-  it('says so when it asks for a key', async () => {
+  it('says so when it asks for a key in the words of a model server, and not for another program', async () => {
     const { port } = await serve((_request, response) => {
       response.statusCode = 401;
-      response.end('no');
+      response.end(JSON.stringify({ error: 'Unauthorized' }));
+    });
+    const login = await serve((_request, response) => {
+      response.statusCode = 403;
+      response.end('<html>Sign in</html>');
     });
 
     expect(await askPort(port, ask)).toMatchObject({ port, needsKey: true });
+    expect(await askPort(login.port, ask)).toBeUndefined();
+  });
+
+  it('gives up on an answer that does not end', async () => {
+    const { port } = await serve((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.write('{"data":[');
+    });
+    const start = Date.now();
+
+    expect(await askPort(port, ask)).toBeUndefined();
+    expect(Date.now() - start).toBeLessThan(3000);
   });
 
   it('is not taken from an answer that is no list of models, too long, or sends elsewhere', async () => {

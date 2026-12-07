@@ -5,6 +5,11 @@ import { App } from './App';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
+/** What the page asked of the extension since a point, leaving out that the key list was opened. */
+function sent(posted: readonly unknown[], since: number): unknown[] {
+  return posted.slice(since).filter((one) => (one as { type?: unknown }).type !== 'keysOpened');
+}
+
 // These tests run in a real browser. They press real keys, move a real
 // pointer and read the real focus, which a simulated page can only imitate.
 
@@ -778,7 +783,7 @@ describe('the saved keys, listed above the message box', () => {
     await userEvent.keyboard('{Escape}');
     await expect.element(list()).toBeVisible();
     await expect.element(page.getByRole('checkbox', { name: /^Anthropic/ })).toHaveFocus();
-    expect(posted.slice(before)).toEqual([]);
+    expect(sent(posted, before)).toEqual([]);
 
     await page.getByRole('button', { name: 'Rename Anthropic' }).click();
     await name.fill('x'.repeat(61));
@@ -790,7 +795,7 @@ describe('the saved keys, listed above the message box', () => {
     await name.fill(' Work ');
     await page.getByRole('button', { name: 'Save the name' }).click();
 
-    expect(posted.slice(before)).toEqual([{ type: 'renameKey', id: 'id-a', name: 'Work' }]);
+    expect(sent(posted, before)).toEqual([{ type: 'renameKey', id: 'id-a', name: 'Work' }]);
     await expect.element(list()).toBeVisible();
   });
 
@@ -812,7 +817,7 @@ describe('the saved keys, listed above the message box', () => {
     expect(form.getByLabelText('Address of the server').elements()).toEqual([]);
     await form.getByRole('button', { name: 'Save' }).click();
 
-    expect(posted.slice(before)).toEqual([
+    expect(sent(posted, before)).toEqual([
       { type: 'saveKey', key: 'or-plain-test', place: 'openrouter' },
     ]);
   });
@@ -833,7 +838,7 @@ describe('the saved keys, listed above the message box', () => {
     expect(form.getByRole('radio').elements()).toEqual([]);
     await form.getByRole('button', { name: 'Save' }).click();
 
-    expect(posted.slice(before)).toEqual([{ type: 'saveKey', key: 'gsk_test' }]);
+    expect(sent(posted, before)).toEqual([{ type: 'saveKey', key: 'gsk_test' }]);
   });
 
   it('offers a name only for a further key of a place that has one', async () => {
@@ -858,7 +863,7 @@ describe('the saved keys, listed above the message box', () => {
     await form.getByLabelText('Name of the key').fill(' Work ');
     await form.getByRole('button', { name: 'Save' }).click();
 
-    expect(posted.slice(before)).toEqual([{ type: 'saveKey', key: second, name: 'Work' }]);
+    expect(sent(posted, before)).toEqual([{ type: 'saveKey', key: second, name: 'Work' }]);
   });
 
   it('takes another address for a key of an earlier version in the list itself', async () => {
@@ -879,7 +884,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(page.getByText('Sent only to models.example.')).toBeVisible();
     await page.getByRole('button', { name: 'Use', exact: true }).click();
 
-    expect(posted.slice(before)).toEqual([
+    expect(sent(posted, before)).toEqual([
       {
         type: 'keepOldKey',
         provider: 'openai-compatible',
@@ -904,7 +909,7 @@ describe('the saved keys, listed above the message box', () => {
     // Back to the list, and nothing was passed on.
     await form.getByRole('button', { name: 'Cancel' }).click();
     await expect.element(list()).toBeVisible();
-    expect(posted.slice(before)).toEqual([]);
+    expect(sent(posted, before)).toEqual([]);
 
     await page.getByRole('button', { name: 'Add a key' }).click();
     await field.fill(known);
@@ -913,7 +918,7 @@ describe('the saved keys, listed above the message box', () => {
       .toBeVisible();
     await form.getByRole('button', { name: 'Save' }).click();
 
-    expect(posted.slice(before)).toEqual([{ type: 'saveKey', key: known }]);
+    expect(sent(posted, before)).toEqual([{ type: 'saveKey', key: known }]);
     await expect.element(form).not.toBeInTheDocument();
   });
 
@@ -940,7 +945,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(form.getByText('Sent only to models.example.')).toBeVisible();
     await save.click();
 
-    expect(posted.slice(before)).toEqual([
+    expect(sent(posted, before)).toEqual([
       {
         type: 'saveKey',
         key: 'sk-plain-test',
@@ -979,7 +984,7 @@ describe('the saved keys, listed above the message box', () => {
     expect(
       anthropic.getByRole('button', { name: 'Use with api.anthropic.com' }).elements(),
     ).toHaveLength(1);
-    expect(posted.slice(before)).toEqual([]);
+    expect(sent(posted, before)).toEqual([]);
 
     await server.getByRole('button', { name: 'Use with models.example' }).click();
     expect(posted.at(-1)).toEqual({
@@ -1036,7 +1041,7 @@ describe('the saved keys, listed above the message box', () => {
     const before = posted.length;
     await page.getByRole('button', { name: 'Add API key' }).click();
     await expect.element(page.getByRole('group', { name: 'Add a key' })).toBeVisible();
-    expect(posted.slice(before)).toEqual([]);
+    expect(sent(posted, before)).toEqual([]);
     await userEvent.keyboard('{Escape}');
 
     store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[1]] } });
@@ -1075,7 +1080,7 @@ describe('the saved keys, listed above the message box', () => {
     const before = posted.length;
     await found.getByRole('button', { name: 'Use Groq from GROQ_API_KEY' }).click();
 
-    expect(posted.slice(before)).toEqual([{ type: 'useFoundKey', variable: 'GROQ_API_KEY' }]);
+    expect(sent(posted, before)).toEqual([{ type: 'useFoundKey', variable: 'GROQ_API_KEY' }]);
   });
 
   it('offers a model server on this computer with no key needed, and says when one asks for a key', async () => {
@@ -1088,7 +1093,10 @@ describe('the saved keys, listed above the message box', () => {
       ],
     });
 
+    const opening = posted.length;
     openList();
+    // Opening the list asks for what is on this computer again.
+    expect(posted.slice(opening)).toEqual([{ type: 'keysOpened' }]);
 
     await expect
       .element(page.getByRole('checkbox', { name: /LM Studio.*127\.0\.0\.1:1234, no key needed/ }))
@@ -1100,7 +1108,7 @@ describe('the saved keys, listed above the message box', () => {
 
     const before = posted.length;
     await found.getByRole('button', { name: 'Use Ollama' }).click();
-    expect(posted.slice(before)).toEqual([{ type: 'useLocal', port: 11434 }]);
+    expect(sent(posted, before)).toEqual([{ type: 'useLocal', port: 11434 }]);
   });
 
   it('names the variable a saved key is read from, and shows one that waits with why, to be removed', async () => {
@@ -1141,7 +1149,7 @@ describe('the saved keys, listed above the message box', () => {
       .toBeVisible();
     const before = posted.length;
     await page.getByRole('button', { name: 'Remove xAI' }).click();
-    expect(posted.slice(before)).toEqual([{ type: 'removeKey', id: 'id-x' }]);
+    expect(sent(posted, before)).toEqual([{ type: 'removeKey', id: 'id-x' }]);
 
     openList();
 

@@ -271,6 +271,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         useFound: (variable, place) => {
           act(() => actions.useFound(variable, place));
         },
+        // What is found on this computer is looked for again, at most every few seconds.
+        opened: () => {
+          tellAccess();
+        },
         useLocal: (port) => {
           // Asked again now: the server may have stopped since the list was shown.
           act(async () => actions.useLocal(port, await askPort(port, ask)));
@@ -312,6 +316,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   const ask: Ask = (url, init) => fetch(url, init);
   let asked: { at: number; servers: Promise<LocalServer[]> } | undefined;
   const localServers = (): Promise<LocalServer[]> => {
+    // In a remote window this computer is the other machine; nothing is looked for there.
+    if (vscode.env.remoteName !== undefined) {
+      return Promise.resolve([]);
+    }
     if (asked === undefined || Date.now() - asked.at > 5000) {
       asked = { at: Date.now(), servers: findLocalServers(ask).catch(() => []) };
     }
@@ -324,10 +332,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const old = await keys.oldKeys();
       const found = await keys.found();
       const servers = await localServers();
-      // A server that is saved already is not offered again.
-      const local = servers.filter(
-        (one) => !all.some((saved) => saved.keyless === true && saved.address === one.address),
-      );
+      // A server that is saved already, with a key or without, is not offered again.
+      const local = servers.filter((one) => !all.some((saved) => saved.address === one.address));
       let model: string | undefined;
       if (now !== undefined) {
         const { provider, address } = now.connection;
@@ -509,6 +515,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     // The saved keys are listed in the panel, above the message box.
     vscode.commands.registerCommand('icode.setApiKey', async () => {
       await focusPanel();
+      tellAccess();
       panel.showKeys();
     }),
     // The list opens in the panel, above the message box.

@@ -799,6 +799,8 @@ describe('the saved keys', () => {
 
     expect(page.posted.slice(told)).toEqual([
       { type: 'useKey', id: 'id-b' },
+      // Opening the list asks for what is on this computer again.
+      { type: 'keysOpened' },
       { type: 'removeKey', id: 'id-a' },
       { type: 'saveKey', key: 'k-1', place: 'openai-server', address: 'https://models.example/v1' },
       { type: 'saveKey', key: 'k-2' },

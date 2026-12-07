@@ -157,6 +157,8 @@ export interface PanelActions {
     useFound?(variable: string, place: string): void;
     /** The person asked to use a model server found on this computer, by its port. */
     useLocal?(port: number): void;
+    /** The person opened the list of keys. */
+    opened?(): void;
     /** The person took the models of a saved key into the list of models, or left them out. */
     show?(id: string, shown: boolean): void;
   };
@@ -597,6 +599,8 @@ export class ChatPanelController {
           this.#actions?.keys?.rename(message.id, message.name);
         }
       }
+    } else if (message.type === 'keysOpened') {
+      this.#actions?.keys?.opened?.();
     } else if (message.type === 'useLocal' && typeof message.port === 'number') {
       const { port } = message;
       // Only a server the page was told of, that needs no key.

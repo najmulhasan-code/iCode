@@ -1517,6 +1517,7 @@ describe('the saved keys', () => {
           show: (id, shown) => done.push(`show ${id} ${String(shown)}`),
           useFound: (variable, place) => done.push(`use found ${variable} ${place}`),
           useLocal: (port) => done.push(`use local ${String(port)}`),
+          opened: () => done.push('opened'),
         },
       },
     });
@@ -1739,8 +1740,9 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'useLocal', port: 8000 });
     controller.handle(port, { type: 'useLocal', port: 22 });
     controller.handle(port, { type: 'useLocal', port: '11434' });
+    controller.handle(port, { type: 'keysOpened' });
 
-    expect(done).toEqual(['use local 11434']);
+    expect(done).toEqual(['use local 11434', 'opened']);
   });
 });
 

@@ -98,8 +98,16 @@ export async function askPort(port: number, ask: Ask): Promise<LocalServer | und
     return undefined;
   }
   if (response.status === 401 || response.status === 403) {
-    await response.body?.cancel().catch(() => undefined);
-    return { port, address, label: localLabel(port), needsKey: true };
+    // Only a refusal in the words of a model server, not a login page of another program.
+    try {
+      const text = await bodyOf(response);
+      const body: unknown = text === undefined ? undefined : JSON.parse(text);
+      return typeof body === 'object' && body !== null && 'error' in body
+        ? { port, address, label: localLabel(port), needsKey: true }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
