@@ -15,11 +15,6 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'node',
-          // Many of these tests run real programs and write real files. With
-          // every test file running at once, one of them can wait seconds for
-          // the machine, so the limit is well above the 5 s default; a test
-          // that hangs still fails.
-          testTimeout: 20_000,
           include: [
             'packages/*/src/**/*.test.ts',
             'packages/vscode/webview/src/**/*.test.{ts,tsx}',

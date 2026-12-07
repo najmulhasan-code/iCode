@@ -9,8 +9,10 @@ import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
 
 const folder = mkdtempSync(join(tmpdir(), 'icode-run-'));
 afterAll(() => {
-  // A program that was just ended may hold its files for a moment on Windows.
-  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // On Windows a file can be held for a moment after its program ended: by
+  // a scanner, or by a process tree that is still being ended. Removal tries
+  // again for about a second and a half; a longer hold is a leak to look at.
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 /** Writes a script and returns the command that runs it. */
@@ -94,7 +96,9 @@ describe('a command', () => {
     expect(result.exitCode).toBeUndefined();
     expect(result.output).toContain('started');
     expect(Date.now() - before).toBeLessThan(15_000);
-  });
+    // Ending the command takes its 3 s limit, up to 2 s for it to end of its
+    // own accord and up to 3 s for it to be gone: more than the default 5 s.
+  }, 20_000);
 
   it('is ended by a stop, together with what it started', async () => {
     // The command starts a second program, which would write a file later.
