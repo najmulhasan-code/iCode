@@ -55,7 +55,11 @@ describe('whose key it is', () => {
     for (const other of ['sk-or-v1-', 'gsk_', 'aiza-test', PLAIN_KEY, OPENAI_KEY, ANTHROPIC_KEY]) {
       expect(keyServer(other), other).toBeUndefined();
     }
-    expect(labelProblem('gsk_test')).toBe('This looks like a key. A name is a word of your own.');
+    expect(labelProblem(`gsk_${'a'.repeat(16)}`)).toBe(
+      'This looks like a key. A name is a word of your own.',
+    );
+    // A short name with such a beginning is a name.
+    expect(labelProblem('gsk_team')).toBeUndefined();
   });
 });
 

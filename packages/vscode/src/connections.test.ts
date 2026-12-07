@@ -535,6 +535,23 @@ describe('the keys of an earlier version', () => {
     expect(await keys.keepRecognisedOldKeys()).toEqual([]);
   });
 
+  it('are carried over to the address of a provider known by the beginning of its keys', async () => {
+    const { keys, stores, old } = editor();
+    stores.secrets.set(OLD_O, 'gsk_test');
+    old.provider = 'openai-compatible';
+    old.baseUrl = 'https://gateway.example/v1';
+
+    const kept = await keys.keepRecognisedOldKeys();
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({
+      provider: 'openai-compatible',
+      address: 'https://api.groq.com/openai/v1',
+      label: 'Groq',
+    });
+    expect(stores.secrets.has(OLD_O)).toBe(false);
+  });
+
   it('are not carried over when a key of one company is kept for the other provider', async () => {
     const { keys, stores } = editor();
     stores.secrets.set(OLD_O, KEY_A);

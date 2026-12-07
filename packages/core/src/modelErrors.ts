@@ -33,9 +33,14 @@ export function kindForStatus(status: number): ModelErrorKind {
  */
 export function redact(text: string, apiKey: string): string {
   const withoutKey = apiKey === '' ? text : text.split(apiKey).join('[redacted]');
-  return withoutKey
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]');
+  return (
+    withoutKey
+      // The beginnings of the keys of other providers the extension knows,
+      // first, since one of them holds sk-.
+      .replace(/(?:gsk_|xai-|fw_|csk-|AIza)[A-Za-z0-9_-]{16,}/g, '[redacted]')
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
+      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
+  );
 }
 
 /** The kinds of failure where only the provider's own words say what to change. */

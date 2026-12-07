@@ -824,6 +824,9 @@ describe('the saved keys, listed above the message box', () => {
     openList();
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
+    // A provider chosen for an earlier text does not hold for a key that is recognised.
+    await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
+    await form.getByRole('radio', { name: 'Together AI' }).click();
     await form.getByPlaceholder('Paste your API key').fill('gsk_test');
 
     await expect.element(form.getByText('Groq key. Sent only to api.groq.com.')).toBeVisible();

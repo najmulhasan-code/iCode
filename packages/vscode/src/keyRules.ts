@@ -124,7 +124,9 @@ export const KNOWN_SERVERS: Record<
   cerebras: { name: 'Cerebras', address: 'https://api.cerebras.ai/v1', starts: 'csk-' },
   deepseek: { name: 'DeepSeek', address: 'https://api.deepseek.com' },
   xai: { name: 'xAI', address: 'https://api.x.ai/v1', starts: 'xai-' },
-  // Every key of a Google API begins so. Whichever it is, it goes to Google.
+  // The classic form of a key of a Google API, which goes to Google whichever
+  // API it is for. Keys in Google's newer form are not recognised, and are
+  // placed by the person.
   gemini: {
     name: 'Google Gemini',
     address: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -232,7 +234,11 @@ export function labelProblem(typed: string): string | undefined {
     return 'A name is one line of plain text.';
   }
   // A key pasted into the wrong field would be shown in clear ever after.
-  if (/^sk-/i.test(label) || keyOwner(label) !== undefined || keyServer(label) !== undefined) {
+  const server = keyServer(label);
+  // A name such as gsk_team is a name. What runs on as long as a key is not.
+  const longAsKey =
+    server !== undefined && label.length >= (KNOWN_SERVERS[server].starts ?? '').length + 16;
+  if (/^sk-/i.test(label) || keyOwner(label) !== undefined || longAsKey) {
     return 'This looks like a key. A name is a word of your own.';
   }
   return undefined;

@@ -12,6 +12,8 @@ import {
   nameProblem,
   writtenAddress,
   providerName,
+  KNOWN_SERVERS,
+  keyServer,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
 
@@ -462,8 +464,9 @@ export class Connections {
 
   /**
    * Carries over the keys of an earlier version that say themselves whose
-   * they are. Such a key goes to its company's own address, as it does
-   * when it is typed, so there is nothing to ask. A key that is not
+   * they are: a key of Anthropic or OpenAI, or of a provider known by the
+   * beginning of its keys. Such a key goes to its company's own address, as
+   * it does when it is typed, so there is nothing to ask. A key that is not
    * recognised, or is kept for another provider than its own, stays for
    * the person to place.
    *
@@ -479,11 +482,18 @@ export class Connections {
         key = undefined;
       }
       const owner = isKey(key) ? keyOwner(key) : undefined;
+      const server = isKey(key) ? keyServer(key) : undefined;
       const own =
-        owner === 'anthropic' ? 'anthropic' : owner === 'openai' ? 'openai-compatible' : undefined;
+        owner === 'anthropic'
+          ? 'anthropic'
+          : owner === 'openai' || server !== undefined
+            ? 'openai-compatible'
+            : undefined;
       if (own === provider) {
         try {
-          kept.push(await this.keepOldKey(provider, ownAddress(provider)));
+          const address =
+            server === undefined ? ownAddress(provider) : KNOWN_SERVERS[server].address;
+          kept.push(await this.keepOldKey(provider, address));
         } catch {
           // It stays where it was, and is offered in the list.
         }
