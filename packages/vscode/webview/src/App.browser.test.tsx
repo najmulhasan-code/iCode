@@ -333,6 +333,26 @@ describe('the cursor when a reply ends', () => {
     await expect.element(line).toHaveFocus();
   });
 
+  it('stays on the opened line of thinking when another stretch ends and adds its time', async () => {
+    const { ask, store } = await open();
+    const id = await ask('hello');
+    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading the parser.' });
+    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 4_000 });
+    const line = page.getByRole('button', { name: /^Thought for/ });
+    await focus(line);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
+
+    store.receive({ type: 'thinking', id, block: 1, step: 'start' });
+    store.receive({ type: 'thinking', id, block: 1, step: 'text', text: 'Checking the loop.' });
+    store.receive({ type: 'thinking', id, block: 1, step: 'end', elapsedMs: 3_000 });
+
+    await expect.element(line).toHaveTextContent('Thought for 7s');
+    await expect.element(line).toHaveFocus();
+    await expect.element(page.getByText(/Checking the loop\./)).toBeVisible();
+  });
+
   it('stays on a button of an earlier reply', async () => {
     const { ask, exchange, store } = await open();
     await exchange('first');

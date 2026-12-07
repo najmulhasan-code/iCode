@@ -176,6 +176,44 @@ describe('the thinking of a reply, folded', () => {
     ).toEqual({ summary: 'First.\n\nSecond.', elapsedMs: 6_000 });
   });
 
+  it('adds short stretches before it rounds, so two parts of a second can make one', () => {
+    const html = draw({
+      text: 'Done.',
+      thinking: [
+        { summary: 'A.', elapsedMs: 400 },
+        { summary: 'B.', elapsedMs: 700 },
+      ],
+    });
+    expect(html).toContain('Thought for 1s');
+  });
+
+  it('opens onto the summary that there is, when an earlier stretch had none', () => {
+    const html = draw({
+      text: 'Done.',
+      thinking: [
+        { summary: '', elapsedMs: 1_000 },
+        { summary: 'Second.', elapsedMs: 2_000 },
+      ],
+    });
+    expect(html).toContain('Thought for 3s');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  it('shows the stretches that ended as one line while another is still going', () => {
+    const html = draw({
+      text: 'Part one.',
+      thinking: [
+        { summary: 'First.', elapsedMs: 3_000 },
+        { summary: 'Second.', elapsedMs: 2_000 },
+        { summary: 'Checking the tokenizer output now. ' },
+      ],
+      startedAt: 0,
+    });
+    expect(html.match(/Thought for/g)).toHaveLength(1);
+    expect(html).toContain('Thought for 5s');
+    expect(html).toContain('Thinking: Checking the tokenizer output now');
+  });
+
   it('is nothing while no stretch has ended', () => {
     expect(foldThinking([])).toBeUndefined();
     expect(foldThinking([{ summary: 'Still going.' }])).toBeUndefined();

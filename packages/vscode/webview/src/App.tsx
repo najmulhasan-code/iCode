@@ -865,11 +865,6 @@ function workingLabel(thinking: string | undefined): string {
 }
 
 /**
- * A stretch of thinking that has ended: one quiet line with its time. With a
- * summary it opens and closes on a click or a key. Without one it is plain
- * text, so there is never a line that opens onto nothing.
- */
-/**
  * The thinking of a reply that has ended, as one note: the time of every
  * stretch added up, and their summaries one after another. Nothing when no
  * stretch has ended.
@@ -892,6 +887,11 @@ export function foldThinking(
   };
 }
 
+/**
+ * The thinking of a reply that has ended so far, folded: one quiet line with
+ * its time. With a summary it opens and closes on a click or a key. Without
+ * one it is plain text, so there is never a line that opens onto nothing.
+ */
 function Thought({ note }: { note: ThinkingNote }): ReactNode {
   const [open, setOpen] = useState(false);
   const label = thoughtNote(note.elapsedMs);
