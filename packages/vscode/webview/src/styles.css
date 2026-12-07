@@ -6,7 +6,8 @@
 @source "../../../../node_modules/@streamdown/code/dist/*.js";
 
 /* VS Code marks the page with the kind of its theme. */
-@custom-variant dark (&:where(.vscode-dark, .vscode-dark *, .vscode-high-contrast, .vscode-high-contrast *));
+/* VS Code gives high contrast light themes vscode-high-contrast as well. */
+@custom-variant dark (&:where(.vscode-dark, .vscode-dark *, .vscode-high-contrast:not(.vscode-high-contrast-light), .vscode-high-contrast:not(.vscode-high-contrast-light) *));
 
 /* Every colour comes from the editor's theme, so the panel follows any theme. */
 @theme inline {
@@ -431,7 +432,8 @@ body {
 
 /* The colours of the brand: deep mint on a white tile for light themes,
    mint on an ink tile for dark ones. High contrast themes take the tile of
-   their kind with a border in the theme's contrast colour. */
+   their kind with a border in the theme's contrast colour; VS Code marks a
+   high contrast light theme with vscode-high-contrast too. */
 
 .mark-tile {
   fill: #ffffff;
@@ -449,25 +451,26 @@ body {
   fill: #0b0f14;
 }
 
-:where(.vscode-dark, .vscode-high-contrast) .mark-tile {
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-tile {
   fill: #0b0f14;
 }
 
-:where(.vscode-dark, .vscode-high-contrast) .mark-arrow {
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-arrow {
   stroke: #19e3a2;
 }
 
-:where(.vscode-dark, .vscode-high-contrast) .mark-dot {
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-dot {
   fill: #19e3a2;
 }
 
-:where(.vscode-dark, .vscode-high-contrast) .mark-stem {
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-stem {
   fill: #ffffff;
 }
 
 :where(.vscode-high-contrast, .vscode-high-contrast-light) .mark-tile {
   stroke: var(--vscode-contrastBorder);
-  stroke-width: 16;
+  /* Half of it falls outside the tile: about 1 px at the size of a line. */
+  stroke-width: 64;
 }
 
 /* Only the dot moves: a quarter turn, a rest, again. */
@@ -489,10 +492,10 @@ body {
 }
 
 .shimmer {
-  animation: mark-fade 1.5s ease-in-out infinite;
+  animation: shimmer-fade 1.5s ease-in-out infinite;
 }
 
-@keyframes mark-fade {
+@keyframes shimmer-fade {
   0%,
   100% {
     opacity: 1;
@@ -508,6 +511,12 @@ body {
   .shimmer {
     animation: none;
   }
+}
+
+/* VS Code's own setting to reduce motion, which the page is told by a class. */
+.vscode-reduce-motion .working .mark-dot,
+.vscode-reduce-motion .shimmer {
+  animation: none;
 }
 
 /* The sheet above the message box, and a line of it. */

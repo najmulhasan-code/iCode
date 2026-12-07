@@ -358,6 +358,15 @@ export function Reply({
   );
   // After a tool request the model has not written yet: it is still at work.
   const afterTool = ordered?.at(-1)?.kind === 'tool';
+  // While a question waits for the person, iCode is not at work: nothing
+  // moves and no time is counted.
+  const asking =
+    ordered?.some(
+      (part) =>
+        part.kind === 'tool' &&
+        part.state === undefined &&
+        (part.change?.waiting === true || part.command?.waiting === true),
+    ) ?? false;
   return (
     <div className="group flex flex-col gap-1">
       {/* Thinking that has ended folds into one line each, in the order it started. */}
@@ -387,7 +396,7 @@ export function Reply({
             )}
       </div>
       {/* Shown until the text starts, and again whenever the model thinks or works once more. */}
-      {live && (text === '' || active !== undefined || afterTool) && (
+      {live && !asking && (text === '' || active !== undefined || afterTool) && (
         <Working startedAt={startedAt} thinking={active?.summary} />
       )}
       {changes !== undefined && (
@@ -897,8 +906,8 @@ function EndNote({ text }: { text: string }): ReactNode {
 }
 
 /**
- * Shown from the moment a message is sent until the reply starts: the moving
- * mark, the word, and a timer that counts up. The timer is not read out as it
+ * Shown from the moment a message is sent until the reply starts: the icon
+ * with its turning dot, the word, and a timer that counts up. The timer is not read out as it
  * ticks; a screen reader is told by the status line of the chat.
  */
 function Working({

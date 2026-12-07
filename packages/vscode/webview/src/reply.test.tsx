@@ -115,6 +115,21 @@ describe('a reply in which tools were asked for', () => {
     expect(draw({ text: 'x', parts, thinking: [], startedAt: 0 })).not.toContain('Working');
   });
 
+  it('shows no working line while a question waits for the person', () => {
+    const asking = [
+      parts[0],
+      {
+        kind: 'tool',
+        call: 0,
+        name: 'run_command',
+        command: { command: 'npm test', waiting: true, always: false },
+      },
+    ] as const;
+    const html = draw({ text: 'I will look.', parts: asking, thinking: [], startedAt: 0 });
+
+    expect(html).not.toContain('Working');
+  });
+
   it('draws a reply without a tool request from its text, as before', () => {
     const html = draw({ text: 'Plain.', parts: [{ kind: 'text', text: 'Plain.' }], thinking: [] });
 

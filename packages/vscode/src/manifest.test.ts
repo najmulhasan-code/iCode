@@ -94,12 +94,16 @@ describe('the extension manifest', () => {
       expect(file).toBeDefined();
       expect(existsSync(join(__dirname, '..', file ?? '')), file).toBe(true);
     }
-    // The gallery takes a picture of at least 128 pixels, never a drawing.
-    expect(manifest.icon).toMatch(/\.png$/);
-    // The side bar paints its icon in the colour of the theme.
-    expect(readFileSync(join(__dirname, '..', container?.icon ?? ''), 'utf8')).toContain(
-      'currentColor',
-    );
+    // The gallery takes a picture of at least 128 pixels, never a drawing:
+    // a PNG, whose width and height follow its signature and header name.
+    const png = readFileSync(join(__dirname, '..', manifest.icon));
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    expect(png.readUInt32BE(16)).toBeGreaterThanOrEqual(128);
+    expect(png.readUInt32BE(20)).toBeGreaterThanOrEqual(128);
+    // The side bar paints its icon in the colour of the theme: no colour of its own.
+    const sidebar = readFileSync(join(__dirname, '..', container?.icon ?? ''), 'utf8');
+    expect(sidebar).toContain('currentColor');
+    expect(sidebar).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
   });
 
   // Every key that suggests itself is the editor's own on some system, and
