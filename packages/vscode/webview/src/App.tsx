@@ -707,7 +707,8 @@ function Command({
       {asking && (
         <div className="flex flex-wrap items-center gap-1.5">
           <AnswerButton
-            label="Run once"
+            word="Run"
+            about="Run this command once"
             icon="play"
             primary
             onClick={() => {
@@ -716,7 +717,8 @@ function Command({
           />
           {note.always && (
             <AnswerButton
-              label="Run, and always allow in this project"
+              word="Always allow"
+              about="Run it, and from now on run these without asking in this project"
               icon="check-all"
               onClick={() => {
                 onDecide('always');
@@ -724,20 +726,20 @@ function Command({
             />
           )}
           <AnswerButton
-            label="Refuse"
+            word="Don't run"
             icon="close"
             onClick={() => {
               onDecide('refuse');
             }}
           />
           {!note.always && (
-            <span className="text-[var(--vscode-descriptionForeground)]">
-              This command is always shown first.
-            </span>
+            <div className="basis-full text-[var(--vscode-descriptionForeground)]">
+              iCode asks about this command every time.
+            </div>
           )}
           {note.always && note.parts !== undefined && (
             <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-              <div>Always allows, each by itself:</div>
+              <div>Always allow lets these run without asking in this project:</div>
               {note.parts.map((part, index) => (
                 <div key={index} className="font-mono whitespace-pre-wrap" dir="ltr">
                   {part}
@@ -757,11 +759,11 @@ function mustWords(note: ChangeNote): string | undefined {
     return undefined;
   }
   if (note.change.guarded) {
-    return 'A change to this file can run by itself, so it is always shown first.';
+    return 'A change to this file can make code run, so iCode asks about it every time.';
   }
   return note.change.undoable
-    ? 'This change is always shown first.'
-    : 'iCode cannot undo this change, so it is always shown first.';
+    ? 'iCode asks about this change every time.'
+    : "iCode can't undo this change, so it asks about it every time.";
 }
 
 /**
@@ -823,7 +825,8 @@ function Change({
       {asking && (
         <div className="flex flex-wrap items-center gap-1.5">
           <AnswerButton
-            label="Accept"
+            word="Accept"
+            about="Accept this change"
             icon="check"
             primary
             onClick={() => {
@@ -833,7 +836,8 @@ function Change({
           {/* The rest of a turn is never accepted with a change that is always shown first. */}
           {!note.must && (
             <AnswerButton
-              label="Accept this and the rest of this turn"
+              word="Accept all"
+              about="Accept this change and the rest of this reply's changes"
               icon="check-all"
               onClick={() => {
                 onDecide('rest');
@@ -841,14 +845,15 @@ function Change({
             />
           )}
           <AnswerButton
-            label="Refuse"
+            word="Reject"
+            about="Do not make this change"
             icon="close"
             onClick={() => {
               onDecide('refuse');
             }}
           />
           {must !== undefined && (
-            <span className="text-[var(--vscode-descriptionForeground)]">{must}</span>
+            <div className="basis-full text-[var(--vscode-descriptionForeground)]">{must}</div>
           )}
         </div>
       )}
@@ -869,13 +874,20 @@ function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {
   );
 }
 
+/**
+ * An answer to a question: an icon and a short word, which is also its name
+ * for a screen reader. The longer meaning shows on hover and is read as its
+ * description.
+ */
 function AnswerButton({
-  label,
+  word,
+  about,
   icon,
   primary = false,
   onClick,
 }: {
-  label: string;
+  word: string;
+  about?: string;
   icon: string;
   primary?: boolean;
   onClick: () => void;
@@ -883,12 +895,12 @@ function AnswerButton({
   return (
     <button
       type="button"
-      aria-label={label}
-      title={label}
+      title={about ?? word}
       onClick={onClick}
-      className={`answer-button flex h-6 w-7 items-center justify-center rounded-md ${primary ? 'primary' : ''}`}
+      className={`answer-button flex h-6 items-center gap-1 rounded-md px-2 ${primary ? 'primary' : ''}`}
     >
       <Icon name={icon} />
+      {word}
     </button>
   );
 }

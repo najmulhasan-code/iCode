@@ -1220,3 +1220,96 @@ describe('an empty chat', () => {
     }
   });
 });
+
+describe('a question about a command', () => {
+  const command = (more: object) => ({
+    call: 0,
+    step: 'command',
+    name: 'run_command',
+    waiting: true,
+    ...more,
+  });
+
+  it('names its answers in words, and says what always allowing adds', async () => {
+    const { ask, store, posted } = await open();
+    const id = await ask('Run the tests');
+    const since = posted.length;
+    store.receive({
+      type: 'tool',
+      id,
+      ...command({ command: 'npm ci && npm test', always: true, parts: ['npm ci', 'npm test'] }),
+    } as never);
+
+    await expect.element(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: "Don't run" })).toBeVisible();
+    await expect
+      .element(page.getByText('Always allow lets these run without asking in this project:'))
+      .toBeVisible();
+    await page.getByRole('button', { name: 'Always allow' }).click();
+
+    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer: 'always' }]);
+  });
+
+  it('offers no way to allow for good a command that is asked about every time', async () => {
+    const { ask, store, posted } = await open();
+    const id = await ask('Push');
+    const since = posted.length;
+    store.receive({
+      type: 'tool',
+      id,
+      ...command({ command: 'git push --force', always: false }),
+    } as never);
+
+    await expect.element(page.getByText('iCode asks about this command every time.')).toBeVisible();
+    expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
+    await page.getByRole('button', { name: "Don't run" }).click();
+
+    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer: 'refuse' }]);
+  });
+});
+
+describe('a question about a change', () => {
+  const change = (must: boolean, undoable = true) => ({
+    call: 0,
+    step: 'change',
+    name: 'edit_file',
+    waiting: true,
+    must,
+    change: {
+      kind: 'edit',
+      root: '/work',
+      path: 'a.ts',
+      line: 1,
+      before: [],
+      removed: ['one'],
+      added: ['two'],
+      after: [],
+      undoable,
+      guarded: false,
+    },
+  });
+
+  it('names its answers in words', async () => {
+    const { ask, store, posted } = await open();
+    const id = await ask('Edit');
+    const since = posted.length;
+    store.receive({ type: 'tool', id, ...change(false) } as never);
+
+    await expect.element(page.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Reject' })).toBeVisible();
+    await page.getByRole('button', { name: 'Accept all' }).click();
+
+    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer: 'rest' }]);
+  });
+
+  it('says why a change that cannot be undone is asked about every time', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Edit');
+    store.receive({ type: 'tool', id, ...change(true, false) } as never);
+
+    await expect
+      .element(page.getByText("iCode can't undo this change, so it asks about it every time."))
+      .toBeVisible();
+    expect(page.getByRole('button', { name: 'Accept all' }).elements()).toHaveLength(0);
+  });
+});
