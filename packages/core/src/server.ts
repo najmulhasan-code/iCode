@@ -76,6 +76,7 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
+import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { Conversation } from './conversation.js';
 import { ModelListError } from './modelList.js';
 import { shownReason } from './modelErrors.js';
@@ -329,6 +330,44 @@ function codeOf(error: unknown): string | undefined {
 }
 
 /**
+ * Who a model is: what tells two apart, and the name it goes by, when it has
+ * one. A named model is told apart by its name alone: the same model reached
+ * through another server or provider is still the same model.
+ */
+interface Who {
+  readonly key: string;
+  readonly name?: string;
+}
+
+/** The most characters of a model name told in a note. */
+const MAX_NOTED_NAME = 100;
+
+/** Who a model chosen with `params` is. */
+function whoFor(params: SetModelParams): Who {
+  const name =
+    params.model ?? (params.provider === 'anthropic' ? DEFAULT_ANTHROPIC_MODEL : undefined);
+  if (name !== undefined) {
+    return { key: name, name };
+  }
+  return { key: JSON.stringify([params.provider, params.baseUrl ?? '']) };
+}
+
+/**
+ * What a model is told when it goes on from replies another model wrote.
+ * Without it, it reads those replies, and what they say was done, as its own.
+ * Only the replies since the model last changed are the other model's: those
+ * before were told apart by an earlier note.
+ */
+function switchNote(before: Who, now: Who): string {
+  // Each name in quotes and cut short: a name is read as one name whatever it holds.
+  const quoted = (name: string): string => JSON.stringify(name.slice(0, MAX_NOTED_NAME));
+  const earlier =
+    before.name === undefined ? 'another model' : `another model, ${quoted(before.name)}`;
+  const you = now.name === undefined ? '' : ` You are ${quoted(now.name)}.`;
+  return `[The model was changed. The assistant replies since the last change, or since the start when there was none, were written by ${earlier}, and so were the tool calls in them.${you}]`;
+}
+
+/**
  * Serves one client over a stream of protocol messages.
  *
  * Resolves when the client stops sending and pending work has settled.
@@ -336,26 +375,6 @@ function codeOf(error: unknown): string | undefined {
  * write does. In every case all running model requests are aborted first, and
  * nothing is written after a failed write.
  */
-/**
- * Who a chosen model is: what tells two apart, and the name it goes by, when
- * it was named. A named model is told apart by its name alone: the same model
- * reached through another server or provider is still the same model.
- */
-interface Who {
-  readonly key: string;
-  readonly name?: string;
-}
-
-/**
- * What a model is told when it goes on from replies another model wrote.
- * Without it, it reads those replies, and what they say was done, as its own.
- */
-export function switchNote(before: Who, now: Who): string {
-  const earlier = before.name === undefined ? 'another model' : `another model, ${before.name}`;
-  const you = now.name === undefined ? '' : ` You are ${now.name}.`;
-  return `Note: the earlier assistant replies in this conversation, and the tool calls in them, were written by ${earlier}.${you} Continue from here.`;
-}
-
 export async function serve(options: ServerOptions): Promise<void> {
   const { input, write, info, createModel, openStore, openTools } = options;
   const given = options.tools ?? [];
@@ -369,11 +388,11 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The conversations of which a turn is being taken back. */
   const undoing = new WeakSet<Conversation>();
   let model = options.model;
-  /**
-   * Who each chosen model is: what tells two apart, and its name. A model
-   * given by the options, which was not chosen by name, is nobody here.
-   */
+  /** Who each model is. A model given by the options has no name. */
   const whoIs = new WeakMap<Model, Who>();
+  if (options.model !== undefined) {
+    whoIs.set(options.model, { key: JSON.stringify(['given']) });
+  }
   /** Who wrote the last reply that each conversation kept. */
   const repliedBy = new WeakMap<Conversation, Who>();
   const log = options.log ?? (() => undefined);
@@ -578,11 +597,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     try {
       const made = createModel(request.params);
-      const { provider, baseUrl, model: id } = request.params;
-      whoIs.set(made, {
-        key: id ?? JSON.stringify([provider, baseUrl ?? '']),
-        ...(id === undefined ? {} : { name: id }),
-      });
+      whoIs.set(made, whoFor(request.params));
       model = made;
     } catch (error) {
       if (error instanceof ModelConfigError) {
@@ -771,6 +786,8 @@ export async function serve(options: ServerOptions): Promise<void> {
     const switched = who !== undefined && before !== undefined && before.key !== who.key;
     const turn = conversation.begin(text, switched ? [switchNote(before, who)] : []);
     let rerouted = false;
+    /** The model that wrote the reply in place of the one asked for, when the provider named it. */
+    let stoodIn: string | undefined;
     let leftOut = false;
     /** Whether a turn that failed is part of the conversation all the same. */
     let keptThoughFailed = false;
@@ -859,6 +876,9 @@ export async function serve(options: ServerOptions): Promise<void> {
         }
       } else if (event.type === 'end') {
         rerouted ||= event.rerouted === true;
+        if (event.rerouted === true && event.model !== undefined) {
+          stoodIn = event.model;
+        }
       }
     };
     /**
@@ -1000,8 +1020,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       const end = outcome.end;
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
-      if (kept && who !== undefined) {
-        repliedBy.set(conversation, who);
+      // A reply another model took over was, at its end, written by that model.
+      const wrote = stoodIn === undefined ? who : { key: stoodIn, name: stoodIn };
+      if (kept && wrote !== undefined) {
+        repliedBy.set(conversation, wrote);
       }
       if (end.kind === 'failed' && !controller.signal.aborted) {
         keptThoughFailed = kept;
