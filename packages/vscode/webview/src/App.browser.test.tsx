@@ -1238,7 +1238,7 @@ describe('a question about a command', () => {
       type: 'tool',
       id,
       ...command({ command: 'npm ci && npm test', always: true, parts: ['npm ci', 'npm test'] }),
-    } as never);
+    });
 
     await expect.element(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: "Don't run" })).toBeVisible();
@@ -1258,7 +1258,7 @@ describe('a question about a command', () => {
       type: 'tool',
       id,
       ...command({ command: 'git push --force', always: false }),
-    } as never);
+    });
 
     await expect.element(page.getByText('iCode asks about this command every time.')).toBeVisible();
     expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
@@ -1293,7 +1293,7 @@ describe('a question about a change', () => {
     const { ask, store, posted } = await open();
     const id = await ask('Edit');
     const since = posted.length;
-    store.receive({ type: 'tool', id, ...change(false) } as never);
+    store.receive({ type: 'tool', id, ...change(false) });
 
     await expect.element(page.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Reject' })).toBeVisible();
@@ -1305,7 +1305,7 @@ describe('a question about a change', () => {
   it('says why a change that cannot be undone is asked about every time', async () => {
     const { ask, store } = await open();
     const id = await ask('Edit');
-    store.receive({ type: 'tool', id, ...change(true, false) } as never);
+    store.receive({ type: 'tool', id, ...change(true, false) });
 
     await expect
       .element(page.getByText("iCode can't undo this change, so it asks about it every time."))
