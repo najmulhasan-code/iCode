@@ -25,7 +25,8 @@ const back = (
 const folders: string[] = [];
 afterEach(async () => {
   for (const folder of folders.splice(0)) {
-    await rm(folder, { recursive: true, force: true });
+    // A file may be held for a moment on Windows: tried again for about 1.5 s.
+    await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -59,8 +60,15 @@ async function project(files: Readonly<Record<string, string>>, maxBytes?: numbe
     }
     return answer;
   };
-  const make = async (tool: Tool, input: Record<string, unknown>): Promise<ToolOutcome> =>
-    (await propose(tool, input)).apply();
+  // A change that could not be made fails the test here, with its reason,
+  // and not later as a file that cannot be put back.
+  const make = async (tool: Tool, input: Record<string, unknown>): Promise<ToolOutcome> => {
+    const outcome = await (await propose(tool, input)).apply();
+    if (outcome.failed === true) {
+      throw new Error(`the change was not made: ${outcome.content}`);
+    }
+    return outcome;
+  };
   const at = (name: string) => join(root, ...name.split('/'));
   return {
     root,
@@ -262,7 +270,9 @@ describe('taking the changes of a turn back', () => {
     changes.end();
 
     expect(states(await back(changes, 't1'))).toEqual(['left', 'restored']);
-  });
+    // Seen at more than 8 s with every test file running at once: each write
+    // here is flushed to disk.
+  }, 20_000);
 
   it('keeps a file it could not put back for now, so that it can be asked for again', async () => {
     const { root, changes, read, edit, at, text } = await project({
