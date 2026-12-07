@@ -64,13 +64,28 @@ function Icon({ name, className = '' }: { name: string; className?: string }): R
   return <span aria-hidden="true" className={`codicon codicon-${name} ${className}`} />;
 }
 
-/** The logo. Its dot fades in and out while iCode is ready or working. */
-function Mark({ className }: { className: string }): ReactNode {
+/**
+ * The icon: a prompt arrow and an i on a tile, light or dark with the theme.
+ * While iCode works, the dot of the i turns; at rest nothing moves.
+ */
+function Mark({ className, working = false }: { className: string; working?: boolean }): ReactNode {
   return (
-    <svg className={`mark ${className}`} viewBox="0 0 128 128" aria-hidden="true">
-      <rect className="mark-frame" width="128" height="128" rx="28" />
-      <rect className="mark-dot" x="55" y="26.5" width="18" height="18" rx="4" />
-      <rect className="mark-stem" x="55" y="55.5" width="18" height="46" rx="4" />
+    <svg
+      className={`mark ${working ? 'working' : ''} ${className}`}
+      viewBox="0 0 512 512"
+      aria-hidden="true"
+    >
+      <rect className="mark-tile" width="512" height="512" rx="112" />
+      <polyline
+        className="mark-arrow"
+        points="167,176 247,256 167,336"
+        fill="none"
+        strokeWidth="44"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect className="mark-dot" x="311" y="148" width="56" height="56" rx="12" />
+      <rect className="mark-stem" x="311" y="228" width="56" height="136" rx="12" />
     </svg>
   );
 }
@@ -134,7 +149,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       0;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
-      <Mark className="moving h-11 w-11" />
+      <Mark className="h-11 w-11" />
       {needsKey ? (
         <>
           <p className="max-w-[18rem] text-center">Add an API key to start.</p>
@@ -905,7 +920,7 @@ function Working({
   }, []);
   return (
     <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
-      <Mark className="moving h-4 w-4 flex-none" />
+      <Mark working className="h-4 w-4 flex-none" />
       {/* "Thinking" only once the provider has said so, with a few words of what about. */}
       <span className="shimmer min-w-0 truncate">{workingLabel(thinking)}</span>
       <span aria-hidden="true" className="flex-none text-[12px] tabular-nums opacity-80">

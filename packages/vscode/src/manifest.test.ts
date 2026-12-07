@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface Manifest {
+  readonly icon: string;
   readonly contributes: {
     readonly configuration: {
       readonly properties: Readonly<Record<string, { readonly scope?: string }>>;
@@ -12,7 +13,9 @@ interface Manifest {
       readonly icon?: string | { readonly light: string; readonly dark: string };
     }[];
     readonly keybindings?: unknown;
-    readonly viewsContainers: Readonly<Record<string, readonly { readonly title: string }[]>>;
+    readonly viewsContainers: Readonly<
+      Record<string, readonly { readonly title: string; readonly icon: string }[]>
+    >;
     readonly views: Readonly<
       Record<string, readonly { readonly id: string; readonly name: string }[]>
     >;
@@ -66,17 +69,37 @@ describe('the extension manifest', () => {
 
   it('offers one way to the chat from the title bar of the editor', () => {
     const command = manifest.contributes.commands.find((entry) => entry.command === 'icode.open');
-    // One plain shape in the colour of the theme, as the editor asks of such an icon.
+    // The mark in one colour, dark on light themes and light on dark ones,
+    // as the editor asks of such an icon. High contrast themes take the
+    // file of their kind.
     expect(command?.icon).toEqual({
-      light: 'media/icode-light.svg',
-      dark: 'media/icode-dark.svg',
+      light: 'media/brand/mark/icode-mark-one-colour-black.svg',
+      dark: 'media/brand/mark/icode-mark-one-colour-white.svg',
     });
     expect(manifest.contributes.menus['editor/title']).toEqual([
       { command: 'icode.open', group: 'navigation' },
     ]);
-    for (const file of ['icode-light.svg', 'icode-dark.svg']) {
-      expect(existsSync(join(__dirname, '..', 'media', file)), file).toBe(true);
+  });
+
+  it('shows the brand files it names, each of a kind its place takes', () => {
+    const container = manifest.contributes.viewsContainers.secondarySidebar?.[0];
+    const command = manifest.contributes.commands.find((entry) => entry.command === 'icode.open');
+    const titleIcon = command?.icon;
+    const files = [
+      manifest.icon,
+      container?.icon,
+      ...(typeof titleIcon === 'object' ? [titleIcon.light, titleIcon.dark] : []),
+    ];
+    for (const file of files) {
+      expect(file).toBeDefined();
+      expect(existsSync(join(__dirname, '..', file ?? '')), file).toBe(true);
     }
+    // The gallery takes a picture of at least 128 pixels, never a drawing.
+    expect(manifest.icon).toMatch(/\.png$/);
+    // The side bar paints its icon in the colour of the theme.
+    expect(readFileSync(join(__dirname, '..', container?.icon ?? ''), 'utf8')).toContain(
+      'currentColor',
+    );
   });
 
   // Every key that suggests itself is the editor's own on some system, and

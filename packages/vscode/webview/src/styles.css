@@ -429,17 +429,63 @@ body {
 
 /* ------------------------------------------------------------ the logo */
 
-.mark-frame {
-  fill: #00a36c;
-}
+/* The colours of the brand: deep mint on a white tile for light themes,
+   mint on an ink tile for dark ones. High contrast themes take the tile of
+   their kind with a border in the theme's contrast colour. */
 
-.mark-dot,
-.mark-stem {
+.mark-tile {
   fill: #ffffff;
 }
 
-.moving .mark-dot {
-  animation: mark-fade 1.5s ease-in-out infinite;
+.mark-arrow {
+  stroke: #0a9e6e;
+}
+
+.mark-dot {
+  fill: #0a9e6e;
+}
+
+.mark-stem {
+  fill: #0b0f14;
+}
+
+:where(.vscode-dark, .vscode-high-contrast) .mark-tile {
+  fill: #0b0f14;
+}
+
+:where(.vscode-dark, .vscode-high-contrast) .mark-arrow {
+  stroke: #19e3a2;
+}
+
+:where(.vscode-dark, .vscode-high-contrast) .mark-dot {
+  fill: #19e3a2;
+}
+
+:where(.vscode-dark, .vscode-high-contrast) .mark-stem {
+  fill: #ffffff;
+}
+
+:where(.vscode-high-contrast, .vscode-high-contrast-light) .mark-tile {
+  stroke: var(--vscode-contrastBorder);
+  stroke-width: 16;
+}
+
+/* Only the dot moves: a quarter turn, a rest, again. */
+.working .mark-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mark-turn 1s cubic-bezier(0.6, 0, 0.2, 1) infinite;
+}
+
+@keyframes mark-turn {
+  0% {
+    transform: rotate(0);
+  }
+
+  60%,
+  100% {
+    transform: rotate(90deg);
+  }
 }
 
 .shimmer {
@@ -458,7 +504,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .moving .mark-dot,
+  .working .mark-dot,
   .shimmer {
     animation: none;
   }
