@@ -1,4 +1,4 @@
-<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/vscode/media/brand/mark/icode-mark-for-dark-256.png"><img src="packages/vscode/media/brand/mark/icode-mark-for-light-256.png" width="28" height="28" align="bottom" alt=""></picture> iCode</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/vscode/media/brand/mark/icode-mark-for-dark-256.png"><img src="packages/vscode/media/brand/mark/icode-mark-for-light-256.png" width="28" height="28" align="baseline" alt=""></picture> iCode</h1>
 
 iCode is an open-source coding agent for Visual Studio Code. It reads your
 code, proposes edits as diffs for you to review, and runs commands with your
