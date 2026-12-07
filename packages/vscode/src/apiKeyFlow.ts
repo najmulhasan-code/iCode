@@ -2,10 +2,12 @@ import type { ModelProvider } from '@icode/protocol';
 import type { ConnectionInfo } from './connections';
 import {
   ANTHROPIC_ADDRESS,
+  KNOWN_SERVERS,
   type KeyPlace,
   OPENAI_ADDRESS,
   addressProblem,
   hostOf,
+  keyServer,
   keyWords,
   placeAddress,
   writtenAddress,
@@ -52,6 +54,7 @@ export async function saveKey(
     return undefined;
   }
   const owner = keyOwner(key);
+  const known = keyServer(key);
   let provider: ModelProvider;
   let address: string;
   if (owner === 'anthropic') {
@@ -60,6 +63,9 @@ export async function saveKey(
   } else if (owner === 'openai') {
     provider = 'openai-compatible';
     address = OPENAI_ADDRESS;
+  } else if (known !== undefined) {
+    provider = 'openai-compatible';
+    address = KNOWN_SERVERS[known].address;
   } else if (place === undefined) {
     return undefined;
   } else {
