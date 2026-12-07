@@ -15,7 +15,7 @@ export const MAX_LABEL = 60;
 export const MAX_ADDRESS = 2048;
 
 /** Whether a host is this computer itself. No name below localhost: a resolver answers for those. */
-function isThisComputer(host: string): boolean {
+export function isThisComputer(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 

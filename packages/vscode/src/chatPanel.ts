@@ -155,6 +155,8 @@ export interface PanelActions {
     removeOld(provider: KeyProvider): void;
     /** The person asked to use a key found in the environment, by its variable. */
     useFound?(variable: string, place: string): void;
+    /** The person asked to use a model server found on this computer, by its port. */
+    useLocal?(port: number): void;
     /** The person took the models of a saved key into the list of models, or left them out. */
     show?(id: string, shown: boolean): void;
   };
@@ -594,6 +596,13 @@ export class ChatPanelController {
         } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
           this.#actions?.keys?.rename(message.id, message.name);
         }
+      }
+    } else if (message.type === 'useLocal' && typeof message.port === 'number') {
+      const { port } = message;
+      // Only a server the page was told of, that needs no key.
+      const line = this.#keys?.local?.find((one) => one.port === port);
+      if (line !== undefined && line.needsKey !== true) {
+        this.#actions?.keys?.useLocal?.(port);
       }
     } else if (message.type === 'useFoundKey' && typeof message.variable === 'string') {
       const { variable } = message;

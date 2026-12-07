@@ -182,5 +182,11 @@ describe('the list of keys the page is told', () => {
       expect(isKeysNote({ ...base, found: [line] })).toBe(false);
     }
     expect(isKeysNote({ ...base, found: 'GROQ_API_KEY' })).toBe(false);
+    // A server on this computer is told by a port that is a whole number.
+    const local = { port: 11434, label: 'Ollama', place: '127.0.0.1:11434' };
+    expect(isKeysNote({ ...base, local: [local, { ...local, needsKey: true }] })).toBe(true);
+    for (const port of [0, 70000, 1.5, '11434']) {
+      expect(isKeysNote({ ...base, local: [{ ...local, port }] })).toBe(false);
+    }
   });
 });

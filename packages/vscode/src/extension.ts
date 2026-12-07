@@ -34,6 +34,7 @@ import {
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
+import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
@@ -270,6 +271,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         useFound: (variable, place) => {
           act(() => actions.useFound(variable, place));
         },
+        useLocal: (port) => {
+          // Asked again now: the server may have stopped since the list was shown.
+          act(async () => actions.useLocal(port, await askPort(port, ask)));
+        },
         show: (id, shown) => {
           act(() => actions.show(id, shown));
         },
@@ -302,12 +307,27 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // The panel is told which key is in use in this window, which model it
   // is, and which keys are saved, at the start and whenever one of them
   // changes. Only the latest look counts: one that answers late is not told.
+  // Model servers on this computer, asked for again at most every few
+  // seconds, so that a list shown again soon does not ask every port again.
+  const ask: Ask = (url, init) => fetch(url, init);
+  let asked: { at: number; servers: Promise<LocalServer[]> } | undefined;
+  const localServers = (): Promise<LocalServer[]> => {
+    if (asked === undefined || Date.now() - asked.at > 5000) {
+      asked = { at: Date.now(), servers: findLocalServers(ask).catch(() => []) };
+    }
+    return asked.servers;
+  };
   const tellAccess = latestOnly(
     async () => {
       const now = await keys.inUse();
       const all = await keys.list();
       const old = await keys.oldKeys();
       const found = await keys.found();
+      const servers = await localServers();
+      // A server that is saved already is not offered again.
+      const local = servers.filter(
+        (one) => !all.some((saved) => saved.keyless === true && saved.address === one.address),
+      );
       let model: string | undefined;
       if (now !== undefined) {
         const { provider, address } = now.connection;
@@ -336,6 +356,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
             ...(one.hidden === true ? { hidden: true as const } : {}),
             ...(one.from === undefined ? {} : { from: one.from }),
             ...(one.waiting === undefined ? {} : { waiting: one.waiting }),
+            ...(one.keyless === true ? { keyless: true as const } : {}),
+          })),
+          local: local.map((one) => ({
+            port: one.port,
+            label: one.label,
+            place: hostOf(one.address),
+            ...(one.needsKey === true ? { needsKey: true as const } : {}),
           })),
           found: found.map((one) =>
             'problem' in one

@@ -1078,6 +1078,31 @@ describe('the saved keys, listed above the message box', () => {
     expect(posted.slice(before)).toEqual([{ type: 'useFoundKey', variable: 'GROQ_API_KEY' }]);
   });
 
+  it('offers a model server on this computer with no key needed, and says when one asks for a key', async () => {
+    const { posted } = await withKeys({
+      items: [{ id: 'id-l', label: 'LM Studio', place: '127.0.0.1:1234', keyless: true }],
+      old: [],
+      local: [
+        { port: 11434, label: 'Ollama', place: '127.0.0.1:11434' },
+        { port: 8000, label: 'Local server, port 8000', place: '127.0.0.1:8000', needsKey: true },
+      ],
+    });
+
+    openList();
+
+    await expect
+      .element(page.getByRole('checkbox', { name: /LM Studio.*127\.0\.0\.1:1234, no key needed/ }))
+      .toBeVisible();
+    const found = page.getByRole('group', { name: 'Found on this computer' });
+    await expect.element(found.getByText('127.0.0.1:11434, no key needed')).toBeVisible();
+    await expect.element(found.getByText('127.0.0.1:8000 needs a key.')).toBeVisible();
+    expect(found.getByRole('button').elements()).toHaveLength(1);
+
+    const before = posted.length;
+    await found.getByRole('button', { name: 'Use Ollama' }).click();
+    expect(posted.slice(before)).toEqual([{ type: 'useLocal', port: 11434 }]);
+  });
+
   it('names the variable a saved key is read from, and shows one that waits with why, to be removed', async () => {
     const { posted } = await withKeys({
       items: [

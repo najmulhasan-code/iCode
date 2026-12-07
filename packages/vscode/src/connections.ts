@@ -13,10 +13,12 @@ import {
   writtenAddress,
   providerName,
   KNOWN_SERVERS,
+  isThisComputer,
   keyServer,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
 import { type Environment, KEY_VARIABLES, environmentKey } from './environmentKeys';
+import { NO_KEY } from './localServers';
 
 export {
   ANTHROPIC_ADDRESS,
@@ -37,6 +39,9 @@ export {
 // There is no list that is written as a whole: the records themselves are
 // the list. Two windows that save at the same moment each write a record of
 // their own, and neither can lose the other's.
+//
+// A record for a server on this computer may hold no key at all: such a
+// server needs none, and is sent a word in place of one.
 //
 // A record can also name a variable of the environment in place of a key:
 // the key is then read from that variable each time, and the record is
@@ -71,6 +76,8 @@ export interface Connection {
   readonly key: string;
   /** The variable the key is read from, for a key that is not saved itself. */
   readonly from?: string;
+  /** Set for a server on this computer that needs no key. */
+  readonly keyless?: true;
 }
 
 /** A saved key as it may be shown: everything but the key. */
@@ -86,6 +93,8 @@ export interface ConnectionInfo {
   readonly model?: string;
   /** The variable the key is read from, for a key that is not saved itself. */
   readonly from?: string;
+  /** Set for a server on this computer that needs no key. */
+  readonly keyless?: true;
   /**
    * Why a key read from a variable cannot be used now: the variable is not
    * set, or gives another place. Such a record is listed, so that it can be
@@ -182,11 +191,24 @@ interface Stored {
   readonly address: string;
   readonly key?: string;
   readonly from?: string;
+  readonly keyless?: true;
+}
+
+/** Whether an address is on this computer. */
+function isLocal(address: string): boolean {
+  try {
+    return isThisComputer(new URL(address).hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** The key a stored record gives now, or why it gives none. */
 function resolve(stored: Stored, environment: Environment): Connection | { waiting: string } {
   const { id, provider, address, key, from } = stored;
+  if (stored.keyless === true) {
+    return { id, provider, address, key: NO_KEY, keyless: true };
+  }
   if (from === undefined) {
     return { id, provider, address, key: key ?? '' };
   }
@@ -218,7 +240,7 @@ function readRecord(id: string, text: string | undefined): Stored | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { v, id: own, provider, address, key, from } = value as Record<string, unknown>;
+  const { v, id: own, provider, address, key, from, keyless } = value as Record<string, unknown>;
   const known = MODEL_PROVIDERS.find((one) => one === provider);
   if (
     v !== 1 ||
@@ -229,6 +251,16 @@ function readRecord(id: string, text: string | undefined): Stored | undefined {
     writtenAddress(address) !== address
   ) {
     return undefined;
+  }
+  if (keyless !== undefined) {
+    // Only a server on this computer, of OpenAI's format, and with nothing else in the record.
+    return keyless === true &&
+      key === undefined &&
+      from === undefined &&
+      known === 'openai-compatible' &&
+      isLocal(address)
+      ? { id, provider: known, address, keyless: true }
+      : undefined;
   }
   if (key === undefined && typeof from === 'string' && Object.hasOwn(KEY_VARIABLES, from)) {
     return { id, provider: known, address, from };
@@ -268,7 +300,7 @@ export class Connections {
   }
 
   async #info(
-    record: Pick<Stored, 'id' | 'provider' | 'address' | 'from'>,
+    record: Pick<Stored, 'id' | 'provider' | 'address' | 'from' | 'keyless'>,
     waiting?: string,
   ): Promise<ConnectionInfo> {
     const label = await this.#beside(`${LABEL}${record.id}`);
@@ -285,6 +317,7 @@ export class Connections {
       ...(isModel(model) ? { model } : {}),
       ...(hidden === 'yes' ? { hidden: true as const } : {}),
       ...(record.from === undefined ? {} : { from: record.from }),
+      ...(record.keyless === true ? { keyless: true as const } : {}),
       ...(waiting === undefined ? {} : { waiting }),
     };
   }
@@ -419,11 +452,28 @@ export class Connections {
     return made;
   }
 
+  /**
+   * Saves a server on this computer that needs no key, under the name
+   * given. One that is saved already is given back as it is.
+   *
+   * @throws for an address that is not on this computer, or when the record could not be written.
+   */
+  async addLocal(address: string, label: string): Promise<ConnectionInfo> {
+    const written = writtenAddress(address);
+    if (addressProblem(written) !== undefined || !isLocal(written)) {
+      throw new Error('not a server on this computer');
+    }
+    const there = (await this.list()).find(
+      (one) => one.keyless === true && one.address === written,
+    );
+    return there ?? this.#create('openai-compatible', written, { keyless: true }, undefined, label);
+  }
+
   /** Writes a new record, and reads it back before it counts. */
   async #create(
     provider: ModelProvider,
     written: string,
-    secret: { readonly key: string } | { readonly from: string },
+    secret: { readonly key: string } | { readonly from: string } | { readonly keyless: true },
     model?: string,
     given?: string,
   ): Promise<ConnectionInfo> {
@@ -443,8 +493,10 @@ export class Connections {
     const record = await this.#read(id);
     const same =
       'key' in secret
-        ? record?.key === secret.key && record.from === undefined
-        : record?.from === secret.from;
+        ? record?.key === secret.key && record.from === undefined && record.keyless === undefined
+        : 'from' in secret
+          ? record?.from === secret.from
+          : record?.keyless === true;
     if (!same || record?.address !== written || record.provider !== provider) {
       // Only what was written just now, under an id nothing else has.
       await Promise.resolve(this.#host.secrets.delete(name)).catch(() => undefined);

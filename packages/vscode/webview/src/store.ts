@@ -519,6 +519,12 @@ export class ChatStore {
     this.#post({ type: 'removeOldKey', provider });
   }
 
+  /** The person asked to use a model server found on this computer. */
+  useLocal(port: number): void {
+    this.closeKeys();
+    this.#post({ type: 'useLocal', port });
+  }
+
   /** The person asked to use a key found in the environment. */
   useFoundKey(variable: string): void {
     this.closeKeys();

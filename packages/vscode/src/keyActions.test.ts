@@ -152,6 +152,29 @@ describe('using a key found in the environment', () => {
   });
 });
 
+describe('using a model server on this computer', () => {
+  it('saves it and makes it the one in use, and says so when it no longer answers', async () => {
+    const { actions, keys, shown } = editor();
+    const address = 'http://127.0.0.1:1234/v1';
+
+    await actions.useLocal(1234, { port: 1234, address, label: 'LM Studio' });
+    await actions.useLocal(8000, undefined);
+    await actions.useLocal(8080, {
+      port: 8080,
+      address: 'http://127.0.0.1:8080/v1',
+      label: 'Local server, port 8080',
+      needsKey: true,
+    });
+
+    expect(shown).toEqual([
+      'chosen: LM Studio',
+      'warn: No model server that needs no key answers on port 8000 now.',
+      'warn: No model server that needs no key answers on port 8080 now.',
+    ]);
+    expect((await keys.inUse())?.connection).toMatchObject({ address, keyless: true });
+  });
+});
+
 describe('ticking the keys whose models are listed', () => {
   it('leaves a key out, switches away from it when it is in use, and keeps the last one', async () => {
     const { actions, keys, shown } = editor();

@@ -221,6 +221,16 @@ export interface KeyLine {
   readonly from?: string;
   /** Why a key read from a variable cannot be used now. */
   readonly waiting?: string;
+  /** Set for a server on this computer that needs no key. */
+  readonly keyless?: true;
+}
+
+/** A model server found on this computer, by its port, or one that asks for a key. */
+export interface LocalLine {
+  readonly port: number;
+  readonly label: string;
+  readonly place: string;
+  readonly needsKey?: true;
 }
 
 /**
@@ -253,6 +263,8 @@ export interface KeysNote {
   readonly found?: readonly FoundLine[];
   /** Set when the window is remote: variables are then read on the other machine. */
   readonly remote?: true;
+  /** Model servers found on this computer that are not saved yet. */
+  readonly local?: readonly LocalLine[];
 }
 
 /** Where the person says a key of an earlier version belongs. */
@@ -267,7 +279,7 @@ export function isKeysNote(value: unknown): value is KeysNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { items, old, found, remote } = value as Record<string, unknown>;
+  const { items, old, found, remote, local } = value as Record<string, unknown>;
   const text = (one: unknown): boolean =>
     typeof one === 'string' && one !== '' && one.length <= LONGEST_KEY_TEXT;
   const provider = (one: unknown): boolean => KEY_PROVIDERS.some((known) => known === one);
@@ -286,7 +298,8 @@ export function isKeysNote(value: unknown): value is KeysNote {
         (line.inUse === undefined || line.inUse === true) &&
         (line.hidden === undefined || line.hidden === true) &&
         (line.from === undefined || text(line.from)) &&
-        (line.waiting === undefined || text(line.waiting))
+        (line.waiting === undefined || text(line.waiting)) &&
+        (line.keyless === undefined || line.keyless === true)
       );
     }) &&
     Array.isArray(old) &&
@@ -321,7 +334,24 @@ export function isKeysNote(value: unknown): value is KeysNote {
                 line.base === undefined)
           );
         }))) &&
-    (remote === undefined || remote === true)
+    (remote === undefined || remote === true) &&
+    (local === undefined ||
+      (Array.isArray(local) &&
+        local.length <= MOST_KEYS &&
+        local.every((one: unknown) => {
+          if (typeof one !== 'object' || one === null) {
+            return false;
+          }
+          const line = one as Record<string, unknown>;
+          return (
+            Number.isInteger(line.port) &&
+            (line.port as number) > 0 &&
+            (line.port as number) < 65536 &&
+            text(line.label) &&
+            text(line.place) &&
+            (line.needsKey === undefined || line.needsKey === true)
+          );
+        })))
   );
 }
 
