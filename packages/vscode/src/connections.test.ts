@@ -27,6 +27,7 @@ function editor(stores: Stores = { secrets: new Map(), shared: new Map() }) {
   const old: { provider: ModelProvider; baseUrl?: string; model?: string } = {
     provider: 'anthropic',
   };
+  const environment: Record<string, string | undefined> = {};
   const kept = (map: Map<string, unknown>) => ({
     get: (name: string) => map.get(name),
     update: (name: string, value: unknown) => {
@@ -64,8 +65,9 @@ function editor(stores: Stores = { secrets: new Map(), shared: new Map() }) {
       return `id-${String(stores.secrets.size)}-${String(ids)}-${'0'.repeat(4)}`;
     },
     oldSettings: () => old,
+    environment: () => environment,
   };
-  return { keys: new Connections(host), stores, here, fail, old, host };
+  return { keys: new Connections(host), stores, here, fail, old, host, environment };
 }
 
 describe('the address of a server', () => {
@@ -567,5 +569,193 @@ describe('the keys of an earlier version', () => {
     await keys.removeOldKey('anthropic');
 
     expect(stores.secrets.size).toBe(0);
+  });
+});
+
+describe('keys found in the environment', () => {
+  it('are offered with where they go, and never as part of a key, until one is used', async () => {
+    const { keys, environment } = editor();
+    environment.GROQ_API_KEY = 'gsk_test';
+    environment.OPENAI_API_KEY = '';
+    environment.PATH = 'not a key';
+
+    expect(await keys.found()).toEqual([
+      {
+        variable: 'GROQ_API_KEY',
+        provider: 'openai-compatible',
+        address: 'https://api.groq.com/openai/v1',
+        label: 'Groq',
+      },
+    ]);
+    expect(await keys.list()).toEqual([]);
+
+    const linked = await keys.link('GROQ_API_KEY');
+
+    expect(linked).toMatchObject({ label: 'Groq', from: 'GROQ_API_KEY' });
+    expect(await keys.found()).toEqual([]);
+    // Used again, the same record comes back.
+    expect((await keys.link('GROQ_API_KEY')).id).toBe(linked.id);
+    expect(await keys.list()).toHaveLength(1);
+  });
+
+  it('keep no copy of the key: it is read each time, and the record stops when the key goes elsewhere', async () => {
+    const { keys, stores, environment } = editor();
+    environment.ANTHROPIC_API_KEY = KEY_A;
+    const linked = await keys.link('ANTHROPIC_API_KEY');
+    await keys.use(linked.id);
+
+    expect([...stores.secrets.values()].some((text) => text.includes(KEY_A))).toBe(false);
+    expect((await keys.inUse())?.connection).toMatchObject({
+      address: ANTHROPIC_ADDRESS,
+      key: KEY_A,
+      from: 'ANTHROPIC_API_KEY',
+    });
+
+    // A new key of the same company is followed.
+    const next = ['sk', 'ant', 'api03', 'next'].join('-');
+    environment.ANTHROPIC_API_KEY = next;
+    expect((await keys.inUse())?.connection.key).toBe(next);
+
+    // Another address for it, and the record is used for nothing, but listed with why.
+    environment.ANTHROPIC_BASE_URL = 'https://gateway.example';
+    expect(await keys.inUse()).toBeUndefined();
+    expect(await keys.shown()).toEqual([]);
+    expect(await keys.list()).toMatchObject([
+      { id: linked.id, waiting: 'ANTHROPIC_API_KEY now goes to gateway.example.' },
+    ]);
+    // The key at the new address is offered anew, saying which variable moved it.
+    expect(await keys.found()).toMatchObject([
+      {
+        variable: 'ANTHROPIC_API_KEY',
+        address: 'https://gateway.example',
+        base: 'ANTHROPIC_BASE_URL',
+      },
+    ]);
+    // Taken there, it replaces the record that waits.
+    const moved = await keys.link('ANTHROPIC_API_KEY', 'gateway.example');
+    expect((await keys.list()).map((one) => one.id)).toEqual([moved.id]);
+
+    environment.ANTHROPIC_API_KEY = undefined;
+    expect(await keys.list()).toMatchObject([{ waiting: 'ANTHROPIC_API_KEY is not set.' }]);
+    await keys.remove(moved.id);
+    expect(await keys.list()).toEqual([]);
+  });
+
+  it('are linked only for the host that was shown', async () => {
+    const { keys, environment } = editor();
+    environment.OPENAI_API_KEY = KEY_B;
+    environment.OPENAI_BASE_URL = 'https://gateway.example/v1';
+
+    await expect(keys.link('OPENAI_API_KEY', 'api.openai.com')).rejects.toThrow();
+    expect(await keys.list()).toEqual([]);
+    expect(await keys.link('OPENAI_API_KEY', 'gateway.example')).toMatchObject({
+      address: 'https://gateway.example/v1',
+    });
+  });
+
+  it('keep the name, tick and model of the person while the variable gives the same place', async () => {
+    const { keys, environment } = editor();
+    environment.GROQ_API_KEY = 'gsk_test';
+    const linked = await keys.link('GROQ_API_KEY');
+
+    await keys.rename(linked.id, 'Groq, lab');
+    await keys.keepModel(linked.id, 'model-x');
+    await keys.show(linked.id, false);
+
+    expect(await keys.list()).toMatchObject([
+      { label: 'Groq, lab', model: 'model-x', hidden: true, from: 'GROQ_API_KEY' },
+    ]);
+  });
+
+  it('offer GOOGLE_API_KEY and GEMINI_API_KEY both when they hold different keys', async () => {
+    const { keys, environment } = editor();
+    environment.GOOGLE_API_KEY = 'AIzaone';
+    environment.GEMINI_API_KEY = 'AIzatwo';
+
+    expect((await keys.found()).map((one) => one.variable)).toEqual([
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+    ]);
+  });
+
+  it('says why a variable is not offered, without any part of what it holds', async () => {
+    const { keys, environment } = editor();
+    environment.OPENAI_API_KEY = KEY_B;
+    environment.OPENAI_BASE_URL = 'http://lab-server.example:8000/v1';
+    environment.GROQ_API_KEY = KEY_A;
+    environment.XAI_API_KEY = 'two words';
+
+    const found = await keys.found();
+
+    expect(found).toEqual([
+      {
+        variable: 'OPENAI_API_KEY',
+        problem: 'OPENAI_BASE_URL is not an address a key may be sent to.',
+      },
+      { variable: 'GROQ_API_KEY', problem: 'GROQ_API_KEY holds a key of another provider.' },
+      { variable: 'XAI_API_KEY', problem: 'XAI_API_KEY does not hold a key iCode can use.' },
+    ]);
+    await expect(keys.link('GROQ_API_KEY')).rejects.toThrow();
+    await expect(keys.link('PATH')).rejects.toThrow();
+    expect(await keys.list()).toEqual([]);
+  });
+
+  it('follow the address the provider library is told to use, and leave out a key that is saved already', async () => {
+    const { keys, environment } = editor();
+    environment.OPENAI_API_KEY = 'local-test';
+    environment.OPENAI_BASE_URL = 'http://localhost:8000/v1/';
+    environment.GEMINI_API_KEY = 'AIzatest';
+    environment.GOOGLE_API_KEY = 'AIzatest';
+    await keys.add('openai-compatible', 'http://localhost:8000/v1', 'local-test');
+
+    // Saved by hand already, and the same key under two names is offered once.
+    expect(await keys.found()).toEqual([
+      {
+        variable: 'GOOGLE_API_KEY',
+        provider: 'openai-compatible',
+        address: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        label: 'Google Gemini',
+      },
+    ]);
+  });
+
+  it('are records that hold nothing else than a variable iCode looks in', async () => {
+    const { keys, stores, environment } = editor();
+    environment.PATH = 'sk-plain-test';
+    for (const from of ['__proto__', 'toString']) {
+      stores.secrets.set(
+        `icode.connection.id-${String(from.length)}-00000000`,
+        JSON.stringify({
+          v: 1,
+          id: `id-${String(from.length)}-00000000`,
+          provider: 'openai-compatible',
+          address: OPENAI_ADDRESS,
+          from,
+        }),
+      );
+    }
+    stores.secrets.set(
+      'icode.connection.id-path-00000000',
+      JSON.stringify({
+        v: 1,
+        id: 'id-path-00000000',
+        provider: 'openai-compatible',
+        address: OPENAI_ADDRESS,
+        from: 'PATH',
+      }),
+    );
+    stores.secrets.set(
+      'icode.connection.id-both-00000000',
+      JSON.stringify({
+        v: 1,
+        id: 'id-both-00000000',
+        provider: 'openai-compatible',
+        address: OPENAI_ADDRESS,
+        key: KEY_B,
+        from: 'OPENAI_API_KEY',
+      }),
+    );
+
+    expect(await keys.list()).toEqual([]);
   });
 });

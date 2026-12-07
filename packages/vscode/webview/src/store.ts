@@ -519,6 +519,12 @@ export class ChatStore {
     this.#post({ type: 'removeOldKey', provider });
   }
 
+  /** The person asked to use a key found in the environment. */
+  useFoundKey(variable: string): void {
+    this.closeKeys();
+    this.#post({ type: 'useFoundKey', variable });
+  }
+
   /** The person asked to choose the model. The list opens at once and says that it is asked for. */
   openModels(): void {
     this.#set({ models: { state: 'loading' } });

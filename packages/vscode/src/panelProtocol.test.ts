@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type ReplyPart, textOf, usedTools, withText, withTool } from './panelProtocol';
+import { type ReplyPart, isKeysNote, textOf, usedTools, withText, withTool } from './panelProtocol';
 
 const start = { call: 0, step: 'start', name: 'read_file', target: 'a.ts' } as const;
 const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: 'ok' } as const;
@@ -156,5 +156,31 @@ describe('what a command wrote', () => {
         command: { waiting: false, parts: ['npm test', 'git push'] },
       },
     ]);
+  });
+});
+
+describe('the list of keys the page is told', () => {
+  it('takes found keys only as a key that can be used or a reason, never both', () => {
+    const base = { items: [], old: [] };
+
+    expect(isKeysNote(base)).toBe(true);
+    expect(
+      isKeysNote({
+        ...base,
+        found: [
+          { variable: 'GROQ_API_KEY', label: 'Groq', place: 'api.groq.com' },
+          { variable: 'XAI_API_KEY', problem: 'XAI_API_KEY does not hold a key iCode can use.' },
+        ],
+      }),
+    ).toBe(true);
+    for (const line of [
+      { variable: 'GROQ_API_KEY', label: 'Groq' },
+      { variable: 'GROQ_API_KEY', label: 'Groq', place: 'api.groq.com', problem: 'x' },
+      { label: 'Groq', place: 'api.groq.com' },
+      'GROQ_API_KEY',
+    ]) {
+      expect(isKeysNote({ ...base, found: [line] })).toBe(false);
+    }
+    expect(isKeysNote({ ...base, found: 'GROQ_API_KEY' })).toBe(false);
   });
 });

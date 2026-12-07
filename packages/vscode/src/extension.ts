@@ -138,6 +138,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     here: context.workspaceState,
     newId: () => randomUUID(),
     oldSettings: readModelSettings,
+    // Read each time, never copied.
+    environment: () => process.env,
   });
   /** The key in use in this window, with its address and model, read as one. */
   const source = async (): Promise<ModelSource | undefined> => {
@@ -265,6 +267,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         removeOld: (provider) => {
           act(() => actions.removeOld(provider));
         },
+        useFound: (variable, place) => {
+          act(() => actions.useFound(variable, place));
+        },
         show: (id, shown) => {
           act(() => actions.show(id, shown));
         },
@@ -302,6 +307,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const now = await keys.inUse();
       const all = await keys.list();
       const old = await keys.oldKeys();
+      const found = await keys.found();
       let model: string | undefined;
       if (now !== undefined) {
         const { provider, address } = now.connection;
@@ -328,7 +334,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
             place: hostOf(one.address),
             ...(one.id === now?.info.id ? { inUse: true as const } : {}),
             ...(one.hidden === true ? { hidden: true as const } : {}),
+            ...(one.from === undefined ? {} : { from: one.from }),
+            ...(one.waiting === undefined ? {} : { waiting: one.waiting }),
           })),
+          found: found.map((one) =>
+            'problem' in one
+              ? { variable: one.variable, problem: one.problem }
+              : {
+                  variable: one.variable,
+                  label: one.label,
+                  place: hostOf(one.address),
+                  ...(one.base === undefined ? {} : { base: one.base }),
+                },
+          ),
+          // In a remote window the extension runs, and reads variables, on the other machine.
+          ...(vscode.env.remoteName === undefined ? {} : { remote: true as const }),
           old: old.map((one) => ({
             provider: one.provider,
             own: hostOf(ownAddress(one.provider)),

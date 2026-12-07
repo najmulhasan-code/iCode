@@ -16,6 +16,7 @@ import {
   keyServer,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
+import { type Environment, KEY_VARIABLES, environmentKey } from './environmentKeys';
 
 export {
   ANTHROPIC_ADDRESS,
@@ -36,6 +37,10 @@ export {
 // There is no list that is written as a whole: the records themselves are
 // the list. Two windows that save at the same moment each write a record of
 // their own, and neither can lose the other's.
+//
+// A record can also name a variable of the environment in place of a key:
+// the key is then read from that variable each time, and the record is
+// used only while the variable still gives the same provider and address.
 //
 // The name a person reads and the model last chosen decide nothing about
 // where a key goes. Each is kept as an entry of its own in the same storage,
@@ -64,6 +69,8 @@ export interface Connection {
   /** The full address the key is sent to, and no other. */
   readonly address: string;
   readonly key: string;
+  /** The variable the key is read from, for a key that is not saved itself. */
+  readonly from?: string;
 }
 
 /** A saved key as it may be shown: everything but the key. */
@@ -77,7 +84,28 @@ export interface ConnectionInfo {
   readonly hidden?: true;
   /** The model last chosen with this key. */
   readonly model?: string;
+  /** The variable the key is read from, for a key that is not saved itself. */
+  readonly from?: string;
+  /**
+   * Why a key read from a variable cannot be used now: the variable is not
+   * set, or gives another place. Such a record is listed, so that it can be
+   * seen and removed, and is used for nothing.
+   */
+  readonly waiting?: string;
 }
+
+/** A key found in the environment that is not in use yet, or why it cannot be. */
+export type FoundKey =
+  | {
+      readonly variable: string;
+      readonly provider: ModelProvider;
+      readonly address: string;
+      /** The name it would get. */
+      readonly label: string;
+      /** The variable that set the address in place of the provider's own, when one did. */
+      readonly base?: string;
+    }
+  | { readonly variable: string; readonly problem: string };
 
 /** A key that an earlier version saved, which has no address of its own yet. */
 export interface OldKey {
@@ -112,6 +140,8 @@ export interface ConnectionHost {
   newId(): string;
   /** What the settings of an earlier version name. Read only to suggest. */
   oldSettings(): { provider: ModelProvider; baseUrl?: string; model?: string };
+  /** The environment of the editor, read each time a key in it is needed. */
+  environment?(): Environment;
 }
 
 /** The company's own address of a provider. */
@@ -145,8 +175,37 @@ function isModel(value: unknown): value is string {
   return isText(value, MAX_MODEL) && !UNSEEN.test(value);
 }
 
-/** The record a secret holds, when it is one that can be used. */
-function readRecord(id: string, text: string | undefined): Connection | undefined {
+/** A record as it is stored: a key, or the variable the key is read from. */
+interface Stored {
+  readonly id: string;
+  readonly provider: ModelProvider;
+  readonly address: string;
+  readonly key?: string;
+  readonly from?: string;
+}
+
+/** The key a stored record gives now, or why it gives none. */
+function resolve(stored: Stored, environment: Environment): Connection | { waiting: string } {
+  const { id, provider, address, key, from } = stored;
+  if (from === undefined) {
+    return { id, provider, address, key: key ?? '' };
+  }
+  // Used only while the variable gives the very provider and address the person said yes to.
+  const now = environmentKey(from, environment);
+  if (now === undefined) {
+    return { waiting: `${from} is not set.` };
+  }
+  if (!('key' in now)) {
+    return { waiting: now.problem };
+  }
+  if (now.provider !== provider || now.address !== address || !isKey(now.key)) {
+    return { waiting: `${from} now goes to ${hostOf(now.address)}.` };
+  }
+  return { id, provider, address, key: now.key, from };
+}
+
+/** The record a secret holds, as it is stored, when it is one that is sound. */
+function readRecord(id: string, text: string | undefined): Stored | undefined {
   if (text === undefined) {
     return undefined;
   }
@@ -159,7 +218,7 @@ function readRecord(id: string, text: string | undefined): Connection | undefine
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { v, id: own, provider, address, key } = value as Record<string, unknown>;
+  const { v, id: own, provider, address, key, from } = value as Record<string, unknown>;
   const known = MODEL_PROVIDERS.find((one) => one === provider);
   if (
     v !== 1 ||
@@ -167,9 +226,14 @@ function readRecord(id: string, text: string | undefined): Connection | undefine
     known === undefined ||
     !isText(address, MAX_ADDRESS) ||
     addressProblem(address) !== undefined ||
-    writtenAddress(address) !== address ||
-    !isText(key, MAX_KEY)
+    writtenAddress(address) !== address
   ) {
+    return undefined;
+  }
+  if (key === undefined && typeof from === 'string' && Object.hasOwn(KEY_VARIABLES, from)) {
+    return { id, provider: known, address, from };
+  }
+  if (from !== undefined || !isText(key, MAX_KEY)) {
     return undefined;
   }
   return { id, provider: known, address, key };
@@ -199,7 +263,14 @@ export class Connections {
     }
   }
 
-  async #info(record: Connection): Promise<ConnectionInfo> {
+  #environment(): Environment {
+    return this.#host.environment?.() ?? {};
+  }
+
+  async #info(
+    record: Pick<Stored, 'id' | 'provider' | 'address' | 'from'>,
+    waiting?: string,
+  ): Promise<ConnectionInfo> {
     const label = await this.#beside(`${LABEL}${record.id}`);
     const model = await this.#beside(`${MODEL}${record.id}`);
     const hidden = await this.#beside(`${HIDDEN}${record.id}`);
@@ -213,6 +284,8 @@ export class Connections {
           : nameFor(record.provider, record.address),
       ...(isModel(model) ? { model } : {}),
       ...(hidden === 'yes' ? { hidden: true as const } : {}),
+      ...(record.from === undefined ? {} : { from: record.from }),
+      ...(waiting === undefined ? {} : { waiting }),
     };
   }
 
@@ -221,7 +294,12 @@ export class Connections {
     if (!isId(id)) {
       return undefined;
     }
-    return readRecord(id, await this.#host.secrets.get(`${RECORD}${id}`));
+    const stored = readRecord(id, await this.#host.secrets.get(`${RECORD}${id}`));
+    if (stored === undefined) {
+      return undefined;
+    }
+    const now = resolve(stored, this.#environment());
+    return 'key' in now ? now : undefined;
   }
 
   /** Every saved key that can be used, by name. */
@@ -229,10 +307,12 @@ export class Connections {
     const names = await this.#host.secrets.keys();
     const found: ConnectionInfo[] = [];
     for (const name of names) {
-      if (name.startsWith(RECORD)) {
-        const record = await this.#read(name.slice(RECORD.length));
-        if (record !== undefined) {
-          found.push(await this.#info(record));
+      const id = name.slice(RECORD.length);
+      if (name.startsWith(RECORD) && isId(id)) {
+        const stored = readRecord(id, await this.#host.secrets.get(name));
+        if (stored !== undefined) {
+          const now = resolve(stored, this.#environment());
+          found.push(await this.#info(stored, 'waiting' in now ? now.waiting : undefined));
         }
       }
     }
@@ -300,6 +380,53 @@ export class Connections {
     if (addressProblem(written) !== undefined || !isKey(key)) {
       throw new Error('not a key and an address that can be saved');
     }
+    return this.#create(provider, written, { key }, model, given);
+  }
+
+  /**
+   * Saves a record that reads its key from a variable of the environment,
+   * for the provider and address the variable gives now. One that is
+   * there already is given back as it is.
+   *
+   * @throws when the variable holds no key that can be used, or the record could not be written.
+   */
+  async link(variable: string, shownHost?: string): Promise<ConnectionInfo> {
+    const now = environmentKey(variable, this.#environment());
+    if (now === undefined || !('key' in now)) {
+      throw new Error('no key that can be used in that variable');
+    }
+    if (shownHost !== undefined && hostOf(now.address) !== shownHost) {
+      throw new Error('the variable gives another place than the one shown');
+    }
+    const all = await this.list();
+    const there = all.find(
+      (one) =>
+        one.from === variable &&
+        one.waiting === undefined &&
+        one.address === now.address &&
+        one.provider === now.provider,
+    );
+    if (there !== undefined) {
+      return there;
+    }
+    const made = await this.#create(now.provider, now.address, { from: variable });
+    // Records of this variable that wait are replaced by the new one.
+    for (const old of all) {
+      if (old.from === variable && old.waiting !== undefined) {
+        await this.remove(old.id).catch(() => undefined);
+      }
+    }
+    return made;
+  }
+
+  /** Writes a new record, and reads it back before it counts. */
+  async #create(
+    provider: ModelProvider,
+    written: string,
+    secret: { readonly key: string } | { readonly from: string },
+    model?: string,
+    given?: string,
+  ): Promise<ConnectionInfo> {
     const taken = new Set((await this.list()).map((one) => one.label));
     const id = this.#host.newId();
     if (!isId(id)) {
@@ -311,10 +438,14 @@ export class Connections {
     }
     await this.#host.secrets.store(
       name,
-      JSON.stringify({ v: 1, id, provider, address: written, key }),
+      JSON.stringify({ v: 1, id, provider, address: written, ...secret }),
     );
     const record = await this.#read(id);
-    if (record?.key !== key || record.address !== written || record.provider !== provider) {
+    const same =
+      'key' in secret
+        ? record?.key === secret.key && record.from === undefined
+        : record?.from === secret.from;
+    if (!same || record?.address !== written || record.provider !== provider) {
       // Only what was written just now, under an id nothing else has.
       await Promise.resolve(this.#host.secrets.delete(name)).catch(() => undefined);
       throw new Error('the record could not be read back');
@@ -416,6 +547,51 @@ export class Connections {
       throw new Error('the key is no longer saved');
     }
     await this.#host.secrets.store(`${MODEL}${id}`, model);
+  }
+
+  /**
+   * The keys in the environment that are not in use as a record yet: not
+   * read from by a record for the same address, and not saved as the same
+   * key for it. A variable that holds a key that cannot be used is listed
+   * with the reason, so that the person knows why it is not offered.
+   */
+  async found(): Promise<FoundKey[]> {
+    const environment = this.#environment();
+    const records: Connection[] = [];
+    for (const info of await this.list()) {
+      const record = await this.#read(info.id);
+      if (record !== undefined) {
+        records.push(record);
+      }
+    }
+    const offered: { key: string; address: string }[] = [];
+    const found: FoundKey[] = [];
+    for (const variable of Object.keys(KEY_VARIABLES)) {
+      const now = environmentKey(variable, environment);
+      if (now === undefined) {
+        continue;
+      }
+      if (!('key' in now)) {
+        found.push({ variable, problem: now.problem });
+        continue;
+      }
+      const same = (one: { key: string; address: string }): boolean =>
+        one.key === now.key && one.address === now.address;
+      if (records.some(same) || offered.some(same)) {
+        continue;
+      }
+      offered.push({ key: now.key, address: now.address });
+      const base = KEY_VARIABLES[variable]?.base;
+      const moved = base !== undefined && (environment[base]?.trim() ?? '') !== '';
+      found.push({
+        variable,
+        provider: now.provider,
+        address: now.address,
+        label: nameFor(now.provider, now.address),
+        ...(moved ? { base } : {}),
+      });
+    }
+    return found;
   }
 
   /** The keys an earlier version saved that have no address of their own yet. */

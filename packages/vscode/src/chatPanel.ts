@@ -153,6 +153,8 @@ export interface PanelActions {
     keepOld(provider: KeyProvider, place: OldKeyPlace, address?: string): void;
     /** The person asked to remove a key of an earlier version. */
     removeOld(provider: KeyProvider): void;
+    /** The person asked to use a key found in the environment, by its variable. */
+    useFound?(variable: string, place: string): void;
     /** The person took the models of a saved key into the list of models, or left them out. */
     show?(id: string, shown: boolean): void;
   };
@@ -592,6 +594,14 @@ export class ChatPanelController {
         } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
           this.#actions?.keys?.rename(message.id, message.name);
         }
+      }
+    } else if (message.type === 'useFoundKey' && typeof message.variable === 'string') {
+      const { variable } = message;
+      // Only a variable the page was told of, with a key that can be used.
+      const line = this.#keys?.found?.find((one) => one.variable === variable);
+      if (line?.place !== undefined && line.problem === undefined) {
+        // With the host the page showed: a key is linked only for that host.
+        this.#actions?.keys?.useFound?.(variable, line.place);
       }
     } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
       const provider = KEY_PROVIDERS.find((one) => one === message.provider);
