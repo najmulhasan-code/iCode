@@ -101,9 +101,57 @@ export interface KeyWords {
   readonly ok: boolean;
 }
 
+/**
+ * Providers whose servers take requests in the format of OpenAI, each with
+ * the address its own documentation gives. None of them documents a form
+ * of its keys, so a key of theirs is never recognised by how it looks: the
+ * person says whose it is.
+ */
+export const KNOWN_SERVERS = {
+  openrouter: { name: 'OpenRouter', address: 'https://openrouter.ai/api/v1' },
+  groq: { name: 'Groq', address: 'https://api.groq.com/openai/v1' },
+  together: { name: 'Together AI', address: 'https://api.together.ai/v1' },
+  fireworks: { name: 'Fireworks AI', address: 'https://api.fireworks.ai/inference/v1' },
+  cerebras: { name: 'Cerebras', address: 'https://api.cerebras.ai/v1' },
+  deepseek: { name: 'DeepSeek', address: 'https://api.deepseek.com' },
+  xai: { name: 'xAI', address: 'https://api.x.ai/v1' },
+  gemini: {
+    name: 'Google Gemini',
+    address: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  },
+} as const;
+export type KnownServer = keyof typeof KNOWN_SERVERS;
+
 /** Where a key that is not recognised belongs, as the person says. */
-export const KEY_PLACES = ['openai-server', 'anthropic-server', 'openai'] as const;
-export type KeyPlace = (typeof KEY_PLACES)[number];
+export const KEY_PLACES = [
+  'openai',
+  ...(Object.keys(KNOWN_SERVERS) as KnownServer[]),
+  'openai-server',
+  'anthropic-server',
+] as const;
+export type KeyPlace = 'openai' | KnownServer | 'openai-server' | 'anthropic-server';
+
+/** The address a place stands for by itself, or nothing for a server whose address is typed. */
+export function placeAddress(place: KeyPlace): string | undefined {
+  if (place === 'openai') {
+    return OPENAI_ADDRESS;
+  }
+  if (place === 'openai-server' || place === 'anthropic-server') {
+    return undefined;
+  }
+  return KNOWN_SERVERS[place].address;
+}
+
+/** The name of the provider whose own address this is, when it is one. */
+export function providerName(address: string): string | undefined {
+  if (address === ANTHROPIC_ADDRESS) {
+    return 'Anthropic';
+  }
+  if (address === OPENAI_ADDRESS) {
+    return 'OpenAI';
+  }
+  return Object.values(KNOWN_SERVERS).find((one) => one.address === address)?.name;
+}
 
 /** What is said of a key while it is typed. Never a part of it. */
 export function keyWords(typed: string): KeyWords {
@@ -177,11 +225,15 @@ export function nameProblem(typed: string, host: string): string | undefined {
     return wrong;
   }
   const name = typed.trim().toLowerCase();
+  const letters = (text: string): string => text.toLowerCase().replace(/[^a-z]/g, '');
   const own: Record<string, string> = {
     anthropic: hostOf(ANTHROPIC_ADDRESS),
     openai: hostOf(OPENAI_ADDRESS),
+    ...Object.fromEntries(
+      Object.values(KNOWN_SERVERS).map((one) => [letters(one.name), hostOf(one.address)]),
+    ),
   };
-  const company = Object.keys(own).find((one) => name.replace(/[^a-z]/g, '') === one);
+  const company = Object.keys(own).find((one) => letters(name) === one);
   const likeHost = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/.test(name);
   if ((company !== undefined && own[company] !== host) || (likeHost && name !== host)) {
     return `This key goes to ${host}. Choose a name that does not read as another place.`;

@@ -107,6 +107,18 @@ describe('saving a key that was typed', () => {
     expect(openai.done).toEqual([`add openai-compatible ${OPENAI_ADDRESS} ${OPENAI_KEY}`]);
   });
 
+  it('saves a key for a provider it knows at the address that provider documents, whatever address comes with it', async () => {
+    const { made, done } = host();
+
+    await saveKey(made, PLAIN_KEY, 'openrouter', 'https://elsewhere.example/v1');
+    await saveKey(made, PLAIN_KEY, 'gemini');
+
+    expect(done).toEqual([
+      `add openai-compatible https://openrouter.ai/api/v1 ${PLAIN_KEY}`,
+      `add openai-compatible https://generativelanguage.googleapis.com/v1beta/openai ${PLAIN_KEY}`,
+    ]);
+  });
+
   it('saves a key it does not recognise nowhere until a place is chosen', async () => {
     const left = host();
     const openai = host();

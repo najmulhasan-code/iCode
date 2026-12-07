@@ -7,6 +7,7 @@ import {
   addressProblem,
   hostOf,
   keyWords,
+  placeAddress,
   writtenAddress,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
@@ -63,8 +64,9 @@ export async function saveKey(
     return undefined;
   } else {
     provider = place === 'anthropic-server' ? 'anthropic' : 'openai-compatible';
-    if (place === 'openai') {
-      address = OPENAI_ADDRESS;
+    const fixed = placeAddress(place);
+    if (fixed !== undefined) {
+      address = fixed;
     } else {
       if (typedAddress === undefined || addressProblem(typedAddress) !== undefined) {
         return undefined;

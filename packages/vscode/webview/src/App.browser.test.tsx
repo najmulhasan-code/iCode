@@ -794,6 +794,26 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).toBeVisible();
   });
 
+  it('offers the providers it knows by name, says where their key goes, and needs no address for them', async () => {
+    const { posted } = await withKeys();
+    const before = posted.length;
+
+    openList();
+    await page.getByRole('button', { name: 'Add a key' }).click();
+    const form = page.getByRole('group', { name: 'Add a key' });
+    await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
+    await expect.element(form.getByText('Unrecognised key. Choose where it is for.')).toBeVisible();
+    await form.getByRole('radio', { name: 'OpenRouter' }).click();
+
+    await expect.element(form.getByText('Sent only to openrouter.ai.')).toBeVisible();
+    expect(form.getByLabelText('Address of the server').elements()).toEqual([]);
+    await form.getByRole('button', { name: 'Save' }).click();
+
+    expect(posted.slice(before)).toEqual([
+      { type: 'saveKey', key: 'or-plain-test', place: 'openrouter' },
+    ]);
+  });
+
   it('offers a name only for a further key of a place that has one', async () => {
     const { posted } = await withKeys();
     const before = posted.length;
@@ -803,7 +823,7 @@ describe('the saved keys, listed above the message box', () => {
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
     await form.getByPlaceholder('Paste your API key').fill('sk-plain-test');
-    await form.getByRole('radio', { name: 'OpenAI-compatible server' }).click();
+    await form.getByRole('radio', { name: 'Other OpenAI-compatible server' }).click();
     await form.getByLabelText('Address of the server').fill('https://models.example/v1');
     // The first key of a place needs no name.
     expect(form.getByLabelText('Name of the key').elements()).toEqual([]);
@@ -887,7 +907,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(form.getByText('Unrecognised key. Choose where it is for.')).toBeVisible();
     await expect.element(save).toBeDisabled();
 
-    await form.getByRole('radio', { name: 'OpenAI-compatible server' }).click();
+    await form.getByRole('radio', { name: 'Other OpenAI-compatible server' }).click();
     await expect.element(save).toBeDisabled();
     const address = form.getByLabelText('Address of the server');
     await address.fill('http://models.example/v1');

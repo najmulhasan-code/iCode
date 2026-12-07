@@ -86,6 +86,7 @@ describe('choosing a saved key', () => {
     // A name that reads as another place than the one the key goes to.
     await actions.rename(a.id, 'OpenAI');
     await actions.rename(a.id, 'api.openai.com');
+    await actions.rename(a.id, 'Open Router');
     await actions.rename('id-that-never-was', 'Other');
 
     expect((await keys.list()).map((one) => one.label)).toEqual(['Work']);

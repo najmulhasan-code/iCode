@@ -11,6 +11,7 @@ import {
   hostOf,
   nameProblem,
   writtenAddress,
+  providerName,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
 
@@ -121,8 +122,9 @@ function nameFor(provider: ModelProvider, address: string): string {
   if (provider === 'anthropic' && address === ANTHROPIC_ADDRESS) {
     return 'Anthropic';
   }
-  if (provider === 'openai-compatible' && address === OPENAI_ADDRESS) {
-    return 'OpenAI';
+  const named = provider === 'openai-compatible' ? providerName(address) : undefined;
+  if (named !== undefined && named !== 'Anthropic') {
+    return named;
   }
   return hostOf(address).slice(0, MAX_LABEL - 4);
 }

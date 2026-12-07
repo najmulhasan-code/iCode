@@ -30,8 +30,10 @@ import {
 } from '../../src/panelProtocol';
 import {
   KEY_PLACES,
+  KNOWN_SERVERS,
   type KeyPlace,
   addressProblem,
+  placeAddress,
   hostOf,
   ANTHROPIC_ADDRESS,
   OPENAI_ADDRESS,
@@ -1084,9 +1086,12 @@ const FIELD =
 
 /** The places a key that is not recognised can belong to, as a person reads them. */
 const PLACE_NAMES: Record<KeyPlace, string> = {
-  'openai-server': 'OpenAI-compatible server',
-  'anthropic-server': 'Anthropic-compatible server',
   openai: 'OpenAI',
+  ...(Object.fromEntries(
+    Object.entries(KNOWN_SERVERS).map(([place, server]) => [place, server.name]),
+  ) as Record<keyof typeof KNOWN_SERVERS, string>),
+  'openai-server': 'Other OpenAI-compatible server',
+  'anthropic-server': 'Other Anthropic-compatible server',
 };
 
 /**
@@ -1121,19 +1126,21 @@ function KeyForm({
     key.current?.focus();
   }, []);
   const asksPlace = said.ok && !said.known;
-  const server = asksPlace && place !== undefined && place !== 'openai';
+  // A place of its own has its address. Another server needs one typed.
+  const fixed = asksPlace && place !== undefined ? placeAddress(place) : undefined;
+  const server = asksPlace && place !== undefined && fixed === undefined;
   const typedAddress = address.trim();
   const wrong = server && typedAddress !== '' ? addressProblem(typedAddress) : undefined;
   const placed =
     said.ok &&
-    (said.known || place === 'openai' || (server && typedAddress !== '' && wrong === undefined));
+    (said.known || fixed !== undefined || (server && typedAddress !== '' && wrong === undefined));
   // Where the key will go, once that is known.
   const host = !placed
     ? undefined
     : said.known
       ? said.host
-      : place === 'openai'
-        ? hostOf(OPENAI_ADDRESS)
+      : fixed !== undefined
+        ? hostOf(fixed)
         : hostOf(writtenAddress(typedAddress));
   // A name is offered only for a further key of a place: the first needs none to be told apart.
   const further = host !== undefined && taken.includes(host);
@@ -1220,6 +1227,11 @@ function KeyForm({
               {PLACE_NAMES[one]}
             </label>
           ))}
+          {fixed !== undefined && (
+            <p role="status" className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+              Sent only to {hostOf(fixed)}.
+            </p>
+          )}
           {server && (
             <>
               <input
