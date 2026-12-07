@@ -803,6 +803,9 @@ describe('the saved keys, listed above the message box', () => {
     const form = page.getByRole('group', { name: 'Add a key' });
     await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
     await expect.element(form.getByText('Choose the provider of this key.')).toBeVisible();
+    expect(form.getByRole('radio', { name: 'xAI (Grok)' }).elements()).toHaveLength(1);
+    // The line that will say where the key goes is in the page before it says it.
+    expect(form.getByRole('status').elements()).toHaveLength(2);
     await form.getByRole('radio', { name: 'OpenRouter' }).click();
 
     await expect.element(form.getByText('Sent only to openrouter.ai.')).toBeVisible();

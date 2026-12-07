@@ -232,6 +232,11 @@ export function nameProblem(typed: string, host: string): string | undefined {
     ...Object.fromEntries(
       Object.values(KNOWN_SERVERS).map((one) => [letters(one.name), hostOf(one.address)]),
     ),
+    // The single words a person reads as these providers.
+    google: hostOf(KNOWN_SERVERS.gemini.address),
+    gemini: hostOf(KNOWN_SERVERS.gemini.address),
+    fireworks: hostOf(KNOWN_SERVERS.fireworks.address),
+    grok: hostOf(KNOWN_SERVERS.xai.address),
   };
   const company = Object.keys(own).find((one) => letters(name) === one);
   const likeHost = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/.test(name);

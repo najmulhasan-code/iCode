@@ -1090,6 +1090,8 @@ const PLACE_NAMES: Record<KeyPlace, string> = {
   ...(Object.fromEntries(
     Object.entries(KNOWN_SERVERS).map(([place, server]) => [place, server.name]),
   ) as Record<keyof typeof KNOWN_SERVERS, string>),
+  // Groq and Grok sound alike. Grok is the model of xAI.
+  xai: 'xAI (Grok)',
   'openai-server': 'Other OpenAI-compatible server',
   'anthropic-server': 'Other Anthropic-compatible server',
 };
@@ -1231,14 +1233,13 @@ function KeyForm({
               {PLACE_NAMES[one]}
             </label>
           ))}
-          {fixed !== undefined && (
-            <p
-              role="status"
-              className="col-span-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
-            >
-              Sent only to {hostOf(fixed)}.
-            </p>
-          )}
+          {/* Always in the page, so that a screen reader says what comes into it. */}
+          <p
+            role="status"
+            className="col-span-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
+          >
+            {fixed === undefined ? '' : `Sent only to ${hostOf(fixed)}.`}
+          </p>
           {server && (
             <div className="col-span-2 flex flex-col gap-1">
               <input
