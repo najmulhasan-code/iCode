@@ -1158,3 +1158,13 @@ describe('the saved keys, listed above the message box', () => {
       .toBeVisible();
   });
 });
+
+describe('an empty chat', () => {
+  it('shows the full logo, named iCode, with no name written beside it', async () => {
+    await open();
+    const logo = page.getByRole('img', { name: 'iCode' });
+    await expect.element(logo).toBeVisible();
+    // The logo is drawn, so no text of the panel says the name a second time.
+    expect(document.body.textContent).not.toContain('iCode');
+  });
+});
