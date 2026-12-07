@@ -161,6 +161,7 @@ describe('saved keys', () => {
     const second = await keys.add('openai-compatible', OPENAI_ADDRESS, 'sk-proj-other');
     const third = await keys.add('anthropic', ANTHROPIC_ADDRESS, KEY_A);
     const fourth = await keys.add('openai-compatible', 'https://models.example/v1/', 'k');
+    const fifth = await keys.add('openai-compatible', 'https://api.groq.com/openai/v1', 'k-groq');
 
     expect([first.label, second.label, third.label, fourth.label]).toEqual([
       'OpenAI',
@@ -168,8 +169,11 @@ describe('saved keys', () => {
       'Anthropic',
       'models.example',
     ]);
+    // A provider whose address iCode knows is named after it.
+    expect(fifth.label).toBe('Groq');
     expect((await keys.list()).map((one) => one.label)).toEqual([
       'Anthropic',
+      'Groq',
       'models.example',
       'OpenAI',
       'OpenAI 2',
@@ -178,7 +182,7 @@ describe('saved keys', () => {
     const records = [...stores.secrets.keys()].filter((name) =>
       name.startsWith('icode.connection.'),
     );
-    expect(records).toHaveLength(4);
+    expect(records).toHaveLength(5);
   });
 
   it('show no part of a key: not in what is listed and not in what is kept outside the secrets', async () => {

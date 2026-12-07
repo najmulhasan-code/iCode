@@ -30,8 +30,10 @@ import {
 } from '../../src/panelProtocol';
 import {
   KEY_PLACES,
+  KNOWN_SERVERS,
   type KeyPlace,
   addressProblem,
+  placeAddress,
   hostOf,
   ANTHROPIC_ADDRESS,
   OPENAI_ADDRESS,
@@ -1084,9 +1086,14 @@ const FIELD =
 
 /** The places a key that is not recognised can belong to, as a person reads them. */
 const PLACE_NAMES: Record<KeyPlace, string> = {
-  'openai-server': 'OpenAI-compatible server',
-  'anthropic-server': 'Anthropic-compatible server',
   openai: 'OpenAI',
+  ...(Object.fromEntries(
+    Object.entries(KNOWN_SERVERS).map(([place, server]) => [place, server.name]),
+  ) as Record<keyof typeof KNOWN_SERVERS, string>),
+  // Groq and Grok sound alike. Grok is the model of xAI.
+  xai: 'xAI (Grok)',
+  'openai-server': 'Other OpenAI-compatible server',
+  'anthropic-server': 'Other Anthropic-compatible server',
 };
 
 /**
@@ -1121,19 +1128,21 @@ function KeyForm({
     key.current?.focus();
   }, []);
   const asksPlace = said.ok && !said.known;
-  const server = asksPlace && place !== undefined && place !== 'openai';
+  // A place of its own has its address. Another server needs one typed.
+  const fixed = asksPlace && place !== undefined ? placeAddress(place) : undefined;
+  const server = asksPlace && place !== undefined && fixed === undefined;
   const typedAddress = address.trim();
   const wrong = server && typedAddress !== '' ? addressProblem(typedAddress) : undefined;
   const placed =
     said.ok &&
-    (said.known || place === 'openai' || (server && typedAddress !== '' && wrong === undefined));
+    (said.known || fixed !== undefined || (server && typedAddress !== '' && wrong === undefined));
   // Where the key will go, once that is known.
   const host = !placed
     ? undefined
     : said.known
       ? said.host
-      : place === 'openai'
-        ? hostOf(OPENAI_ADDRESS)
+      : fixed !== undefined
+        ? hostOf(fixed)
         : hostOf(writtenAddress(typedAddress));
   // A name is offered only for a further key of a place: the first needs none to be told apart.
   const further = host !== undefined && taken.includes(host);
@@ -1205,10 +1214,14 @@ function KeyForm({
         {said.words === '' ? 'Stored in the secret storage of the editor.' : said.words}
       </p>
       {asksPlace && (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="sr-only">Where the key is for</legend>
+        <fieldset className="grid grid-cols-2 gap-x-2 gap-y-1">
+          <legend className="sr-only">The provider of the key</legend>
           {KEY_PLACES.map((one) => (
-            <label key={one} className="flex items-center gap-1.5">
+            <label
+              key={one}
+              // The two kinds of other server have long names, and a line each.
+              className={`flex min-w-0 items-center gap-1.5 ${one.endsWith('-server') ? 'col-span-2' : ''}`}
+            >
               <input
                 type="radio"
                 name="key-place"
@@ -1220,8 +1233,15 @@ function KeyForm({
               {PLACE_NAMES[one]}
             </label>
           ))}
+          {/* Always in the page, so that a screen reader says what comes into it. */}
+          <p
+            role="status"
+            className="col-span-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
+          >
+            {fixed === undefined ? '' : `Sent only to ${hostOf(fixed)}.`}
+          </p>
           {server && (
-            <>
+            <div className="col-span-2 flex flex-col gap-1">
               <input
                 type="text"
                 aria-label="Address of the server"
@@ -1243,7 +1263,7 @@ function KeyForm({
                   {wrong ?? `Sent only to ${hostOf(writtenAddress(typedAddress))}.`}
                 </p>
               )}
-            </>
+            </div>
           )}
         </fieldset>
       )}

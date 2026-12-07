@@ -7,6 +7,7 @@ import {
   addressProblem,
   hostOf,
   keyWords,
+  placeAddress,
   writtenAddress,
 } from './keyRules';
 import { keyOwner } from './panelProtocol';
@@ -33,9 +34,9 @@ export interface KeySaveHost {
  *
  * A key that is recognised goes to the company it is of, at that company's
  * own address, whatever else was said with it. A key that is not
- * recognised is saved only with a place the person chose: OpenAI, or a
- * server whose address may take a key. Nothing that was saved before is
- * changed.
+ * recognised is saved only with a place the person chose: OpenAI, a
+ * provider named in the form, which has its own fixed address, or a server
+ * whose address may take a key. Nothing that was saved before is changed.
  *
  * @returns The saved key, or nothing when none was saved.
  */
@@ -63,8 +64,9 @@ export async function saveKey(
     return undefined;
   } else {
     provider = place === 'anthropic-server' ? 'anthropic' : 'openai-compatible';
-    if (place === 'openai') {
-      address = OPENAI_ADDRESS;
+    const fixed = placeAddress(place);
+    if (fixed !== undefined) {
+      address = fixed;
     } else {
       if (typedAddress === undefined || addressProblem(typedAddress) !== undefined) {
         return undefined;
