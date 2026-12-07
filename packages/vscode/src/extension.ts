@@ -267,8 +267,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         removeOld: (provider) => {
           act(() => actions.removeOld(provider));
         },
-        useFound: (variable) => {
-          act(() => actions.useFound(variable));
+        useFound: (variable, place) => {
+          act(() => actions.useFound(variable, place));
         },
         show: (id, shown) => {
           act(() => actions.show(id, shown));
@@ -335,12 +335,20 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
             ...(one.id === now?.info.id ? { inUse: true as const } : {}),
             ...(one.hidden === true ? { hidden: true as const } : {}),
             ...(one.from === undefined ? {} : { from: one.from }),
+            ...(one.waiting === undefined ? {} : { waiting: one.waiting }),
           })),
           found: found.map((one) =>
             'problem' in one
               ? { variable: one.variable, problem: one.problem }
-              : { variable: one.variable, label: one.label, place: hostOf(one.address) },
+              : {
+                  variable: one.variable,
+                  label: one.label,
+                  place: hostOf(one.address),
+                  ...(one.base === undefined ? {} : { base: one.base }),
+                },
           ),
+          // In a remote window the extension runs, and reads variables, on the other machine.
+          ...(vscode.env.remoteName === undefined ? {} : { remote: true as const }),
           old: old.map((one) => ({
             provider: one.provider,
             own: hostOf(ownAddress(one.provider)),

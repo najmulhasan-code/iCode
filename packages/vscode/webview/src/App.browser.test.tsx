@@ -1078,11 +1078,45 @@ describe('the saved keys, listed above the message box', () => {
     expect(posted.slice(before)).toEqual([{ type: 'useFoundKey', variable: 'GROQ_API_KEY' }]);
   });
 
-  it('names the variable a saved key is read from', async () => {
-    await withKeys({
-      items: [{ id: 'id-g', label: 'Groq', place: 'api.groq.com', from: 'GROQ_API_KEY' }],
+  it('names the variable a saved key is read from, and shows one that waits with why, to be removed', async () => {
+    const { posted } = await withKeys({
+      items: [
+        { id: 'id-g', label: 'Groq', place: 'api.groq.com', from: 'GROQ_API_KEY' },
+        {
+          id: 'id-x',
+          label: 'xAI',
+          place: 'api.x.ai',
+          from: 'XAI_API_KEY',
+          waiting: 'XAI_API_KEY is not set.',
+        },
+      ],
       old: [],
+      found: [
+        {
+          variable: 'OPENAI_API_KEY',
+          label: 'gateway.example',
+          place: 'gateway.example',
+          base: 'OPENAI_BASE_URL',
+        },
+      ],
+      remote: true,
     });
+
+    openList();
+
+    await expect.element(page.getByText('XAI_API_KEY is not set.')).toBeVisible();
+    expect(page.getByRole('checkbox', { name: /xAI/ }).elements()).toEqual([]);
+    await expect
+      .element(
+        page.getByText('OPENAI_API_KEY, sent only to gateway.example (set by OPENAI_BASE_URL)'),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('group', { name: 'Found on the remote machine' }))
+      .toBeVisible();
+    const before = posted.length;
+    await page.getByRole('button', { name: 'Remove xAI' }).click();
+    expect(posted.slice(before)).toEqual([{ type: 'removeKey', id: 'id-x' }]);
 
     openList();
 

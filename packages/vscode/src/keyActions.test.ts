@@ -125,6 +125,31 @@ describe('using a key found in the environment', () => {
     expect(await keys.list()).toHaveLength(1);
     expect((await keys.inUse())?.info.from).toBe('GROQ_API_KEY');
   });
+
+  it('is linked only for the host the panel showed', async () => {
+    const { actions, keys, shown, environment } = editor();
+    environment.OPENAI_API_KEY = KEY_B;
+    environment.OPENAI_BASE_URL = 'https://gateway.example/v1';
+
+    await actions.useFound('OPENAI_API_KEY', 'api.openai.com');
+
+    expect(shown).toEqual(['warn: The key in OPENAI_API_KEY could not be used.']);
+    expect(await keys.list()).toEqual([]);
+  });
+
+  it('says on removal that no copy was kept and the variable stays', async () => {
+    const { actions, keys, shown, environment, answers } = editor({ yes: true });
+    environment.GROQ_API_KEY = 'gsk_test';
+    await actions.useFound('GROQ_API_KEY');
+
+    await actions.remove((await keys.list())[0]?.id ?? '');
+
+    expect(shown[1]).toContain(
+      'iCode keeps no copy of this key. GROQ_API_KEY on this computer is not changed',
+    );
+    expect(answers.yes).toBe(true);
+    expect(await keys.list()).toEqual([]);
+  });
 });
 
 describe('ticking the keys whose models are listed', () => {

@@ -616,17 +616,66 @@ describe('keys found in the environment', () => {
     environment.ANTHROPIC_API_KEY = next;
     expect((await keys.inUse())?.connection.key).toBe(next);
 
-    // Another address for it, or no key at all, and the record is not used.
+    // Another address for it, and the record is used for nothing, but listed with why.
     environment.ANTHROPIC_BASE_URL = 'https://gateway.example';
     expect(await keys.inUse()).toBeUndefined();
-    expect(await keys.list()).toEqual([]);
-    // The key at the new address is offered anew.
-    expect(await keys.found()).toMatchObject([
-      { variable: 'ANTHROPIC_API_KEY', address: 'https://gateway.example' },
+    expect(await keys.shown()).toEqual([]);
+    expect(await keys.list()).toMatchObject([
+      { id: linked.id, waiting: 'ANTHROPIC_API_KEY now goes to gateway.example.' },
     ]);
-    delete environment.ANTHROPIC_BASE_URL;
+    // The key at the new address is offered anew, saying which variable moved it.
+    expect(await keys.found()).toMatchObject([
+      {
+        variable: 'ANTHROPIC_API_KEY',
+        address: 'https://gateway.example',
+        base: 'ANTHROPIC_BASE_URL',
+      },
+    ]);
+    // Taken there, it replaces the record that waits.
+    const moved = await keys.link('ANTHROPIC_API_KEY', 'gateway.example');
+    expect((await keys.list()).map((one) => one.id)).toEqual([moved.id]);
+
     environment.ANTHROPIC_API_KEY = undefined;
-    expect(await keys.inUse()).toBeUndefined();
+    expect(await keys.list()).toMatchObject([{ waiting: 'ANTHROPIC_API_KEY is not set.' }]);
+    await keys.remove(moved.id);
+    expect(await keys.list()).toEqual([]);
+  });
+
+  it('are linked only for the host that was shown', async () => {
+    const { keys, environment } = editor();
+    environment.OPENAI_API_KEY = KEY_B;
+    environment.OPENAI_BASE_URL = 'https://gateway.example/v1';
+
+    await expect(keys.link('OPENAI_API_KEY', 'api.openai.com')).rejects.toThrow();
+    expect(await keys.list()).toEqual([]);
+    expect(await keys.link('OPENAI_API_KEY', 'gateway.example')).toMatchObject({
+      address: 'https://gateway.example/v1',
+    });
+  });
+
+  it('keep the name, tick and model of the person while the variable gives the same place', async () => {
+    const { keys, environment } = editor();
+    environment.GROQ_API_KEY = 'gsk_test';
+    const linked = await keys.link('GROQ_API_KEY');
+
+    await keys.rename(linked.id, 'Groq, lab');
+    await keys.keepModel(linked.id, 'model-x');
+    await keys.show(linked.id, false);
+
+    expect(await keys.list()).toMatchObject([
+      { label: 'Groq, lab', model: 'model-x', hidden: true, from: 'GROQ_API_KEY' },
+    ]);
+  });
+
+  it('offer GOOGLE_API_KEY and GEMINI_API_KEY both when they hold different keys', async () => {
+    const { keys, environment } = editor();
+    environment.GOOGLE_API_KEY = 'AIzaone';
+    environment.GEMINI_API_KEY = 'AIzatwo';
+
+    expect((await keys.found()).map((one) => one.variable)).toEqual([
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+    ]);
   });
 
   it('says why a variable is not offered, without any part of what it holds', async () => {
@@ -673,6 +722,18 @@ describe('keys found in the environment', () => {
   it('are records that hold nothing else than a variable iCode looks in', async () => {
     const { keys, stores, environment } = editor();
     environment.PATH = 'sk-plain-test';
+    for (const from of ['__proto__', 'toString']) {
+      stores.secrets.set(
+        `icode.connection.id-${String(from.length)}-00000000`,
+        JSON.stringify({
+          v: 1,
+          id: `id-${String(from.length)}-00000000`,
+          provider: 'openai-compatible',
+          address: OPENAI_ADDRESS,
+          from,
+        }),
+      );
+    }
     stores.secrets.set(
       'icode.connection.id-path-00000000',
       JSON.stringify({

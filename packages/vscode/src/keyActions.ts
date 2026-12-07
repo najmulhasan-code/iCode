@@ -85,11 +85,11 @@ export class KeyActions {
    * time. Where it goes is what the environment says, never what a page
    * says, so nothing is asked.
    */
-  async useFound(variable: string): Promise<void> {
+  async useFound(variable: string, shownHost?: string): Promise<void> {
     const { keys } = this.#host;
     let linked;
     try {
-      linked = await keys.link(variable);
+      linked = await keys.link(variable, shownHost);
     } catch {
       this.#host.warn(`The key in ${variable} could not be used.`);
       return;
@@ -134,11 +134,16 @@ export class KeyActions {
       return;
     }
     const inUse = (await keys.inUse())?.info.id === id;
+    // A key read from a variable was never copied: only the link to it goes.
+    const forgets =
+      saved.from === undefined
+        ? FORGETS
+        : `iCode keeps no copy of this key. ${saved.from} on this computer is not changed, and its key is offered again in the list.`;
     const yes = await this.#host.confirm(
       `Remove the saved key "${saved.label}" for ${hostOf(saved.address)}?`,
       inUse
-        ? `${FORGETS} No key is in use in this window afterwards. A reply that is being written now is still finished.`
-        : FORGETS,
+        ? `${forgets} No key is in use in this window afterwards. A reply that is being written now is still finished.`
+        : forgets,
       'Remove',
     );
     if (!yes) {

@@ -219,6 +219,8 @@ export interface KeyLine {
   readonly hidden?: true;
   /** The variable of the environment the key is read from, for a key that is not saved itself. */
   readonly from?: string;
+  /** Why a key read from a variable cannot be used now. */
+  readonly waiting?: string;
 }
 
 /**
@@ -229,6 +231,8 @@ export interface FoundLine {
   readonly variable: string;
   readonly label?: string;
   readonly place?: string;
+  /** The variable that set the address in place of the provider's own. */
+  readonly base?: string;
   readonly problem?: string;
 }
 
@@ -247,6 +251,8 @@ export interface KeysNote {
   readonly old: readonly OldKeyLine[];
   /** Keys found in the environment that are not in use yet. */
   readonly found?: readonly FoundLine[];
+  /** Set when the window is remote: variables are then read on the other machine. */
+  readonly remote?: true;
 }
 
 /** Where the person says a key of an earlier version belongs. */
@@ -261,7 +267,7 @@ export function isKeysNote(value: unknown): value is KeysNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { items, old, found } = value as Record<string, unknown>;
+  const { items, old, found, remote } = value as Record<string, unknown>;
   const text = (one: unknown): boolean =>
     typeof one === 'string' && one !== '' && one.length <= LONGEST_KEY_TEXT;
   const provider = (one: unknown): boolean => KEY_PROVIDERS.some((known) => known === one);
@@ -279,7 +285,8 @@ export function isKeysNote(value: unknown): value is KeysNote {
         text(line.place) &&
         (line.inUse === undefined || line.inUse === true) &&
         (line.hidden === undefined || line.hidden === true) &&
-        (line.from === undefined || text(line.from))
+        (line.from === undefined || text(line.from)) &&
+        (line.waiting === undefined || text(line.waiting))
       );
     }) &&
     Array.isArray(old) &&
@@ -307,10 +314,14 @@ export function isKeysNote(value: unknown): value is KeysNote {
           return (
             text(line.variable) &&
             (line.problem === undefined
-              ? text(line.label) && text(line.place)
-              : text(line.problem) && line.label === undefined && line.place === undefined)
+              ? text(line.label) && text(line.place) && (line.base === undefined || text(line.base))
+              : text(line.problem) &&
+                line.label === undefined &&
+                line.place === undefined &&
+                line.base === undefined)
           );
-        })))
+        }))) &&
+    (remote === undefined || remote === true)
   );
 }
 

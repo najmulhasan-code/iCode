@@ -1436,16 +1436,34 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
   const found = keys.found ?? [];
   return (
     <div className="flex flex-col p-1">
-      {keys.items.length === 0 && keys.old.length === 0 && found.length === 0 && (
-        <p className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
-          No key is saved yet.
-        </p>
-      )}
+      {keys.items.length === 0 &&
+        keys.old.length === 0 &&
+        found.every((line) => line.problem !== undefined) && (
+          <p className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
+            No key is saved yet.
+          </p>
+        )}
       {keys.items.length > 0 && (
         <ul ref={rows} aria-label="Saved keys" className="flex flex-col">
           {keys.items.map((item) => (
             <li key={item.id} className="group flex items-center gap-0.5">
-              {naming === item.id ? (
+              {item.waiting !== undefined ? (
+                <>
+                  <span className="flex min-w-0 flex-1 flex-col px-2 py-1.5 opacity-70">
+                    <span className="truncate">{item.label}</span>
+                    <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                      {item.waiting}
+                    </span>
+                  </span>
+                  <IconButton
+                    label={`Remove ${item.label}`}
+                    icon="trash"
+                    onClick={() => {
+                      store.removeKey(item.id);
+                    }}
+                  />
+                </>
+              ) : naming === item.id ? (
                 <TextLine
                   label={`Name of ${item.label}`}
                   start={item.label}
@@ -1527,18 +1545,22 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
       {found.length > 0 && (
         <div
           role="group"
-          aria-label="Found on this computer"
+          aria-label={
+            keys.remote === true ? 'Found on the remote machine' : 'Found on this computer'
+          }
           className="mt-1 flex flex-col gap-1 border-t border-[var(--vscode-widget-border,transparent)] px-2 pt-2 pb-1"
         >
           <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-            Found on this computer
+            {keys.remote === true ? 'Found on the remote machine' : 'Found on this computer'}. Read
+            when VS Code starts.
           </span>
           {found.map((line) => (
             <div key={line.variable} className="flex items-center gap-2">
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{line.label ?? line.variable}</span>
-                <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                  {line.problem ?? `${line.variable}, sent only to ${line.place ?? ''}`}
+                <span className="break-words text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                  {line.problem ??
+                    `${line.variable}, sent only to ${line.place ?? ''}${line.base === undefined ? '' : ` (set by ${line.base})`}`}
                 </span>
               </span>
               {line.problem === undefined && (

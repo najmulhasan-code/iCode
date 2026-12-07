@@ -1515,7 +1515,7 @@ describe('the saved keys', () => {
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
           removeOld: (provider) => done.push(`remove old ${provider}`),
           show: (id, shown) => done.push(`show ${id} ${String(shown)}`),
-          useFound: (variable) => done.push(`use found ${variable}`),
+          useFound: (variable, place) => done.push(`use found ${variable} ${place}`),
         },
       },
     });
@@ -1718,7 +1718,7 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'useFoundKey', variable: 5 });
     controller.handle(port, { type: 'useFoundKey' });
 
-    expect(done).toEqual(['use found GROQ_API_KEY']);
+    expect(done).toEqual(['use found GROQ_API_KEY api.groq.com']);
   });
 });
 
