@@ -6,7 +6,11 @@
   "private": true,
   "publisher": "najmulhasan-code",
   "license": "MIT",
-  "icon": "media/icode.png",
+  "icon": "media/brand/icon/icode-icon-dark-256.png",
+  "galleryBanner": {
+    "color": "#0B0F14",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/najmulhasan-code/iCode.git",
@@ -29,7 +33,7 @@
         {
           "id": "icode",
           "title": "iCode",
-          "icon": "media/icode-mono.svg"
+          "icon": "media/brand/mark/icode-mark-vscode-sidebar.svg"
         }
       ]
     },
@@ -48,8 +52,8 @@
         "title": "Open iCode",
         "category": "iCode",
         "icon": {
-          "light": "media/icode-light.svg",
-          "dark": "media/icode-dark.svg"
+          "light": "media/brand/mark/icode-mark-one-colour-black.svg",
+          "dark": "media/brand/mark/icode-mark-one-colour-white.svg"
         }
       },
       {

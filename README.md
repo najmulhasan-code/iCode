@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="packages/vscode/media/icode.svg" width="96" height="96" alt="iCode logo">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packages/vscode/media/brand/icon/icode-icon-dark-256.png">
+    <img src="packages/vscode/media/brand/icon/icode-icon-light-256.png" width="96" height="96" alt="iCode logo">
+  </picture>
 </p>
 
 <h1 align="center">iCode</h1>
