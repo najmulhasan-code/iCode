@@ -1515,6 +1515,7 @@ describe('the saved keys', () => {
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
           removeOld: (provider) => done.push(`remove old ${provider}`),
           show: (id, shown) => done.push(`show ${id} ${String(shown)}`),
+          useFound: (variable) => done.push(`use found ${variable}`),
         },
       },
     });
@@ -1693,6 +1694,31 @@ describe('the saved keys', () => {
       'keep openai-compatible own',
       'remove old openai-compatible',
     ]);
+  });
+
+  it('pass on a key found in the environment only by a variable the page was told can be used', async () => {
+    const { controller, done } = withKeys();
+    controller.setKeys({
+      ...KEYS,
+      found: [
+        { variable: 'GROQ_API_KEY', label: 'Groq', place: 'api.groq.com' },
+        {
+          variable: 'OPENAI_API_KEY',
+          problem: 'OPENAI_BASE_URL is not an address a key may be sent to.',
+        },
+      ],
+    });
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    controller.handle(port, { type: 'useFoundKey', variable: 'GROQ_API_KEY' });
+    controller.handle(port, { type: 'useFoundKey', variable: 'OPENAI_API_KEY' });
+    controller.handle(port, { type: 'useFoundKey', variable: 'PATH' });
+    controller.handle(port, { type: 'useFoundKey', variable: 5 });
+    controller.handle(port, { type: 'useFoundKey' });
+
+    expect(done).toEqual(['use found GROQ_API_KEY']);
   });
 });
 

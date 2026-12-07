@@ -125,6 +125,12 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
 function Welcome({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   // Without a key no model can be reached, so that comes first.
   const needsKey = state.access !== null && !state.access.hasKey;
+  const hasKeys =
+    state.keys !== null &&
+    state.keys.items.length +
+      state.keys.old.length +
+      (state.keys.found ?? []).filter((one) => one.problem === undefined).length >
+      0;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
       <Mark className="moving h-11 w-11" />
@@ -135,17 +141,15 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
             type="button"
             className="text-button rounded-md bg-[var(--vscode-button-background)] px-3 py-1.5 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)]"
             onClick={() => {
-              // A key that is saved is chosen. With none, one is added.
-              if (state.keys !== null && state.keys.items.length + state.keys.old.length > 0) {
+              // A key that is saved or found is chosen. With none, one is added.
+              if (hasKeys) {
                 store.openKeys();
               } else {
                 store.addKey();
               }
             }}
           >
-            {state.keys !== null && state.keys.items.length + state.keys.old.length > 0
-              ? 'Choose a key'
-              : 'Add API key'}
+            {hasKeys ? 'Choose a key' : 'Add API key'}
           </button>
         </>
       ) : // The logo alone: the message box below says what to do.
@@ -1429,9 +1433,10 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
     }
   }, [naming]);
   const [placing, setPlacing] = useState<string | null>(null);
+  const found = keys.found ?? [];
   return (
     <div className="flex flex-col p-1">
-      {keys.items.length === 0 && keys.old.length === 0 && (
+      {keys.items.length === 0 && keys.old.length === 0 && found.length === 0 && (
         <p className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
           No key is saved yet.
         </p>
@@ -1487,9 +1492,11 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                         )}
                       </span>
                       {/* A server that goes by its host is not named twice. */}
-                      {item.place !== item.label && (
+                      {(item.place !== item.label || item.from !== undefined) && (
                         <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                          {item.place}
+                          {item.from === undefined
+                            ? item.place
+                            : `${item.place}, from ${item.from}`}
                         </span>
                       )}
                     </span>
@@ -1516,6 +1523,39 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
             </li>
           ))}
         </ul>
+      )}
+      {found.length > 0 && (
+        <div
+          role="group"
+          aria-label="Found on this computer"
+          className="mt-1 flex flex-col gap-1 border-t border-[var(--vscode-widget-border,transparent)] px-2 pt-2 pb-1"
+        >
+          <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+            Found on this computer
+          </span>
+          {found.map((line) => (
+            <div key={line.variable} className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{line.label ?? line.variable}</span>
+                <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                  {line.problem ?? `${line.variable}, sent only to ${line.place ?? ''}`}
+                </span>
+              </span>
+              {line.problem === undefined && (
+                <button
+                  type="button"
+                  aria-label={`Use ${line.label ?? line.variable} from ${line.variable}`}
+                  className={SMALL_BUTTON}
+                  onClick={() => {
+                    store.useFoundKey(line.variable);
+                  }}
+                >
+                  Use
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
       )}
       {keys.old.map((old) => (
         <div

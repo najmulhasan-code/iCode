@@ -1043,4 +1043,51 @@ describe('the saved keys, listed above the message box', () => {
     await page.getByRole('button', { name: 'Choose a key' }).click();
     await expect.element(list()).toBeVisible();
   });
+
+  it('offers the keys found on this computer from the empty chat, with where each goes, and uses one on a click', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    store.receive({
+      type: 'keys',
+      keys: {
+        items: [],
+        old: [],
+        found: [
+          { variable: 'GROQ_API_KEY', label: 'Groq', place: 'api.groq.com' },
+          {
+            variable: 'OPENAI_API_KEY',
+            problem: 'OPENAI_BASE_URL is not an address a key may be sent to.',
+          },
+        ],
+      },
+    });
+
+    await page.getByRole('button', { name: 'Choose a key' }).click();
+    const found = page.getByRole('group', { name: 'Found on this computer' });
+    await expect.element(found.getByText('GROQ_API_KEY, sent only to api.groq.com')).toBeVisible();
+    // A variable that cannot be used says why, and offers nothing.
+    await expect
+      .element(found.getByText('OPENAI_BASE_URL is not an address a key may be sent to.'))
+      .toBeVisible();
+    expect(found.getByRole('button').elements()).toHaveLength(1);
+    expect(page.getByText('No key is saved yet.').elements()).toEqual([]);
+
+    const before = posted.length;
+    await found.getByRole('button', { name: 'Use Groq from GROQ_API_KEY' }).click();
+
+    expect(posted.slice(before)).toEqual([{ type: 'useFoundKey', variable: 'GROQ_API_KEY' }]);
+  });
+
+  it('names the variable a saved key is read from', async () => {
+    await withKeys({
+      items: [{ id: 'id-g', label: 'Groq', place: 'api.groq.com', from: 'GROQ_API_KEY' }],
+      old: [],
+    });
+
+    openList();
+
+    await expect
+      .element(page.getByRole('checkbox', { name: /Groq.*api\.groq\.com, from GROQ_API_KEY/ }))
+      .toBeVisible();
+  });
 });

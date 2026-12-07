@@ -35,6 +35,7 @@ export interface KeyActionsHost {
     | 'oldKeys'
     | 'keepOldKey'
     | 'removeOldKey'
+    | 'link'
   >;
   /**
    * A question of the editor itself, over everything else, with one button
@@ -77,6 +78,23 @@ export class KeyActions {
       return;
     }
     this.#host.chosen(now);
+  }
+
+  /**
+   * Uses the key a variable of the environment holds, read from there each
+   * time. Where it goes is what the environment says, never what a page
+   * says, so nothing is asked.
+   */
+  async useFound(variable: string): Promise<void> {
+    const { keys } = this.#host;
+    let linked;
+    try {
+      linked = await keys.link(variable);
+    } catch {
+      this.#host.warn(`The key in ${variable} could not be used.`);
+      return;
+    }
+    await this.use(linked.id);
   }
 
   /**

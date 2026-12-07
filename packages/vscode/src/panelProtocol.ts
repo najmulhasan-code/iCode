@@ -217,6 +217,19 @@ export interface KeyLine {
   readonly inUse?: true;
   /** Set when the models of this key are left out of the list of models. */
   readonly hidden?: true;
+  /** The variable of the environment the key is read from, for a key that is not saved itself. */
+  readonly from?: string;
+}
+
+/**
+ * A key found in the environment of the editor, by the name of its
+ * variable, with the name it would get and its host, or why it cannot be used.
+ */
+export interface FoundLine {
+  readonly variable: string;
+  readonly label?: string;
+  readonly place?: string;
+  readonly problem?: string;
 }
 
 /** A key that an earlier version saved, which has no address of its own yet. */
@@ -232,6 +245,8 @@ export interface OldKeyLine {
 export interface KeysNote {
   readonly items: readonly KeyLine[];
   readonly old: readonly OldKeyLine[];
+  /** Keys found in the environment that are not in use yet. */
+  readonly found?: readonly FoundLine[];
 }
 
 /** Where the person says a key of an earlier version belongs. */
@@ -246,7 +261,7 @@ export function isKeysNote(value: unknown): value is KeysNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { items, old } = value as Record<string, unknown>;
+  const { items, old, found } = value as Record<string, unknown>;
   const text = (one: unknown): boolean =>
     typeof one === 'string' && one !== '' && one.length <= LONGEST_KEY_TEXT;
   const provider = (one: unknown): boolean => KEY_PROVIDERS.some((known) => known === one);
@@ -263,7 +278,8 @@ export function isKeysNote(value: unknown): value is KeysNote {
         text(line.label) &&
         text(line.place) &&
         (line.inUse === undefined || line.inUse === true) &&
-        (line.hidden === undefined || line.hidden === true)
+        (line.hidden === undefined || line.hidden === true) &&
+        (line.from === undefined || text(line.from))
       );
     }) &&
     Array.isArray(old) &&
@@ -278,7 +294,23 @@ export function isKeysNote(value: unknown): value is KeysNote {
         text(line.own) &&
         (line.suggested === undefined || text(line.suggested))
       );
-    })
+    }) &&
+    (found === undefined ||
+      (Array.isArray(found) &&
+        found.length <= MOST_KEYS &&
+        found.every((one: unknown) => {
+          if (typeof one !== 'object' || one === null) {
+            return false;
+          }
+          const line = one as Record<string, unknown>;
+          // A key that can be used, or a reason that it cannot.
+          return (
+            text(line.variable) &&
+            (line.problem === undefined
+              ? text(line.label) && text(line.place)
+              : text(line.problem) && line.label === undefined && line.place === undefined)
+          );
+        })))
   );
 }
 

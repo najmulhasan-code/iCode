@@ -13,6 +13,7 @@ function editor(answers: { yes?: boolean } = {}) {
   const secrets = new Map<string, string>();
   const fail = { remove: false, store: false };
   const old: ReturnType<ConnectionHost['oldSettings']> = { provider: 'anthropic' };
+  const environment: Record<string, string | undefined> = {};
   const kept = () => {
     const map = new Map<string, unknown>();
     return {
@@ -50,6 +51,7 @@ function editor(answers: { yes?: boolean } = {}) {
       return `id-${String(ids)}-00000000`;
     },
     oldSettings: () => old,
+    environment: () => environment,
   });
   const shown: string[] = [];
   const host: KeyActionsHost = {
@@ -61,7 +63,7 @@ function editor(answers: { yes?: boolean } = {}) {
     warn: (message) => shown.push(`warn: ${message}`),
     chosen: (now) => shown.push(`chosen: ${now.info.label}`),
   };
-  return { actions: new KeyActions(host), keys, secrets, shown, fail, old, answers };
+  return { actions: new KeyActions(host), keys, secrets, shown, fail, old, answers, environment };
 }
 
 describe('choosing a saved key', () => {
@@ -103,6 +105,25 @@ describe('choosing a saved key', () => {
 
     expect(shown).toEqual(['warn: This key is no longer saved.']);
     expect((await keys.inUse())?.info.id).toBe(a.id);
+  });
+});
+
+describe('using a key found in the environment', () => {
+  it('makes it the key in use without a question, and says so when it cannot be used', async () => {
+    const { actions, keys, shown, environment } = editor();
+    environment.GROQ_API_KEY = 'gsk_test';
+
+    await actions.useFound('GROQ_API_KEY');
+    await actions.useFound('GROQ_API_KEY');
+    await actions.useFound('PATH');
+
+    expect(shown).toEqual([
+      'chosen: Groq',
+      'chosen: Groq',
+      'warn: The key in PATH could not be used.',
+    ]);
+    expect(await keys.list()).toHaveLength(1);
+    expect((await keys.inUse())?.info.from).toBe('GROQ_API_KEY');
   });
 });
 
