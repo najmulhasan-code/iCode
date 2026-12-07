@@ -1,11 +1,10 @@
-<p align="center">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="packages/vscode/media/brand/icon/icode-icon-dark-256.png">
-    <img src="packages/vscode/media/brand/icon/icode-icon-light-256.png" width="96" height="96" alt="iCode logo">
+    <source media="(prefers-color-scheme: dark)" srcset="packages/vscode/media/brand/mark/icode-mark-for-dark-256.png">
+    <img src="packages/vscode/media/brand/mark/icode-mark-for-light-256.png" width="40" height="40" align="center" alt="">
   </picture>
-</p>
-
-<h1 align="center">iCode</h1>
+  iCode
+</h1>
 
 iCode is an open-source coding agent for Visual Studio Code. It reads your
 code, proposes edits as diffs for you to review, and runs commands with your
