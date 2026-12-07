@@ -718,7 +718,7 @@ function Command({
           {note.always && (
             <AnswerButton
               word="Always allow"
-              about="Run it, and from now on run these without asking in this project"
+              about="Run it now, and from now on run the commands listed below without asking in this project"
               icon="check-all"
               onClick={() => {
                 onDecide('always');
@@ -727,6 +727,7 @@ function Command({
           )}
           <AnswerButton
             word="Don't run"
+            about="Do not run this command"
             icon="close"
             onClick={() => {
               onDecide('refuse');
@@ -739,7 +740,10 @@ function Command({
           )}
           {note.always && note.parts !== undefined && (
             <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-              <div>Always allow lets these run without asking in this project:</div>
+              <div>
+                Always allow runs it now, and from now on runs these exact commands without asking
+                in this project:
+              </div>
               {note.parts.map((part, index) => (
                 <div key={index} className="font-mono whitespace-pre-wrap" dir="ltr">
                   {part}
@@ -833,11 +837,11 @@ function Change({
               onDecide('accept');
             }}
           />
-          {/* The rest of a turn is never accepted with a change that is always shown first. */}
+          {/* The rest of a turn is never accepted with a change that is asked about every time. */}
           {!note.must && (
             <AnswerButton
               word="Accept all"
-              about="Accept this change and the rest of this reply's changes"
+              about="Accept this change, and make the rest of this reply's changes without asking. iCode still asks about some, such as a change it cannot undo."
               icon="check-all"
               onClick={() => {
                 onDecide('rest');
@@ -897,7 +901,7 @@ function AnswerButton({
       type="button"
       title={about ?? word}
       onClick={onClick}
-      className={`answer-button flex h-6 items-center gap-1 rounded-md px-2 ${primary ? 'primary' : ''}`}
+      className={`answer-button flex h-6 shrink-0 items-center gap-1 rounded-md px-2 whitespace-nowrap ${primary ? 'primary' : ''}`}
     >
       <Icon name={icon} />
       {word}
@@ -1055,9 +1059,9 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   auto: {
     name: 'Auto',
     icon: 'zap',
-    says: 'Changes to files are made at once. One that cannot be undone is still shown first.',
+    says: 'Changes to files are made at once. iCode still asks about a change it cannot undo, or one that can make code run.',
   },
-  ask: { name: 'Ask', icon: 'eye', says: 'Each change to a file is shown to you first.' },
+  ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
 
 /**
