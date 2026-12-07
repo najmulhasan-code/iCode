@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Reply } from './App';
+import { Reply, foldThinking } from './App';
 import type { ChatStore } from './store';
 
 const store = {
@@ -66,6 +66,20 @@ describe('a reply that has ended', () => {
     expect(html).toContain('Done.');
     expect(html).toContain('Worked for 14s');
     expect(html).not.toContain('Working');
+  });
+
+  it('folds every stretch of thinking into one line, with the time of all of them', () => {
+    const html = draw({
+      text: 'Done.',
+      thinking: [
+        { summary: 'Reading the parser.', elapsedMs: 3_000 },
+        { summary: ' ', elapsedMs: 1_000 },
+        { summary: 'Checking the tests.', elapsedMs: 2_000 },
+      ],
+      note: 'Worked for 14s',
+    });
+    expect(html.match(/Thought for/g)).toHaveLength(1);
+    expect(html).toContain('Thought for 6s');
   });
 
   it('draws thinking without a summary as plain text that does not open', () => {
@@ -147,5 +161,23 @@ describe('a reply with a request for a tool that does not exist', () => {
     });
 
     expect(html).toContain(`Could not run ${name}`);
+  });
+});
+
+describe('the thinking of a reply, folded', () => {
+  it('adds up the time of the stretches that ended and keeps their summaries in order', () => {
+    expect(
+      foldThinking([
+        { summary: ' First. ', elapsedMs: 3_000 },
+        { summary: '', elapsedMs: 1_000 },
+        { summary: 'Second.', elapsedMs: 2_000 },
+        { summary: 'Still going.' },
+      ]),
+    ).toEqual({ summary: 'First.\n\nSecond.', elapsedMs: 6_000 });
+  });
+
+  it('is nothing while no stretch has ended', () => {
+    expect(foldThinking([])).toBeUndefined();
+    expect(foldThinking([{ summary: 'Still going.' }])).toBeUndefined();
   });
 });
