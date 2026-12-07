@@ -8,6 +8,7 @@ import {
   ownAddress,
   writtenAddress,
 } from './connections';
+import type { LocalServer } from './localServers';
 import type { OldKeyPlace } from './panelProtocol';
 
 // What a person does with their saved keys from the list in the panel. The
@@ -36,6 +37,7 @@ export interface KeyActionsHost {
     | 'keepOldKey'
     | 'removeOldKey'
     | 'link'
+    | 'addLocal'
   >;
   /**
    * A question of the editor itself, over everything else, with one button
@@ -95,6 +97,25 @@ export class KeyActions {
       return;
     }
     await this.use(linked.id);
+  }
+
+  /**
+   * Uses a model server on this computer that was asked again just now.
+   * It needs no key, and its address is on this computer, so nothing is asked.
+   */
+  async useLocal(port: number, server: LocalServer | undefined): Promise<void> {
+    if (server === undefined || server.needsKey === true) {
+      this.#host.warn(`No model server that needs no key answers on port ${String(port)} now.`);
+      return;
+    }
+    let saved;
+    try {
+      saved = await this.#host.keys.addLocal(server.address, server.label);
+    } catch {
+      this.#host.warn(`${server.label} could not be saved.`);
+      return;
+    }
+    await this.use(saved.id);
   }
 
   /**

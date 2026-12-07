@@ -759,3 +759,46 @@ describe('keys found in the environment', () => {
     expect(await keys.list()).toEqual([]);
   });
 });
+
+describe('a model server on this computer', () => {
+  it('is saved without a key, and sent a word in place of one', async () => {
+    const { keys, stores } = editor();
+
+    const saved = await keys.addLocal('http://127.0.0.1:11434/v1/', 'Ollama');
+    await keys.use(saved.id);
+
+    expect(saved).toMatchObject({
+      label: 'Ollama',
+      keyless: true,
+      address: 'http://127.0.0.1:11434/v1',
+    });
+    expect((await keys.inUse())?.connection).toMatchObject({
+      address: 'http://127.0.0.1:11434/v1',
+      key: 'no-key',
+      keyless: true,
+    });
+    // Saved again, the same record comes back.
+    expect((await keys.addLocal('http://127.0.0.1:11434/v1', 'Ollama')).id).toBe(saved.id);
+    expect(
+      [...stores.secrets.keys()].filter((name) => name.startsWith('icode.connection.id')),
+    ).toHaveLength(1);
+  });
+
+  it('is only ever an address on this computer, also in a record written by hand', async () => {
+    const { keys, stores } = editor();
+
+    await expect(keys.addLocal('https://models.example/v1', 'Elsewhere')).rejects.toThrow();
+    for (const [id, record] of [
+      ['id-far-00000000', { address: 'https://models.example/v1' }],
+      ['id-ant-00000000', { address: 'http://127.0.0.1:8000', provider: 'anthropic' }],
+      ['id-key-00000000', { address: 'http://127.0.0.1:8000/v1', key: KEY_B }],
+    ] as const) {
+      stores.secrets.set(
+        `icode.connection.${id}`,
+        JSON.stringify({ v: 1, id, provider: 'openai-compatible', keyless: true, ...record }),
+      );
+    }
+
+    expect(await keys.list()).toEqual([]);
+  });
+});

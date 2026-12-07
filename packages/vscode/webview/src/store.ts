@@ -443,6 +443,8 @@ export class ChatStore {
     // The list is above the message box, which the chat list hides.
     this.closeHistory();
     this.#set({ keysOpen: true, keyForm: false });
+    // So that what is found on this computer is looked for again.
+    this.#post({ type: 'keysOpened' });
   }
 
   /** The person left the list of saved keys, or the form for a new one. */
@@ -517,6 +519,12 @@ export class ChatStore {
   removeOldKey(provider: KeyProvider): void {
     this.closeKeys();
     this.#post({ type: 'removeOldKey', provider });
+  }
+
+  /** The person asked to use a model server found on this computer. */
+  useLocal(port: number): void {
+    this.closeKeys();
+    this.#post({ type: 'useLocal', port });
   }
 
   /** The person asked to use a key found in the environment. */

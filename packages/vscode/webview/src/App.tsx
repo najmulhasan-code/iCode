@@ -129,7 +129,8 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
     state.keys !== null &&
     state.keys.items.length +
       state.keys.old.length +
-      (state.keys.found ?? []).filter((one) => one.problem === undefined).length >
+      (state.keys.found ?? []).filter((one) => one.problem === undefined).length +
+      (state.keys.local ?? []).filter((one) => one.needsKey !== true).length >
       0;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
@@ -1434,11 +1435,13 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
   }, [naming]);
   const [placing, setPlacing] = useState<string | null>(null);
   const found = keys.found ?? [];
+  const local = keys.local ?? [];
   return (
     <div className="flex flex-col p-1">
       {keys.items.length === 0 &&
         keys.old.length === 0 &&
-        found.every((line) => line.problem !== undefined) && (
+        found.every((line) => line.problem !== undefined) &&
+        local.every((line) => line.needsKey === true) && (
           <p className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
             No key is saved yet.
           </p>
@@ -1510,11 +1513,15 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
                         )}
                       </span>
                       {/* A server that goes by its host is not named twice. */}
-                      {(item.place !== item.label || item.from !== undefined) && (
+                      {(item.place !== item.label ||
+                        item.from !== undefined ||
+                        item.keyless === true) && (
                         <span className="break-all text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                          {item.from === undefined
-                            ? item.place
-                            : `${item.place}, from ${item.from}`}
+                          {item.from !== undefined
+                            ? `${item.place}, from ${item.from}`
+                            : item.keyless === true
+                              ? `${item.place}, no key needed`
+                              : item.place}
                         </span>
                       )}
                     </span>
@@ -1542,7 +1549,7 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
           ))}
         </ul>
       )}
-      {found.length > 0 && (
+      {found.length + local.length > 0 && (
         <div
           role="group"
           aria-label={
@@ -1551,9 +1558,33 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
           className="mt-1 flex flex-col gap-1 border-t border-[var(--vscode-widget-border,transparent)] px-2 pt-2 pb-1"
         >
           <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-            {keys.remote === true ? 'Found on the remote machine' : 'Found on this computer'}. Read
-            when VS Code starts.
+            {keys.remote === true ? 'Found on the remote machine' : 'Found on this computer'}.
+            {found.length > 0 && ' Keys are read when VS Code starts.'}
           </span>
+          {local.map((line) => (
+            <div key={line.port} className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{line.label}</span>
+                <span className="break-words text-[0.92em] text-[var(--vscode-descriptionForeground)]">
+                  {line.needsKey === true
+                    ? `${line.place} needs a key.`
+                    : `${line.place}, no key needed`}
+                </span>
+              </span>
+              {line.needsKey !== true && (
+                <button
+                  type="button"
+                  aria-label={`Use ${line.label}`}
+                  className={SMALL_BUTTON}
+                  onClick={() => {
+                    store.useLocal(line.port);
+                  }}
+                >
+                  Use
+                </button>
+              )}
+            </div>
+          ))}
           {found.map((line) => (
             <div key={line.variable} className="flex items-center gap-2">
               <span className="flex min-w-0 flex-1 flex-col">

@@ -1516,6 +1516,8 @@ describe('the saved keys', () => {
           removeOld: (provider) => done.push(`remove old ${provider}`),
           show: (id, shown) => done.push(`show ${id} ${String(shown)}`),
           useFound: (variable, place) => done.push(`use found ${variable} ${place}`),
+          useLocal: (port) => done.push(`use local ${String(port)}`),
+          opened: () => done.push('opened'),
         },
       },
     });
@@ -1719,6 +1721,28 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'useFoundKey' });
 
     expect(done).toEqual(['use found GROQ_API_KEY api.groq.com']);
+  });
+
+  it('pass on a model server on this computer only by a port the page was told needs no key', async () => {
+    const { controller, done } = withKeys();
+    controller.setKeys({
+      ...KEYS,
+      local: [
+        { port: 11434, label: 'Ollama', place: '127.0.0.1:11434' },
+        { port: 8000, label: 'Local server, port 8000', place: '127.0.0.1:8000', needsKey: true },
+      ],
+    });
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+
+    controller.handle(port, { type: 'useLocal', port: 11434 });
+    controller.handle(port, { type: 'useLocal', port: 8000 });
+    controller.handle(port, { type: 'useLocal', port: 22 });
+    controller.handle(port, { type: 'useLocal', port: '11434' });
+    controller.handle(port, { type: 'keysOpened' });
+
+    expect(done).toEqual(['use local 11434', 'opened']);
   });
 });
 
