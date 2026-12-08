@@ -390,7 +390,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     const { store } = await open();
     const chat = done(await store.createChat(WORKSPACE));
     const op = ChatStore.newOperation();
-    expect(await store.deleteChat(chat, op)).toEqual({
+    expect(await store.deleteChat(chat.identity, op)).toEqual({
       outcome: 'done',
       value: { deleted: chat.identity.chat },
     });
@@ -399,10 +399,27 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'deleted' });
     expect(await store.reserveTurn(chat, start)).toEqual({ outcome: 'deleted' });
     // Asked again, it is answered from its receipt.
-    expect(await store.deleteChat(chat, op)).toEqual({
+    expect(await store.deleteChat(chat.identity, op)).toEqual({
       outcome: 'done',
       value: { deleted: chat.identity.chat },
     });
+  });
+
+  it('deletes a chat that cannot be read, by its entry in the list', async () => {
+    const { root, store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+    const sqlite = (await import('node:sqlite')) as SqliteModule;
+    const db = new sqlite.DatabaseSync(join(root, CHATS_FOLDER, CHATS_FILE));
+    db.prepare('delete from record where seq = 0').run();
+    db.close();
+    expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'damaged' });
+    const [listed] = done(await store.listChats(WORKSPACE)).entries;
+    if (listed === undefined) {
+      throw new Error('the chat is listed');
+    }
+
+    expect((await store.deleteChat(listed.identity)).outcome).toBe('done');
+    expect(done(await store.listChats(WORKSPACE)).entries).toEqual([]);
   });
 
   it('does not delete a chat that moved since it was read', async () => {
@@ -410,7 +427,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     const chat = done(await store.createChat(WORKSPACE));
     done(await store.reserveTurn(chat, start));
 
-    expect(await store.deleteChat(chat)).toEqual({ outcome: 'conflict' });
+    expect(await store.deleteChat(chat.identity)).toEqual({ outcome: 'conflict' });
   });
 
   it('removes all chats at once, and new ones come after', async () => {
