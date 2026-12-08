@@ -412,7 +412,9 @@ export class ChatStore {
     after: ListCursor | null = null,
     limit: number = CHAT_STORE_LIMITS.listPage,
   ): Promise<ChatOutcome<ChatOps['listPage']['value']>> {
-    const size = Math.min(Math.max(1, Math.floor(limit)), CHAT_STORE_LIMITS.listPage);
+    const size = Number.isFinite(limit)
+      ? Math.min(Math.max(1, Math.floor(limit)), CHAT_STORE_LIMITS.listPage)
+      : CHAT_STORE_LIMITS.listPage;
     return this.#ask('listPage', { workspace, after, limit: size });
   }
 
