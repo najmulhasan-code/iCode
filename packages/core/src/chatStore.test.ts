@@ -457,6 +457,46 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(await store.presence(mine)).toEqual({ outcome: 'done', value: { held: false } });
   });
 
+  it('makes a chat from another up to the end of a turn, which stays when the source goes', async () => {
+    const { store } = await open();
+    let source = done(await store.createChat(WORKSPACE));
+    source = done(await store.reserveTurn(source, start));
+    source = done(await store.finishTurn(source, end));
+    const second = turnStartBody({ turn: 1, user: 'more', request: REQUEST });
+    source = done(await store.reserveTurn(source, second));
+    source = done(
+      await store.finishTurn(
+        source,
+        turnEndBody({ turn: 1, outcome: 'reply', stopReason: 'end', text: 'yes' }),
+      ),
+    );
+    const op = ChatStore.newOperation();
+    const copy = done(await store.branchChat(source, 3, 10, op));
+    // Asked again, the same copy is given.
+    expect(done(await store.branchChat(source, 3, 20, op)).identity).toEqual(copy.identity);
+
+    expect(copy.identity.chat).not.toBe(source.identity.chat);
+    expect(copy.records.slice(1)).toEqual(source.records.slice(1, 3));
+    expect(copy.reading.display.map(({ kind }) => kind)).toEqual(['user', 'reply']);
+    done(await store.deleteChat(source.identity));
+    expect(done(await store.readChat(copy.identity.chat)).identity).toEqual(copy.identity);
+    expect(done(await store.listChats(WORKSPACE)).entries).toMatchObject([
+      { chat: copy.identity.chat, first: 'hello', turns: 1 },
+    ]);
+  });
+
+  it('makes no copy from a point that does not end a turn, or from a source that moved', async () => {
+    const { store } = await open();
+    let source = done(await store.createChat(WORKSPACE));
+    const read = source;
+    source = done(await store.reserveTurn(source, start));
+    expect(await store.branchChat(source, 2)).toEqual({ outcome: 'invalid' });
+    source = done(await store.finishTurn(source, end));
+    const stale = { ...source, identity: { ...source.identity, revision: read.identity.revision } };
+
+    expect(await store.branchChat(stale, 3)).toEqual({ outcome: 'conflict' });
+  });
+
   it('says so of a chat that is not there', async () => {
     const { store } = await open();
     expect(await store.readChat('b'.repeat(32))).toEqual({ outcome: 'missing' });
