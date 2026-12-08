@@ -114,6 +114,7 @@ describe.skipIf(!supported)('saving a conversation as it goes, on a real store',
     const full: SavingStore = {
       createChat: store.createChat.bind(store),
       reserveTurn: store.reserveTurn.bind(store),
+      takeOver: store.takeOver.bind(store),
       appendStep: () => Promise.resolve({ outcome: 'full' }),
       finishTurn: store.finishTurn.bind(store),
       writeBetween: store.writeBetween.bind(store),
@@ -137,6 +138,7 @@ describe.skipIf(!supported)('saving a conversation as it goes, on a real store',
     const refusing: SavingStore = {
       createChat: store.createChat.bind(store),
       reserveTurn: store.reserveTurn.bind(store),
+      takeOver: store.takeOver.bind(store),
       appendStep: (chat, step, notes, op) =>
         (step.index as number) < 2
           ? store.appendStep(chat, step, notes, op)
@@ -204,5 +206,26 @@ describe.skipIf(!supported)('saving a conversation as it goes, on a real store',
     await saver.step(done, {}, new Map());
     expect(saver.state).toBe('taken');
     expect(taken).toBe(1);
+  });
+
+  it('goes on in a chat read back, and takes over the turn another engine left open', async () => {
+    const { store, root } = await open();
+    const first = new ChatSaver({ store, workspace: WORKSPACE });
+    await first.begin({ user: 'fix it', request: REQUEST });
+    await first.step(done, {}, new Map([['a', 'x']]));
+    // The first engine stops without ending its turn. Another reads the chat.
+    const { store: other } = await open(root);
+    const seen = await read(other, first.chat);
+    const next = new ChatSaver({ store: other, workspace: WORKSPACE, from: seen });
+    await next.begin({ user: 'go on', request: REQUEST });
+    await next.step(done, {}, new Map([['a', 'x']]));
+    await next.finish({ outcome: 'reply', stopReason: 'end', text: 'Done.', kept: 1 });
+    const after = await read(other, first.chat);
+
+    expect(next.state).toBe('saving');
+    expect(next.chat).toBe(first.chat);
+    expect(after.reading.turns.map((turn) => turn.end?.outcome)).toEqual(['interrupted', 'reply']);
+    // Nothing remembered was written again: the chat held it already.
+    expect(after.records.filter((record) => record.t === 'note')).toHaveLength(1);
   });
 });

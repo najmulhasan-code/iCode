@@ -46,10 +46,15 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     replies: readonly ScriptedReply[],
     tools: readonly Tool[],
     openChats: ServerOptions['openChats'] = (at) => ChatStore.open({ root: at, workerFile }),
+    // The folder of an earlier connection, as after the editor restarts.
+    again?: string,
   ) {
-    const root = await mkdtemp(join(tmpdir(), 'icode-engine-saving-'));
-    roots.push(root);
+    const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
+    if (again === undefined) {
+      roots.push(root);
+    }
     const model = createScriptedModel(replies);
+    let made = 0;
     const received: Message[] = [];
     const logged: string[] = [];
     const waiters: (() => void)[] = [];
@@ -87,7 +92,10 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       },
       model,
       tools,
-      createConversationId: () => 'c1',
+      createConversationId: () => {
+        made += 1;
+        return `c${String(made)}`;
+      },
       info: { name: 'test-core', version: '0' },
       log: (text) => logged.push(text),
       openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0' }),
@@ -115,15 +123,12 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const initialized = await response(1);
     send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
     await response(2);
-    const chat = async (id: number, text: string) => {
-      send({
-        jsonrpc: '2.0',
-        id,
-        method: 'chat/send',
-        params: { conversationId: 'c1', text },
-      });
+    const ask = async (id: number, method: string, params?: unknown) => {
+      send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
       return response(id);
     };
+    const chat = (id: number, text: string, conversationId = 'c1') =>
+      ask(id, 'chat/send', { conversationId, text });
     return {
       root,
       model,
@@ -131,6 +136,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       logged,
       received,
       chat,
+      ask,
       end: async () => {
         send(null);
         await closed;
@@ -229,6 +235,67 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       result: { savedChats: { state: 'off', why: 'refused', reason: 'failed' } },
     });
     expect(await client.chat(3, 'Hello')).toMatchObject({ result: { stopReason: 'end' } });
+    expect(await client.ask(4, 'chats/list')).toMatchObject({ error: { code: -32012 } });
     await client.end();
+  });
+
+  it('lists a saved chat after a restart, opens it, and goes on saving into it', async () => {
+    const first = await connect([{ steps: [{ text: 'It says x.' }] }], []);
+    await first.chat(3, 'What is in a.ts?');
+    await first.end();
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], undefined, first.root);
+    const listed = await client.ask(10, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    const opened = await client.ask(11, 'chats/open', { chatId });
+    const again = await client.ask(12, 'chats/open', { chatId });
+    const sent = await client.chat(13, 'Sure?', 'c2');
+    await client.end();
+    const saved = await savedChat(client.root);
+
+    expect(listed).toMatchObject({
+      result: { chats: [{ chatId, title: 'What is in a.ts?', turns: 1 }] },
+    });
+    expect(opened).toMatchObject({
+      result: {
+        conversationId: 'c2',
+        entries: [
+          { kind: 'user', text: 'What is in a.ts?' },
+          { kind: 'reply', parts: [{ kind: 'text', text: 'It says x.' }], stopReason: 'end' },
+        ],
+        saving: { state: 'on' },
+      },
+    });
+    expect(again).toMatchObject({ error: { code: -32014, data: { conversationId: 'c2' } } });
+    expect(sent).toMatchObject({ result: { stopReason: 'end' } });
+    // The model was sent the saved turn before the new message.
+    expect(client.model.asked[0]?.messages.map(({ role }) => role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(saved.reading.display.map(({ kind }) => kind)).toEqual([
+      'user',
+      'reply',
+      'user',
+      'reply',
+    ]);
+  });
+
+  it('deletes a saved chat, and opens none that its list did not give', async () => {
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }], []);
+    await client.chat(3, 'Hello');
+    const unlisted = await client.ask(4, 'chats/open', { chatId: 'a'.repeat(32) });
+    const listed = await client.ask(5, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    const deleted = await client.ask(6, 'chats/delete', { chatId });
+    const after = await client.ask(7, 'chats/list');
+    const gone = await client.chat(8, 'Still there?');
+    await client.end();
+
+    expect(unlisted).toMatchObject({ error: { code: -32013, data: { why: 'missing' } } });
+    expect(deleted).toMatchObject({ result: {} });
+    expect(after).toMatchObject({ result: { chats: [] } });
+    // The conversation ended with its chat.
+    expect(gone).toMatchObject({ error: { code: -32006 } });
   });
 });
