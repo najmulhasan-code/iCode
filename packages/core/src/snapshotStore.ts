@@ -85,9 +85,11 @@ export const SNAPSHOT_KEEPING = {
 const HELD = join('refs', 'icode', 'held');
 
 /**
- * The name this engine holds its snapshots under: the machine, as a hash,
- * the number of the process, and a random part. Only an engine on the
- * same machine can be found to have ended.
+ * The name this engine holds its snapshots under: the machine, as a hash
+ * of its name, the number of the process, and a random part. Only an
+ * engine on the same machine can be found to have ended. When the name of
+ * the machine changes, what its earlier engines held counts as another
+ * machine's, and is kept for the stated idle time.
  */
 const MACHINE = createHash('sha256').update(hostname()).digest('hex').slice(0, 12);
 const HOLDER = `${MACHINE}-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
@@ -103,16 +105,20 @@ function runs(pid: number): boolean {
 }
 
 /**
- * Whether the engine of a holder name may still need its snapshots: it
- * took one within the stated time, and it runs or is on another machine.
- * A name of another form is nobody's.
+ * Whether the engine of a holder name may still need its snapshots. This
+ * engine always does. Another one does when it was heard of within the
+ * stated time, and runs or is on another machine. A name of another form
+ * is nobody's.
  */
 function stillHeld(name: string, lastMs: number, now: number): boolean {
+  if (name === HOLDER) {
+    return true;
+  }
   const found = /^([0-9a-f]{12})-(\d+)-[0-9a-f]{8}$/.exec(name);
   if (found === null || now - lastMs > SNAPSHOT_KEEPING.idleMs) {
     return false;
   }
-  return name === HOLDER || found[1] !== MACHINE || runs(Number(found[2]));
+  return found[1] !== MACHINE || runs(Number(found[2]));
 }
 
 /** The oldest version of the git program that keeps the person's settings out when told to. */
@@ -334,17 +340,65 @@ export class SnapshotStore {
   tidy(now: number = Date.now()): Promise<void> {
     return this.#alone(async () => {
       const held = join(this.#store, 'git', HELD);
+      // This engine runs: other engines are told so, and do not take the
+      // store for unused, even when it took no snapshot for long.
+      await this.#used();
+      const mine = join(held, HOLDER);
+      const stamp = new Date();
+      await utimes(mine, stamp, stamp).catch(() => undefined);
       let holders: string[] = [];
       try {
         holders = await readdir(held);
       } catch {
         // Nothing is held.
       }
+      const kept: string[] = [];
       for (const name of holders) {
         const path = join(held, name);
-        // A folder takes the time of the last file made in it.
-        if (!stillHeld(name, (await lstat(path)).mtimeMs, now)) {
-          await rm(path, { recursive: true, force: true });
+        try {
+          // A folder takes the time of the last file made in it.
+          if (stillHeld(name, (await lstat(path)).mtimeMs, now)) {
+            kept.push(path);
+          } else {
+            await rm(path, { recursive: true, force: true });
+          }
+        } catch {
+          // Let go meanwhile by another engine.
+        }
+      }
+      // A reference that names nothing the store has would stop the
+      // removal below: it holds nothing, and goes.
+      const refs: { path: string; id: string }[] = [];
+      for (const folder of kept) {
+        let files: string[];
+        try {
+          files = await readdir(folder);
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          const path = join(folder, file);
+          const id = await readFile(path, 'utf8').then(
+            (text) => text.trim(),
+            () => '',
+          );
+          refs.push({ path, id });
+        }
+      }
+      const answers =
+        refs.length === 0
+          ? []
+          : (
+              await this.#run(
+                ['cat-file', '--batch-check=%(objectname)'],
+                refs.map(({ id }) => `${isId(id) ? id : 'none'}\n`).join(''),
+              )
+            )
+              .toString('utf8')
+              .split('\n');
+      for (const [at, { path, id }] of refs.entries()) {
+        if (!isId(id) || answers[at] !== id) {
+          await rm(path, { force: true });
         }
       }
       await this.#run([

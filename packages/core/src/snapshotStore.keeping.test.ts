@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+﻿import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -44,12 +44,11 @@ async function setup() {
   const git = (args: string[], input?: string): string =>
     execFileSync('git', [`--git-dir=${join(storeAt, 'git')}`, ...args], {
       input,
+      // As the store runs it: no settings of the person.
       env: {
         ...process.env,
-        GIT_AUTHOR_NAME: 'test',
-        GIT_AUTHOR_EMAIL: '',
-        GIT_COMMITTER_NAME: 'test',
-        GIT_COMMITTER_EMAIL: '',
+        GIT_CONFIG_GLOBAL: join(storeAt, 'config'),
+        GIT_CONFIG_NOSYSTEM: '1',
       },
     })
       .toString('utf8')
@@ -66,7 +65,9 @@ async function setup() {
   const heldBy = (name: string, content: string): string => {
     const blob = git(['hash-object', '-w', '--stdin'], content);
     const tree = git(['mktree'], `100644 blob ${blob}\tonly.txt\n`);
-    git(['update-ref', `${HELD}${name}/${tree}`, tree]);
+    // Written as the store writes its own.
+    mkdirSync(join(storeAt, 'git', HELD, name), { recursive: true });
+    writeFileSync(join(storeAt, 'git', HELD, name, tree), `${tree}\n`);
     return blob;
   };
   const holders = (): string[] =>
@@ -151,19 +152,65 @@ describe('what a store keeps is let go again', () => {
     expect(work.has(blob)).toBe(false);
   });
 
-  it('keeps what the folder holds now, which no snapshot may hold', SLOW, async () => {
+  it(
+    'keeps its own snapshots when it took none for long, and says it still runs',
+    SLOW,
+    async () => {
+      const work = await setup();
+      writeFileSync(join(work.folder, 'a.txt'), 'first\n');
+      const first = await work.store.take();
+      writeFileSync(join(work.folder, 'a.txt'), 'second\n');
+      const second = await work.store.take();
+      const old = new Date(Date.now() - SNAPSHOT_KEEPING.idleMs - DAY);
+      const mine = join(work.storeAt, 'git', HELD, work.holders()[0] ?? '');
+      for (const one of [join(work.storeAt, 'used'), mine]) {
+        utimesSync(one, old, old);
+      }
+
+      await work.store.tidy(Date.now() + SNAPSHOT_KEEPING.idleMs + 2 * DAY);
+
+      expect(work.holders()).toHaveLength(1);
+      expect(work.has(work.store.idOf(Buffer.from('first\n')))).toBe(true);
+      for (const one of [join(work.storeAt, 'used'), mine]) {
+        expect(Date.now() - statSync(one).mtimeMs).toBeLessThan(DAY);
+      }
+      const back = await work.store.restore(first, second);
+      expect(back.map(({ state }) => state)).toEqual(['restored']);
+    },
+  );
+
+  it('keeps what the folder holds now, when no snapshot is held', SLOW, async () => {
     const work = await setup();
     writeFileSync(join(work.folder, 'a.txt'), 'now\n');
     await work.store.take();
-    // Every holder is let go, this engine's too, after the idle time.
-    await work.store.tidy(Date.now() + SNAPSHOT_KEEPING.idleMs + 2 * DAY);
+    rmSync(join(work.storeAt, 'git', HELD), { recursive: true });
 
-    expect(work.holders()).toHaveLength(0);
+    await work.store.tidy(Date.now() + 2 * DAY);
+
     expect(work.has(work.store.idOf(Buffer.from('now\n')))).toBe(true);
-    // And snapshots go on.
     writeFileSync(join(work.folder, 'a.txt'), 'later\n');
     expect((await work.store.take()).id).toMatch(/^[0-9a-f]{40,64}$/);
   });
+
+  it(
+    'lets go of a reference that names nothing, and still removes what nothing holds',
+    SLOW,
+    async () => {
+      const work = await setup();
+      await work.store.take();
+      const name = `${MACHINE}-${String(process.pid)}-0123abcd`;
+      mkdirSync(join(work.storeAt, 'git', HELD, name), { recursive: true });
+      writeFileSync(join(work.storeAt, 'git', HELD, name, 'f'.repeat(40)), `${'f'.repeat(40)}\n`);
+      writeFileSync(join(work.storeAt, 'git', HELD, name, 'e'.repeat(40)), '');
+      const blob = work.heldBy(`${MACHINE}-${String(endedPid())}-0123abcd`, 'let go\n');
+
+      await work.store.tidy(Date.now() + 2 * DAY);
+
+      expect(existsSync(join(work.storeAt, 'git', HELD, name, 'f'.repeat(40)))).toBe(false);
+      expect(existsSync(join(work.storeAt, 'git', HELD, name, 'e'.repeat(40)))).toBe(false);
+      expect(work.has(blob)).toBe(false);
+    },
+  );
 
   it.skipIf(process.platform === 'win32')('is readable by this user only', SLOW, async () => {
     const work = await setup();
