@@ -156,12 +156,15 @@ export interface ListCursor {
 
 /**
  * - `reserve`: starts a turn; no turn may be open. A new token is made.
- * - `note`: adds a note to the open turn; the token must be the turn's.
+ * - `note`: adds records to the open turn, its steps and notes; the token
+ *   must be the turn's.
  * - `finish`: ends the open turn; the token must be the turn's. It is cleared.
  * - `takeOver`: ends the open turn as interrupted and starts a new one;
  *   the token must be the one that was seen. A new token is made.
+ * - `between`: adds records while no turn is open, such as a note to tell
+ *   with the next message; no token is given or made.
  */
-export type TurnKind = 'reserve' | 'note' | 'finish' | 'takeOver';
+export type TurnKind = 'reserve' | 'note' | 'finish' | 'takeOver' | 'between';
 
 export interface TurnWrite {
   readonly kind: TurnKind;
@@ -489,15 +492,53 @@ export class ChatStore {
   }
 
   /**
+   * Adds a step to the turn this engine holds, with the notes it set, in
+   * one transaction: a step is never stored without what it noted.
+   */
+  appendStep(
+    chat: CheckedChat,
+    step: Readonly<Record<string, unknown>>,
+    notes: readonly Readonly<Record<string, unknown>>[] = [],
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    const lines: JournalLine[] = [
+      ['step', step],
+      ...notes.map((note): JournalLine => ['note', note]),
+    ];
+    return this.#write('note', chat, lines, op, false);
+  }
+
+  /**
    * Ends the turn this engine holds. The turn is saved when this is done.
    * It may use the room kept in reserve: load never stops a turn ending.
+   *
+   * @param stopped Given when saving stops for good with this turn: the
+   *   line that says why, stored after the end in the same transaction.
    */
   finishTurn(
     chat: CheckedChat,
     end: Readonly<Record<string, unknown>>,
     op: string = ChatStore.newOperation(),
+    stopped?: Readonly<Record<string, unknown>>,
   ): Promise<ChatOutcome<CheckedChat>> {
-    return this.#write('finish', chat, [['turn-end', end]], op, true);
+    const lines: JournalLine[] = [['turn-end', end]];
+    if (stopped !== undefined) {
+      lines.push(['stopped', stopped]);
+    }
+    return this.#write('finish', chat, lines, op, true);
+  }
+
+  /**
+   * Adds records while no turn is open: a note to tell with the next
+   * message, or the line that says saving stopped. Refused as a conflict
+   * when the chat moved since it was read, or a turn is open.
+   */
+  writeBetween(
+    chat: CheckedChat,
+    lines: readonly JournalLine[],
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('between', chat, lines, op, false);
   }
 
   /**
@@ -678,11 +719,16 @@ export class ChatStore {
     // A turn is written only by the engine that holds its token, started
     // only when none is open, and taken over only as a read saw it.
     if (
-      (kind === 'reserve' && chat.seen !== null) ||
+      ((kind === 'reserve' || kind === 'between') && chat.seen !== null) ||
       ((kind === 'note' || kind === 'finish') && chat.token === null) ||
       (kind === 'takeOver' && chat.seen === null)
     ) {
       return { outcome: 'conflict' };
+    }
+    // Between turns no turn is begun or ended: that would leave one open
+    // without a token, or end one that no engine holds.
+    if (kind === 'between' && given.some(([t]) => t === 'turn-start' || t === 'turn-end')) {
+      return { outcome: 'invalid' };
     }
     const records = [...chat.records];
     const lines: JournalLine[] = [];

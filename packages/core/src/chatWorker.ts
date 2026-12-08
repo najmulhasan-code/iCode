@@ -202,8 +202,8 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
     }
     const now = current(chats, identity.chat);
     const held =
-      kind === 'reserve'
-        ? now.token === null
+      kind === 'reserve' || kind === 'between'
+        ? now.token === null && token === null
         : kind === 'takeOver'
           ? now.token !== null && seen !== null && seenOf(now.token) === seen
           : token !== null && now.token === token;
@@ -239,7 +239,11 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
       }
     }
     const next =
-      kind === 'finish' ? null : kind === 'note' ? token : randomBytes(16).toString('hex');
+      kind === 'finish' || kind === 'between'
+        ? null
+        : kind === 'note'
+          ? token
+          : randomBytes(16).toString('hex');
     const ended = kind === 'finish' || kind === 'takeOver' ? 1 : 0;
     // For the list: the beginning of the first thing the person wrote.
     const user = lines.find(([t]) => t === 'turn-start')?.[1].user;
