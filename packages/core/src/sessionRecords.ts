@@ -1,10 +1,15 @@
 import {
   type ContextSize,
   MAX_ELAPSED_MS,
+  MAX_TOOL_OUTPUT_CHARS,
+  MAX_TOOL_WORDS,
   type StopReason,
+  TOOL_STATES,
   type ThinkingNote,
   type TokenUsage,
+  type ToolState,
 } from '@icode/protocol';
+import { userMessage } from './conversation.js';
 import { endpointId } from './endpoint.js';
 import {
   EMPTY_STATE,
@@ -22,6 +27,7 @@ import {
   sourceOf,
   textMessage,
 } from './model.js';
+import { type ToolRequest, toolRequestsOf } from './tools.js';
 
 // What the lines of a session's journal hold, in format 1, and how a session
 // is rebuilt from them. Two things are rebuilt, and they differ on purpose:
@@ -39,10 +45,13 @@ import {
 // another member means. Within format 1 such a value is damage.
 //
 // A journal is as sensitive as the conversation it holds. It holds what the
-// person wrote, the replies with the provider's own blocks, and the address
-// the requests went to, whose host and path may themselves be private. It
-// never holds a key or a header. Of what is rebuilt here only the display
-// may leave the core: the provider's blocks stay in it.
+// person wrote, the replies with the provider's own blocks, the address the
+// requests went to, whose host and path may themselves be private, and what
+// the tools gave the model: the contents of files and what commands wrote.
+// It never holds a key or a header that the core sends, but a file or a
+// command's output that a tool read can hold a secret, so a journal is as
+// private as the project it came from. Of what is rebuilt here only the
+// display may leave the core: the provider's blocks stay in it.
 //
 // A turn is one message of the person and the reply to it, as the core runs
 // it. A message that never reached the core, such as one refused because no
@@ -88,7 +97,47 @@ export interface TurnStart extends Timed {
   /** What the person wrote, exactly. */
   readonly user: string;
   readonly request: RequestDescription;
+  /** The notes told before what the person wrote, in order, as `userMessage` takes them. */
+  readonly notes?: readonly string[];
+  /** How many of the notes were waiting from before. The rest held for this message alone. */
+  readonly pending?: number;
+  /** The message joined the results that ended the kept turn before it. */
+  readonly joins?: true;
 }
+
+/** What the person was shown of one tool request, as the panel was sent it. */
+export interface ToolFact {
+  readonly key: string;
+  readonly name: string;
+  readonly target?: string;
+  readonly state: ToolState;
+  readonly summary?: string;
+  readonly output?: string;
+}
+
+/**
+ * One message a turn added after the person's: a reply of the model, or the
+ * results of the tools that reply asked for. Written the moment it is
+ * complete, so that a turn is on disk up to its last whole step.
+ */
+export interface Step extends Timed {
+  readonly turn: number;
+  /** From 0 within the turn, with no gap. */
+  readonly index: number;
+  readonly message: ChatMessage;
+  /** The thinking of a reply, for the display. */
+  readonly thinking?: readonly ThinkingNote[];
+  /** On a step of results: what the person was shown of each request. */
+  readonly tools?: readonly ToolFact[];
+}
+
+/**
+ * The result given to a request whose tool was asked for and never
+ * answered in the file: the turn ended, or its writer stopped, while it may
+ * have run. Every reader gives the same words.
+ */
+export const NOT_KNOWN_RESULT =
+  'The turn ended while this tool may have been running. What it had done until then is not known.';
 
 /** What the core measured for a turn, each part known or left out. */
 interface Measured {
@@ -112,7 +161,11 @@ export const SAVING_STOPPED = ['setting', 'too-large'] as const;
  */
 export type SavingStopped = (typeof SAVING_STOPPED)[number];
 
-/** How a turn ended. */
+/**
+ * How a turn ended. `kept`, on a turn that wrote steps, is how many of its
+ * steps the conversation kept: 0 when it kept none of the turn. Such a turn
+ * holds no `parts`: its steps are the reply.
+ */
 export type TurnEnd =
   /**
    * The model answered. `text` is what was written to the person. The
@@ -134,6 +187,7 @@ export type TurnEnd =
       readonly model?: string;
       /** Set when another model than the one asked for wrote the reply or part of it. */
       readonly rerouted?: true;
+      readonly kept?: number;
     } & Measured &
       Timed)
   /**
@@ -145,6 +199,7 @@ export type TurnEnd =
       readonly outcome: 'failed';
       readonly kind: string;
       readonly text: string;
+      readonly kept?: number;
     } & Measured &
       Timed)
   /**
@@ -159,6 +214,7 @@ export type TurnEnd =
       readonly outcome: 'interrupted';
       readonly why: 'core-stopped' | 'copied';
       readonly text?: string;
+      readonly kept?: number;
     } & Measured &
       Timed)
   /**
@@ -280,6 +336,26 @@ export function turnEndBody(end: TurnEnd): Readonly<Record<string, unknown>> {
   );
 }
 
+/**
+ * The body of the line that holds one step of a turn.
+ *
+ * @throws SessionRecordError when it would not be read back, or holds an
+ *   address that is not in its one written form.
+ */
+export function stepBody(step: Step): Readonly<Record<string, unknown>> {
+  return checkedBody(step, readStep, (read) =>
+    read.message.parts.map((part) => sourceOf(part)?.endpoint),
+  );
+}
+
+/** The body of the line that keeps a note to tell the model with the next message. */
+export function pendingBody(text: string): Readonly<Record<string, unknown>> {
+  if (text === '') {
+    throw new SessionRecordError('a note to tell is empty');
+  }
+  return { text };
+}
+
 function readAt(body: Readonly<Record<string, unknown>>): Timed | string {
   if (body.at === undefined) {
     return {};
@@ -327,7 +403,63 @@ export function readTurnStart(body: Readonly<Record<string, unknown>>): TurnStar
   if (typeof timed === 'string') {
     return timed;
   }
-  return { turn: body.turn, user: body.user, request, ...timed };
+  let notes: string[] | undefined;
+  if (body.notes !== undefined) {
+    if (!Array.isArray(body.notes)) {
+      return 'the notes of a turn are not a list';
+    }
+    notes = [];
+    for (const note of body.notes as unknown[]) {
+      if (typeof note !== 'string') {
+        return 'a note of a turn is not text';
+      }
+      notes.push(note);
+    }
+  }
+  if (
+    body.pending !== undefined &&
+    (!isCount(body.pending) || body.pending > (notes?.length ?? 0))
+  ) {
+    return 'a turn tells more waiting notes than it has';
+  }
+  if (body.joins !== undefined && body.joins !== true) {
+    return 'a turn says in an unknown way that it joins the results before it';
+  }
+  return known({
+    turn: body.turn,
+    user: body.user,
+    request,
+    notes,
+    pending: body.pending === 0 ? undefined : body.pending,
+    joins: body.joins === true ? (true as const) : undefined,
+    ...timed,
+  });
+}
+
+function readToolRequest(value: unknown): ToolRequest | string {
+  if (!isObject(value) || typeof value.key !== 'string' || value.key === '') {
+    return 'a tool request has no key';
+  }
+  if (value.providerId !== undefined && typeof value.providerId !== 'string') {
+    return 'the id a provider gave a tool request is not text';
+  }
+  if (typeof value.name !== 'string' || typeof value.rawInput !== 'string') {
+    return 'a tool request has no name or no input as written';
+  }
+  const base = {
+    key: value.key,
+    ...known({ providerId: value.providerId }),
+    name: value.name,
+    rawInput: value.rawInput,
+  };
+  if (value.state === 'valid' && isObject(value.input)) {
+    return { ...base, state: 'valid', input: value.input };
+  }
+  if (value.state === 'invalid' && typeof value.problem === 'string') {
+    return { ...base, state: 'invalid', problem: value.problem };
+  }
+  // A request that was cut off never stands in a conversation.
+  return 'a tool request is neither whole nor said to be wrong';
 }
 
 function readPart(value: unknown): MessagePart | string {
@@ -362,7 +494,137 @@ function readPart(value: unknown): MessagePart | string {
   if (value.kind === 'provider' && source !== undefined) {
     return { kind: 'provider', source };
   }
+  if (value.kind === 'tool-request') {
+    const request = readToolRequest(value.request);
+    if (typeof request === 'string') {
+      return request;
+    }
+    return source === undefined
+      ? { kind: 'tool-request', request }
+      : { kind: 'tool-request', request, source };
+  }
+  if (value.kind === 'tool-result' && source === undefined) {
+    const result = value.result;
+    if (
+      !isObject(result) ||
+      typeof result.requestKey !== 'string' ||
+      result.requestKey === '' ||
+      typeof result.content !== 'string' ||
+      typeof result.failed !== 'boolean'
+    ) {
+      return 'a tool result does not say what it answers, what it holds and whether it failed';
+    }
+    return {
+      kind: 'tool-result',
+      result: { requestKey: result.requestKey, content: result.content, failed: result.failed },
+    };
+  }
   return 'a part of a reply is of no known kind';
+}
+
+/** Whether a text can be words of a tool row, as the panel takes them. */
+function isToolWords(value: unknown): value is string | undefined {
+  return (
+    value === undefined ||
+    (typeof value === 'string' && value.length <= MAX_TOOL_WORDS && !/[\r\n]/.test(value))
+  );
+}
+
+function readToolFact(value: unknown): ToolFact | string {
+  if (!isObject(value) || typeof value.key !== 'string' || value.key === '') {
+    return 'a tool row names no request';
+  }
+  if (typeof value.name !== 'string' || !/^[A-Za-z0-9_]{1,64}$/.test(value.name)) {
+    return 'a tool row names no tool';
+  }
+  if (!TOOL_STATES.includes(value.state as ToolState)) {
+    return 'a tool row does not say how the tool ended';
+  }
+  if (!isToolWords(value.target) || !isToolWords(value.summary)) {
+    return 'the words of a tool row are not words a row may have';
+  }
+  if (
+    value.output !== undefined &&
+    (typeof value.output !== 'string' || value.output.length > MAX_TOOL_OUTPUT_CHARS)
+  ) {
+    return 'the output of a tool row is not output a row may have';
+  }
+  return known({
+    key: value.key,
+    name: value.name,
+    target: value.target,
+    state: value.state as ToolState,
+    summary: value.summary,
+    output: value.output,
+  });
+}
+
+/**
+ * Reads the body of a step, or says why it is not one. What a step holds on
+ * its own is checked here; how it follows the steps before it is checked
+ * where a session is read.
+ */
+export function readStep(body: Readonly<Record<string, unknown>>): Step | string {
+  if (!isCount(body.turn) || !isCount(body.index)) {
+    return 'a step does not say its turn and its place';
+  }
+  const message = body.message;
+  if (!isObject(message) || (message.role !== 'user' && message.role !== 'assistant')) {
+    return 'a step holds no message';
+  }
+  if (!Array.isArray(message.parts) || message.parts.length === 0) {
+    return 'the message of a step has no parts';
+  }
+  const parts: MessagePart[] = [];
+  for (const item of message.parts as unknown[]) {
+    const part = readPart(item);
+    if (typeof part === 'string') {
+      return part;
+    }
+    parts.push(part);
+  }
+  const results = parts.filter((part) => part.kind === 'tool-result');
+  if (message.role === 'assistant' && results.length > 0) {
+    return "a reply of the model holds a tool's result";
+  }
+  if (message.role === 'user' && results.length !== parts.length) {
+    return 'a step of results holds more than results';
+  }
+  const measured = readMeasured(body);
+  if (typeof measured === 'string') {
+    return measured;
+  }
+  if (measured.elapsedMs !== undefined) {
+    return 'a step says how long a turn took';
+  }
+  let tools: ToolFact[] | undefined;
+  if (body.tools !== undefined) {
+    if (message.role !== 'user' || !Array.isArray(body.tools)) {
+      return 'tool rows stand outside a step of results';
+    }
+    const keys = new Set(
+      parts.flatMap((part) => (part.kind === 'tool-result' ? [part.result.requestKey] : [])),
+    );
+    tools = [];
+    for (const item of body.tools as unknown[]) {
+      const fact = readToolFact(item);
+      if (typeof fact === 'string') {
+        return fact;
+      }
+      if (!keys.has(fact.key)) {
+        return 'a tool row names a request this step does not answer';
+      }
+      tools.push(fact);
+    }
+  }
+  return known({
+    turn: body.turn,
+    index: body.index,
+    message: { role: message.role === 'user' ? ('user' as const) : ('assistant' as const), parts },
+    thinking: measured.thinking,
+    tools,
+    at: measured.at,
+  });
 }
 
 function readMeasured(body: Readonly<Record<string, unknown>>): (Measured & Timed) | string {
@@ -445,6 +707,9 @@ function readParts(
     if (typeof part === 'string') {
       return part;
     }
+    if (part.kind === 'tool-request' || part.kind === 'tool-result') {
+      return 'a reply kept whole holds a tool request or result: such a turn keeps steps';
+    }
     parts.push(part);
   }
   // The conversation keeps a turn only when its reply holds text, so a list
@@ -479,6 +744,10 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   if (typeof measured === 'string') {
     return measured;
   }
+  if (body.kept !== undefined && !isCount(body.kept)) {
+    return 'a turn does not say in a count how many of its steps were kept';
+  }
+  const kept = body.kept;
   if (body.outcome === 'interrupted') {
     if (body.why !== 'core-stopped' && body.why !== 'copied') {
       return 'an interrupted turn does not say why';
@@ -490,7 +759,7 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
       turn,
       outcome: 'interrupted',
       why: body.why,
-      ...known({ text: body.text }),
+      ...known({ text: body.text, kept }),
       ...measured,
     };
   }
@@ -499,7 +768,14 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   }
   if (body.outcome === 'failed') {
     return typeof body.kind === 'string' && body.kind !== ''
-      ? { turn, outcome: 'failed', kind: body.kind, text: body.text, ...measured }
+      ? {
+          turn,
+          outcome: 'failed',
+          kind: body.kind,
+          text: body.text,
+          ...known({ kept }),
+          ...measured,
+        }
       : 'a failed turn does not say what failed';
   }
   if (body.outcome !== 'reply') {
@@ -510,13 +786,16 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   }
   const stopReason = body.stopReason as StopReason;
   let parts: readonly MessagePart[] | undefined;
+  if (body.parts !== undefined && kept !== undefined) {
+    return 'a turn kept by its steps also holds a reply whole';
+  }
   if (body.parts !== undefined) {
     const read = readParts(body.parts, stopReason, body.text);
     if (typeof read === 'string') {
       return read;
     }
     parts = read;
-  } else if (stopReason === 'cancelled' && body.text.trim() !== '') {
+  } else if (stopReason === 'cancelled' && body.text.trim() !== '' && kept === undefined) {
     return 'a reply that was stopped after it wrote text is not kept';
   }
   if (body.model !== undefined && !isName(body.model)) {
@@ -534,7 +813,9 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   // ended by itself or at its limit, written by that model alone.
   if (
     counts.context !== undefined &&
-    (parts === undefined || stopReason === 'cancelled' || body.rerouted === true)
+    ((parts === undefined && !(kept !== undefined && kept > 0)) ||
+      stopReason === 'cancelled' ||
+      body.rerouted === true)
   ) {
     return 'a reply has a context size that its counts cannot give';
   }
@@ -546,6 +827,7 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
     parts,
     model: body.model,
     rerouted: body.rerouted === true ? (true as const) : undefined,
+    kept,
     ...counts,
     ...measured,
   });
@@ -594,7 +876,9 @@ export type DisplayEntry =
       readonly turn: number;
       readonly notice: 'not-saved';
       readonly why: SavingStopped;
-    };
+    }
+  /** A tool the model asked for in a step, as the person was shown it. */
+  | ({ readonly kind: 'tool'; readonly turn: number } & ToolFact);
 
 /** How a file ends, when its last line says so. */
 export type SessionEnd =
@@ -608,8 +892,10 @@ export interface SessionReading {
   readonly file: string;
   /** The conversation the model gets: the kept turns, in order, as they were stored. */
   readonly messages: readonly ChatMessage[];
-  /** The number of the turn each pair of messages came from. */
-  readonly keptTurns: readonly number[];
+  /** The number of the turn each message came from, one for each message. */
+  readonly turnOf: readonly number[];
+  /** The notes to tell the model with the next message of the person, in order. */
+  readonly pending: readonly string[];
   /** What the adapters remember about the conversation, each key as last written. */
   readonly memory: ReadonlyMap<string, string>;
   /** The turns up to this one go to the model as their text only. */
@@ -617,7 +903,11 @@ export interface SessionReading {
   /** What a person is shown. */
   readonly display: readonly DisplayEntry[];
   /** Every turn as it was recorded, so that nothing recorded is out of reach. */
-  readonly turns: readonly { readonly start: TurnStart; readonly end?: TurnEnd }[];
+  readonly turns: readonly {
+    readonly start: TurnStart;
+    readonly steps: readonly Step[];
+    readonly end?: TurnEnd;
+  }[];
   /** A turn that started and has no end in the file. */
   readonly open?: TurnStart;
   /**
@@ -650,10 +940,11 @@ export interface SessionReading {
  */
 export function readSession(records: readonly JournalRecord[]): SessionReading | string {
   const messages: ChatMessage[] = [];
-  const keptTurns: number[] = [];
+  const turnOf: number[] = [];
+  const pending: string[] = [];
   const memory = new Map<string, string>();
   const display: DisplayEntry[] = [];
-  const turns: { start: TurnStart; end?: TurnEnd }[] = [];
+  const turns: { start: TurnStart; steps: Step[]; end?: TurnEnd }[] = [];
   let file: string | undefined;
   let textOnlyThrough: number | undefined;
   let open: TurnStart | undefined;
@@ -662,6 +953,72 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   let lastAt: number | undefined;
   let damage: string | undefined;
   let state = EMPTY_STATE;
+
+  /**
+   * Keeps a turn that wrote steps: the person's message as the turn sent
+   * it, then its first `count` steps. A turn that joined the results before
+   * it takes their place.
+   */
+  const keepSteps = (
+    start: TurnStart,
+    steps: readonly Step[],
+    count: number,
+  ): string | undefined => {
+    const added = steps.slice(0, count).map((step) => step.message);
+    const last = added.at(-1);
+    if (last?.role === 'assistant' && toolRequestsOf(last.parts).length > 0) {
+      return 'the kept steps of a turn end with requests that have no results';
+    }
+    const before = messages.at(-1);
+    if (start.joins === true && before?.role !== 'user') {
+      return 'a turn joins results that are not there';
+    }
+    const told = start.pending ?? 0;
+    const notes = start.notes ?? [];
+    if (notes.slice(0, told).some((note, place) => note !== pending[place])) {
+      return 'a turn tells waiting notes that were not waiting';
+    }
+    pending.splice(0, told);
+    if (start.joins === true) {
+      messages.pop();
+      turnOf.pop();
+    }
+    const user = userMessage(start.joins === true ? before : undefined, notes, start.user);
+    for (const message of [user, ...added]) {
+      messages.push(message);
+      turnOf.push(start.turn);
+    }
+    return undefined;
+  };
+
+  /**
+   * The steps of a turn whose end does not say what was kept: a turn that
+   * acted is kept whole, and a request that has no results is answered as
+   * one whose outcome is not known.
+   */
+  const keepWhatActed = (start: TurnStart, steps: readonly Step[]): string | undefined => {
+    const last = steps.at(-1)?.message;
+    const asked = last?.role === 'assistant' ? toolRequestsOf(last.parts) : [];
+    const acted = asked.length > 0 || steps.some((step) => step.message.role === 'user');
+    if (!acted) {
+      return undefined;
+    }
+    const answered: Step[] = [...steps];
+    if (asked.length > 0) {
+      answered.push({
+        turn: start.turn,
+        index: steps.length,
+        message: {
+          role: 'user',
+          parts: asked.map((request) => ({
+            kind: 'tool-result' as const,
+            result: { requestKey: request.key, content: NOT_KNOWN_RESULT, failed: true },
+          })),
+        },
+      });
+    }
+    return keepSteps(start, answered, answered.length);
+  };
 
   /** Takes one line in, or says why it cannot be one of a session. */
   const take = ({ t, body }: JournalRecord): string | undefined => {
@@ -682,7 +1039,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
         return start;
       }
       open = start;
-      turns.push({ start });
+      turns.push({ start, steps: [] });
       display.push(
         known({ kind: 'user' as const, turn: start.turn, text: start.user, at: start.at }),
       );
@@ -698,16 +1055,37 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       }
       last.end = ended;
       const user = open.user;
+      const started = open;
       open = undefined;
+      const { steps } = last;
+      if (ended.outcome !== 'not-saved' && (ended.kept !== undefined || steps.length > 0)) {
+        if (ended.kept !== undefined && ended.kept > steps.length) {
+          return 'a turn says it kept more steps than it wrote';
+        }
+        if (ended.kept === undefined && ended.outcome !== 'interrupted') {
+          return 'a turn that wrote steps does not say how many were kept';
+        }
+        const kept =
+          ended.kept === undefined
+            ? keepWhatActed(started, steps)
+            : ended.kept > 0
+              ? keepSteps(started, steps, ended.kept)
+              : undefined;
+        if (kept !== undefined) {
+          return kept;
+        }
+      }
       if (ended.outcome === 'not-saved') {
         display.push({ kind: 'notice', turn: ended.turn, notice: 'not-saved', why: ended.why });
       } else {
         lastAt = later(lastAt, ended.at);
         const { elapsedMs, thinking } = ended;
-        if (ended.outcome === 'reply') {
+        if (ended.outcome === 'reply' && steps.length > 0) {
+          // The steps were shown as they came; the end adds nothing to read.
+        } else if (ended.outcome === 'reply') {
           if (ended.parts !== undefined) {
             messages.push(textMessage('user', user), { role: 'assistant', parts: ended.parts });
-            keptTurns.push(ended.turn);
+            turnOf.push(ended.turn, ended.turn);
           }
           display.push(
             known({
@@ -723,7 +1101,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
           // What was written and thought before the turn broke off stays readable.
           const text = ended.text ?? '';
           const thought = thinking !== undefined && thinking.length > 0;
-          if (text !== '' || thought) {
+          if (steps.length === 0 && (text !== '' || thought)) {
             display.push(
               known({
                 kind: 'reply' as const,
@@ -755,6 +1133,62 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       } else if (context !== undefined) {
         context = 'unavailable';
       }
+    } else if (t === 'step') {
+      const step = readStep(body);
+      if (typeof step === 'string') {
+        return step;
+      }
+      const turn = turns.at(-1);
+      if (open === undefined || turn === undefined || step.turn !== open.turn) {
+        return 'a step stands outside the turn it belongs to';
+      }
+      if (step.index !== turn.steps.length) {
+        return 'a step does not follow the one before it';
+      }
+      const before = turn.steps.at(-1)?.message;
+      if (step.message.role !== (before?.role === 'assistant' ? 'user' : 'assistant')) {
+        return 'the steps of a turn do not take turns between the model and the results';
+      }
+      if (before !== undefined) {
+        const asked = before.role === 'assistant' ? toolRequestsOf(before.parts) : [];
+        if (before.role === 'assistant' && asked.length === 0) {
+          return 'a step follows a reply that asked for no tool';
+        }
+        const answered = step.message.parts.flatMap((part) =>
+          part.kind === 'tool-result' ? [part.result.requestKey] : [],
+        );
+        if (
+          step.message.role === 'user' &&
+          (answered.length !== asked.length ||
+            answered.some((key, place) => key !== asked[place]?.key))
+        ) {
+          return 'a step of results does not answer the requests before it, in their order';
+        }
+      }
+      turn.steps.push(step);
+      lastAt = later(lastAt, step.at);
+      if (step.message.role === 'assistant') {
+        const text = messageText(step.message);
+        const thought = step.thinking !== undefined && step.thinking.length > 0;
+        if (text !== '' || thought) {
+          display.push(
+            known({
+              kind: 'reply' as const,
+              turn: step.turn,
+              text,
+              thinking: thought ? step.thinking : undefined,
+            }),
+          );
+        }
+      }
+      for (const fact of step.tools ?? []) {
+        display.push({ kind: 'tool', turn: step.turn, ...fact });
+      }
+    } else if (t === 'pending') {
+      if (typeof body.text !== 'string' || body.text === '') {
+        return 'a note to tell holds no text';
+      }
+      pending.push(body.text);
     } else if (t === 'note') {
       // A note is something an adapter remembers, and nothing else. A value
       // of nothing takes the note away.
@@ -805,6 +1239,12 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   if (unended !== undefined && context !== undefined) {
     context = 'unavailable';
   }
+  if (unended !== undefined && damage === undefined) {
+    // What it did is not taken back by its having no end: a turn that acted
+    // is given to the model with every request answered.
+    const steps = turns.at(-1)?.steps ?? [];
+    damage = keepWhatActed(unended, steps);
+  }
   if (unended !== undefined) {
     // A turn with no end. After a line that said saving stopped, its outcome
     // was not saved. Otherwise the file does not say what became of it.
@@ -817,7 +1257,8 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   return known({
     file,
     messages,
-    keptTurns,
+    turnOf,
+    pending,
     memory,
     textOnlyThrough,
     display,
@@ -841,9 +1282,30 @@ export function messagesForRequest(reading: SessionReading): readonly ChatMessag
     return reading.messages;
   }
   return reading.messages.map((message, index) => {
-    const turn = reading.keptTurns[Math.floor(index / 2)];
+    const turn = reading.turnOf[index];
     return message.role === 'assistant' && turn !== undefined && turn <= through
-      ? textMessage('assistant', messageText(message))
+      ? asText(message)
       : message;
   });
+}
+
+/**
+ * A reply as its text, for a model that did not write it: the text in one
+ * part, then its tool requests, each without the provider's own block, so
+ * that every result that follows still has its request. Blocks only one
+ * provider reads, such as its thinking, are left out.
+ */
+function asText(message: ChatMessage): ChatMessage {
+  const requests = toolRequestsOf(message.parts);
+  if (requests.length === 0) {
+    return textMessage('assistant', messageText(message));
+  }
+  const text = messageText(message);
+  return {
+    role: 'assistant',
+    parts: [
+      ...(text === '' ? [] : [{ kind: 'text' as const, text }]),
+      ...requests.map((request) => ({ kind: 'tool-request' as const, request })),
+    ],
+  };
 }
