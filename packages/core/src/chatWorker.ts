@@ -196,14 +196,15 @@ function createChat(chats: ChatDb, args: ChatOps['createChat']['args']): ChatIde
 function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
   const { kind, op, identity, token, seen, lines } = args;
   return receipted(chats, kind, op, identity.chat, { identity, token, seen, lines }, () => {
-    // A turn may always be ended: what is open must be closable when the database is full.
-    if (kind !== 'finish') {
+    // A turn may always be ended, and saving always said to have stopped:
+    // what is open must be closable when the database is full.
+    if (kind !== 'finish' && !lines.every(([t]) => t === 'stopped')) {
       roomLeft(chats);
     }
     const now = current(chats, identity.chat);
     const held =
-      kind === 'reserve'
-        ? now.token === null
+      kind === 'reserve' || kind === 'between'
+        ? now.token === null && token === null
         : kind === 'takeOver'
           ? now.token !== null && seen !== null && seenOf(now.token) === seen
           : token !== null && now.token === token;
@@ -239,8 +240,19 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
       }
     }
     const next =
-      kind === 'finish' ? null : kind === 'note' ? token : randomBytes(16).toString('hex');
+      kind === 'finish' || kind === 'between'
+        ? null
+        : kind === 'note'
+          ? token
+          : randomBytes(16).toString('hex');
     const ended = kind === 'finish' || kind === 'takeOver' ? 1 : 0;
+    // Once saving stopped the chat takes no write: the reason is kept beside it.
+    const why = lines.find(([t]) => t === 'stopped')?.[1].why;
+    const stopped = lines.some(([t]) => t === 'stopped')
+      ? typeof why === 'string'
+        ? why
+        : 'stopped'
+      : null;
     // For the list: the beginning of the first thing the person wrote.
     const user = lines.find(([t]) => t === 'turn-start')?.[1].user;
     chats.db
@@ -249,9 +261,19 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
     chats.db
       .prepare(
         `update chat set revision = revision + 1, count = ?, head = ?, turn_token = ?,
-           turn_number = ?, turns = turns + ?, last_at = coalesce(?, last_at) where id = ?`,
+           turn_number = ?, turns = turns + ?, last_at = coalesce(?, last_at),
+           ended = coalesce(?, ended) where id = ?`,
       )
-      .run(count, head, next, next === null ? null : (turn ?? now.turn), ended, at, identity.chat);
+      .run(
+        count,
+        head,
+        next,
+        next === null ? null : (turn ?? now.turn),
+        ended,
+        at,
+        stopped,
+        identity.chat,
+      );
     const written: TurnWritten = {
       identity: { ...identity, revision: identity.revision + 1, count, head },
       token: next,

@@ -156,12 +156,15 @@ export interface ListCursor {
 
 /**
  * - `reserve`: starts a turn; no turn may be open. A new token is made.
- * - `note`: adds a note to the open turn; the token must be the turn's.
+ * - `note`: adds records to the open turn, its steps and notes; the token
+ *   must be the turn's.
  * - `finish`: ends the open turn; the token must be the turn's. It is cleared.
  * - `takeOver`: ends the open turn as interrupted and starts a new one;
  *   the token must be the one that was seen. A new token is made.
+ * - `between`: adds records while no turn is open, such as a note to tell
+ *   with the next message; no token is given or made.
  */
-export type TurnKind = 'reserve' | 'note' | 'finish' | 'takeOver';
+export type TurnKind = 'reserve' | 'note' | 'finish' | 'takeOver' | 'between';
 
 export interface TurnWrite {
   readonly kind: TurnKind;
@@ -253,6 +256,11 @@ export const CHAT_STORE_LIMITS = {
   pageBytes: 8 * 1024 * 1024,
   /** A chat larger than this is not read whole. Provisional. */
   maxChatBytes: 64 * 1024 * 1024,
+  /**
+   * Room kept at the end of a chat for ending its turn and saying that
+   * saving stopped: no other write takes a chat into it.
+   */
+  finishBytes: 1024 * 1024,
   /** The largest the database with its log may grow. Provisional. */
   maxDbBytes: 4 * 1024 * 1024 * 1024,
   /** How often a read whose chat changed meanwhile is begun again. */
@@ -287,6 +295,8 @@ export interface CheckedChat {
   /** The order state after the last record. */
   readonly state: JournalState;
   readonly reading: SessionReading;
+  /** How many bytes its records take, as stored. */
+  readonly bytes: number;
 }
 
 export interface ChatStoreOptions {
@@ -299,6 +309,9 @@ export interface ChatStoreOptions {
   readonly start?: (data: WorkerStart) => WorkerLike;
   /** The largest the database may grow. Smaller in tests. */
   readonly maxDbBytes?: number;
+  /** The largest a chat may grow, and the room kept at its end. Smaller in tests. */
+  readonly maxChatBytes?: number;
+  readonly finishBytes?: number;
 }
 
 interface Waiting {
@@ -328,11 +341,20 @@ export class ChatStore {
   readonly #unposted = new Set<Promise<void>>();
   /** Made once when the database was made. */
   readonly databaseId: string;
+  readonly #maxChatBytes: number;
+  readonly #finishBytes: number;
 
-  private constructor(start: () => WorkerLike, running: Running, databaseId: string) {
+  private constructor(
+    start: () => WorkerLike,
+    running: Running,
+    databaseId: string,
+    options: ChatStoreOptions,
+  ) {
     this.#start = start;
     this.#running = running;
     this.databaseId = databaseId;
+    this.#maxChatBytes = options.maxChatBytes ?? CHAT_STORE_LIMITS.maxChatBytes;
+    this.#finishBytes = options.finishBytes ?? CHAT_STORE_LIMITS.finishBytes;
   }
 
   /**
@@ -357,7 +379,7 @@ export class ChatStore {
       await running.worker.terminate();
       throw error;
     }
-    const store = new ChatStore(start, running, databaseId);
+    const store = new ChatStore(start, running, databaseId, options);
     store.#watch(running);
     return store;
   }
@@ -489,15 +511,53 @@ export class ChatStore {
   }
 
   /**
+   * Adds a step to the turn this engine holds, with the notes it set, in
+   * one transaction: a step is never stored without what it noted.
+   */
+  appendStep(
+    chat: CheckedChat,
+    step: Readonly<Record<string, unknown>>,
+    notes: readonly Readonly<Record<string, unknown>>[] = [],
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    const lines: JournalLine[] = [
+      ['step', step],
+      ...notes.map((note): JournalLine => ['note', note]),
+    ];
+    return this.#write('note', chat, lines, op, false);
+  }
+
+  /**
    * Ends the turn this engine holds. The turn is saved when this is done.
    * It may use the room kept in reserve: load never stops a turn ending.
+   *
+   * @param stopped Given when saving stops for good with this turn: the
+   *   line that says why, stored after the end in the same transaction.
    */
   finishTurn(
     chat: CheckedChat,
     end: Readonly<Record<string, unknown>>,
     op: string = ChatStore.newOperation(),
+    stopped?: Readonly<Record<string, unknown>>,
   ): Promise<ChatOutcome<CheckedChat>> {
-    return this.#write('finish', chat, [['turn-end', end]], op, true);
+    const lines: JournalLine[] = [['turn-end', end]];
+    if (stopped !== undefined) {
+      lines.push(['stopped', stopped]);
+    }
+    return this.#write('finish', chat, lines, op, true);
+  }
+
+  /**
+   * Adds records while no turn is open: a note to tell with the next
+   * message, or the line that says saving stopped. Refused as a conflict
+   * when the chat moved since it was read, or a turn is open.
+   */
+  writeBetween(
+    chat: CheckedChat,
+    lines: readonly JournalLine[],
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('between', chat, lines, op, false);
   }
 
   /**
@@ -678,11 +738,20 @@ export class ChatStore {
     // A turn is written only by the engine that holds its token, started
     // only when none is open, and taken over only as a read saw it.
     if (
-      (kind === 'reserve' && chat.seen !== null) ||
+      ((kind === 'reserve' || kind === 'between') && chat.seen !== null) ||
       ((kind === 'note' || kind === 'finish') && chat.token === null) ||
       (kind === 'takeOver' && chat.seen === null)
     ) {
       return { outcome: 'conflict' };
+    }
+    // Between turns no turn is begun or ended: that would leave one open
+    // without a token, or end one that no engine holds.
+    if (kind === 'between' && given.some(([t]) => t === 'turn-start' || t === 'turn-end')) {
+      return { outcome: 'invalid' };
+    }
+    // A write without a line would change nothing but the chat's revision.
+    if (given.length === 0) {
+      return { outcome: 'invalid' };
     }
     const records = [...chat.records];
     const lines: JournalLine[] = [];
@@ -711,6 +780,14 @@ export class ChatStore {
       records.push(record);
       lines.push([t, record.body]);
     }
+    // A chat that grew past what may be read could never be opened again,
+    // nor its turn ended. Only the end of a turn, and the line that says
+    // saving stopped, may take it into the room kept at its end.
+    const ending = kind === 'finish' || given.every(([t]) => t === 'stopped');
+    const most = ending ? this.#maxChatBytes : this.#maxChatBytes - this.#finishBytes;
+    if (chat.bytes + bytes > most) {
+      return { outcome: 'too-large' };
+    }
     const reading = readSession(records);
     if (typeof reading === 'string' || reading.damage !== undefined) {
       return { outcome: 'invalid' };
@@ -718,7 +795,7 @@ export class ChatStore {
     const stored = await this.#ask(
       'writeTurn',
       { kind, op, identity: chat.identity, token: chat.token, seen: chat.seen, lines },
-      { bytes, reserved },
+      { bytes, reserved: reserved || ending },
     );
     if (stored.outcome !== 'done') {
       return stored;
@@ -736,6 +813,7 @@ export class ChatStore {
         records,
         state,
         reading,
+        bytes: chat.bytes + bytes,
       },
     };
   }
@@ -782,7 +860,7 @@ export class ChatStore {
         bytes += line.length;
         lines.push(line);
       }
-      if (bytes > CHAT_STORE_LIMITS.maxChatBytes) {
+      if (bytes > this.#maxChatBytes) {
         return { outcome: 'too-large' };
       }
       if (lines.length >= identity.count || page.value.lines.length === 0) {
@@ -826,6 +904,7 @@ export class ChatStore {
         records: journal.records,
         state: journal.state,
         reading,
+        bytes,
       },
     };
   }
