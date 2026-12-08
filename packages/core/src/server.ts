@@ -577,7 +577,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     initializing = true;
-    const savedChats = await openSavedChats(request.params.storage);
+    let savedChats = await openSavedChats(request.params.storage);
     const storage = request.params.storage;
     if (savedChats.state === 'on' && storage !== undefined && options.openChats !== undefined) {
       try {
@@ -595,6 +595,8 @@ export async function serve(options: ServerOptions): Promise<void> {
         // Only the reason: the message of a failure of the disk holds a path.
         const why = error instanceof StorageRefused ? error.why : 'failed';
         log(`conversations are kept in memory only: the saved chats could not be opened (${why})`);
+        // The client is told the truth: nothing it says is saved.
+        savedChats = { state: 'off', why: 'refused', reason: why };
       }
     }
     const workspace = request.params.workspace;
@@ -859,6 +861,8 @@ export async function serve(options: ServerOptions): Promise<void> {
     const facts = new Map<string, ToolFact>();
     const targets = new Map<string, string>();
     let rerouted = false;
+    // Read through a function: it is set from the listener, which the compiler does not follow.
+    const wasRerouted = (): boolean => rerouted;
     /** The model that wrote the reply in place of the one asked for, when the provider named it. */
     let stoodIn: string | undefined;
     let leftOut = false;
@@ -926,11 +930,12 @@ export async function serve(options: ServerOptions): Promise<void> {
         return;
       }
       const event = told.event;
+      // A new reply of the model: what an earlier one wrote is not its text.
+      if (told.step !== written.step) {
+        written = { step: told.step, text: '' };
+      }
       if (event.type === 'text') {
-        written =
-          written.step === told.step
-            ? { step: told.step, text: written.text + event.text }
-            : { step: told.step, text: event.text };
+        written = { step: told.step, text: written.text + event.text };
         const params: ChatDeltaParams = { requestId: request.id, text: event.text };
         await Promise.race([
           send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
@@ -1128,9 +1133,22 @@ export async function serve(options: ServerOptions): Promise<void> {
                   const fact = facts.get(key);
                   return fact === undefined ? [] : [fact];
                 });
+                // A reply is saved with its own thinking: the blocks of its step.
+                const thought =
+                  message.role === 'assistant'
+                    ? [...blocks.entries()]
+                        .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
+                        .map(([, block]) => ({
+                          summary: block.summary,
+                          elapsedMs: block.elapsedMs ?? since(block.from),
+                        }))
+                    : [];
                 return saver.step(
                   message,
-                  tools.length === 0 ? {} : { tools },
+                  {
+                    ...(tools.length === 0 ? {} : { tools }),
+                    ...(thought.length === 0 ? {} : { thinking: thought }),
+                  },
                   conversation.memory,
                 );
               },
@@ -1144,6 +1162,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       if (saver !== undefined) {
         const count = kept ? outcome.messages.length : 0;
         const stoppedHere = controller.signal.aborted || end.kind === 'stopped';
+        // The thinking went with the steps; the end keeps the time of the turn.
+        const { elapsedMs } = timing();
+        // Who wrote the reply, so that a switch of model is noticed after reopening.
+        const answered = stoodIn ?? who?.name;
         // The text is that of the turn's last reply, also one that was declined or failed.
         const last: EndOfTurn =
           end.kind === 'failed' && !stoppedHere
@@ -1152,7 +1174,7 @@ export async function serve(options: ServerOptions): Promise<void> {
                 kind: end.error instanceof ModelError ? end.error.kind : INTERNAL_FAILURE,
                 text: written.text,
                 kept: count,
-                ...timing(),
+                elapsedMs,
               }
             : {
                 outcome: 'reply',
@@ -1165,7 +1187,9 @@ export async function serve(options: ServerOptions): Promise<void> {
                       : 'cancelled',
                 text: written.text,
                 kept: count,
-                ...timing(),
+                elapsedMs,
+                ...(answered === undefined ? {} : { model: answered }),
+                ...(wasRerouted() ? { rerouted: true as const } : {}),
               };
         await saver.finish(last);
       }
@@ -1368,8 +1392,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       const note = undoNote(done);
       if (note !== undefined) {
         conversation.note(note);
-        // Kept for the next message also after the chat is reopened.
-        void savers.get(conversation)?.saver.between(note);
+        // Kept for the next message also after the chat is reopened. The end
+        // of the connection waits for it.
+        const saving = savers.get(conversation)?.saver.between(note);
+        if (saving !== undefined) {
+          const held: Promise<void> = saving.finally(() => maintenance.delete(held));
+          maintenance.add(held);
+        }
       }
       const result: ChatUndoResult = {
         files: done.map(({ folder, path, state, why }) => ({

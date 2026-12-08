@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
 import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
 import { ChatStore } from './chatStore.js';
-import { serve } from './server.js';
+import { type ServerOptions, serve } from './server.js';
 import { openStore } from './storage.js';
 import { diskFiles } from './storeFiles.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
@@ -42,7 +42,11 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
   });
 
   /** A client connected to a core that saves chats in a folder of its own. */
-  async function connect(replies: readonly ScriptedReply[], tools: readonly Tool[]) {
+  async function connect(
+    replies: readonly ScriptedReply[],
+    tools: readonly Tool[],
+    openChats: ServerOptions['openChats'] = (at) => ChatStore.open({ root: at, workerFile }),
+  ) {
     const root = await mkdtemp(join(tmpdir(), 'icode-engine-saving-'));
     roots.push(root);
     const model = createScriptedModel(replies);
@@ -87,7 +91,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       info: { name: 'test-core', version: '0' },
       log: (text) => logged.push(text),
       openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0' }),
-      openChats: (at) => ChatStore.open({ root: at, workerFile }),
+      openChats,
     });
     const response = async (id: number): Promise<Message> => {
       for (;;) {
@@ -108,7 +112,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
         storage: { root, workspace: WORKSPACE },
       },
     });
-    await response(1);
+    const initialized = await response(1);
     send({ jsonrpc: '2.0', id: 2, method: 'conversation/create' });
     await response(2);
     const chat = async (id: number, text: string) => {
@@ -123,6 +127,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     return {
       root,
       model,
+      initialized,
       logged,
       received,
       chat,
@@ -177,5 +182,53 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       'user',
       'reply',
     ]);
+  });
+
+  const reading: Tool = {
+    definition: { name: 'read_file', description: 'Reads.', inputSchema: { type: 'object' } },
+    changes: false,
+    run: () => Promise.resolve({ content: '1: x' }),
+  };
+  const savedChat = async (root: string) => {
+    const store = await ChatStore.open({ root, workerFile });
+    stores.push(store);
+    const listed = await store.listChats(WORKSPACE);
+    const saved = await store.readChat(
+      listed.outcome === 'done' ? (listed.value.entries[0]?.chat ?? '') : '',
+    );
+    if (saved.outcome !== 'done') {
+      throw new Error(`expected a saved chat, got ${saved.outcome}`);
+    }
+    return saved.value;
+  };
+
+  it('does not save the text of an earlier reply again with the end of the turn', async () => {
+    const client = await connect(
+      [
+        { steps: [{ text: 'I will look.' }, { tool: 'read_file', input: { path: 'a.ts' } }] },
+        { steps: [] },
+      ],
+      [reading],
+    );
+    await client.chat(3, 'What is in a.ts?');
+    await client.end();
+    const saved = await savedChat(client.root);
+
+    // The last reply wrote nothing: it is saved empty, not with the first one's words.
+    expect(
+      saved.reading.display.flatMap((entry) => (entry.kind === 'reply' ? [entry.text] : [])),
+    ).toEqual(['I will look.', '']);
+  });
+
+  it('tells the client that nothing is saved when the saved chats cannot be opened', async () => {
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }], [], () =>
+      Promise.reject(new Error('no database here')),
+    );
+
+    expect(client.initialized).toMatchObject({
+      result: { savedChats: { state: 'off', why: 'refused', reason: 'failed' } },
+    });
+    expect(await client.chat(3, 'Hello')).toMatchObject({ result: { stopReason: 'end' } });
+    await client.end();
   });
 });
