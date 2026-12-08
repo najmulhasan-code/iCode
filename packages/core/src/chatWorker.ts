@@ -350,7 +350,8 @@ function deleteChat(
 
 function branchChat(chats: ChatDb, args: ChatOps['branchChat']['args']): ChatIdentity {
   const { op, source, chat, at, lines } = args;
-  return receipted(chats, 'branchChat', op, chat, { source, chat, at, lines }, () => {
+  // The time is not part of what makes a repeat the same operation.
+  return receipted(chats, 'branchChat', op, chat, { source, chat, lines }, () => {
     roomLeft();
     const now = current(chats, source.chat);
     if (

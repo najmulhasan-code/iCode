@@ -470,7 +470,10 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
         turnEndBody({ turn: 1, outcome: 'reply', stopReason: 'end', text: 'yes' }),
       ),
     );
-    const copy = done(await store.branchChat(source, 3));
+    const op = ChatStore.newOperation();
+    const copy = done(await store.branchChat(source, 3, 10, op));
+    // Asked again, the same copy is given.
+    expect(done(await store.branchChat(source, 3, 20, op)).identity).toEqual(copy.identity);
 
     expect(copy.identity.chat).not.toBe(source.identity.chat);
     expect(copy.records.slice(1)).toEqual(source.records.slice(1, 3));

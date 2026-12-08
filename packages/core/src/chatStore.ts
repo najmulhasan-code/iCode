@@ -544,7 +544,8 @@ export class ChatStore {
     if (bytes > CHAT_STORE_LIMITS.maxBranchBytes) {
       return { outcome: 'too-large' };
     }
-    const chat = ChatStore.newOperation();
+    // Named by the operation, so that a repeat names the same copy.
+    const chat = op;
     const made = await this.#ask(
       'branchChat',
       { op, source: source.identity, chat, at, lines },
@@ -553,8 +554,16 @@ export class ChatStore {
     if (made.outcome !== 'done') {
       return made;
     }
-    // Checked as every chat is, from what was stored.
-    return this.readChat(made.value.chat);
+    // Checked as every chat is, from what was stored, and it must hold
+    // exactly the source's records up to the boundary.
+    const copy = await this.readChat(made.value.chat);
+    if (
+      copy.outcome === 'done' &&
+      JSON.stringify(copy.value.records.slice(1)) !== JSON.stringify(source.records.slice(1, upTo))
+    ) {
+      return { outcome: 'damaged' };
+    }
+    return copy;
   }
 
   /**
