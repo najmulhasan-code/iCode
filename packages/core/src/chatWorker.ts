@@ -2,21 +2,46 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { CHATS_FILE, CHATS_FOLDER, type ChatDb, openChatDb } from './chatDb.js';
-import type { ChatOp, WorkerMessage, WorkerRequest, WorkerStart } from './chatStore.js';
+import {
+  CHAT_STORE_LIMITS,
+  type ChatIdentity,
+  type ChatOp,
+  type ChatOps,
+  type ChatRefusal,
+  type WorkerMessage,
+  type WorkerRequest,
+  type WorkerStart,
+} from './chatStore.js';
+import { JOURNAL_FORMAT, MAX_LINE_BYTES, encodeLine } from './journal.js';
 import { StorageRefused } from './storage.js';
 
 // The worker thread that owns the database of saved chats. It opens the
 // database, answers one operation at a time, and on an orderly end copies
 // the log into the database before it closes it.
+//
+// Each operation that changes something is one transaction, which checks
+// what it requires inside itself: the epoch of the database, that the chat
+// is not deleted, and that it is in the state the engine read. Records are
+// checked by the engine before they are sent; here they are only encoded,
+// chained to the last one, and stored as those exact bytes.
 
 const port = parentPort;
 if (port === null) {
   throw new Error('this file runs as a worker thread');
 }
-const { root, platform } = workerData as WorkerStart;
+const { root, platform, maxDbBytes } = workerData as WorkerStart;
 const post = (message: WorkerMessage): void => {
   port.postMessage(message);
 };
+// The folder was checked when the database was opened.
+const file = join(root, CHATS_FOLDER, CHATS_FILE);
+
+/** Not done: the reason is the answer. */
+class Refused extends Error {
+  constructor(readonly why: ChatRefusal) {
+    super(why);
+  }
+}
 
 /** Whether SQLite said the database was held by another connection. */
 function isBusy(error: unknown): boolean {
@@ -24,24 +49,182 @@ function isBusy(error: unknown): boolean {
   return typeof code === 'number' && ((code & 0xff) === 5 || (code & 0xff) === 6);
 }
 
-function run(chats: ChatDb, op: ChatOp): unknown {
-  switch (op) {
-    case 'size': {
-      // The folder was checked when the database was opened.
-      const file = join(root, CHATS_FOLDER, CHATS_FILE);
-      let bytes = statSync(file).size;
-      try {
-        bytes += statSync(`${file}-wal`).size;
-      } catch {
-        // No log.
-      }
-      return { bytes };
+function sizeOf(): number {
+  let bytes = statSync(file).size;
+  try {
+    bytes += statSync(`${file}-wal`).size;
+  } catch {
+    // No log.
+  }
+  return bytes;
+}
+
+/** Runs some work in one transaction that writes, and undoes it all when it fails. */
+function writing<T>(chats: ChatDb, work: () => T): T {
+  chats.db.exec('begin immediate');
+  try {
+    const value = work();
+    chats.db.exec('commit');
+    return value;
+  } catch (error) {
+    try {
+      chats.db.exec('rollback');
+    } catch {
+      // The first failure is the one that is told.
     }
+    throw error;
+  }
+}
+
+/** Runs some work that only reads, as of one moment. */
+function reading<T>(chats: ChatDb, work: () => T): T {
+  chats.db.exec('begin');
+  try {
+    return work();
+  } finally {
+    chats.db.exec('commit');
+  }
+}
+
+function epochOf(chats: ChatDb): number {
+  const row = chats.db.prepare("select value from meta where key = 'epoch'").get();
+  return Number(row?.value);
+}
+
+interface ChatRow {
+  readonly epoch: number;
+  readonly revision: number;
+  readonly count: number;
+  readonly head: string;
+  readonly deleted_at: number | null;
+  readonly ended: string | null;
+}
+
+/** A chat of the active epoch that is not deleted, as it is now. */
+function current(chats: ChatDb, chat: string): { identity: ChatIdentity; ended: string | null } {
+  const row = chats.db
+    .prepare('select epoch, revision, count, head, deleted_at, ended from chat where id = ?')
+    .get(chat) as ChatRow | undefined;
+  if (row === undefined) {
+    throw new Refused('missing');
+  }
+  if (row.deleted_at !== null || row.epoch !== epochOf(chats)) {
+    throw new Refused('deleted');
+  }
+  return {
+    identity: {
+      chat,
+      epoch: row.epoch,
+      revision: row.revision,
+      count: row.count,
+      head: row.head,
+    },
+    ended: row.ended,
+  };
+}
+
+/** Refuses new durable work when the database has reached its largest size. */
+function roomLeft(): void {
+  if (sizeOf() > maxDbBytes) {
+    throw new Refused('full');
+  }
+}
+
+function createChat(chats: ChatDb, args: ChatOps['createChat']['args']): ChatIdentity {
+  roomLeft();
+  return writing(chats, () => {
+    const epoch = epochOf(chats);
+    const body = {
+      format: JOURNAL_FORMAT,
+      file: args.chat,
+      chat: args.chat,
+      database: chats.databaseId,
+      at: args.at,
+    };
+    const { bytes, sum } = encodeLine({ seq: 0, t: 'header', body }, '');
+    chats.db
+      .prepare(
+        'insert into chat (id, epoch, workspace, created_at, revision, count, head, turns, last_at) values (?, ?, ?, ?, 0, 1, ?, 0, ?)',
+      )
+      .run(args.chat, epoch, args.workspace, args.at, sum, args.at);
+    chats.db.prepare('insert into record (chat, seq, line) values (?, 0, ?)').run(args.chat, bytes);
+    return { chat: args.chat, epoch, revision: 0, count: 1, head: sum };
+  });
+}
+
+function appendLine(chats: ChatDb, args: ChatOps['appendLine']['args']): ChatIdentity {
+  roomLeft();
+  return writing(chats, () => {
+    const { identity, line } = args;
+    const now = current(chats, identity.chat);
+    if (
+      now.ended !== null ||
+      now.identity.epoch !== identity.epoch ||
+      now.identity.revision !== identity.revision ||
+      now.identity.count !== identity.count ||
+      now.identity.head !== identity.head
+    ) {
+      throw new Refused('conflict');
+    }
+    const [t, body] = line;
+    const { bytes, sum } = encodeLine({ seq: identity.count, t, body }, identity.head);
+    if (bytes.length > MAX_LINE_BYTES) {
+      throw new Refused('too-large');
+    }
+    chats.db
+      .prepare('insert into record (chat, seq, line) values (?, ?, ?)')
+      .run(identity.chat, identity.count, bytes);
+    const at = typeof body.at === 'number' && Number.isSafeInteger(body.at) ? body.at : null;
+    chats.db
+      .prepare(
+        'update chat set revision = revision + 1, count = count + 1, head = ?, last_at = coalesce(?, last_at) where id = ?',
+      )
+      .run(sum, at, identity.chat);
+    return {
+      ...identity,
+      revision: identity.revision + 1,
+      count: identity.count + 1,
+      head: sum,
+    };
+  });
+}
+
+function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['readPage']['value'] {
+  return reading(chats, () => {
+    const { identity } = current(chats, args.chat);
+    const lines: Uint8Array[] = [];
+    let bytes = 0;
+    const rows = chats.db
+      .prepare('select line from record where chat = ? and seq >= ? order by seq')
+      .iterate(args.chat, args.from);
+    for (const row of rows) {
+      const line = row.line as Uint8Array;
+      // At least one record, however large: a page never stands still.
+      if (lines.length > 0 && bytes + line.length > CHAT_STORE_LIMITS.pageBytes) {
+        break;
+      }
+      lines.push(line);
+      bytes += line.length;
+    }
+    return { identity, lines };
+  });
+}
+
+function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
+  switch (op) {
+    case 'size':
+      return { bytes: sizeOf() };
     case 'checkpoint': {
       const row = chats.db.prepare('pragma wal_checkpoint(passive)').get() as
         { busy?: unknown } | undefined;
       return { done: row?.busy === 0 };
     }
+    case 'createChat':
+      return createChat(chats, args as ChatOps['createChat']['args']);
+    case 'appendLine':
+      return appendLine(chats, args as ChatOps['appendLine']['args']);
+    case 'readPage':
+      return readPage(chats, args as ChatOps['readPage']['args']);
   }
 }
 
@@ -53,6 +236,8 @@ try {
   port.close();
   process.exit(0);
 }
+// SQLite copies the log into the database once it has this many pages, so the log stays bounded.
+chats.db.exec('pragma wal_autocheckpoint = 1000');
 post({ open: chats.databaseId });
 
 port.on('message', (request: WorkerRequest) => {
@@ -67,8 +252,11 @@ port.on('message', (request: WorkerRequest) => {
     return;
   }
   try {
-    post({ id: request.id, outcome: 'done', value: run(chats, request.op) });
+    post({ id: request.id, outcome: 'done', value: run(chats, request.op, request.args) });
   } catch (error) {
-    post({ id: request.id, outcome: isBusy(error) ? 'busy' : 'failed' });
+    post({
+      id: request.id,
+      outcome: error instanceof Refused ? error.why : isBusy(error) ? 'busy' : 'failed',
+    });
   }
 });

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CHATS_FILE, CHATS_FOLDER, MIN_SQLITE, type SqliteModule } from './chatDb.js';
+import { turnEndBody, turnStartBody } from './sessionRecords.js';
 import {
   CHAT_STORE_LIMITS,
   ChatStore,
@@ -56,7 +57,7 @@ describe('the store of saved chats, on its worker', () => {
     const { store, workers } = await fakeStore();
     const answer = store.size();
     await settle();
-    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size' }]);
+    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size', args: null }]);
     workers[0]?.post({ id: 0, outcome: 'done', value: { bytes: 4096 } });
 
     expect(await answer).toEqual({ outcome: 'done', value: { bytes: 4096 } });
@@ -88,7 +89,7 @@ describe('the store of saved chats, on its worker', () => {
     const closing = store.close();
     await settle();
 
-    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size' }, { close: true }]);
+    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size', args: null }, { close: true }]);
     workers[0]?.post({ id: 0, outcome: 'done', value: { bytes: 1 } });
     workers[0]?.stop();
     expect(await answer).toEqual({ outcome: 'done', value: { bytes: 1 } });
@@ -199,5 +200,104 @@ describe.skipIf(!supported)('the store of saved chats, on a real worker', () => 
 
     expect(one.databaseId).toBe(two.databaseId);
     await Promise.all([one.close(), two.close()]);
+  });
+});
+
+describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
+  const workerFile = fileURLToPath(new URL('../dist/chatWorker.js', import.meta.url));
+  const WORKSPACE = 'a'.repeat(64);
+  const REQUEST = { adapter: 'anthropic', builder: 1, model: 'some-model' };
+  const roots: string[] = [];
+  const stores: ChatStore[] = [];
+  afterAll(async () => {
+    for (const store of stores) {
+      await store.close();
+    }
+    for (const root of roots) {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  const open = async (maxDbBytes?: number) => {
+    const root = await mkdtemp(join(tmpdir(), 'icode-chatrecords-'));
+    roots.push(root);
+    const store = await ChatStore.open({
+      root,
+      workerFile,
+      ...(maxDbBytes === undefined ? {} : { maxDbBytes }),
+    });
+    stores.push(store);
+    return { root, store };
+  };
+  const done = <T>(answer: { outcome: string; value?: T }): T => {
+    if (answer.outcome !== 'done' || answer.value === undefined) {
+      throw new Error(`expected done, got ${answer.outcome}`);
+    }
+    return answer.value;
+  };
+  const start = turnStartBody({ turn: 0, user: 'hello', request: REQUEST, at: 1 });
+  const end = turnEndBody({ turn: 0, outcome: 'reply', stopReason: 'end', text: 'hi', at: 2 });
+
+  it('makes a chat with its header, and reads it back the same', async () => {
+    const { store } = await open();
+    const made = done(await store.createChat(WORKSPACE));
+    const read = done(await store.readChat(made.identity.chat));
+
+    expect(read.identity).toEqual(made.identity);
+    expect(read.identity.count).toBe(1);
+    expect(read.reading.file).toBe(made.identity.chat);
+  });
+
+  it('stores checked records, and a read gives back the same session', async () => {
+    const { store } = await open();
+    let chat = done(await store.createChat(WORKSPACE));
+    chat = done(await store.append(chat, ['turn-start', start]));
+    chat = done(await store.append(chat, ['turn-end', end]));
+    const read = done(await store.readChat(chat.identity.chat));
+
+    expect(read.identity).toEqual(chat.identity);
+    expect(read.records).toEqual(chat.records);
+    expect(read.reading.display.map(({ kind }) => kind)).toEqual(['user', 'reply']);
+  });
+
+  it('refuses a record the chat may not have next, and stores nothing', async () => {
+    const { store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+
+    expect(await store.append(chat, ['turn-end', end])).toEqual({ outcome: 'invalid' });
+    expect(done(await store.readChat(chat.identity.chat)).identity.count).toBe(1);
+  });
+
+  it('refuses a record decided on a state the chat has left', async () => {
+    const { store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+    done(await store.append(chat, ['note', { key: 'a', value: 'one' }]));
+
+    expect(await store.append(chat, ['note', { key: 'a', value: 'two' }])).toEqual({
+      outcome: 'conflict',
+    });
+  });
+
+  it('finds a stored byte that was changed', async () => {
+    const { root, store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+    done(await store.append(chat, ['turn-start', start]));
+    const sqlite = (await import('node:sqlite')) as SqliteModule;
+    const db = new sqlite.DatabaseSync(join(root, CHATS_FOLDER, CHATS_FILE));
+    db.prepare(
+      "update record set line = cast(replace(cast(line as text), 'hello', 'hallo') as blob) where seq = 1",
+    ).run();
+    db.close();
+
+    expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'damaged' });
+  });
+
+  it('says so of a chat that is not there', async () => {
+    const { store } = await open();
+    expect(await store.readChat('b'.repeat(32))).toEqual({ outcome: 'missing' });
+  });
+
+  it('refuses a new chat once the database has reached its largest size', async () => {
+    const { store } = await open(1);
+    expect(await store.createChat(WORKSPACE)).toEqual({ outcome: 'full' });
   });
 });
