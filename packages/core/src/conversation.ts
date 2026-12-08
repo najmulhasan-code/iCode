@@ -39,6 +39,15 @@ export interface Turn {
    * `endWith` has an effect. Returns whether the turn was kept.
    */
   endWith(added: readonly ChatMessage[], acted: boolean): boolean;
+  /** What the person's message holds besides their words, as a saved turn records it. */
+  readonly told: {
+    /** The notes told before the person's words, in order. */
+    readonly notes: readonly string[];
+    /** How many of them were waiting from before; the rest hold for this message alone. */
+    readonly pending: number;
+    /** Whether the message joins the results that ended the kept turns. */
+    readonly joins: boolean;
+  };
 }
 
 /**
@@ -154,6 +163,7 @@ export class Conversation {
       end: (reply) =>
         endWith(reply === undefined ? [] : [{ role: 'assistant', parts: [...reply] }], false),
       endWith,
+      told: { notes, pending, joins },
     };
     this.#current = turn;
     return turn;
