@@ -97,6 +97,16 @@ export interface ChatOps {
     args: { readonly chat: string; readonly token: string };
     value: { readonly held: boolean };
   };
+  /**
+   * One short step of cleanup: removes at most a batch of what is no longer
+   * needed, and says whether more is left.
+   */
+  tidy: {
+    args: { readonly now: number; readonly batch: number };
+    value: { readonly removed: number; readonly more: boolean };
+  };
+  /** SQLite's own quick check of the whole database. */
+  quickCheck: { args: null; value: { readonly ok: boolean } };
   /** What became of an operation, by its receipt. */
   outcomeOf: {
     args: { readonly op: string };
@@ -246,6 +256,13 @@ export const CHAT_STORE_LIMITS = {
   listPage: 100,
   /** The most bytes of records a branch copies. Provisional. */
   maxBranchBytes: 64 * 1024 * 1024,
+  /** How many rows one step of cleanup removes at most. */
+  tidyBatch: 500,
+  /**
+   * How long a receipt is kept. An operation older than this is answered
+   * unknown, never "not done". Provisional.
+   */
+  receiptMs: 7 * 24 * 60 * 60 * 1000,
 } as const;
 
 /** A chat as read and checked, record by record, with the state it is at. */
@@ -586,6 +603,43 @@ export class ChatStore {
       return { outcome: 'done', value: { held: false } };
     }
     return this.#ask('presence', { chat: chat.identity.chat, token: chat.token });
+  }
+
+  /**
+   * One short step of cleanup: the records of deleted chats and of chats
+   * removed with all others, the rows of the latter once they are empty,
+   * and receipts older than they are kept. Each step is one short
+   * transaction, so a save waits at most for one step. Meant for a store
+   * of its own, opened for cleanup, so that it never queues before a save.
+   */
+  tidy(now: number = Date.now()): Promise<ChatOutcome<ChatOps['tidy']['value']>> {
+    return this.#ask('tidy', { now, batch: CHAT_STORE_LIMITS.tidyBatch });
+  }
+
+  /**
+   * Cleans up step by step until nothing is left, or until asked to stop
+   * between steps, as when the engine has a request to serve.
+   *
+   * @returns How many rows were removed.
+   */
+  async tidyAll(stop: () => boolean = () => false, now: number = Date.now()): Promise<number> {
+    let removed = 0;
+    while (!stop()) {
+      const step = await this.tidy(now);
+      if (step.outcome !== 'done') {
+        break;
+      }
+      removed += step.value.removed;
+      if (!step.value.more) {
+        break;
+      }
+    }
+    return removed;
+  }
+
+  /** SQLite's own quick check of the whole database. Slow on a large one: run it rarely. */
+  quickCheck(): Promise<ChatOutcome<ChatOps['quickCheck']['value']>> {
+    return this.#ask('quickCheck', null);
   }
 
   /**

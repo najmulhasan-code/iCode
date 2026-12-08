@@ -439,6 +439,54 @@ function presence(chats: ChatDb, args: ChatOps['presence']['args']): ChatOps['pr
   });
 }
 
+/**
+ * One short step of cleanup. Nothing here is refused for a full database:
+ * it is what makes room.
+ */
+function tidy(chats: ChatDb, args: ChatOps['tidy']['args']): ChatOps['tidy']['value'] {
+  const { now, batch } = args;
+  return writing(chats, () => {
+    const epoch = epochOf(chats);
+    let left = batch;
+    // Records of chats that were deleted, or are of an earlier epoch.
+    left -= Number(
+      chats.db
+        .prepare(
+          `delete from record where (chat, seq) in (
+             select r.chat, r.seq from record r join chat c on c.id = r.chat
+             where c.deleted_at is not null or c.epoch < ? limit ?)`,
+        )
+        .run(epoch, left).changes,
+    );
+    // Rows of chats of an earlier epoch, once their records are gone. A
+    // deleted chat of this epoch keeps its row, so its name reads as deleted.
+    if (left > 0) {
+      left -= Number(
+        chats.db
+          .prepare(
+            `delete from chat where id in (
+               select id from chat where epoch < ?
+                 and not exists (select 1 from record where record.chat = chat.id) limit ?)`,
+          )
+          .run(epoch, left).changes,
+      );
+    }
+    if (left > 0) {
+      left -= Number(
+        chats.db
+          .prepare('delete from receipt where op in (select op from receipt where at < ? limit ?)')
+          .run(now - CHAT_STORE_LIMITS.receiptMs, left).changes,
+      );
+    }
+    return { removed: batch - left, more: left === 0 };
+  });
+}
+
+function quickCheck(chats: ChatDb): ChatOps['quickCheck']['value'] {
+  const rows = chats.db.prepare('pragma quick_check').all() as { quick_check?: unknown }[];
+  return { ok: rows.length === 1 && rows[0]?.quick_check === 'ok' };
+}
+
 function outcomeOf(chats: ChatDb, op: string): ChatOps['outcomeOf']['value'] {
   const row = chats.db.prepare('select outcome from receipt where op = ?').get(op) as
     { outcome: string } | undefined;
@@ -493,6 +541,10 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
       return removeAll(chats, (args as ChatOps['removeAll']['args']).op);
     case 'presence':
       return presence(chats, args as ChatOps['presence']['args']);
+    case 'tidy':
+      return tidy(chats, args as ChatOps['tidy']['args']);
+    case 'quickCheck':
+      return quickCheck(chats);
     case 'outcomeOf':
       return outcomeOf(chats, (args as ChatOps['outcomeOf']['args']).op);
     case 'readPage':
