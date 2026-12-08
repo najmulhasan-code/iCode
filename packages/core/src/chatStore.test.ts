@@ -519,6 +519,10 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
       Number(db.prepare(sql).get(...values)?.n);
     expect(count('select count(*) as n from record where chat = ?', gone.identity.chat)).toBe(0);
     expect(count('select count(*) as n from chat where id = ?', gone.identity.chat)).toBe(1);
+    // A deleted chat keeps no words of its own in its row.
+    expect(
+      count('select count(*) as n from chat where id = ? and first is null', gone.identity.chat),
+    ).toBe(1);
     expect(count('select count(*) as n from chat where id = ?', old.identity.chat)).toBe(0);
     expect(count('select count(*) as n from record where chat = ?', kept.identity.chat)).toBe(2);
     expect(count('select count(*) as n from receipt')).toBe(0);

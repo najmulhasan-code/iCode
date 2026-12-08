@@ -357,7 +357,7 @@ function deleteChat(
     // The row stays, so that an old name is answered as deleted.
     chats.db
       .prepare(
-        `update chat set deleted_at = ?, turn_token = null, turn_number = null,
+        `update chat set deleted_at = ?, turn_token = null, turn_number = null, first = null,
            revision = revision + 1 where id = ?`,
       )
       .run(Date.now(), identity.chat);
@@ -526,11 +526,13 @@ function quickCheck(chats: ChatDb): ChatOps['quickCheck']['value'] {
     const rows = chats.db.prepare('pragma quick_check').all() as { quick_check?: unknown }[];
     return { ok: rows.length === 1 && rows[0]?.quick_check === 'ok' };
   } catch (error) {
-    // A file damaged enough can make the check itself fail.
-    if (isBusy(error)) {
-      throw error;
+    // A file damaged enough can make the check itself fail; any other
+    // error, such as one of the disk, is answered as failed.
+    const code = (error as { errcode?: unknown } | null)?.errcode;
+    if (typeof code === 'number' && ((code & 0xff) === 11 || (code & 0xff) === 26)) {
+      return { ok: false };
     }
-    return { ok: false };
+    throw error;
   }
 }
 
