@@ -298,6 +298,20 @@ export interface TurnOptions {
    * prepares a change makes one.
    */
   readonly approve?: (asked: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
+  /**
+   * Told each message the turn adds, as it is added and in order: a reply
+   * that asks for tools before the first of them runs, and the message of
+   * their results once the last result is cut to size. The loop waits for
+   * it whatever the stop, so that a message is kept before what follows it
+   * happens. A listener that fails changes nothing of the turn.
+   */
+  readonly onMessage?: (message: ChatMessage) => void | Promise<void>;
+  /**
+   * Asked right before a tool changes something: before it runs, or after
+   * the person's yes and before the change is made. An answer that is a
+   * text refuses the change, and the model is told that text as the reason.
+   */
+  readonly beforeChange?: () => Promise<string | undefined>;
 }
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
@@ -316,6 +330,7 @@ const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was
 const BROKE_APPLYING =
   'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
+const NOT_CLEARED = 'whether it may go ahead could not be asked';
 
 /**
  * Text cut to a number of bytes, on a whole character, saying that it was
@@ -390,6 +405,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     }
   };
   const added: ChatMessage[] = [];
+  /** Adds a message to the turn, and waits until it was told. */
+  const add = async (message: ChatMessage): Promise<void> => {
+    added.push(message);
+    try {
+      await options.onMessage?.(message);
+    } catch {
+      // A listener that fails changes nothing of what the turn does.
+    }
+  };
   const invocations: Invocation[] = [];
   /** The counts of the last reply, for the room that is left. */
   let counted: ModelUsage | undefined;
@@ -515,7 +539,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         // What had been written is kept as text. A request that was being
         // written is not: nothing of it was sent on.
         if (written.trim() !== '') {
-          added.push({ role: 'assistant', parts: [{ kind: 'text', text: written }] });
+          await add({ role: 'assistant', parts: [{ kind: 'text', text: written }] });
         }
         return outcome({ kind: 'stopped' });
       }
@@ -533,41 +557,43 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
 
       /** Keeps the reply as what the model said, without anything it asked for. */
-      const keepAsSaid = (): void => {
+      const keepAsSaid = async (): Promise<void> => {
         const kept = keptParts(reply, false);
         if (kept.some((part) => part.kind === 'text')) {
-          added.push({ role: 'assistant', parts: kept });
+          await add({ role: 'assistant', parts: kept });
         }
       };
       // Only a reply that ended by waiting for tools has its requests acted on.
       if (reason !== 'tool_use') {
         // A declined reply keeps nothing, as before.
         if (reason !== 'refusal') {
-          keepAsSaid();
+          await keepAsSaid();
         }
         return outcome({ kind: 'reply', reason });
       }
       if (requests.length === 0) {
         // It said it waits for tools and asked for none: an end like any other.
-        keepAsSaid();
+        await keepAsSaid();
         return outcome({ kind: 'reply', reason: 'end' });
       }
       // A request that was cut off is never answered, so a reply that holds
       // one cannot be acted on at all: it was cut, whatever it says.
       if (requests.some((request) => request.state === 'incomplete')) {
-        keepAsSaid();
+        await keepAsSaid();
         return outcome({ kind: 'reply', reason: 'max_tokens' });
       }
       // Requests that cannot be told apart cannot each be answered.
       const keys = requests.map((request) => request.key);
       if (keys.includes('') || new Set(keys).size !== keys.length) {
-        keepAsSaid();
+        await keepAsSaid();
         return failure('the tool requests of the reply cannot be told apart');
       }
 
+      // The reply is added before its first tool runs: what a tool changes
+      // is then always preceded by the request that asked for it.
+      await add({ role: 'assistant', parts: keptParts(reply, true) });
       const results = await runRequests(requests, step);
-      added.push({ role: 'assistant', parts: keptParts(reply, true) });
-      added.push({
+      await add({
         role: 'user',
         parts: results.map((result) => ({ kind: 'tool-result' as const, result })),
       });
@@ -659,6 +685,17 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           await runApproved(request, tool, tool.prepare.bind(tool));
           return;
         }
+        if (tool.changes) {
+          const refused = await cleared();
+          if (refused === 'stopped') {
+            await settle(request, 'cancelled', STOPPED_BEFORE);
+            return;
+          }
+          if (refused !== undefined) {
+            await settle(request, 'refused', `Not run: ${refused}.`);
+            return;
+          }
+        }
         // Its own signal: the stop of the turn, or its time being over.
         const own = new AbortController();
         const stop = (): void => {
@@ -716,6 +753,36 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         // still gets its answer.
         await settle(request, 'failed', 'The tool failed.');
       }
+    };
+
+    /**
+     * Asks whether a change may go ahead now. Gives the reason when it may
+     * not, and 'stopped' when the turn was stopped while it was asked.
+     */
+    const cleared = async (): Promise<string | undefined> => {
+      if (options.beforeChange === undefined) {
+        return undefined;
+      }
+      const ask = options.beforeChange;
+      // In an object: a reason may be any text, also the word for a stop.
+      let answer: { said: unknown } | 'aborted';
+      try {
+        answer = await orStopped(
+          Promise.resolve()
+            .then(ask)
+            .then((said: unknown) => ({ said })),
+          signal,
+        );
+      } catch {
+        return NOT_CLEARED;
+      }
+      if (answer === 'aborted' || isStopped()) {
+        return 'stopped';
+      }
+      if (answer.said === undefined) {
+        return undefined;
+      }
+      return typeof answer.said === 'string' && answer.said !== '' ? answer.said : NOT_CLEARED;
     };
 
     /**
@@ -846,6 +913,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           why === undefined ? PERSON_REFUSED : `Not applied: ${why}. Nothing was changed.`,
           why ?? 'refused',
         );
+        return;
+      }
+      const refused = await cleared();
+      if (refused === 'stopped') {
+        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+        return;
+      }
+      if (refused !== undefined) {
+        await settle(request, 'refused', `Not applied: ${refused}. Nothing was changed.`);
         return;
       }
       // From here it is not left behind: a stop waits for what really happened.
