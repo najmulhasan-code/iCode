@@ -142,15 +142,32 @@ function current(
   };
 }
 
+/**
+ * The bytes the database uses: its pages less the free ones, and its log.
+ * Free pages are counted out, so cleaning up makes room again.
+ */
+function usedOf(chats: ChatDb): number {
+  const number = (sql: string): number =>
+    Number(Object.values(chats.db.prepare(sql).get() ?? {})[0]);
+  let bytes =
+    (number('pragma page_count') - number('pragma freelist_count')) * number('pragma page_size');
+  try {
+    bytes += statSync(`${file}-wal`).size;
+  } catch {
+    // No log.
+  }
+  return bytes;
+}
+
 /** Refuses new durable work when the database has reached its largest size. */
-function roomLeft(): void {
-  if (sizeOf() > maxDbBytes) {
+function roomLeft(chats: ChatDb): void {
+  if (usedOf(chats) > maxDbBytes) {
     throw new Refused('full');
   }
 }
 
 function createChat(chats: ChatDb, args: ChatOps['createChat']['args']): ChatIdentity {
-  roomLeft();
+  roomLeft(chats);
   return writing(chats, () => {
     const epoch = epochOf(chats);
     const body = {
@@ -181,7 +198,7 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
   return receipted(chats, kind, op, identity.chat, { identity, token, seen, lines }, () => {
     // A turn may always be ended: what is open must be closable when the database is full.
     if (kind !== 'finish') {
-      roomLeft();
+      roomLeft(chats);
     }
     const now = current(chats, identity.chat);
     const held =
@@ -340,7 +357,7 @@ function deleteChat(
     // The row stays, so that an old name is answered as deleted.
     chats.db
       .prepare(
-        `update chat set deleted_at = ?, turn_token = null, turn_number = null,
+        `update chat set deleted_at = ?, turn_token = null, turn_number = null, first = null,
            revision = revision + 1 where id = ?`,
       )
       .run(Date.now(), identity.chat);
@@ -352,7 +369,7 @@ function branchChat(chats: ChatDb, args: ChatOps['branchChat']['args']): ChatIde
   const { op, source, chat, at, lines } = args;
   // The time is not part of what makes a repeat the same operation.
   return receipted(chats, 'branchChat', op, chat, { source, chat, lines }, () => {
-    roomLeft();
+    roomLeft(chats);
     const now = current(chats, source.chat);
     if (
       now.identity.epoch !== source.epoch ||
@@ -439,12 +456,100 @@ function presence(chats: ChatDb, args: ChatOps['presence']['args']): ChatOps['pr
   });
 }
 
-function outcomeOf(chats: ChatDb, op: string): ChatOps['outcomeOf']['value'] {
-  const row = chats.db.prepare('select outcome from receipt where op = ?').get(op) as
+/**
+ * One short step of cleanup. Nothing here is refused for a full database:
+ * it is what makes room. A step removes at most a batch of rows, and at
+ * most a budget of record bytes past the first record, so that it holds
+ * the write lock only briefly.
+ */
+function tidy(chats: ChatDb, args: ChatOps['tidy']['args']): ChatOps['tidy']['value'] {
+  const { now, batch } = args;
+  // Deleted pages are overwritten, so the words of a deleted chat do not
+  // stay in the file's free space.
+  chats.db.exec('pragma secure_delete = on');
+  return writing(chats, () => {
+    const epoch = epochOf(chats);
+    let left = batch;
+    // Records of chats that were deleted, or are of an earlier epoch. The
+    // join starts from the chats, which are few, and looks up their records.
+    const doomed = chats.db
+      .prepare(
+        `select r.chat as chat, r.seq as seq, length(r.line) as bytes
+           from chat c cross join record r on r.chat = c.id
+          where c.deleted_at is not null or c.epoch < ? limit ?`,
+      )
+      .all(epoch, left) as { chat: string; seq: number; bytes: number }[];
+    const drop = chats.db.prepare('delete from record where chat = ? and seq = ?');
+    let bytes = 0;
+    for (const row of doomed) {
+      if (left < batch && bytes + row.bytes > CHAT_STORE_LIMITS.tidyBytes) {
+        return { removed: batch - left, more: true };
+      }
+      drop.run(row.chat, row.seq);
+      bytes += row.bytes;
+      left -= 1;
+    }
+    // Rows of chats of an earlier epoch, once their records are gone. A
+    // deleted chat of this epoch keeps its row, so its name reads as deleted.
+    if (left > 0) {
+      left -= Number(
+        chats.db
+          .prepare(
+            `delete from chat where id in (
+               select id from chat where epoch < ?
+                 and not exists (select 1 from record where record.chat = chat.id) limit ?)`,
+          )
+          .run(epoch, left).changes,
+      );
+    }
+    if (left > 0) {
+      const cut = now - CHAT_STORE_LIMITS.receiptMs;
+      left -= Number(
+        chats.db
+          .prepare('delete from receipt where op in (select op from receipt where at < ? limit ?)')
+          .run(cut, left).changes,
+      );
+      // Remembered, so that an operation sent before it is answered unknown.
+      chats.db
+        .prepare(
+          `insert into meta (key, value) values ('receipts_cut', ?)
+             on conflict (key) do update set value = max(value, excluded.value)`,
+        )
+        .run(cut);
+    }
+    return { removed: batch - left, more: left === 0 };
+  });
+}
+
+function quickCheck(chats: ChatDb): ChatOps['quickCheck']['value'] {
+  try {
+    const rows = chats.db.prepare('pragma quick_check').all() as { quick_check?: unknown }[];
+    return { ok: rows.length === 1 && rows[0]?.quick_check === 'ok' };
+  } catch (error) {
+    // A file damaged enough can make the check itself fail; any other
+    // error, such as one of the disk, is answered as failed.
+    const code = (error as { errcode?: unknown } | null)?.errcode;
+    if (typeof code === 'number' && ((code & 0xff) === 11 || (code & 0xff) === 26)) {
+      return { ok: false };
+    }
+    throw error;
+  }
+}
+
+function outcomeOf(
+  chats: ChatDb,
+  args: ChatOps['outcomeOf']['args'],
+): ChatOps['outcomeOf']['value'] {
+  const row = chats.db.prepare('select outcome from receipt where op = ?').get(args.op) as
     { outcome: string } | undefined;
-  return row === undefined
-    ? { found: false }
-    : { found: true, value: JSON.parse(row.outcome) as unknown };
+  if (row !== undefined) {
+    return { found: true, value: JSON.parse(row.outcome) as unknown };
+  }
+  const cut = chats.db.prepare("select value from meta where key = 'receipts_cut'").get() as
+    { value: number } | undefined;
+  return cut !== undefined && args.sentAt <= cut.value
+    ? { found: false, forgotten: true }
+    : { found: false };
 }
 
 function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['readPage']['value'] {
@@ -493,8 +598,12 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
       return removeAll(chats, (args as ChatOps['removeAll']['args']).op);
     case 'presence':
       return presence(chats, args as ChatOps['presence']['args']);
+    case 'tidy':
+      return tidy(chats, args as ChatOps['tidy']['args']);
+    case 'quickCheck':
+      return quickCheck(chats);
     case 'outcomeOf':
-      return outcomeOf(chats, (args as ChatOps['outcomeOf']['args']).op);
+      return outcomeOf(chats, args as ChatOps['outcomeOf']['args']);
     case 'readPage':
       return readPage(chats, args as ChatOps['readPage']['args']);
   }
