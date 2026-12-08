@@ -1280,7 +1280,7 @@ export async function serve(options: ServerOptions): Promise<void> {
      * What the turn changed in the files, for its answer. The turn is over
      * for the files from here on: what it changed is worked out now.
      */
-    const told = async (): Promise<{ changes?: ChangedByTurn }> => {
+    const changedBy = async (): Promise<{ changes?: ChangedByTurn }> => {
       if (changes === undefined) {
         return {};
       }
@@ -1316,6 +1316,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       } catch {
         return {};
       }
+    };
+    /** What every answer to the turn tells at its end: what it changed, and the chat it is saved in. */
+    const told = async (): Promise<{ changes?: ChangedByTurn; chatId?: string }> => {
+      const changed = await changedBy();
+      const chatId = saver?.chat;
+      return { ...changed, ...(chatId === undefined ? {} : { chatId }) };
     };
     try {
       const contextTokens = limits.get(model)?.contextTokens;

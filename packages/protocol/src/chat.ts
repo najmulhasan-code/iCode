@@ -183,6 +183,8 @@ export interface ChatSendResult extends Partial<RequestTiming> {
    * trusted, and when the turn was stopped.
    */
   readonly usage?: TokenUsage;
+  /** The saved chat the conversation is kept in, once it has one. Its id in `chats/list`. */
+  readonly chatId?: string;
 }
 
 export interface ChatDeltaParams {
@@ -948,6 +950,8 @@ export interface TurnFailedData extends Partial<RequestTiming> {
   readonly kept?: true;
   /** As in the answer to a turn that ended well. */
   readonly changes?: ChangedByTurn;
+  /** As in the answer to a turn that ended well. */
+  readonly chatId?: string;
 }
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */
