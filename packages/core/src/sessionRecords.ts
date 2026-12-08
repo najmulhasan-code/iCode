@@ -153,11 +153,13 @@ interface Measured {
 export const INTERNAL_FAILURE = 'internal';
 
 /** Why nothing more was saved. */
-export const SAVING_STOPPED = ['setting', 'too-large'] as const;
+export const SAVING_STOPPED = ['setting', 'too-large', 'full', 'failed'] as const;
 /**
- * `setting`: the person turned saving off. `too-large`: a line did not fit
- * in a line. A write that fails leaves no line at all, since no line can be
- * written after it: a file may end without saying how.
+ * `setting`: the person turned saving off. `too-large`: a line, or the chat
+ * with it, was larger than may be stored. `full`: the store had reached its
+ * largest size. `failed`: a write was refused in any other way. A write that
+ * fails leaves no line at all, since no line can be written after it: a file
+ * may end without saying how.
  */
 export type SavingStopped = (typeof SAVING_STOPPED)[number];
 

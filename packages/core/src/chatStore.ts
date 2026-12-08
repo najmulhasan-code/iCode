@@ -256,6 +256,11 @@ export const CHAT_STORE_LIMITS = {
   pageBytes: 8 * 1024 * 1024,
   /** A chat larger than this is not read whole. Provisional. */
   maxChatBytes: 64 * 1024 * 1024,
+  /**
+   * Room kept at the end of a chat for ending its turn and saying that
+   * saving stopped: no other write takes a chat into it.
+   */
+  finishBytes: 1024 * 1024,
   /** The largest the database with its log may grow. Provisional. */
   maxDbBytes: 4 * 1024 * 1024 * 1024,
   /** How often a read whose chat changed meanwhile is begun again. */
@@ -290,6 +295,8 @@ export interface CheckedChat {
   /** The order state after the last record. */
   readonly state: JournalState;
   readonly reading: SessionReading;
+  /** How many bytes its records take, as stored. */
+  readonly bytes: number;
 }
 
 export interface ChatStoreOptions {
@@ -302,6 +309,9 @@ export interface ChatStoreOptions {
   readonly start?: (data: WorkerStart) => WorkerLike;
   /** The largest the database may grow. Smaller in tests. */
   readonly maxDbBytes?: number;
+  /** The largest a chat may grow, and the room kept at its end. Smaller in tests. */
+  readonly maxChatBytes?: number;
+  readonly finishBytes?: number;
 }
 
 interface Waiting {
@@ -331,11 +341,20 @@ export class ChatStore {
   readonly #unposted = new Set<Promise<void>>();
   /** Made once when the database was made. */
   readonly databaseId: string;
+  readonly #maxChatBytes: number;
+  readonly #finishBytes: number;
 
-  private constructor(start: () => WorkerLike, running: Running, databaseId: string) {
+  private constructor(
+    start: () => WorkerLike,
+    running: Running,
+    databaseId: string,
+    options: ChatStoreOptions,
+  ) {
     this.#start = start;
     this.#running = running;
     this.databaseId = databaseId;
+    this.#maxChatBytes = options.maxChatBytes ?? CHAT_STORE_LIMITS.maxChatBytes;
+    this.#finishBytes = options.finishBytes ?? CHAT_STORE_LIMITS.finishBytes;
   }
 
   /**
@@ -360,7 +379,7 @@ export class ChatStore {
       await running.worker.terminate();
       throw error;
     }
-    const store = new ChatStore(start, running, databaseId);
+    const store = new ChatStore(start, running, databaseId, options);
     store.#watch(running);
     return store;
   }
@@ -730,6 +749,10 @@ export class ChatStore {
     if (kind === 'between' && given.some(([t]) => t === 'turn-start' || t === 'turn-end')) {
       return { outcome: 'invalid' };
     }
+    // A write without a line would change nothing but the chat's revision.
+    if (given.length === 0) {
+      return { outcome: 'invalid' };
+    }
     const records = [...chat.records];
     const lines: JournalLine[] = [];
     let state = chat.state;
@@ -757,6 +780,14 @@ export class ChatStore {
       records.push(record);
       lines.push([t, record.body]);
     }
+    // A chat that grew past what may be read could never be opened again,
+    // nor its turn ended. Only the end of a turn, and the line that says
+    // saving stopped, may take it into the room kept at its end.
+    const ending = kind === 'finish' || given.every(([t]) => t === 'stopped');
+    const most = ending ? this.#maxChatBytes : this.#maxChatBytes - this.#finishBytes;
+    if (chat.bytes + bytes > most) {
+      return { outcome: 'too-large' };
+    }
     const reading = readSession(records);
     if (typeof reading === 'string' || reading.damage !== undefined) {
       return { outcome: 'invalid' };
@@ -764,7 +795,7 @@ export class ChatStore {
     const stored = await this.#ask(
       'writeTurn',
       { kind, op, identity: chat.identity, token: chat.token, seen: chat.seen, lines },
-      { bytes, reserved },
+      { bytes, reserved: reserved || ending },
     );
     if (stored.outcome !== 'done') {
       return stored;
@@ -782,6 +813,7 @@ export class ChatStore {
         records,
         state,
         reading,
+        bytes: chat.bytes + bytes,
       },
     };
   }
@@ -828,7 +860,7 @@ export class ChatStore {
         bytes += line.length;
         lines.push(line);
       }
-      if (bytes > CHAT_STORE_LIMITS.maxChatBytes) {
+      if (bytes > this.#maxChatBytes) {
         return { outcome: 'too-large' };
       }
       if (lines.length >= identity.count || page.value.lines.length === 0) {
@@ -872,6 +904,7 @@ export class ChatStore {
         records: journal.records,
         state: journal.state,
         reading,
+        bytes,
       },
     };
   }
