@@ -356,7 +356,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     const { store } = await open();
     let chat = done(await store.createChat(WORKSPACE));
     chat = done(await store.reserveTurn(chat, start));
-    chat = done(await store.finishTurn(chat, end, ChatStore.newOperation(), { why: 'too-large' }));
+    chat = done(await store.finishTurn(chat, end, ChatStore.newOperation(), { why: 'full' }));
     const next = turnStartBody({ turn: 1, user: 'again', request: REQUEST });
 
     expect(await store.reserveTurn(chat, next)).toEqual({ outcome: 'invalid' });
@@ -364,6 +364,48 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
       outcome: 'invalid',
     });
     expect(done(await store.readChat(chat.identity.chat)).records.at(-1)?.t).toBe('stopped');
+  });
+
+  it('keeps a chat small enough to be read, with room at its end to finish its turn', async () => {
+    const { root, store } = await open();
+    await store.close();
+    const small = await ChatStore.open({ root, workerFile, maxChatBytes: 8192, finishBytes: 2048 });
+    stores.push(small);
+    let chat = done(await small.createChat(WORKSPACE));
+    chat = done(await small.reserveTurn(chat, start));
+    let refused: string | undefined;
+    for (let at = 0; at < 20 && refused === undefined; at += 1) {
+      const added = await small.appendNote(chat, { key: `k${String(at)}`, value: 'x'.repeat(900) });
+      if (added.outcome === 'done') {
+        chat = added.value;
+      } else {
+        refused = added.outcome;
+      }
+    }
+
+    expect(refused).toBe('too-large');
+    expect(chat.bytes).toBeLessThanOrEqual(8192 - 2048);
+    chat = done(await small.finishTurn(chat, end, ChatStore.newOperation(), { why: 'too-large' }));
+    expect(done(await small.readChat(chat.identity.chat)).bytes).toBe(chat.bytes);
+  });
+
+  it('says saving stopped between turns when the database is full', async () => {
+    const { root, store } = await open();
+    let chat = done(await store.createChat(WORKSPACE));
+    chat = done(await store.reserveTurn(chat, start));
+    chat = done(await store.appendNote(chat, { key: 'a', value: 'x'.repeat(2 * 1024 * 1024) }));
+    chat = done(await store.finishTurn(chat, end));
+    await store.close();
+    const full = await ChatStore.open({ root, workerFile, maxDbBytes: 1024 * 1024 });
+    stores.push(full);
+    const read = done(await full.readChat(chat.identity.chat));
+
+    expect(await full.writeBetween(read, [['pending', pendingBody('x')]])).toEqual({
+      outcome: 'full',
+    });
+    expect(await full.writeBetween(read, [])).toEqual({ outcome: 'invalid' });
+    const stopped = done(await full.writeBetween(read, [['stopped', { why: 'full' }]]));
+    expect(stopped.reading.end).toEqual({ kind: 'stopped', why: 'full' });
   });
 
   it('answers a repeated operation from its receipt, and changes nothing', async () => {
