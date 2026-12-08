@@ -132,6 +132,53 @@ describe.skipIf(!supported)('saving a conversation as it goes, on a real store',
     expect((await read(store, saver.chat)).identity).toEqual(stopped.identity);
   });
 
+  it('keeps what acted of a turn in which saving stopped', async () => {
+    const { store } = await open();
+    const refusing: SavingStore = {
+      createChat: store.createChat.bind(store),
+      reserveTurn: store.reserveTurn.bind(store),
+      appendStep: (chat, step, notes, op) =>
+        (step.index as number) < 2
+          ? store.appendStep(chat, step, notes, op)
+          : Promise.resolve({ outcome: 'full' }),
+      finishTurn: store.finishTurn.bind(store),
+      writeBetween: store.writeBetween.bind(store),
+      presence: store.presence.bind(store),
+    };
+    const saver = new ChatSaver({ store: refusing, workspace: WORKSPACE });
+    await saver.begin({ user: 'fix it', request: REQUEST });
+    await saver.step(asks, {}, new Map());
+    await saver.step(answers, {}, new Map());
+    await saver.step(done, {}, new Map());
+    await saver.finish({ outcome: 'reply', stopReason: 'end', text: 'Done.', kept: 3 });
+
+    expect((await read(store, saver.chat)).reading.messages).toEqual([
+      textMessage('user', 'fix it'),
+      asks,
+      answers,
+    ]);
+  });
+
+  it('writes a note that came while a turn ran once the turn has ended', async () => {
+    const { store } = await open();
+    const saver = new ChatSaver({ store, workspace: WORKSPACE });
+    await saver.begin({ user: 'fix it', request: REQUEST });
+    const note = saver.between('The files hold again what they held before.');
+    await saver.step(done, {}, new Map());
+    await saver.finish({ outcome: 'reply', stopReason: 'end', text: 'Done.', kept: 1 });
+    await note;
+    const chat = await read(store, saver.chat);
+
+    expect(chat.records.map(({ t }) => t)).toEqual([
+      'header',
+      'turn-start',
+      'step',
+      'turn-end',
+      'pending',
+    ]);
+    expect(chat.reading.pending).toEqual(['The files hold again what they held before.']);
+  });
+
   it('leaves a chat another window took over, and holds back its changes', async () => {
     const { root, store } = await open();
     let taken = 0;

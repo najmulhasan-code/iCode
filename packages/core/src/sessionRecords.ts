@@ -1082,6 +1082,14 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
           return kept;
         }
       }
+      if (ended.outcome === 'not-saved' && steps.length > 0) {
+        // Saving stopped inside the turn: what acted of it is kept, as of a
+        // turn that never ended, since what a tool did stays done.
+        const kept = keepWhatActed(started, steps);
+        if (kept !== undefined) {
+          return kept;
+        }
+      }
       if (ended.outcome === 'not-saved') {
         display.push({ kind: 'notice', turn: ended.turn, notice: 'not-saved', why: ended.why });
       } else {
