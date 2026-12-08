@@ -55,18 +55,53 @@ export interface ChatOps {
     args: { readonly chat: string; readonly workspace: string; readonly at: number };
     value: ChatIdentity;
   };
-  /** Adds one record that the engine has checked, when the chat is still as it was. */
-  appendLine: {
-    args: { readonly identity: ChatIdentity; readonly line: JournalLine };
-    value: ChatIdentity;
+  /**
+   * Writes records of a turn that the engine has checked, in one
+   * transaction, when the chat is still in the state it was read at and
+   * the turn's token is as the kind requires. Kept with a receipt.
+   */
+  writeTurn: { args: TurnWrite; value: TurnWritten };
+  /** What became of an operation, by its receipt. */
+  outcomeOf: {
+    args: { readonly op: string };
+    value: { readonly found: boolean; readonly value?: TurnWritten };
   };
   /** Records of a chat from a number on, as stored, with the state they belong to. */
   readPage: {
     args: { readonly chat: string; readonly from: number };
-    value: { readonly identity: ChatIdentity; readonly lines: readonly Uint8Array[] };
+    value: {
+      readonly identity: ChatIdentity;
+      readonly token: string | null;
+      readonly lines: readonly Uint8Array[];
+    };
   };
 }
 export type ChatOp = keyof ChatOps;
+
+/**
+ * - `reserve`: starts a turn; no turn may be open. A new token is made.
+ * - `note`: adds a note to the open turn; the token must be the turn's.
+ * - `finish`: ends the open turn; the token must be the turn's. It is cleared.
+ * - `takeOver`: ends the open turn as interrupted and starts a new one;
+ *   the token must be the one that was seen. A new token is made.
+ */
+export type TurnKind = 'reserve' | 'note' | 'finish' | 'takeOver';
+
+export interface TurnWrite {
+  readonly kind: TurnKind;
+  /** The operation's own name, made by the engine: a repeat is answered from its receipt. */
+  readonly op: string;
+  readonly identity: ChatIdentity;
+  /** The token of the open turn, as it was held or seen. */
+  readonly token: string | null;
+  readonly lines: readonly JournalLine[];
+}
+
+export interface TurnWritten {
+  readonly identity: ChatIdentity;
+  /** The token of the turn that is open now, or nothing. */
+  readonly token: string | null;
+}
 
 /** Ways an operation is answered without its value. Nothing was done in any of them but `unknown`. */
 export type ChatRefusal =
@@ -144,6 +179,12 @@ export const CHAT_STORE_LIMITS = {
 /** A chat as read and checked, record by record, with the state it is at. */
 export interface CheckedChat {
   readonly identity: ChatIdentity;
+  /**
+   * The token of the turn that was open when it was read, or nothing. The
+   * engine that holds it may write that turn; another may take it over by
+   * naming it.
+   */
+  readonly token: string | null;
   readonly records: readonly JournalRecord[];
   /** The order state after the last record. */
   readonly state: JournalState;
@@ -305,47 +346,141 @@ export class ChatStore {
     return this.readChat(chat);
   }
 
+  /** A new name for an operation, to give it again when its outcome is asked for or it is repeated. */
+  static newOperation(): string {
+    return randomBytes(16).toString('hex');
+  }
+
   /**
-   * Adds a record to a chat as it was read. The record is checked first:
-   * it must be one the chat may have next. It is stored only when the
-   * chat is still in that state.
+   * Starts a turn: stores its first record and gives the turn's token.
+   * Only once this is done may the provider be asked. Refused as a
+   * conflict when the chat moved since it was read, or a turn is open.
    */
-  async append(chat: CheckedChat, line: JournalLine): Promise<ChatOutcome<CheckedChat>> {
-    const [kind, given] = line;
-    const kept = jsonSnapshot(given);
-    if (kept === undefined) {
-      return { outcome: 'invalid' };
+  reserveTurn(
+    chat: CheckedChat,
+    start: Readonly<Record<string, unknown>>,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('reserve', chat, [['turn-start', start]], op, false);
+  }
+
+  /** Adds a note to the turn this engine holds. */
+  appendNote(
+    chat: CheckedChat,
+    note: Readonly<Record<string, unknown>>,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('note', chat, [['note', note]], op, false);
+  }
+
+  /**
+   * Ends the turn this engine holds. The turn is saved when this is done.
+   * It may use the room kept in reserve: load never stops a turn ending.
+   */
+  finishTurn(
+    chat: CheckedChat,
+    end: Readonly<Record<string, unknown>>,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('finish', chat, [['turn-end', end]], op, true);
+  }
+
+  /**
+   * Ends a turn that another engine holds, or held, as interrupted, and
+   * starts a new one, when the turn is still the one that was seen.
+   */
+  takeOver(
+    chat: CheckedChat,
+    end: Readonly<Record<string, unknown>>,
+    start: Readonly<Record<string, unknown>>,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write(
+      'takeOver',
+      chat,
+      [
+        ['turn-end', end],
+        ['turn-start', start],
+      ],
+      op,
+      false,
+    );
+  }
+
+  /**
+   * What became of an operation, by its receipt. Not found means it did
+   * not commit only once the worker it was sent to has exited.
+   */
+  async outcomeOf(op: string): Promise<ChatOutcome<ChatOps['outcomeOf']['value']>> {
+    return this.#ask('outcomeOf', { op });
+  }
+
+  /**
+   * Checks records against the chat as it was read, then has them stored.
+   * A record the chat may not have next is refused here, and nothing is sent.
+   */
+  async #write(
+    kind: TurnKind,
+    chat: CheckedChat,
+    given: readonly JournalLine[],
+    op: string,
+    reserved: boolean,
+  ): Promise<ChatOutcome<CheckedChat>> {
+    if (kind !== 'reserve' && chat.token === null) {
+      return { outcome: 'conflict' };
     }
-    const body = kept.value as Readonly<Record<string, unknown>>;
-    const record: JournalRecord = { seq: chat.identity.count, t: kind, body };
-    const after = advance(chat.state, record);
-    if (typeof after === 'string') {
-      return { outcome: 'invalid' };
+    const records = [...chat.records];
+    const lines: JournalLine[] = [];
+    let state = chat.state;
+    let bytes = 0;
+    for (const [t, body] of given) {
+      const kept = jsonSnapshot(body);
+      if (kept === undefined) {
+        return { outcome: 'invalid' };
+      }
+      const record: JournalRecord = {
+        seq: records.length,
+        t,
+        body: kept.value as Readonly<Record<string, unknown>>,
+      };
+      const after = advance(state, record);
+      if (typeof after === 'string') {
+        return { outcome: 'invalid' };
+      }
+      const encoded = encodeLine(record, state.sum);
+      if (encoded.bytes.length > MAX_LINE_BYTES) {
+        return { outcome: 'too-large' };
+      }
+      bytes += encoded.bytes.length;
+      state = { ...after, sum: encoded.sum };
+      records.push(record);
+      lines.push([t, record.body]);
     }
-    const records = [...chat.records, record];
     const reading = readSession(records);
     if (typeof reading === 'string' || reading.damage !== undefined) {
       return { outcome: 'invalid' };
     }
-    const { bytes, sum } = encodeLine(record, chat.state.sum);
-    if (bytes.length > MAX_LINE_BYTES) {
-      return { outcome: 'too-large' };
-    }
     const stored = await this.#ask(
-      'appendLine',
-      { identity: chat.identity, line: [kind, body] },
-      { bytes: bytes.length },
+      'writeTurn',
+      { kind, op, identity: chat.identity, token: chat.token, lines },
+      { bytes, reserved },
     );
     if (stored.outcome !== 'done') {
       return stored;
     }
-    if (stored.value.head !== sum) {
+    if (stored.value.identity.head !== state.sum) {
       // The worker wrote other bytes than were checked here.
       return { outcome: 'damaged' };
     }
     return {
       outcome: 'done',
-      value: { identity: stored.value, records, state: { ...after, sum }, reading },
+      value: {
+        identity: stored.value.identity,
+        token: stored.value.token,
+        records,
+        state,
+        reading,
+      },
     };
   }
 
@@ -369,6 +504,7 @@ export class ChatStore {
     const lines: Uint8Array[] = [];
     let bytes = 0;
     let identity: ChatIdentity | undefined;
+    let token: string | null = null;
     for (;;) {
       const page = await this.#ask('readPage', { chat, from: lines.length });
       if (page.outcome !== 'done') {
@@ -377,6 +513,7 @@ export class ChatStore {
       const seen = page.value.identity;
       if (identity === undefined) {
         identity = seen;
+        token = page.value.token;
       } else if (
         seen.epoch !== identity.epoch ||
         seen.revision !== identity.revision ||
@@ -426,7 +563,7 @@ export class ChatStore {
     }
     return {
       outcome: 'done',
-      value: { identity, records: journal.records, state: journal.state, reading },
+      value: { identity, token, records: journal.records, state: journal.state, reading },
     };
   }
 

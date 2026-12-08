@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -8,6 +9,8 @@ import {
   type ChatOp,
   type ChatOps,
   type ChatRefusal,
+  type TurnWrite,
+  type TurnWritten,
   type WorkerMessage,
   type WorkerRequest,
   type WorkerStart,
@@ -98,12 +101,24 @@ interface ChatRow {
   readonly head: string;
   readonly deleted_at: number | null;
   readonly ended: string | null;
+  readonly turn_token: string | null;
+  readonly turn_number: number | null;
 }
 
 /** A chat of the active epoch that is not deleted, as it is now. */
-function current(chats: ChatDb, chat: string): { identity: ChatIdentity; ended: string | null } {
+function current(
+  chats: ChatDb,
+  chat: string,
+): {
+  identity: ChatIdentity;
+  ended: string | null;
+  token: string | null;
+  turn: number | null;
+} {
   const row = chats.db
-    .prepare('select epoch, revision, count, head, deleted_at, ended from chat where id = ?')
+    .prepare(
+      'select epoch, revision, count, head, deleted_at, ended, turn_token, turn_number from chat where id = ?',
+    )
     .get(chat) as ChatRow | undefined;
   if (row === undefined) {
     throw new Refused('missing');
@@ -120,6 +135,8 @@ function current(chats: ChatDb, chat: string): { identity: ChatIdentity; ended: 
       head: row.head,
     },
     ended: row.ended,
+    token: row.turn_token,
+    turn: row.turn_number,
   };
 }
 
@@ -152,12 +169,34 @@ function createChat(chats: ChatDb, args: ChatOps['createChat']['args']): ChatIde
   });
 }
 
-function appendLine(chats: ChatDb, args: ChatOps['appendLine']['args']): ChatIdentity {
-  roomLeft();
+/**
+ * Writes the records of a turn in one transaction, with its receipt. A
+ * repeat of the same operation is answered from the receipt and changes
+ * nothing; the same name with other inputs is refused.
+ */
+function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
+  // A turn may always be ended: what is open must be closable when the database is full.
+  if (args.kind !== 'finish') {
+    roomLeft();
+  }
   return writing(chats, () => {
-    const { identity, line } = args;
+    const { kind, op, identity, token, lines } = args;
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify({ kind, identity, token, lines }))
+      .digest('hex');
+    const prior = chats.db
+      .prepare('select fingerprint, outcome from receipt where op = ?')
+      .get(op) as { fingerprint: string; outcome: string } | undefined;
+    if (prior !== undefined) {
+      if (prior.fingerprint !== fingerprint) {
+        throw new Refused('invalid');
+      }
+      return JSON.parse(prior.outcome) as TurnWritten;
+    }
     const now = current(chats, identity.chat);
+    const held = kind === 'reserve' ? now.token === null : token !== null && now.token === token;
     if (
+      !held ||
       now.ended !== null ||
       now.identity.epoch !== identity.epoch ||
       now.identity.revision !== identity.revision ||
@@ -166,32 +205,60 @@ function appendLine(chats: ChatDb, args: ChatOps['appendLine']['args']): ChatIde
     ) {
       throw new Refused('conflict');
     }
-    const [t, body] = line;
-    const { bytes, sum } = encodeLine({ seq: identity.count, t, body }, identity.head);
-    if (bytes.length > MAX_LINE_BYTES) {
-      throw new Refused('too-large');
+    let count = identity.count;
+    let head = identity.head;
+    let at: number | null = null;
+    let turn: number | null = null;
+    for (const [t, body] of lines) {
+      const { bytes, sum } = encodeLine({ seq: count, t, body }, head);
+      if (bytes.length > MAX_LINE_BYTES) {
+        throw new Refused('too-large');
+      }
+      chats.db
+        .prepare('insert into record (chat, seq, line) values (?, ?, ?)')
+        .run(identity.chat, count, bytes);
+      count += 1;
+      head = sum;
+      if (typeof body.at === 'number' && Number.isSafeInteger(body.at)) {
+        at = body.at;
+      }
+      if (t === 'turn-start' && typeof body.turn === 'number') {
+        turn = body.turn;
+      }
     }
-    chats.db
-      .prepare('insert into record (chat, seq, line) values (?, ?, ?)')
-      .run(identity.chat, identity.count, bytes);
-    const at = typeof body.at === 'number' && Number.isSafeInteger(body.at) ? body.at : null;
+    const next =
+      kind === 'finish' ? null : kind === 'note' ? token : randomBytes(16).toString('hex');
+    const ended = kind === 'finish' || kind === 'takeOver' ? 1 : 0;
     chats.db
       .prepare(
-        'update chat set revision = revision + 1, count = count + 1, head = ?, last_at = coalesce(?, last_at) where id = ?',
+        `update chat set revision = revision + 1, count = ?, head = ?, turn_token = ?,
+           turn_number = ?, turns = turns + ?, last_at = coalesce(?, last_at) where id = ?`,
       )
-      .run(sum, at, identity.chat);
-    return {
-      ...identity,
-      revision: identity.revision + 1,
-      count: identity.count + 1,
-      head: sum,
+      .run(count, head, next, next === null ? null : (turn ?? now.turn), ended, at, identity.chat);
+    const written: TurnWritten = {
+      identity: { ...identity, revision: identity.revision + 1, count, head },
+      token: next,
     };
+    chats.db
+      .prepare(
+        'insert into receipt (op, kind, chat, fingerprint, outcome, at) values (?, ?, ?, ?, ?, ?)',
+      )
+      .run(op, kind, identity.chat, fingerprint, JSON.stringify(written), Date.now());
+    return written;
   });
+}
+
+function outcomeOf(chats: ChatDb, op: string): ChatOps['outcomeOf']['value'] {
+  const row = chats.db.prepare('select outcome from receipt where op = ?').get(op) as
+    { outcome: string } | undefined;
+  return row === undefined
+    ? { found: false }
+    : { found: true, value: JSON.parse(row.outcome) as TurnWritten };
 }
 
 function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['readPage']['value'] {
   return reading(chats, () => {
-    const { identity } = current(chats, args.chat);
+    const { identity, token } = current(chats, args.chat);
     const lines: Uint8Array[] = [];
     let bytes = 0;
     const rows = chats.db
@@ -206,7 +273,7 @@ function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['re
       lines.push(line);
       bytes += line.length;
     }
-    return { identity, lines };
+    return { identity, token, lines };
   });
 }
 
@@ -221,8 +288,10 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
     }
     case 'createChat':
       return createChat(chats, args as ChatOps['createChat']['args']);
-    case 'appendLine':
-      return appendLine(chats, args as ChatOps['appendLine']['args']);
+    case 'writeTurn':
+      return writeTurn(chats, args as TurnWrite);
+    case 'outcomeOf':
+      return outcomeOf(chats, (args as ChatOps['outcomeOf']['args']).op);
     case 'readPage':
       return readPage(chats, args as ChatOps['readPage']['args']);
   }
