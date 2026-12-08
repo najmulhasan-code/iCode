@@ -258,13 +258,16 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(read.reading.file).toBe(made.identity.chat);
   });
 
-  it('stores checked records, and a read gives back the same session', async () => {
+  it('stores a turn, and a read gives back the same session', async () => {
     const { store } = await open();
     let chat = done(await store.createChat(WORKSPACE));
-    chat = done(await store.append(chat, ['turn-start', start]));
-    chat = done(await store.append(chat, ['turn-end', end]));
+    chat = done(await store.reserveTurn(chat, start));
+    expect(chat.token).toMatch(/^[0-9a-f]{32}$/);
+    chat = done(await store.appendNote(chat, { key: 'a', value: 'one' }));
+    chat = done(await store.finishTurn(chat, end));
     const read = done(await store.readChat(chat.identity.chat));
 
+    expect(chat.token).toBeNull();
     expect(read.identity).toEqual(chat.identity);
     expect(read.records).toEqual(chat.records);
     expect(read.reading.display.map(({ kind }) => kind)).toEqual(['user', 'reply']);
@@ -273,25 +276,67 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
   it('refuses a record the chat may not have next, and stores nothing', async () => {
     const { store } = await open();
     const chat = done(await store.createChat(WORKSPACE));
+    const wrong = turnStartBody({ turn: 5, user: 'hello', request: REQUEST });
 
-    expect(await store.append(chat, ['turn-end', end])).toEqual({ outcome: 'invalid' });
+    expect(await store.reserveTurn(chat, wrong)).toEqual({ outcome: 'invalid' });
     expect(done(await store.readChat(chat.identity.chat)).identity.count).toBe(1);
   });
 
-  it('refuses a record decided on a state the chat has left', async () => {
+  it('lets one of two starts from the same state through', async () => {
     const { store } = await open();
     const chat = done(await store.createChat(WORKSPACE));
-    done(await store.append(chat, ['note', { key: 'a', value: 'one' }]));
+    done(await store.reserveTurn(chat, start));
 
-    expect(await store.append(chat, ['note', { key: 'a', value: 'two' }])).toEqual({
-      outcome: 'conflict',
+    expect(await store.reserveTurn(chat, start)).toEqual({ outcome: 'conflict' });
+  });
+
+  it('writes a turn only with its token, and a takeover fences the one that held it', async () => {
+    const { store } = await open();
+    const created = done(await store.createChat(WORKSPACE));
+    const mine = done(await store.reserveTurn(created, start));
+    // Another window reads the chat and sees the open turn.
+    const seen = done(await store.readChat(created.identity.chat));
+    expect(seen.token).toBeNull();
+    expect(seen.seen).toBe(mine.seen);
+    // A reader may not end or add to a turn it does not hold, nor start another.
+    expect(await store.finishTurn(seen, end)).toEqual({ outcome: 'conflict' });
+    expect(await store.appendNote(seen, { key: 'a', value: 'x' })).toEqual({ outcome: 'conflict' });
+    expect(await store.reserveTurn(seen, start)).toEqual({ outcome: 'conflict' });
+    const stopped = turnEndBody({ turn: 0, outcome: 'interrupted', why: 'core-stopped' });
+    const next = turnStartBody({ turn: 1, user: 'again', request: REQUEST });
+    const taken = done(await store.takeOver(seen, stopped, next));
+
+    expect(taken.token).not.toBe(mine.token);
+    expect(await store.finishTurn(mine, end)).toEqual({ outcome: 'conflict' });
+    expect(await store.takeOver(seen, stopped, next)).toEqual({ outcome: 'conflict' });
+  });
+
+  it('answers a repeated operation from its receipt, and changes nothing', async () => {
+    const { store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+    const op = ChatStore.newOperation();
+    const first = done(await store.reserveTurn(chat, start, op));
+    const again = done(await store.reserveTurn(chat, start, op));
+
+    expect(again.identity).toEqual(first.identity);
+    expect(again.token).toBe(first.token);
+    expect(done(await store.readChat(chat.identity.chat)).identity.count).toBe(2);
+    expect(await store.outcomeOf(op)).toEqual({
+      outcome: 'done',
+      value: { found: true, value: { identity: first.identity, token: first.token } },
     });
+    expect(await store.outcomeOf(ChatStore.newOperation())).toEqual({
+      outcome: 'done',
+      value: { found: false },
+    });
+    const other = turnStartBody({ turn: 0, user: 'other', request: REQUEST });
+    expect(await store.reserveTurn(chat, other, op)).toEqual({ outcome: 'invalid' });
   });
 
   it('finds a stored byte that was changed', async () => {
     const { root, store } = await open();
     const chat = done(await store.createChat(WORKSPACE));
-    done(await store.append(chat, ['turn-start', start]));
+    done(await store.reserveTurn(chat, start));
     const sqlite = (await import('node:sqlite')) as SqliteModule;
     const db = new sqlite.DatabaseSync(join(root, CHATS_FOLDER, CHATS_FILE));
     db.prepare(
@@ -305,7 +350,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
   it('reads a chat whose records do not match its count as damaged', async () => {
     const { root, store } = await open();
     const chat = done(await store.createChat(WORKSPACE));
-    done(await store.append(chat, ['turn-start', start]));
+    done(await store.reserveTurn(chat, start));
     const sqlite = (await import('node:sqlite')) as SqliteModule;
     const db = new sqlite.DatabaseSync(join(root, CHATS_FOLDER, CHATS_FILE));
     db.prepare('delete from record where seq = 1').run();
