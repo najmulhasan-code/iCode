@@ -475,7 +475,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(copy.identity.chat).not.toBe(source.identity.chat);
     expect(copy.records.slice(1)).toEqual(source.records.slice(1, 3));
     expect(copy.reading.display.map(({ kind }) => kind)).toEqual(['user', 'reply']);
-    done(await store.deleteChat(source));
+    done(await store.deleteChat(source.identity));
     expect(done(await store.readChat(copy.identity.chat)).identity).toEqual(copy.identity);
     expect(done(await store.listChats(WORKSPACE)).entries).toMatchObject([
       { chat: copy.identity.chat, first: 'hello', turns: 1 },
