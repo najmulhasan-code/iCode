@@ -109,8 +109,13 @@ export interface ChatOps {
   quickCheck: { args: null; value: { readonly ok: boolean } };
   /** What became of an operation, by its receipt. */
   outcomeOf: {
-    args: { readonly op: string };
-    value: { readonly found: boolean; readonly value?: unknown };
+    args: { readonly op: string; readonly sentAt: number };
+    value: {
+      readonly found: boolean;
+      readonly value?: unknown;
+      /** Not found, and sent early enough that cleanup may have removed its receipt. */
+      readonly forgotten?: boolean;
+    };
   };
   /** Records of a chat from a number on, as stored, with the state they belong to. */
   readPage: {
@@ -258,6 +263,8 @@ export const CHAT_STORE_LIMITS = {
   maxBranchBytes: 64 * 1024 * 1024,
   /** How many rows one step of cleanup removes at most. */
   tidyBatch: 500,
+  /** How many bytes of records one step of cleanup removes at most, past the first. */
+  tidyBytes: 8 * 1024 * 1024,
   /**
    * How long a receipt is kept. An operation older than this is answered
    * unknown, never "not done". Provisional.
@@ -644,10 +651,17 @@ export class ChatStore {
 
   /**
    * What became of an operation, by its receipt. Not found means it did
-   * not commit only once the worker it was sent to has exited.
+   * not commit only once the worker it was sent to has exited. An
+   * operation sent so long ago that its receipt may have been cleaned up
+   * is answered unknown.
+   *
+   * @param sentAt When the operation was first sent, by this engine's clock.
    */
-  async outcomeOf(op: string): Promise<ChatOutcome<ChatOps['outcomeOf']['value']>> {
-    return this.#ask('outcomeOf', { op });
+  async outcomeOf(op: string, sentAt: number): Promise<ChatOutcome<ChatOps['outcomeOf']['value']>> {
+    const known = await this.#ask('outcomeOf', { op, sentAt });
+    return known.outcome === 'done' && known.value.forgotten === true
+      ? { outcome: 'unknown' }
+      : known;
   }
 
   /**

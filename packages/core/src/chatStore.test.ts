@@ -321,11 +321,11 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(again.identity).toEqual(first.identity);
     expect(again.token).toBe(first.token);
     expect(done(await store.readChat(chat.identity.chat)).identity.count).toBe(2);
-    expect(await store.outcomeOf(op)).toEqual({
+    expect(await store.outcomeOf(op, Date.now())).toEqual({
       outcome: 'done',
       value: { found: true, value: { identity: first.identity, token: first.token } },
     });
-    expect(await store.outcomeOf(ChatStore.newOperation())).toEqual({
+    expect(await store.outcomeOf(ChatStore.newOperation(), Date.now())).toEqual({
       outcome: 'done',
       value: { found: false },
     });
@@ -526,6 +526,10 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(await store.readChat(gone.identity.chat)).toEqual({ outcome: 'deleted' });
     expect(done(await store.readChat(kept.identity.chat)).identity).toEqual(kept.identity);
     expect(await upkeep.quickCheck()).toEqual({ outcome: 'done', value: { ok: true } });
+    // An operation sent before its receipt could have been removed is unknown.
+    expect(await store.outcomeOf(ChatStore.newOperation(), Date.now())).toEqual({
+      outcome: 'unknown',
+    });
   });
 
   it('keeps receipts younger than their age', async () => {
@@ -535,7 +539,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     done(await store.reserveTurn(chat, start, op));
     await store.tidyAll();
 
-    expect(done(await store.outcomeOf(op)).found).toBe(true);
+    expect(done(await store.outcomeOf(op, Date.now())).found).toBe(true);
     expect(root).toBeTruthy();
   });
 
@@ -547,5 +551,24 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
   it('refuses a new chat once the database has reached its largest size', async () => {
     const { store } = await open(1);
     expect(await store.createChat(WORKSPACE)).toEqual({ outcome: 'full' });
+  });
+
+  it('has room again once a deleted chat is cleaned up', async () => {
+    const { root, store } = await open();
+    let chat = done(await store.createChat(WORKSPACE));
+    chat = done(await store.reserveTurn(chat, start));
+    chat = done(await store.appendNote(chat, { key: 'a', value: 'x'.repeat(2 * 1024 * 1024) }));
+    await store.close();
+    const limit = 1024 * 1024;
+    const full = await ChatStore.open({ root, workerFile, maxDbBytes: limit });
+    stores.push(full);
+    expect(await full.createChat(WORKSPACE)).toEqual({ outcome: 'full' });
+    done(await full.deleteChat(done(await full.readChat(chat.identity.chat)).identity));
+    await full.tidyAll();
+    await full.close();
+
+    const again = await ChatStore.open({ root, workerFile, maxDbBytes: limit });
+    stores.push(again);
+    expect((await again.createChat(WORKSPACE)).outcome).toBe('done');
   });
 });
