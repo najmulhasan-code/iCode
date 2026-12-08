@@ -1,6 +1,21 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  unlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { putInPlace } from './editTools.js';
 
@@ -23,6 +38,16 @@ import { putInPlace } from './editTools.js';
 //
 // Known limits: a folder that was empty is not kept, so a folder the
 // change made stays behind empty; links are never put back or removed.
+//
+// What is kept is let go again. Each engine holds the snapshots it took
+// with a reference of its own in the store, and nothing else holds them:
+// they are not kept over a restart of the engine. A reference is let go
+// when its engine has ended, or when it took no snapshot for a stated
+// time. Then the git program removes what no reference and no current
+// file needs, once it is older than a short grace. So a file removed from
+// the folder, a secret among them, leaves the store soon after the last
+// engine that saw it has ended. A store whose folder was not opened for
+// the same stated time is removed whole.
 
 export const SNAPSHOT_LIMITS = {
   /** A new file larger than this is left out of snapshots. */
@@ -32,6 +57,63 @@ export const SNAPSHOT_LIMITS = {
   /** The most a call of the git program may write to its output. */
   maxOutputBytes: 256 * 1024 * 1024,
 } as const;
+
+/** How long what is kept is kept. */
+export const SNAPSHOT_KEEPING = {
+  /**
+   * An engine that took no snapshot for this long lets go of its
+   * snapshots, and a store not used for this long is removed.
+   */
+  idleMs: 30 * 24 * 60 * 60 * 1000,
+  /**
+   * What nothing holds is removed once it is older than this: another
+   * engine may be about to hold it.
+   */
+  graceMs: 24 * 60 * 60 * 1000,
+  /** When the store is first tidied after it is opened: not in the way of the first snapshot. */
+  firstTidyMs: 60_000,
+  /** How often an open store is tidied again. */
+  tidyEveryMs: 24 * 60 * 60 * 1000,
+} as const;
+
+/**
+ * Where the references that hold snapshots are, from the folder of the
+ * git program's own files: a folder for each engine, and in it a file for
+ * each snapshot it holds. The git program reads such a file as a
+ * reference; writing it here costs no call of the program.
+ */
+const HELD = join('refs', 'icode', 'held');
+
+/**
+ * The name this engine holds its snapshots under: the machine, as a hash,
+ * the number of the process, and a random part. Only an engine on the
+ * same machine can be found to have ended.
+ */
+const MACHINE = createHash('sha256').update(hostname()).digest('hex').slice(0, 12);
+const HOLDER = `${MACHINE}-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
+
+/** Whether a process with this number runs. One that runs as another user counts. */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: unknown } | null)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Whether the engine of a holder name may still need its snapshots: it
+ * took one within the stated time, and it runs or is on another machine.
+ * A name of another form is nobody's.
+ */
+function stillHeld(name: string, lastMs: number, now: number): boolean {
+  const found = /^([0-9a-f]{12})-(\d+)-[0-9a-f]{8}$/.exec(name);
+  if (found === null || now - lastMs > SNAPSHOT_KEEPING.idleMs) {
+    return false;
+  }
+  return name === HOLDER || found[1] !== MACHINE || runs(Number(found[2]));
+}
 
 /** The oldest version of the git program that keeps the person's settings out when told to. */
 const MIN_GIT: readonly [number, number] = [2, 32];
@@ -178,7 +260,8 @@ export class SnapshotStore {
     if (await liesIn(folder, store)) {
       throw new Error('a snapshot store lies outside the folder it keeps');
     }
-    await mkdir(store, { recursive: true });
+    // Only this user may read what is kept: it is a copy of the folder.
+    await mkdir(store, { recursive: true, mode: 0o700 });
     const [realStore, realFolder] = [await realpath(store), await realpath(folder)];
     if (await liesIn(realFolder, realStore)) {
       throw new Error('a snapshot store lies outside the folder it keeps');
@@ -218,8 +301,57 @@ export class SnapshotStore {
       join(realStore, 'git', 'info', 'attributes'),
       '* -text -eol -filter -ident -working-tree-encoding\n',
     );
+    if (process.platform !== 'win32') {
+      // A store made before this rule.
+      await chmod(realStore, 0o700);
+    }
+    await made.#used();
     opened.set(realStore, made);
+    const tidy = (): void => {
+      made.tidy().catch(() => undefined);
+    };
+    setTimeout(tidy, SNAPSHOT_KEEPING.firstTidyMs).unref();
+    setInterval(tidy, SNAPSHOT_KEEPING.tidyEveryMs).unref();
     return made;
+  }
+
+  /** Marks the store as used now. */
+  async #used(): Promise<void> {
+    const mark = join(this.#store, 'used');
+    const now = new Date();
+    try {
+      await utimes(mark, now, now);
+    } catch {
+      await writeFile(mark, '');
+    }
+  }
+
+  /**
+   * Lets go of the snapshots of engines that have ended or took none for
+   * the stated time, and removes what nothing holds any more once it is
+   * older than the grace. Snapshots this engine took are kept.
+   */
+  tidy(now: number = Date.now()): Promise<void> {
+    return this.#alone(async () => {
+      const held = join(this.#store, 'git', HELD);
+      let holders: string[] = [];
+      try {
+        holders = await readdir(held);
+      } catch {
+        // Nothing is held.
+      }
+      for (const name of holders) {
+        const path = join(held, name);
+        // A folder takes the time of the last file made in it.
+        if (!stillHeld(name, (await lstat(path)).mtimeMs, now)) {
+          await rm(path, { recursive: true, force: true });
+        }
+      }
+      await this.#run([
+        'prune',
+        `--expire=${new Date(now - SNAPSHOT_KEEPING.graceMs).toISOString()}`,
+      ]);
+    });
   }
 
   /** Runs the git program on the store, and gives what it wrote. */
@@ -250,6 +382,8 @@ export class SnapshotStore {
       ['core.quotePath', 'false'],
       ['core.longpaths', 'true'],
       ['gc.auto', '0'],
+      // A log of a reference would hold what the reference let go.
+      ['core.logAllRefUpdates', 'false'],
       ['advice.addEmbeddedRepo', 'false'],
     ].flatMap(([name, value]) => ['-c', `${name ?? ''}=${value ?? ''}`]);
     return new Promise<Buffer>((resolve, reject) => {
@@ -423,6 +557,14 @@ export class SnapshotStore {
     if (!isId(id)) {
       throw new Error('the snapshot store gave no snapshot');
     }
+    // Held by this engine, so that tidying keeps it while the engine runs.
+    // Written aside and renamed, so that a half written one is never read.
+    const mine = join(this.#store, 'git', HELD, HOLDER);
+    await mkdir(mine, { recursive: true });
+    const aside = join(this.#store, 'git', `held-${randomBytes(6).toString('hex')}`);
+    await writeFile(aside, `${id}\n`);
+    await rename(aside, join(mine, id));
+    await this.#used();
     return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
   }
 
@@ -726,4 +868,77 @@ export class SnapshotStore {
       return done;
     });
   }
+}
+
+/**
+ * Removes the stores under a folder of snapshots that were not used for
+ * the stated time and that no engine that may run still holds. The
+ * folder holds a folder for each workspace, and in it a store for each
+ * of its folders. Nothing of another form is touched.
+ *
+ * @returns How many stores were removed.
+ */
+export async function sweepStores(root: string, now: number = Date.now()): Promise<number> {
+  let removed = 0;
+  const entries = async (path: string) => {
+    try {
+      return await readdir(path, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const lastUsed = async (store: string): Promise<number> => {
+    let last = 0;
+    for (const one of ['used', join('git', 'index'), '.']) {
+      try {
+        last = Math.max(last, (await lstat(join(store, one))).mtimeMs);
+      } catch {
+        // Not there.
+      }
+    }
+    return last;
+  };
+  for (const workspace of await entries(root)) {
+    if (!workspace.isDirectory()) {
+      continue;
+    }
+    const place = join(root, workspace.name);
+    for (const entry of await entries(place)) {
+      const store = join(place, entry.name);
+      if (entry.isDirectory() && entry.name.startsWith('.removing-')) {
+        // Left by a removal that did not end.
+        await rm(store, { recursive: true, force: true }).catch(() => undefined);
+        continue;
+      }
+      if (!entry.isDirectory() || !/^[0-9a-f]{32}$/.test(entry.name)) {
+        continue;
+      }
+      try {
+        if (opened.has(await realpath(store))) {
+          continue;
+        }
+        if (now - (await lastUsed(store)) <= SNAPSHOT_KEEPING.idleMs) {
+          continue;
+        }
+        let held = false;
+        for (const holder of await entries(join(store, 'git', HELD))) {
+          const last = (await lstat(join(store, 'git', HELD, holder.name))).mtimeMs;
+          held ||= stillHeld(holder.name, last, now);
+        }
+        if (held) {
+          continue;
+        }
+        // Moved aside first, in one step, so that no one opens it half removed.
+        const aside = join(place, `.removing-${randomBytes(6).toString('hex')}`);
+        await rename(store, aside);
+        await rm(aside, { recursive: true, force: true });
+        removed += 1;
+      } catch {
+        // Left for the next time.
+      }
+    }
+    // A workspace with no store left.
+    await rmdir(place).catch(() => undefined);
+  }
+  return removed;
 }

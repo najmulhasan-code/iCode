@@ -1,7 +1,7 @@
 import type { WorkspaceConfig } from '@icode/protocol';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { systemShell } from './commandRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
@@ -9,7 +9,7 @@ import { ReadLedger, readFileTool } from './fileTools.js';
 import { listFilesTool, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
 import { SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
-import { SnapshotStore, liesIn } from './snapshotStore.js';
+import { SNAPSHOT_KEEPING, SnapshotStore, liesIn, sweepStores } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 import { Workspace } from './workspace.js';
 
@@ -121,6 +121,10 @@ async function openSnapshots(
       }
       folders.push({ root, folder, store });
     }
+    // The stores of every workspace, after the first snapshot has had its time.
+    setTimeout(() => {
+      sweepStores(dirname(place)).catch(() => undefined);
+    }, SNAPSHOT_KEEPING.firstTidyMs).unref();
   } catch {
     // Nothing of the failure is told: it could hold a path.
     log('snapshots are off: a store could not be opened');
