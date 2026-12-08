@@ -1345,6 +1345,31 @@ describe('a change the person approves first', () => {
     expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
   });
 
+  it('is not made when it may no longer go ahead after the yes, and the model is told why', async () => {
+    const edit = editing();
+    const order: string[] = [];
+    const approve = (): Promise<ApprovalDecision> => {
+      order.push('approved');
+      return Promise.resolve({ accept: true });
+    };
+    const beforeChange = (): Promise<string> => {
+      order.push('asked');
+      return Promise.resolve('the chat was taken over in another window');
+    };
+
+    const { outcome } = await turn(ASKS, [edit], { approve, beforeChange });
+
+    expect(order).toEqual(['approved', 'asked']);
+    expect(edit.log).toEqual(['prepared']);
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      {
+        requestKey: 'r0-0',
+        content: 'Not applied: the chat was taken over in another window. Nothing was changed.',
+        failed: true,
+      },
+    ]);
+  });
+
   it('is not made when the person refuses, and the model is told so', async () => {
     const edit = editing();
 
@@ -1796,5 +1821,92 @@ describe('a change the person approves first', () => {
     // A model that keeps proposing what the person refuses is stopped like one whose tools keep failing.
     expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'failed-steps' });
     expect(edit.log).toEqual(['prepared', 'prepared', 'prepared']);
+  });
+});
+
+describe('the hooks of a turn', () => {
+  it('tells each message as it is added, a reply that asks for a tool before the tool runs', async () => {
+    const order: string[] = [];
+    const told: ChatMessage[] = [];
+    const read = tool('read_file', {
+      run: () => {
+        order.push('ran');
+        return Promise.resolve({ content: '1: x' });
+      },
+    });
+
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+        { steps: [{ text: 'It says x.' }] },
+      ],
+      [read],
+      {
+        onMessage: (message) => {
+          order.push(message.role);
+          told.push(message);
+        },
+      },
+    );
+
+    expect(order).toEqual(['assistant', 'ran', 'user', 'assistant']);
+    expect(told).toStrictEqual(outcome.messages);
+  });
+
+  it('can be stopped while it waits for a message to be told', async () => {
+    const stop = new AbortController();
+    const write = tool('write_file', { changes: true });
+
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'write_file', input: { path: 'a.ts' } }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [write],
+      {
+        signal: stop.signal,
+        onMessage: () => {
+          stop.abort();
+          return new Promise<void>(() => undefined);
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(write.ran).toEqual([]);
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('runs no tool that changes something when it may not go ahead, and asks nothing for one that changes nothing', async () => {
+    const read = tool('read_file');
+    const write = tool('write_file', { changes: true });
+    let asked = 0;
+    const beforeChange = (): Promise<string> => {
+      asked += 1;
+      return Promise.resolve('the chat was taken over in another window');
+    };
+
+    const { outcome } = await turn(
+      [
+        {
+          steps: [
+            { tool: 'read_file', input: { path: 'a.ts' } },
+            { tool: 'write_file', input: { path: 'a.ts' } },
+          ],
+        },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [read, write],
+      { beforeChange },
+    );
+
+    expect(asked).toBe(1);
+    expect(read.ran).toHaveLength(1);
+    expect(write.ran).toEqual([]);
+    expect(resultsOf(outcome.messages[1])[1]).toStrictEqual({
+      requestKey: 'r0-1',
+      content: 'Not run: the chat was taken over in another window.',
+      failed: true,
+    });
   });
 });
