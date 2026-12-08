@@ -263,23 +263,19 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
 function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['listPage']['value'] {
   return reading(chats, () => {
     const { workspace, after, limit } = args;
-    const rows = chats.db
-      .prepare(
-        `select id, first, turns, created_at, last_at from chat
-         where epoch = ? and workspace = ? and deleted_at is null
-           and (? is null or last_at < ? or (last_at = ? and id > ?))
-         order by last_at desc, id
-         limit ?`,
-      )
-      .all(
-        epochOf(chats),
-        workspace,
-        after === null ? null : 1,
-        after?.lastAt ?? 0,
-        after?.lastAt ?? 0,
-        after?.chat ?? '',
-        limit + 1,
-      ) as {
+    // Two queries, each a range on the index: an "or" in one would keep
+    // SQLite from using the cursor, and a late page would read every row
+    // before it.
+    const columns = 'select id, first, turns, created_at, last_at from chat';
+    const where = 'where epoch = ? and workspace = ? and deleted_at is null';
+    const order = 'order by last_at desc, id limit ?';
+    const rows = (
+      after === null
+        ? chats.db.prepare(`${columns} ${where} ${order}`).all(epochOf(chats), workspace, limit + 1)
+        : chats.db
+            .prepare(`${columns} ${where} and last_at <= ? and (last_at < ? or id > ?) ${order}`)
+            .all(epochOf(chats), workspace, after.lastAt, after.lastAt, after.chat, limit + 1)
+    ) as {
       id: string;
       first: string | null;
       turns: number;

@@ -232,6 +232,7 @@ describe.skipIf(!supported)('opening the database of saved chats', () => {
         turn_token: null,
         turn_number: null,
         turns: 0,
+        last_at: 0,
         ...values,
       };
       const keys = Object.keys(row);

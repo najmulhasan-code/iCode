@@ -56,7 +56,7 @@ create table chat (
   branch_count integer check (branch_count is null or branch_count >= 1),
   first text check (first is null or length(first) <= 200),
   turns integer not null check (turns >= 0),
-  last_at integer,
+  last_at integer not null,
   check ((turn_token is null) = (turn_number is null)),
   check ((branch_of is null) = (branch_count is null))
 ) strict, without rowid;
