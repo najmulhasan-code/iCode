@@ -302,12 +302,89 @@ function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['li
   });
 }
 
+/**
+ * Runs a change in one transaction with its receipt. A repeat of the same
+ * operation is answered from the receipt and changes nothing; the same
+ * name with other inputs is refused.
+ */
+function receipted<T>(
+  chats: ChatDb,
+  kind: string,
+  op: string,
+  chat: string | null,
+  inputs: unknown,
+  work: () => T,
+): T {
+  return writing(chats, () => {
+    const fingerprint = createHash('sha256').update(JSON.stringify({ kind, inputs })).digest('hex');
+    const prior = chats.db
+      .prepare('select fingerprint, outcome from receipt where op = ?')
+      .get(op) as { fingerprint: string; outcome: string } | undefined;
+    if (prior !== undefined) {
+      if (prior.fingerprint !== fingerprint) {
+        throw new Refused('invalid');
+      }
+      return JSON.parse(prior.outcome) as T;
+    }
+    const value = work();
+    chats.db
+      .prepare(
+        'insert into receipt (op, kind, chat, fingerprint, outcome, at) values (?, ?, ?, ?, ?, ?)',
+      )
+      .run(op, kind, chat, fingerprint, JSON.stringify(value), Date.now());
+    return value;
+  });
+}
+
+function deleteChat(
+  chats: ChatDb,
+  args: ChatOps['deleteChat']['args'],
+): ChatOps['deleteChat']['value'] {
+  const { op, identity } = args;
+  return receipted(chats, 'deleteChat', op, identity.chat, identity, () => {
+    const now = current(chats, identity.chat);
+    if (now.identity.epoch !== identity.epoch || now.identity.revision !== identity.revision) {
+      throw new Refused('conflict');
+    }
+    // The row stays, so that an old name is answered as deleted.
+    chats.db
+      .prepare(
+        `update chat set deleted_at = ?, turn_token = null, turn_number = null,
+           revision = revision + 1 where id = ?`,
+      )
+      .run(Date.now(), identity.chat);
+    return { deleted: identity.chat };
+  });
+}
+
+function removeAll(chats: ChatDb, op: string): ChatOps['removeAll']['value'] {
+  return receipted(chats, 'removeAll', op, null, null, () => {
+    // No chat row is touched: the cost does not grow with the database.
+    const epoch = epochOf(chats) + 1;
+    chats.db.prepare("update meta set value = ? where key = 'epoch'").run(epoch);
+    return { epoch };
+  });
+}
+
+function presence(chats: ChatDb, args: ChatOps['presence']['args']): ChatOps['presence']['value'] {
+  return reading(chats, () => {
+    try {
+      return { held: current(chats, args.chat).token === args.token };
+    } catch (error) {
+      if (error instanceof Refused) {
+        return { held: false };
+      }
+      throw error;
+    }
+  });
+}
+
 function outcomeOf(chats: ChatDb, op: string): ChatOps['outcomeOf']['value'] {
   const row = chats.db.prepare('select outcome from receipt where op = ?').get(op) as
     { outcome: string } | undefined;
   return row === undefined
     ? { found: false }
-    : { found: true, value: JSON.parse(row.outcome) as TurnWritten };
+    : { found: true, value: JSON.parse(row.outcome) as unknown };
 }
 
 function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['readPage']['value'] {
@@ -348,6 +425,12 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
       return writeTurn(chats, args as TurnWrite);
     case 'listPage':
       return listPage(chats, args as ChatOps['listPage']['args']);
+    case 'deleteChat':
+      return deleteChat(chats, args as ChatOps['deleteChat']['args']);
+    case 'removeAll':
+      return removeAll(chats, (args as ChatOps['removeAll']['args']).op);
+    case 'presence':
+      return presence(chats, args as ChatOps['presence']['args']);
     case 'outcomeOf':
       return outcomeOf(chats, (args as ChatOps['outcomeOf']['args']).op);
     case 'readPage':
