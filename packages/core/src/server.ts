@@ -77,11 +77,14 @@ import {
   runTurn,
 } from './agentLoop.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
+import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { Conversation } from './conversation.js';
+import { INTERNAL_FAILURE, type RequestDescription, type ToolFact } from './sessionRecords.js';
 import { ModelListError } from './modelList.js';
 import { shownReason } from './modelErrors.js';
 import type { TurnChanges } from './turnChanges.js';
 import {
+  type ChatMessage,
   type Model,
   ModelConfigError,
   ModelError,
@@ -246,6 +249,12 @@ export interface ServerOptions {
    */
   readonly openStore?: (storage: StorageConfig) => Promise<Store>;
   /**
+   * Opens the database of saved chats in the storage folder the client
+   * gives, once the storage was found sound. Without it, or when it
+   * rejects, conversations are kept in memory only.
+   */
+  readonly openChats?: (root: string) => Promise<SavingStore & { close(): Promise<void> }>;
+  /**
    * The tools a model may ask for, in the order they are offered. Without
    * any, a turn is one reply of the model, as it always was.
    */
@@ -395,6 +404,35 @@ export async function serve(options: ServerOptions): Promise<void> {
   }
   /** Who wrote the last reply that each conversation kept. */
   const repliedBy = new WeakMap<Conversation, Who>();
+  /** How a request to each model is described in a saved chat. */
+  const described = new WeakMap<Model, RequestDescription>();
+  /** The database of saved chats, and the workspace it saves for, once open. */
+  let chats: { store: SavingStore & { close(): Promise<void> }; workspace: string } | undefined;
+  /** What saves each conversation, and the turn it stops when the chat is taken over. */
+  const savers = new WeakMap<Conversation, { saver: ChatSaver; turn?: AbortController }>();
+  /** The saver of a conversation, made with its first turn when chats are saved. */
+  const saverOf = (conversation: Conversation) => {
+    if (chats === undefined) {
+      return undefined;
+    }
+    let held = savers.get(conversation);
+    if (held === undefined) {
+      const made: { saver: ChatSaver; turn?: AbortController } = {
+        saver: new ChatSaver({
+          store: chats.store,
+          workspace: chats.workspace,
+          // The chat is another window's now: what this one does for it stops.
+          onTaken: () => {
+            log('a chat was taken over in another window');
+            made.turn?.abort();
+          },
+        }),
+      };
+      savers.set(conversation, made);
+      held = made;
+    }
+    return held;
+  };
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
   const decoder = new LineDecoder();
@@ -540,6 +578,25 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     initializing = true;
     const savedChats = await openSavedChats(request.params.storage);
+    const storage = request.params.storage;
+    if (savedChats.state === 'on' && storage !== undefined && options.openChats !== undefined) {
+      try {
+        // Taken once: what was checked as text is what is passed on.
+        const opening = options.openChats(storage.root);
+        const held: Promise<void> = opening
+          .then(
+            () => undefined,
+            () => undefined,
+          )
+          .finally(() => maintenance.delete(held));
+        maintenance.add(held);
+        chats = { store: await opening, workspace: storage.workspace };
+      } catch (error) {
+        // Only the reason: the message of a failure of the disk holds a path.
+        const why = error instanceof StorageRefused ? error.why : 'failed';
+        log(`conversations are kept in memory only: the saved chats could not be opened (${why})`);
+      }
+    }
     const workspace = request.params.workspace;
     if (workspace !== undefined && openTools !== undefined) {
       try {
@@ -598,6 +655,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     try {
       const made = createModel(request.params);
       whoIs.set(made, whoFor(request.params));
+      const named = whoFor(request.params).name;
+      described.set(made, {
+        adapter: request.params.provider,
+        builder: 1,
+        ...(named === undefined ? {} : { model: named }),
+      });
       model = made;
     } catch (error) {
       if (error instanceof ModelConfigError) {
@@ -785,6 +848,16 @@ export async function serve(options: ServerOptions): Promise<void> {
     const before = repliedBy.get(conversation);
     const switched = who !== undefined && before !== undefined && before.key !== who.key;
     const turn = conversation.begin(text, switched ? [switchNote(before, who)] : []);
+    const saving = saverOf(conversation);
+    if (saving !== undefined) {
+      saving.turn = controller;
+    }
+    const saver = saving?.saver;
+    /** The text the model wrote in its last reply so far, and the reply it belongs to. */
+    let written = { step: -1, text: '' };
+    /** What the person was shown of each tool request, for the step of its results. */
+    const facts = new Map<string, ToolFact>();
+    const targets = new Map<string, string>();
     let rerouted = false;
     /** The model that wrote the reply in place of the one asked for, when the provider named it. */
     let stoodIn: string | undefined;
@@ -821,6 +894,23 @@ export async function serve(options: ServerOptions): Promise<void> {
           name: isToolName(asked.name) ? asked.name : 'unknown',
         };
         const words = toolWords(started ? told.target : told.summary);
+        if (started) {
+          if (words !== undefined) {
+            targets.set(asked.key, words);
+          }
+        } else {
+          const target = targets.get(asked.key);
+          facts.set(asked.key, {
+            key: asked.key,
+            name: about.name,
+            ...(target === undefined ? {} : { target }),
+            state: told.invocation.state,
+            ...(words === undefined ? {} : { summary: words }),
+            ...(told.output === undefined
+              ? {}
+              : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
+          });
+        }
         const params: ChatToolParams = started
           ? { ...about, step: 'start', ...(words === undefined ? {} : { target: words }) }
           : {
@@ -837,6 +927,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       const event = told.event;
       if (event.type === 'text') {
+        written =
+          written.step === told.step
+            ? { step: told.step, text: written.text + event.text }
+            : { step: told.step, text: event.text };
         const params: ChatDeltaParams = { requestId: request.id, text: event.text };
         await Promise.race([
           send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
@@ -1002,6 +1096,14 @@ export async function serve(options: ServerOptions): Promise<void> {
       changes = own.changes;
       // The turn is known by the id of its request, which the client has.
       changes?.begin(turnKey(request.id));
+      // Saved before the model is asked: a turn never acts unrecorded.
+      await saver?.begin({
+        user: text,
+        request: described.get(model) ?? { adapter: 'given', builder: 1 },
+        ...(turn.told.notes.length === 0 ? {} : { notes: turn.told.notes }),
+        ...(turn.told.pending === 0 ? {} : { pending: turn.told.pending }),
+        ...(turn.told.joins ? { joins: true as const } : {}),
+      });
       const outcome = await runTurn({
         model,
         tools: own.tools,
@@ -1015,11 +1117,58 @@ export async function serve(options: ServerOptions): Promise<void> {
         onEvent,
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
+        ...(saver === undefined
+          ? {}
+          : {
+              onMessage: (message: ChatMessage) => {
+                const results = message.parts.flatMap((part) =>
+                  part.kind === 'tool-result' ? [part.result.requestKey] : [],
+                );
+                const tools = results.flatMap((key) => {
+                  const fact = facts.get(key);
+                  return fact === undefined ? [] : [fact];
+                });
+                return saver.step(
+                  message,
+                  tools.length === 0 ? {} : { tools },
+                  conversation.memory,
+                );
+              },
+              beforeChange: () => saver.held(),
+            }),
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
+      if (saver !== undefined) {
+        const count = kept ? outcome.messages.length : 0;
+        const stoppedHere = controller.signal.aborted || end.kind === 'stopped';
+        // The text is that of the turn's last reply, also one that was declined or failed.
+        const last: EndOfTurn =
+          end.kind === 'failed' && !stoppedHere
+            ? {
+                outcome: 'failed',
+                kind: end.error instanceof ModelError ? end.error.kind : INTERNAL_FAILURE,
+                text: written.text,
+                kept: count,
+                ...timing(),
+              }
+            : {
+                outcome: 'reply',
+                stopReason: stoppedHere
+                  ? 'cancelled'
+                  : end.kind === 'bound'
+                    ? 'limit'
+                    : end.kind === 'reply'
+                      ? end.reason
+                      : 'cancelled',
+                text: written.text,
+                kept: count,
+                ...timing(),
+              };
+        await saver.finish(last);
+      }
       // A reply another model took over was, at its end, written by that model.
       const wrote = stoodIn === undefined ? who : { key: stoodIn, name: stoodIn };
       if (kept && wrote !== undefined) {
@@ -1219,6 +1368,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       const note = undoNote(done);
       if (note !== undefined) {
         conversation.note(note);
+        // Kept for the next message also after the chat is reopened.
+        void savers.get(conversation)?.saver.between(note);
       }
       const result: ChatUndoResult = {
         files: done.map(({ folder, path, state, why }) => ({
@@ -1442,6 +1593,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     // and what the system has taken may still be finished after it.
     await Promise.race([settled, timedOut, connectionClosed]);
     await Promise.race([drained(maintenance), timedOut]);
+    // Every save was waited for with its turn: the database can be closed.
+    if (chats !== undefined) {
+      await Promise.race([chats.store.close(), timedOut]);
+    }
     clearTimeout(timer);
     closeConnection();
   }
