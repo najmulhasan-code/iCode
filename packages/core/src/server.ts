@@ -12,6 +12,11 @@ import {
   CHAT_THINKING_METHOD,
   CHAT_TOOL_METHOD,
   CHAT_SEND_METHOD,
+  CHATS_DELETE_METHOD,
+  CHATS_LIST_METHOD,
+  CHATS_OPEN_METHOD,
+  type ChatsListResult,
+  type ChatsOpenResult,
   CONVERSATION_CREATE_METHOD,
   type ChatApprovalParams,
   type ChatCommandApprovalParams,
@@ -56,6 +61,9 @@ import {
   isCancelParams,
   isChatApproveParams,
   isChatSendParams,
+  isChatsDeleteParams,
+  isChatsListParams,
+  isChatsOpenParams,
   readWaitedMs,
   wholeChange,
   wholeCommand,
@@ -78,8 +86,15 @@ import {
 } from './agentLoop.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
+import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
+import { chatItem, pastEntries } from './savedChatsView.js';
 import { Conversation } from './conversation.js';
-import { INTERNAL_FAILURE, type RequestDescription, type ToolFact } from './sessionRecords.js';
+import {
+  INTERNAL_FAILURE,
+  type RequestDescription,
+  type ToolFact,
+  messagesForRequest,
+} from './sessionRecords.js';
 import { ModelListError } from './modelList.js';
 import { shownReason } from './modelErrors.js';
 import type { TurnChanges } from './turnChanges.js';
@@ -253,7 +268,7 @@ export interface ServerOptions {
    * gives, once the storage was found sound. Without it, or when it
    * rejects, conversations are kept in memory only.
    */
-  readonly openChats?: (root: string) => Promise<SavingStore & { close(): Promise<void> }>;
+  readonly openChats?: (root: string) => Promise<SavedChatsStore>;
   /**
    * The tools a model may ask for, in the order they are offered. Without
    * any, a turn is one reply of the model, as it always was.
@@ -351,6 +366,10 @@ interface Who {
 /** The most characters of a model name told in a note. */
 const MAX_NOTED_NAME = 100;
 
+/** What the core needs of the store of saved chats. Replaced in tests. */
+export type SavedChatsStore = SavingStore &
+  Pick<ChatStore, 'listChats' | 'readChat' | 'deleteChat' | 'close'>;
+
 /** Who a model chosen with `params` is. */
 function whoFor(params: SetModelParams): Who {
   const name =
@@ -396,6 +415,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const toolsOf = new WeakMap<Conversation, ConversationTools>();
   /** The conversations of which a turn is being taken back. */
   const undoing = new WeakSet<Conversation>();
+  /** The conversations whose saved chat is being deleted. No turn starts in them meanwhile. */
+  const deleting = new WeakSet<Conversation>();
   let model = options.model;
   /** Who each model is. A model given by the options has no name. */
   const whoIs = new WeakMap<Model, Who>();
@@ -407,11 +428,16 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** How a request to each model is described in a saved chat. */
   const described = new WeakMap<Model, RequestDescription>();
   /** The database of saved chats, and the workspace it saves for, once open. */
-  let chats: { store: SavingStore & { close(): Promise<void> }; workspace: string } | undefined;
+  let chats: { store: SavedChatsStore; workspace: string } | undefined;
+  /** The chats the lists of this connection gave, as they were listed. */
+  const listed = new Map<string, ChatIdentity>();
   /** What saves each conversation, and the turn it stops when the chat is taken over. */
   const savers = new WeakMap<Conversation, { saver: ChatSaver; turn?: AbortController }>();
-  /** The saver of a conversation, made with its first turn when chats are saved. */
-  const saverOf = (conversation: Conversation) => {
+  /**
+   * The saver of a conversation, made with its first turn when chats are
+   * saved, or when a saved chat is opened as the conversation.
+   */
+  const saverOf = (conversation: Conversation, from?: CheckedChat) => {
     if (chats === undefined) {
       return undefined;
     }
@@ -421,6 +447,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         saver: new ChatSaver({
           store: chats.store,
           workspace: chats.workspace,
+          ...(from === undefined ? {} : { from }),
           // The chat is another window's now: what this one does for it stops.
           onTaken: () => {
             log('a chat was taken over in another window');
@@ -726,14 +753,213 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
   };
 
-  const createConversation = (request: RequestMessage): void => {
+  /** A name for a new conversation of this connection. */
+  const newConversationId = (): string => {
     let conversationId = createConversationId();
     while (conversations.has(conversationId)) {
       conversationId = createConversationId();
     }
+    return conversationId;
+  };
+
+  const createConversation = (request: RequestMessage): void => {
+    const conversationId = newConversationId();
     conversations.set(conversationId, new Conversation());
     const result: ConversationCreateResult = { conversationId };
     void reply(request.id, result);
+  };
+
+  /** The conversation of this connection that saves into a chat, with its name. */
+  const conversationOfChat = (chatId: string): [string, Conversation] | undefined =>
+    [...conversations].find(([, conversation]) => savers.get(conversation)?.saver.chat === chatId);
+
+  /** Fails a request about saved chats when none are kept. */
+  const noChats = (request: RequestMessage): Promise<unknown> =>
+    fail(request.id, CoreErrorCode.SavedChatsOff, 'no chats are saved on this connection');
+
+  /** Fails a request about a saved chat that could not be had, saying why in one word. */
+  const unavailable = (request: RequestMessage, outcome: string): Promise<unknown> => {
+    const why = ['missing', 'damaged', 'too-large', 'busy'].includes(outcome)
+      ? outcome
+      : outcome === 'deleted'
+        ? 'missing'
+        : 'failed';
+    return send({
+      jsonrpc: '2.0',
+      id: request.id,
+      error: {
+        code: CoreErrorCode.SavedChatUnavailable,
+        message: `the saved chat could not be had (${why})`,
+        data: { why },
+      },
+    });
+  };
+
+  /** Fails a request about a saved chat that is a conversation of this connection. */
+  const inUse = (request: RequestMessage, conversationId: string): Promise<unknown> =>
+    send({
+      jsonrpc: '2.0',
+      id: request.id,
+      error: {
+        code: CoreErrorCode.SavedChatInUse,
+        message: 'the saved chat is a conversation of this connection',
+        data: { conversationId },
+      },
+    });
+
+  const listChats = async (request: RequestMessage): Promise<void> => {
+    if (!isChatsListParams(request.params)) {
+      await fail(request.id, ErrorCode.InvalidParams, 'chats/list takes only a cursor');
+      return;
+    }
+    if (chats === undefined) {
+      await noChats(request);
+      return;
+    }
+    const after = request.params?.after;
+    const page = await chats.store.listChats(
+      chats.workspace,
+      after === undefined ? null : { lastAt: after.lastAt, chat: after.chatId },
+    );
+    if (page.outcome !== 'done') {
+      await unavailable(request, page.outcome);
+      return;
+    }
+    for (const entry of page.value.entries) {
+      listed.set(entry.chat, entry.identity);
+    }
+    const next = page.value.next;
+    const result: ChatsListResult = {
+      chats: page.value.entries.map(chatItem),
+      ...(next === null ? {} : { next: { lastAt: next.lastAt, chatId: next.chat } }),
+    };
+    await reply(request.id, result);
+  };
+
+  const openChat = async (request: RequestMessage): Promise<void> => {
+    if (!isChatsOpenParams(request.params)) {
+      await fail(request.id, ErrorCode.InvalidParams, 'chats/open needs the id of a chat');
+      return;
+    }
+    if (chats === undefined) {
+      await noChats(request);
+      return;
+    }
+    const { chatId } = request.params;
+    const open = conversationOfChat(chatId);
+    if (open !== undefined) {
+      await inUse(request, open[0]);
+      return;
+    }
+    // Only a chat of this workspace: one its list gave.
+    if (!listed.has(chatId)) {
+      await unavailable(request, 'missing');
+      return;
+    }
+    const read = await chats.store.readChat(chatId);
+    if (read.outcome !== 'done') {
+      await unavailable(request, read.outcome);
+      return;
+    }
+    // Opened twice at once: the first that read it has it.
+    const already = conversationOfChat(chatId);
+    if (already !== undefined) {
+      await inUse(request, already[0]);
+      return;
+    }
+    // Deleted while it was read.
+    if (!listed.has(chatId)) {
+      await unavailable(request, 'missing');
+      return;
+    }
+    const checked = read.value;
+    const { reading } = checked;
+    const conversation = Conversation.restore(
+      messagesForRequest(reading),
+      reading.pending,
+      reading.memory,
+    );
+    // Who wrote the last reply the conversation holds, as the live engine
+    // would know it, so that a change of model is told. A model without a
+    // name gets a key no model chosen now has: a note too many does less
+    // harm than one missing.
+    const lastReply = reading.messages.findLastIndex(({ role }) => role === 'assistant');
+    const wrote = reading.turns.find(({ start }) => start.turn === reading.turnOf[lastReply]);
+    if (wrote !== undefined) {
+      const answered =
+        wrote.end !== undefined && 'model' in wrote.end ? wrote.end.model : undefined;
+      const named = answered ?? wrote.start.request.model;
+      repliedBy.set(
+        conversation,
+        named === undefined
+          ? { key: JSON.stringify(['saved', wrote.start.request.adapter]) }
+          : { key: named, name: named },
+      );
+    }
+    const saver = saverOf(conversation, checked)?.saver;
+    const conversationId = newConversationId();
+    conversations.set(conversationId, conversation);
+    const why = saver?.stopped;
+    const result: ChatsOpenResult = {
+      conversationId,
+      entries: pastEntries(reading.display),
+      ...(reading.context === undefined || reading.context === 'unavailable'
+        ? {}
+        : { context: reading.context }),
+      saving: why === undefined ? { state: 'on' } : { state: 'stopped', why },
+    };
+    await reply(request.id, result);
+  };
+
+  const deleteChat = async (request: RequestMessage): Promise<void> => {
+    if (!isChatsDeleteParams(request.params)) {
+      await fail(request.id, ErrorCode.InvalidParams, 'chats/delete needs the id of a chat');
+      return;
+    }
+    if (chats === undefined) {
+      await noChats(request);
+      return;
+    }
+    const { chatId } = request.params;
+    const open = conversationOfChat(chatId);
+    if (open !== undefined && (open[1].busy || undoing.has(open[1]) || deleting.has(open[1]))) {
+      await inUse(request, open[0]);
+      return;
+    }
+    // No turn starts in its conversation while the chat is deleted.
+    if (open !== undefined) {
+      deleting.add(open[1]);
+    }
+    try {
+      const known = listed.get(chatId);
+      if (known === undefined && open === undefined) {
+        await unavailable(request, 'missing');
+        return;
+      }
+      // As it is now: the list may be older than the last turn. A chat that
+      // cannot be read whole is deleted as the list gave it.
+      const read = await chats.store.readChat(chatId);
+      const identity = read.outcome === 'done' ? read.value.identity : known;
+      const deleted = identity === undefined ? read : await chats.store.deleteChat(identity);
+      if (
+        deleted.outcome === 'done' ||
+        deleted.outcome === 'missing' ||
+        deleted.outcome === 'deleted'
+      ) {
+        listed.delete(chatId);
+        // The conversation ends with its chat.
+        if (open !== undefined) {
+          conversations.delete(open[0]);
+        }
+        await reply(request.id, {});
+        return;
+      }
+      await unavailable(request, deleted.outcome === 'conflict' ? 'busy' : deleted.outcome);
+    } finally {
+      if (open !== undefined) {
+        deleting.delete(open[1]);
+      }
+    }
   };
 
   /**
@@ -1480,6 +1706,23 @@ export async function serve(options: ServerOptions): Promise<void> {
       createConversation(request);
       return;
     }
+    const savedChatsWork =
+      request.method === CHATS_LIST_METHOD
+        ? listChats
+        : request.method === CHATS_OPEN_METHOD
+          ? openChat
+          : request.method === CHATS_DELETE_METHOD
+            ? deleteChat
+            : undefined;
+    if (savedChatsWork !== undefined) {
+      const task: Promise<void> = savedChatsWork(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
+      return;
+    }
     if (request.method === CHAT_APPROVE_METHOD) {
       answerApproval(request);
       return;
@@ -1527,7 +1770,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    if (conversation.busy || undoing.has(conversation)) {
+    if (conversation.busy || undoing.has(conversation) || deleting.has(conversation)) {
       void fail(
         request.id,
         CoreErrorCode.ConversationBusy,

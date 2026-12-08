@@ -26,7 +26,13 @@ import {
 /** What the saver needs of the store. Replaced in tests. */
 export type SavingStore = Pick<
   ChatStore,
-  'createChat' | 'reserveTurn' | 'appendStep' | 'finishTurn' | 'writeBetween' | 'presence'
+  | 'createChat'
+  | 'reserveTurn'
+  | 'takeOver'
+  | 'appendStep'
+  | 'finishTurn'
+  | 'writeBetween'
+  | 'presence'
 >;
 
 /**
@@ -58,6 +64,11 @@ export interface ChatSaverOptions {
   readonly workspace: string;
   /** Told once when another window takes the chat over, so that the turn can be stopped. */
   readonly onTaken?: () => void;
+  /**
+   * A saved chat to go on saving into, as it was read and checked. Without
+   * it a chat is made with the first turn.
+   */
+  readonly from?: CheckedChat;
   readonly now?: () => number;
 }
 
@@ -92,12 +103,31 @@ export class ChatSaver {
   #unsettled = false;
   /** The writes, one after the other. */
   #queue: Promise<unknown> = Promise.resolve();
+  /**
+   * The number of a turn the chat holds open from another engine, as it
+   * was read. The first turn here ends it as interrupted in the same write.
+   */
+  #theirs: number | undefined;
 
   constructor(options: ChatSaverOptions) {
     this.#store = options.store;
     this.#workspace = options.workspace;
     this.#onTaken = options.onTaken;
     this.#now = options.now ?? Date.now;
+    const from = options.from;
+    if (from !== undefined) {
+      const { reading } = from;
+      this.#chat = from;
+      // Turns are numbered in the chat from 0, the open one included.
+      this.#turns = reading.turns.length;
+      this.#remembered = new Map(reading.memory);
+      this.#theirs = from.token === null ? reading.open?.turn : undefined;
+      if (reading.end?.kind === 'stopped') {
+        // Nothing after that line was saved: the chat is not known to its end.
+        this.#state = 'stopped';
+        this.#why = reading.end.why;
+      }
+    }
   }
 
   get state(): SavingState {
@@ -152,10 +182,25 @@ export class ChatSaver {
       if (!(await this.#flush())) {
         return;
       }
-      const stored = await this.#write((chat, op) => this.#store.reserveTurn(chat, body, op));
+      const theirs = this.#theirs;
+      const stored = await this.#write((chat, op) =>
+        theirs === undefined
+          ? this.#store.reserveTurn(chat, body, op)
+          : this.#store.takeOver(
+              chat,
+              turnEndBody({ turn: theirs, outcome: 'interrupted', why: 'core-stopped' }),
+              body,
+              op,
+            ),
+      );
       if (stored === 'done') {
+        this.#theirs = undefined;
         this.#turns += 1;
         this.#open = { turn, steps: 0 };
+      } else if (stored !== 'taken' && theirs !== undefined) {
+        // Nothing is written between turns while another engine's turn is
+        // open: saving stops without a word, and the turn goes on in memory.
+        this.#stop(stored);
       } else if (stored !== 'taken') {
         await this.#sayStopped(stored);
       }
@@ -291,7 +336,13 @@ export class ChatSaver {
     if (this.#state !== 'saving') {
       return false;
     }
-    if (this.#waiting.length === 0 || this.#chat === undefined || this.#open !== undefined) {
+    if (
+      this.#waiting.length === 0 ||
+      this.#chat === undefined ||
+      this.#open !== undefined ||
+      // A turn of another engine is open: notes wait until it is taken over.
+      this.#theirs !== undefined
+    ) {
       return true;
     }
     const notes = this.#waiting.splice(0);

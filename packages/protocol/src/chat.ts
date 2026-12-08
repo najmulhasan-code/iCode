@@ -922,6 +922,19 @@ export const CoreErrorCode = {
   UndoOutOfDate: -32010,
   /** The provider did not say which models a key can use. The message says why, in words for the person. */
   ModelsNotListed: -32011,
+  /** Saved chats were asked for, and the core keeps none: saving is off, or the store could not be opened. */
+  SavedChatsOff: -32012,
+  /**
+   * A saved chat could not be opened or deleted. `data.why` says why:
+   * `missing` (no such chat in this workspace), `damaged`, `too-large`,
+   * `busy` (try again), or `failed`.
+   */
+  SavedChatUnavailable: -32013,
+  /**
+   * A saved chat to open or delete is a conversation of this connection.
+   * `data.conversationId` names it.
+   */
+  SavedChatInUse: -32014,
 } as const;
 
 /**
