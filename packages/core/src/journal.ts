@@ -22,6 +22,8 @@ export const JOURNAL_KINDS = [
   'turn-start',
   'turn-end',
   'note',
+  'step',
+  'pending',
   'text-only',
   'cut',
   'stopped',
@@ -270,6 +272,14 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
       return 'a turn ends that is not the open one';
     }
     openTurn = undefined;
+  } else if (t === 'step') {
+    if (openTurn === undefined || own(body, 'turn') !== openTurn) {
+      return 'a step stands outside the turn it belongs to';
+    }
+  } else if (t === 'pending') {
+    if (openTurn !== undefined) {
+      return 'a note to tell stands inside a turn';
+    }
   } else if (t === 'cut') {
     if (!isCount(own(body, 'bytes'))) {
       return 'a cut does not say how many bytes';

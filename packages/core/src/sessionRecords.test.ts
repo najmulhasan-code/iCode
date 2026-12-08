@@ -15,7 +15,9 @@ import {
 } from './model.js';
 import {
   INTERNAL_FAILURE,
+  NOT_KNOWN_RESULT,
   type RequestDescription,
+  type Step,
   SessionRecordError,
   type SessionReading,
   type TurnEnd,
@@ -24,9 +26,12 @@ import {
   readSession,
   readTurnEnd,
   readTurnStart,
+  pendingBody,
+  stepBody,
   turnEndBody,
   turnStartBody,
 } from './sessionRecords.js';
+import { type ToolRequest, unpairedTools } from './tools.js';
 
 type Body = Readonly<Record<string, unknown>>;
 type Line = [JournalKind, Body];
@@ -890,7 +895,7 @@ describe('the conversation rebuilt from a journal', () => {
     const read = reading(lines);
 
     expect(read.messages).toEqual(conversation.messages);
-    expect(read.keptTurns).toEqual([0, 1, 4, 10]);
+    expect(read.turnOf).toEqual([0, 0, 1, 1, 4, 4, 10, 10]);
     expect([...read.messages, textMessage('user', 'next')]).toEqual(
       conversation.begin('next').messages,
     );
@@ -1164,7 +1169,7 @@ describe('what a person is shown', () => {
     ]);
     expect(read.turns[0]?.end).toStrictEqual({ ...FULL_REPLY, turn: 0 });
     // Only the first turn goes to the model.
-    expect(read.keptTurns).toEqual([0]);
+    expect(read.turnOf).toEqual([0, 0]);
   });
 
   it('shows what was thought before a failure when nothing was written', () => {
@@ -1318,7 +1323,7 @@ describe('a turn that has no end in the file', () => {
     const read = reading([...kept(0), start(1, 'unanswered')]);
 
     expect(read.open).toStrictEqual({ turn: 1, user: 'unanswered', request: REQUEST });
-    expect(read.turns[1]).toStrictEqual({ start: read.open });
+    expect(read.turns[1]).toStrictEqual({ start: read.open, steps: [] });
     expect(read.messages).toHaveLength(2);
     expect(read.display.slice(2)).toStrictEqual([
       { kind: 'user', turn: 1, text: 'unanswered' },
@@ -1549,7 +1554,7 @@ describe('a journal that names no file', () => {
   it('reads a cut as nothing of the session', () => {
     const read = reading([...kept(0), ['cut', { bytes: 12 }], ...kept(1)]);
 
-    expect(read.keptTurns).toEqual([0, 1]);
+    expect(read.turnOf).toEqual([0, 0, 1, 1]);
     expect(read.display).toHaveLength(4);
   });
 
@@ -1613,7 +1618,7 @@ describe('lines as format 1 wrote them', () => {
 
     expect(read.damage).toBeUndefined();
     expect(read.file).toBe('file-1');
-    expect(read.keptTurns).toEqual([0, 2]);
+    expect(read.turnOf).toEqual([0, 0, 2, 2]);
     expect(read.textOnlyThrough).toBe(2);
     expect(messagesForRequest(read)).toEqual([
       textMessage('user', 'Hello'),
@@ -1932,5 +1937,220 @@ describe('a request built from a rebuilt conversation', () => {
       'endpoint',
       'model',
     ]);
+  });
+});
+
+describe('a turn with tools, saved step by step', () => {
+  const request = (key: string): ToolRequest => ({
+    key,
+    name: 'read_file',
+    rawInput: '{"path":"a.ts"}',
+    state: 'valid',
+    input: { path: 'a.ts' },
+  });
+  const asks = (key: string, text = ''): ChatMessage => ({
+    role: 'assistant',
+    parts: [
+      ...(text === '' ? [] : [{ kind: 'text' as const, text }]),
+      {
+        kind: 'tool-request' as const,
+        request: request(key),
+        source: { adapter: 'anthropic', endpoint: 'https://api.example', block: { id: key } },
+      },
+    ],
+  });
+  const answers = (key: string): ChatMessage => ({
+    role: 'user',
+    parts: [{ kind: 'tool-result', result: { requestKey: key, content: 'text', failed: false } }],
+  });
+  const step = (
+    turn: number,
+    index: number,
+    message: ChatMessage,
+    extra: Partial<Step> = {},
+  ): Line => ['step', stepBody({ turn, index, message, ...extra })];
+  const reply = (turn: number, kept: number, stopReason: 'end' | 'cancelled' = 'end'): Line =>
+    end({ turn, outcome: 'reply', stopReason, text: '', kept });
+
+  it('reads back as the conversation that ran it holds it, over two rounds of tools', () => {
+    const conversation = new Conversation();
+    const added = [
+      asks('a', 'Looking.'),
+      answers('a'),
+      asks('b'),
+      answers('b'),
+      textMessage('assistant', 'Done.'),
+    ];
+    expect(conversation.begin('fix it').endWith(added, true)).toBe(true);
+
+    const read = reading([
+      start(0, 'fix it'),
+      ...added.map((message, index) =>
+        step(
+          0,
+          index,
+          message,
+          message.role === 'user'
+            ? { tools: [{ key: index === 1 ? 'a' : 'b', name: 'read_file', state: 'succeeded' }] }
+            : {},
+        ),
+      ),
+      reply(0, 5),
+    ]);
+
+    expect(read.messages).toEqual(conversation.messages);
+    expect(read.turnOf).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(read.display.map((entry) => entry.kind)).toEqual([
+      'user',
+      'reply',
+      'tool',
+      'tool',
+      'reply',
+    ]);
+  });
+
+  it('answers a request whose tool may have run as not known, and keeps the turn', () => {
+    const read = reading([start(0, 'fix it'), step(0, 0, asks('a'))]);
+
+    expect(read.messages).toEqual([
+      textMessage('user', 'fix it'),
+      asks('a'),
+      {
+        role: 'user',
+        parts: [
+          {
+            kind: 'tool-result',
+            result: { requestKey: 'a', content: NOT_KNOWN_RESULT, failed: true },
+          },
+        ],
+      },
+    ]);
+    expect(unpairedTools(read.messages)).toBeUndefined();
+  });
+
+  it('gives a model that did not write the replies every request with its result', () => {
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, asks('a', 'Looking.')),
+      step(0, 1, answers('a')),
+      step(0, 2, textMessage('assistant', 'Done.')),
+      reply(0, 3),
+      ['text-only', { through: 0 }],
+    ]);
+    const sent = messagesForRequest(read);
+
+    expect(unpairedTools(sent)).toBeUndefined();
+    expect(sent[1]).toEqual({
+      role: 'assistant',
+      parts: [
+        { kind: 'text', text: 'Looking.' },
+        { kind: 'tool-request', request: request('a') },
+      ],
+    });
+  });
+
+  it('reads a message that joined the results before it as the model was sent it', () => {
+    const conversation = new Conversation();
+    conversation.begin('fix it').endWith([asks('a'), answers('a')], true);
+    conversation.note('The files hold again what they held before.');
+    conversation.begin('go on').endWith([textMessage('assistant', 'Going on.')], false);
+
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, answers('a')),
+      reply(0, 2, 'cancelled'),
+      ['pending', pendingBody('The files hold again what they held before.')],
+      [
+        'turn-start',
+        turnStartBody({
+          turn: 1,
+          user: 'go on',
+          request: REQUEST,
+          notes: ['The files hold again what they held before.'],
+          pending: 1,
+          joins: true,
+        }),
+      ],
+      step(1, 0, textMessage('assistant', 'Going on.')),
+      reply(1, 1),
+    ]);
+
+    expect(read.messages).toEqual(conversation.messages);
+    expect(read.pending).toEqual([]);
+  });
+
+  it('keeps a note not yet told, and a restored conversation tells it next', () => {
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, textMessage('assistant', 'Done.')),
+      reply(0, 1),
+      ['pending', pendingBody('The files hold again what they held before.')],
+    ]);
+    const restored = Conversation.restore(read.messages, read.pending);
+
+    expect(read.pending).toEqual(['The files hold again what they held before.']);
+    expect(restored.begin('and now').messages.at(-1)).toEqual({
+      role: 'user',
+      parts: [
+        { kind: 'text', text: 'The files hold again what they held before.\n\n' },
+        { kind: 'text', text: 'and now' },
+      ],
+    });
+  });
+
+  it('refuses kept steps that end on requests without results', () => {
+    const read = damaged([start(0, 'fix it'), step(0, 0, asks('a')), reply(0, 1)]);
+
+    expect(read.damage).toBe('the kept steps of a turn end with requests that have no results');
+    expect(read.messages).toEqual([]);
+  });
+
+  it('reads a turn that ended at the step limit, and shows how its last reply stopped', () => {
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, answers('a')),
+      step(0, 2, textMessage('assistant', 'Still going.')),
+      end({
+        turn: 0,
+        outcome: 'reply',
+        stopReason: 'limit',
+        text: 'Still going.',
+        kept: 3,
+        elapsedMs: 5,
+      }),
+    ]);
+
+    expect(read.messages).toHaveLength(4);
+    expect(read.display.at(-1)).toEqual({
+      kind: 'reply',
+      turn: 0,
+      text: 'Still going.',
+      stopReason: 'limit',
+      elapsedMs: 5,
+    });
+  });
+
+  it('refuses a turn that does not join the results the conversation ends with', () => {
+    const read = damaged([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, answers('a')),
+      reply(0, 2, 'cancelled'),
+      start(1, 'go on'),
+      step(1, 0, textMessage('assistant', 'Going on.')),
+      reply(1, 1),
+    ]);
+
+    expect(read.damage).toBe('a turn does not join the results before it');
+  });
+
+  it('refuses a step of results that does not answer the requests before it', () => {
+    const read = damaged([start(0, 'fix it'), step(0, 0, asks('a')), step(0, 1, answers('b'))]);
+
+    expect(read.damage).toBe(
+      'a step of results does not answer the requests before it, in their order',
+    );
   });
 });

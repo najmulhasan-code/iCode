@@ -1,4 +1,22 @@
-import { type ChatMessage, type MessagePart, messageText, textMessage } from './model.js';
+import { type ChatMessage, type MessagePart, messageText } from './model.js';
+
+/**
+ * The message of the person as a turn sends it: the earlier results it
+ * joins, when it joins them, then each note as a text of its own followed by
+ * an empty line, then what the person wrote. One function, so that a turn
+ * and a reading of it make the same message.
+ */
+export function userMessage(
+  joined: ChatMessage | undefined,
+  notes: readonly string[],
+  text: string,
+): ChatMessage {
+  const said: MessagePart[] = [...notes.map((note) => `${note}\n\n`), text].map((part) => ({
+    kind: 'text',
+    text: part,
+  }));
+  return { role: 'user', parts: [...(joined?.parts ?? []), ...said] };
+}
 
 /** One turn in progress: a message from the user that is waiting for its reply. */
 export interface Turn {
@@ -49,6 +67,29 @@ export class Conversation {
   #notes: string[] = [];
 
   /**
+   * A conversation as a reading of a saved chat gives it back: its kept
+   * messages, what it remembers, and the notes not told yet.
+   */
+  static restore(
+    messages: readonly ChatMessage[],
+    pending: readonly string[] = [],
+    memory: ReadonlyMap<string, string> = new Map(),
+  ): Conversation {
+    const conversation = new Conversation();
+    conversation.#messages.push(...messages);
+    conversation.#notes = [...pending];
+    for (const [key, value] of memory) {
+      conversation.memory.set(key, value);
+    }
+    return conversation;
+  }
+
+  /** The notes waiting to be told with the next message of the user. */
+  get pending(): readonly string[] {
+    return this.#notes;
+  }
+
+  /**
    * Has the model told something with the next message of the user: what
    * happened to its work between two turns. It stays to be told until a
    * turn is kept that told it.
@@ -83,17 +124,10 @@ export class Conversation {
     const before = this.#messages.at(-1);
     const joins = before?.role === 'user';
     // Notes come before what the person wrote, each as a text of its own.
+    // An empty line after each: a model is given the texts of a message as one.
     const pending = this.#notes.length;
     const notes = [...this.#notes, ...once];
-    // An empty line after each: a model is given the texts of a message as one.
-    const said: MessagePart[] = [...notes.map((note) => `${note}\n\n`), text].map((part) => ({
-      kind: 'text',
-      text: part,
-    }));
-    const user: ChatMessage =
-      joins || notes.length > 0
-        ? { role: 'user', parts: [...(joins ? before.parts : []), ...said] }
-        : textMessage('user', text);
+    const user = userMessage(joins ? before : undefined, notes, text);
     const kept = joins ? this.#messages.slice(0, -1) : this.#messages;
     const endWith = (added: readonly ChatMessage[], acted: boolean): boolean => {
       // A turn that has ended is no longer the current one, so a late or
