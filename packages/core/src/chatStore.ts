@@ -122,6 +122,8 @@ export type ChatOp = keyof ChatOps;
  */
 export interface ListedChat {
   readonly chat: string;
+  /** The chat's state as the list saw it: enough to delete it without reading it. */
+  readonly identity: ChatIdentity;
   /** The beginning of the first thing the person wrote, unchecked. */
   readonly first: string | null;
   /** How many turns have ended, unchecked. */
@@ -499,15 +501,17 @@ export class ChatStore {
   /**
    * Deletes a chat. From the moment this is done the chat is in no list,
    * takes no write and is read as deleted. It requires the chat as it was
-   * read: a chat that moved meanwhile gives a conflict, and is read again.
+   * read or listed: a chat that moved meanwhile gives a conflict. A chat
+   * that cannot be read, being damaged or too large, can be deleted by
+   * the state its list entry gives.
    * It may use the room kept in reserve, and is not refused when the
    * database is full.
    */
   deleteChat(
-    chat: CheckedChat,
+    chat: ChatIdentity,
     op: string = ChatStore.newOperation(),
   ): Promise<ChatOutcome<ChatOps['deleteChat']['value']>> {
-    return this.#ask('deleteChat', { op, identity: chat.identity }, { reserved: true });
+    return this.#ask('deleteChat', { op, identity: chat }, { reserved: true });
   }
 
   /**
