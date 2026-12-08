@@ -228,7 +228,7 @@ export type TurnEnd =
       readonly why: SavingStopped;
     };
 
-const STOP_REASON_NAMES: readonly string[] = ['end', 'max_tokens', 'refusal', 'cancelled'];
+const STOP_REASON_NAMES: readonly string[] = ['end', 'max_tokens', 'refusal', 'cancelled', 'limit'];
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -973,6 +973,11 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
     if (start.joins === true && before?.role !== 'user') {
       return 'a turn joins results that are not there';
     }
+    // A conversation joins the results it ends with, every time: two
+    // messages of the person in a row are never sent.
+    if (start.joins !== true && before?.role === 'user') {
+      return 'a turn does not join the results before it';
+    }
     const told = start.pending ?? 0;
     const notes = start.notes ?? [];
     if (notes.slice(0, told).some((note, place) => note !== pending[place])) {
@@ -1080,10 +1085,31 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       } else {
         lastAt = later(lastAt, ended.at);
         const { elapsedMs, thinking } = ended;
-        if (ended.outcome === 'reply' && steps.length > 0) {
-          // The steps were shown as they came; the end adds nothing to read.
+        const lastStep = steps.at(-1)?.message;
+        // Whether the reply the end speaks of was shown as a step already.
+        const shownAsStep =
+          lastStep?.role === 'assistant' &&
+          toolRequestsOf(lastStep.parts).length === 0 &&
+          display.at(-1)?.kind === 'reply' &&
+          display.at(-1)?.turn === ended.turn;
+        if (ended.outcome === 'reply' && shownAsStep) {
+          // The steps were shown as they came: the end tells how the last one stopped.
+          const shown = display.pop();
+          if (shown?.kind === 'reply') {
+            display.push(known({ ...shown, stopReason: ended.stopReason, elapsedMs }));
+          }
         } else if (ended.outcome === 'reply') {
           if (ended.parts !== undefined) {
+            if (
+              started.notes !== undefined ||
+              started.pending !== undefined ||
+              started.joins !== undefined
+            ) {
+              return 'a turn kept whole by its reply tells notes or joins results';
+            }
+            if (messages.at(-1)?.role === 'user') {
+              return 'a turn does not join the results before it';
+            }
             messages.push(textMessage('user', user), { role: 'assistant', parts: ended.parts });
             turnOf.push(ended.turn, ended.turn);
           }
@@ -1101,7 +1127,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
           // What was written and thought before the turn broke off stays readable.
           const text = ended.text ?? '';
           const thought = thinking !== undefined && thinking.length > 0;
-          if (steps.length === 0 && (text !== '' || thought)) {
+          if (!shownAsStep && (text !== '' || thought)) {
             display.push(
               known({
                 kind: 'reply' as const,
@@ -1148,6 +1174,12 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       const before = turn.steps.at(-1)?.message;
       if (step.message.role !== (before?.role === 'assistant' ? 'user' : 'assistant')) {
         return 'the steps of a turn do not take turns between the model and the results';
+      }
+      if (step.message.role === 'assistant') {
+        const keys = toolRequestsOf(step.message.parts).map((request) => request.key);
+        if (new Set(keys).size !== keys.length) {
+          return 'a reply asks for two tools under one name';
+        }
       }
       if (before !== undefined) {
         const asked = before.role === 'assistant' ? toolRequestsOf(before.parts) : [];

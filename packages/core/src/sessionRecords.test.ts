@@ -2106,6 +2106,46 @@ describe('a turn with tools, saved step by step', () => {
     expect(read.messages).toEqual([]);
   });
 
+  it('reads a turn that ended at the step limit, and shows how its last reply stopped', () => {
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, answers('a')),
+      step(0, 2, textMessage('assistant', 'Still going.')),
+      end({
+        turn: 0,
+        outcome: 'reply',
+        stopReason: 'limit',
+        text: 'Still going.',
+        kept: 3,
+        elapsedMs: 5,
+      }),
+    ]);
+
+    expect(read.messages).toHaveLength(4);
+    expect(read.display.at(-1)).toEqual({
+      kind: 'reply',
+      turn: 0,
+      text: 'Still going.',
+      stopReason: 'limit',
+      elapsedMs: 5,
+    });
+  });
+
+  it('refuses a turn that does not join the results the conversation ends with', () => {
+    const read = damaged([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, answers('a')),
+      reply(0, 2, 'cancelled'),
+      start(1, 'go on'),
+      step(1, 0, textMessage('assistant', 'Going on.')),
+      reply(1, 1),
+    ]);
+
+    expect(read.damage).toBe('a turn does not join the results before it');
+  });
+
   it('refuses a step of results that does not answer the requests before it', () => {
     const read = damaged([start(0, 'fix it'), step(0, 0, asks('a')), step(0, 1, answers('b'))]);
 
