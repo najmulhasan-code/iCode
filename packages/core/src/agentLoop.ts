@@ -302,8 +302,9 @@ export interface TurnOptions {
    * Told each message the turn adds, as it is added and in order: a reply
    * that asks for tools before the first of them runs, and the message of
    * their results once the last result is cut to size. The loop waits for
-   * it whatever the stop, so that a message is kept before what follows it
-   * happens. A listener that fails changes nothing of the turn.
+   * it, so that a message is kept before what follows it happens, and only
+   * a stop ends that wait: after a stop no tool starts and no change is
+   * made. A listener that fails changes nothing of the turn.
    */
   readonly onMessage?: (message: ChatMessage) => void | Promise<void>;
   /**
@@ -409,7 +410,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   const add = async (message: ChatMessage): Promise<void> => {
     added.push(message);
     try {
-      await options.onMessage?.(message);
+      await orStopped(
+        Promise.resolve().then(() => options.onMessage?.(message)),
+        signal,
+      );
     } catch {
       // A listener that fails changes nothing of what the turn does.
     }
@@ -592,7 +596,18 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // The reply is added before its first tool runs: what a tool changes
       // is then always preceded by the request that asked for it.
       await add({ role: 'assistant', parts: keptParts(reply, true) });
-      const results = await runRequests(requests, step);
+      let results: readonly ToolResult[];
+      try {
+        results = await runRequests(requests, step);
+      } catch {
+        // Not meant to happen. Should it, the reply that was told still
+        // gets its results, so that what was kept can be sent again.
+        results = requests.map((request) => ({
+          requestKey: request.key,
+          content: 'The tool failed.',
+          failed: true,
+        }));
+      }
       await add({
         role: 'user',
         parts: results.map((result) => ({ kind: 'tool-result' as const, result })),
@@ -702,6 +717,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           own.abort();
         };
         signal.addEventListener('abort', stop, { once: true });
+        // A stop that came while the change was asked about is not missed.
+        if (signal.aborted) {
+          own.abort();
+        }
         // In an object: it is set from the timer, which the compiler does not follow.
         const time = { over: false };
         const timer = setTimeout(

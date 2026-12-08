@@ -1853,6 +1853,30 @@ describe('the hooks of a turn', () => {
     expect(told).toStrictEqual(outcome.messages);
   });
 
+  it('can be stopped while it waits for a message to be told', async () => {
+    const stop = new AbortController();
+    const write = tool('write_file', { changes: true });
+
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'write_file', input: { path: 'a.ts' } }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [write],
+      {
+        signal: stop.signal,
+        onMessage: () => {
+          stop.abort();
+          return new Promise<void>(() => undefined);
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(write.ran).toEqual([]);
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
   it('runs no tool that changes something when it may not go ahead, and asks nothing for one that changes nothing', async () => {
     const read = tool('read_file');
     const write = tool('write_file', { changes: true });
