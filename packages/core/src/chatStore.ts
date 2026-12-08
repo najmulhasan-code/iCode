@@ -75,6 +75,21 @@ export interface ChatOps {
     args: { readonly op: string; readonly identity: ChatIdentity };
     value: { readonly deleted: string };
   };
+  /**
+   * Makes a chat that holds another's records up to a boundary, under a
+   * header of its own and a chain of check values made anew, when the
+   * source is still in the state it was read at. Kept with a receipt.
+   */
+  branchChat: {
+    args: {
+      readonly op: string;
+      readonly source: ChatIdentity;
+      readonly chat: string;
+      readonly at: number;
+      readonly lines: readonly JournalLine[];
+    };
+    value: ChatIdentity;
+  };
   /** Removes every chat at once, by raising the epoch of the database. Kept with a receipt. */
   removeAll: { args: { readonly op: string }; value: { readonly epoch: number } };
   /** Whether a turn's token still holds: the turn is open, and is this engine's. */
@@ -227,6 +242,8 @@ export const CHAT_STORE_LIMITS = {
   readTries: 3,
   /** The most chats one page of a list holds. */
   listPage: 100,
+  /** The most bytes of records a branch copies. Provisional. */
+  maxBranchBytes: 64 * 1024 * 1024,
 } as const;
 
 /** A chat as read and checked, record by record, with the state it is at. */
@@ -491,6 +508,49 @@ export class ChatStore {
     op: string = ChatStore.newOperation(),
   ): Promise<ChatOutcome<ChatOps['deleteChat']['value']>> {
     return this.#ask('deleteChat', { op, identity: chat.identity }, { reserved: true });
+  }
+
+  /**
+   * Makes a new chat from another one up to the end of a turn: what was
+   * said up to there, to go on from there in another way. The source must
+   * still be as it was read; the new chat stays when the source is deleted.
+   *
+   * @param upTo How many records of the source to take, its header
+   *   included. The last of them must end a turn.
+   */
+  async branchChat(
+    source: CheckedChat,
+    upTo: number,
+    at: number = Date.now(),
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    if (
+      !Number.isSafeInteger(upTo) ||
+      upTo < 2 ||
+      upTo > source.records.length ||
+      source.records[upTo - 1]?.t !== 'turn-end'
+    ) {
+      return { outcome: 'invalid' };
+    }
+    const lines: JournalLine[] = source.records.slice(1, upTo).map(({ t, body }) => [t, body]);
+    let bytes = 0;
+    for (const [t, body] of lines) {
+      bytes += encodeLine({ seq: 0, t, body }, '').bytes.length;
+    }
+    if (bytes > CHAT_STORE_LIMITS.maxBranchBytes) {
+      return { outcome: 'too-large' };
+    }
+    const chat = ChatStore.newOperation();
+    const made = await this.#ask(
+      'branchChat',
+      { op, source: source.identity, chat, at, lines },
+      { bytes },
+    );
+    if (made.outcome !== 'done') {
+      return made;
+    }
+    // Checked as every chat is, from what was stored.
+    return this.readChat(made.value.chat);
   }
 
   /**

@@ -353,6 +353,74 @@ function deleteChat(
   });
 }
 
+function branchChat(chats: ChatDb, args: ChatOps['branchChat']['args']): ChatIdentity {
+  const { op, source, chat, at, lines } = args;
+  return receipted(chats, 'branchChat', op, chat, { source, chat, at, lines }, () => {
+    roomLeft();
+    const now = current(chats, source.chat);
+    if (
+      now.identity.epoch !== source.epoch ||
+      now.identity.revision !== source.revision ||
+      now.identity.head !== source.head ||
+      lines.length + 1 > now.identity.count
+    ) {
+      throw new Refused('conflict');
+    }
+    const row = chats.db.prepare('select workspace from chat where id = ?').get(source.chat) as {
+      workspace: string;
+    };
+    const header = {
+      format: JOURNAL_FORMAT,
+      file: chat,
+      chat,
+      database: chats.databaseId,
+      at,
+      branchOf: source.chat,
+    };
+    const first = encodeLine({ seq: 0, t: 'header', body: header }, '');
+    const encoded = [first.bytes];
+    let head = first.sum;
+    let turns = 0;
+    let user: string | null = null;
+    for (const [index, [t, body]] of lines.entries()) {
+      const next = encodeLine({ seq: index + 1, t, body }, head);
+      encoded.push(next.bytes);
+      head = next.sum;
+      if (t === 'turn-end') {
+        turns += 1;
+      }
+      if (t === 'turn-start' && user === null && typeof body.user === 'string') {
+        user = body.user;
+      }
+    }
+    const count = encoded.length;
+    chats.db
+      .prepare(
+        `insert into chat (id, epoch, workspace, created_at, revision, count, head, turns,
+           last_at, branch_of, branch_count, first)
+         values (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, substr(?, 1, 200))`,
+      )
+      .run(
+        chat,
+        now.identity.epoch,
+        row.workspace,
+        at,
+        count,
+        head,
+        turns,
+        at,
+        source.chat,
+        count,
+        user,
+      );
+    const insert = chats.db.prepare('insert into record (chat, seq, line) values (?, ?, ?)');
+    for (const [seq, bytes] of encoded.entries()) {
+      insert.run(chat, seq, bytes);
+    }
+    return { chat, epoch: now.identity.epoch, revision: 0, count, head };
+  });
+}
+
 function removeAll(chats: ChatDb, op: string): ChatOps['removeAll']['value'] {
   return receipted(chats, 'removeAll', op, null, null, () => {
     // No chat row is touched: the cost does not grow with the database.
@@ -423,6 +491,8 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
       return listPage(chats, args as ChatOps['listPage']['args']);
     case 'deleteChat':
       return deleteChat(chats, args as ChatOps['deleteChat']['args']);
+    case 'branchChat':
+      return branchChat(chats, args as ChatOps['branchChat']['args']);
     case 'removeAll':
       return removeAll(chats, (args as ChatOps['removeAll']['args']).op);
     case 'presence':
