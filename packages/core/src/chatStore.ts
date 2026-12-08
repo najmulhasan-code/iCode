@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import {
   type JournalLine,
@@ -71,7 +71,8 @@ export interface ChatOps {
     args: { readonly chat: string; readonly from: number };
     value: {
       readonly identity: ChatIdentity;
-      readonly token: string | null;
+      /** What a reader may know of the open turn: a hash of its token, or nothing. */
+      readonly seen: string | null;
       readonly lines: readonly Uint8Array[];
     };
   };
@@ -92,9 +93,16 @@ export interface TurnWrite {
   /** The operation's own name, made by the engine: a repeat is answered from its receipt. */
   readonly op: string;
   readonly identity: ChatIdentity;
-  /** The token of the open turn, as it was held or seen. */
+  /** The token of the open turn, held by this engine: for a note and an end. */
   readonly token: string | null;
+  /** The open turn as a read saw it, as a hash of its token: for a takeover. */
+  readonly seen: string | null;
   readonly lines: readonly JournalLine[];
+}
+
+/** What a reader is told of a turn's token: enough to name the turn, not to write it. */
+export function seenOf(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 export interface TurnWritten {
@@ -185,6 +193,8 @@ export interface CheckedChat {
    * naming it.
    */
   readonly token: string | null;
+  /** The open turn as this read saw it, as a hash of its token, or nothing. */
+  readonly seen: string | null;
   readonly records: readonly JournalRecord[];
   /** The order state after the last record. */
   readonly state: JournalState;
@@ -426,7 +436,13 @@ export class ChatStore {
     op: string,
     reserved: boolean,
   ): Promise<ChatOutcome<CheckedChat>> {
-    if (kind !== 'reserve' && chat.token === null) {
+    // A turn is written only by the engine that holds its token, started
+    // only when none is open, and taken over only as a read saw it.
+    if (
+      (kind === 'reserve' && chat.seen !== null) ||
+      ((kind === 'note' || kind === 'finish') && chat.token === null) ||
+      (kind === 'takeOver' && chat.seen === null)
+    ) {
       return { outcome: 'conflict' };
     }
     const records = [...chat.records];
@@ -462,7 +478,7 @@ export class ChatStore {
     }
     const stored = await this.#ask(
       'writeTurn',
-      { kind, op, identity: chat.identity, token: chat.token, lines },
+      { kind, op, identity: chat.identity, token: chat.token, seen: chat.seen, lines },
       { bytes, reserved },
     );
     if (stored.outcome !== 'done') {
@@ -477,6 +493,7 @@ export class ChatStore {
       value: {
         identity: stored.value.identity,
         token: stored.value.token,
+        seen: stored.value.token === null ? null : seenOf(stored.value.token),
         records,
         state,
         reading,
@@ -504,7 +521,7 @@ export class ChatStore {
     const lines: Uint8Array[] = [];
     let bytes = 0;
     let identity: ChatIdentity | undefined;
-    let token: string | null = null;
+    let openTurn: string | null = null;
     for (;;) {
       const page = await this.#ask('readPage', { chat, from: lines.length });
       if (page.outcome !== 'done') {
@@ -513,7 +530,7 @@ export class ChatStore {
       const seen = page.value.identity;
       if (identity === undefined) {
         identity = seen;
-        token = page.value.token;
+        openTurn = page.value.seen;
       } else if (
         seen.epoch !== identity.epoch ||
         seen.revision !== identity.revision ||
@@ -563,7 +580,14 @@ export class ChatStore {
     }
     return {
       outcome: 'done',
-      value: { identity, token, records: journal.records, state: journal.state, reading },
+      value: {
+        identity,
+        token: null,
+        seen: openTurn,
+        records: journal.records,
+        state: journal.state,
+        reading,
+      },
     };
   }
 
