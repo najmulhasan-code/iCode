@@ -415,6 +415,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const toolsOf = new WeakMap<Conversation, ConversationTools>();
   /** The conversations of which a turn is being taken back. */
   const undoing = new WeakSet<Conversation>();
+  /** The conversations whose saved chat is being deleted. No turn starts in them meanwhile. */
+  const deleting = new WeakSet<Conversation>();
   let model = options.model;
   /** Who each model is. A model given by the options has no name. */
   const whoIs = new WeakMap<Model, Who>();
@@ -865,6 +867,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       await inUse(request, already[0]);
       return;
     }
+    // Deleted while it was read.
+    if (!listed.has(chatId)) {
+      await unavailable(request, 'missing');
+      return;
+    }
     const checked = read.value;
     const { reading } = checked;
     const conversation = Conversation.restore(
@@ -872,13 +879,22 @@ export async function serve(options: ServerOptions): Promise<void> {
       reading.pending,
       reading.memory,
     );
-    // Who wrote the replies kept last, so that a change of model is told.
-    const lastKept = reading.turns
-      .filter(({ end }) => end !== undefined && 'kept' in end && (end.kept ?? 0) > 0)
-      .at(-1);
-    const named = lastKept?.start.request.model;
-    if (named !== undefined) {
-      repliedBy.set(conversation, { key: named, name: named });
+    // Who wrote the last reply the conversation holds, as the live engine
+    // would know it, so that a change of model is told. A model without a
+    // name gets a key no model chosen now has: a note too many does less
+    // harm than one missing.
+    const lastReply = reading.messages.findLastIndex(({ role }) => role === 'assistant');
+    const wrote = reading.turns.find(({ start }) => start.turn === reading.turnOf[lastReply]);
+    if (wrote !== undefined) {
+      const answered =
+        wrote.end !== undefined && 'model' in wrote.end ? wrote.end.model : undefined;
+      const named = answered ?? wrote.start.request.model;
+      repliedBy.set(
+        conversation,
+        named === undefined
+          ? { key: JSON.stringify(['saved', wrote.start.request.adapter]) }
+          : { key: named, name: named },
+      );
     }
     const saver = saverOf(conversation, checked)?.saver;
     const conversationId = newConversationId();
@@ -906,34 +922,44 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { chatId } = request.params;
     const open = conversationOfChat(chatId);
-    if (open !== undefined && (open[1].busy || undoing.has(open[1]))) {
+    if (open !== undefined && (open[1].busy || undoing.has(open[1]) || deleting.has(open[1]))) {
       await inUse(request, open[0]);
       return;
     }
-    const known = listed.get(chatId);
-    if (known === undefined && open === undefined) {
-      await unavailable(request, 'missing');
-      return;
+    // No turn starts in its conversation while the chat is deleted.
+    if (open !== undefined) {
+      deleting.add(open[1]);
     }
-    // As it is now: the list may be older than the last turn. A chat that
-    // cannot be read whole is deleted as the list gave it.
-    const read = await chats.store.readChat(chatId);
-    const identity = read.outcome === 'done' ? read.value.identity : known;
-    const deleted = identity === undefined ? read : await chats.store.deleteChat(identity);
-    if (
-      deleted.outcome === 'done' ||
-      deleted.outcome === 'missing' ||
-      deleted.outcome === 'deleted'
-    ) {
-      listed.delete(chatId);
-      // The conversation ends with its chat.
-      if (open !== undefined) {
-        conversations.delete(open[0]);
+    try {
+      const known = listed.get(chatId);
+      if (known === undefined && open === undefined) {
+        await unavailable(request, 'missing');
+        return;
       }
-      await reply(request.id, {});
-      return;
+      // As it is now: the list may be older than the last turn. A chat that
+      // cannot be read whole is deleted as the list gave it.
+      const read = await chats.store.readChat(chatId);
+      const identity = read.outcome === 'done' ? read.value.identity : known;
+      const deleted = identity === undefined ? read : await chats.store.deleteChat(identity);
+      if (
+        deleted.outcome === 'done' ||
+        deleted.outcome === 'missing' ||
+        deleted.outcome === 'deleted'
+      ) {
+        listed.delete(chatId);
+        // The conversation ends with its chat.
+        if (open !== undefined) {
+          conversations.delete(open[0]);
+        }
+        await reply(request.id, {});
+        return;
+      }
+      await unavailable(request, deleted.outcome === 'conflict' ? 'busy' : deleted.outcome);
+    } finally {
+      if (open !== undefined) {
+        deleting.delete(open[1]);
+      }
     }
-    await unavailable(request, deleted.outcome === 'conflict' ? 'busy' : deleted.outcome);
   };
 
   /**
@@ -1744,7 +1770,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    if (conversation.busy || undoing.has(conversation)) {
+    if (conversation.busy || undoing.has(conversation) || deleting.has(conversation)) {
       void fail(
         request.id,
         CoreErrorCode.ConversationBusy,

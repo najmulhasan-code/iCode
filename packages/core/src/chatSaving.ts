@@ -197,6 +197,10 @@ export class ChatSaver {
         this.#theirs = undefined;
         this.#turns += 1;
         this.#open = { turn, steps: 0 };
+      } else if (stored !== 'taken' && theirs !== undefined) {
+        // Nothing is written between turns while another engine's turn is
+        // open: saving stops without a word, and the turn goes on in memory.
+        this.#stop(stored);
       } else if (stored !== 'taken') {
         await this.#sayStopped(stored);
       }
