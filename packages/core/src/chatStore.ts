@@ -70,10 +70,22 @@ export interface ChatOps {
     };
     value: { readonly entries: readonly ListedChat[]; readonly next: ListCursor | null };
   };
+  /** Deletes a chat that is still in the state it was read at. Kept with a receipt. */
+  deleteChat: {
+    args: { readonly op: string; readonly identity: ChatIdentity };
+    value: { readonly deleted: string };
+  };
+  /** Removes every chat at once, by raising the epoch of the database. Kept with a receipt. */
+  removeAll: { args: { readonly op: string }; value: { readonly epoch: number } };
+  /** Whether a turn's token still holds: the turn is open, and is this engine's. */
+  presence: {
+    args: { readonly chat: string; readonly token: string };
+    value: { readonly held: boolean };
+  };
   /** What became of an operation, by its receipt. */
   outcomeOf: {
     args: { readonly op: string };
-    value: { readonly found: boolean; readonly value?: TurnWritten };
+    value: { readonly found: boolean; readonly value?: unknown };
   };
   /** Records of a chat from a number on, as stored, with the state they belong to. */
   readPage: {
@@ -95,6 +107,8 @@ export type ChatOp = keyof ChatOps;
  */
 export interface ListedChat {
   readonly chat: string;
+  /** The chat's state as the list saw it: enough to delete it without reading it. */
+  readonly identity: ChatIdentity;
   /** The beginning of the first thing the person wrote, unchecked. */
   readonly first: string | null;
   /** How many turns have ended, unchecked. */
@@ -465,6 +479,44 @@ export class ChatStore {
       op,
       false,
     );
+  }
+
+  /**
+   * Deletes a chat. From the moment this is done the chat is in no list,
+   * takes no write and is read as deleted. It requires the chat as it was
+   * read or listed: a chat that moved meanwhile gives a conflict. A chat
+   * that cannot be read, being damaged or too large, can be deleted by
+   * the state its list entry gives.
+   * It may use the room kept in reserve, and is not refused when the
+   * database is full.
+   */
+  deleteChat(
+    chat: ChatIdentity,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<ChatOps['deleteChat']['value']>> {
+    return this.#ask('deleteChat', { op, identity: chat }, { reserved: true });
+  }
+
+  /**
+   * Removes every chat at once. The chats of earlier epochs are in no list
+   * and take no write from the moment this is done, however many there
+   * are; their records go later. It may use the room kept in reserve.
+   */
+  removeAll(
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<ChatOps['removeAll']['value']>> {
+    return this.#ask('removeAll', { op }, { reserved: true });
+  }
+
+  /**
+   * Whether the turn this engine holds is still its own. Asked before a
+   * tool runs: a turn that was taken over or deleted must not act.
+   */
+  async presence(chat: CheckedChat): Promise<ChatOutcome<ChatOps['presence']['value']>> {
+    if (chat.token === null) {
+      return { outcome: 'done', value: { held: false } };
+    }
+    return this.#ask('presence', { chat: chat.identity.chat, token: chat.token });
   }
 
   /**
