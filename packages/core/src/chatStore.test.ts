@@ -296,7 +296,12 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     const mine = done(await store.reserveTurn(created, start));
     // Another window reads the chat and sees the open turn.
     const seen = done(await store.readChat(created.identity.chat));
-    expect(seen.token).toBe(mine.token);
+    expect(seen.token).toBeNull();
+    expect(seen.seen).toBe(mine.seen);
+    // A reader may not end or add to a turn it does not hold, nor start another.
+    expect(await store.finishTurn(seen, end)).toEqual({ outcome: 'conflict' });
+    expect(await store.appendNote(seen, { key: 'a', value: 'x' })).toEqual({ outcome: 'conflict' });
+    expect(await store.reserveTurn(seen, start)).toEqual({ outcome: 'conflict' });
     const stopped = turnEndBody({ turn: 0, outcome: 'interrupted', why: 'core-stopped' });
     const next = turnStartBody({ turn: 1, user: 'again', request: REQUEST });
     const taken = done(await store.takeOver(seen, stopped, next));

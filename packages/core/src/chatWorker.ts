@@ -10,6 +10,7 @@ import {
   type ChatOps,
   type ChatRefusal,
   type ListedChat,
+  seenOf,
   type TurnWrite,
   type TurnWritten,
   type WorkerMessage,
@@ -176,14 +177,10 @@ function createChat(chats: ChatDb, args: ChatOps['createChat']['args']): ChatIde
  * nothing; the same name with other inputs is refused.
  */
 function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
-  // A turn may always be ended: what is open must be closable when the database is full.
-  if (args.kind !== 'finish') {
-    roomLeft();
-  }
   return writing(chats, () => {
-    const { kind, op, identity, token, lines } = args;
+    const { kind, op, identity, token, seen, lines } = args;
     const fingerprint = createHash('sha256')
-      .update(JSON.stringify({ kind, identity, token, lines }))
+      .update(JSON.stringify({ kind, identity, token, seen, lines }))
       .digest('hex');
     const prior = chats.db
       .prepare('select fingerprint, outcome from receipt where op = ?')
@@ -194,8 +191,17 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
       }
       return JSON.parse(prior.outcome) as TurnWritten;
     }
+    // A turn may always be ended: what is open must be closable when the database is full.
+    if (kind !== 'finish') {
+      roomLeft();
+    }
     const now = current(chats, identity.chat);
-    const held = kind === 'reserve' ? now.token === null : token !== null && now.token === token;
+    const held =
+      kind === 'reserve'
+        ? now.token === null
+        : kind === 'takeOver'
+          ? now.token !== null && seen !== null && seenOf(now.token) === seen
+          : token !== null && now.token === token;
     if (
       !held ||
       now.ended !== null ||
@@ -307,6 +313,8 @@ function outcomeOf(chats: ChatDb, op: string): ChatOps['outcomeOf']['value'] {
 function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['readPage']['value'] {
   return reading(chats, () => {
     const { identity, token } = current(chats, args.chat);
+    // A reader is never given the token itself: with it, it could write the turn.
+    const seen = token === null ? null : seenOf(token);
     const lines: Uint8Array[] = [];
     let bytes = 0;
     const rows = chats.db
@@ -321,7 +329,7 @@ function readPage(chats: ChatDb, args: ChatOps['readPage']['args']): ChatOps['re
       lines.push(line);
       bytes += line.length;
     }
-    return { identity, token, lines };
+    return { identity, seen, lines };
   });
 }
 
