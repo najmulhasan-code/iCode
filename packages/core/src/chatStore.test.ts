@@ -73,6 +73,28 @@ describe('the store of saved chats, on its worker', () => {
     expect(workers[0]?.asked).toHaveLength(CHAT_STORE_LIMITS.maxWaiting);
   });
 
+  it('counts calls made together, before any is sent', async () => {
+    const { store, workers } = await fakeStore();
+    const answers = Array.from({ length: CHAT_STORE_LIMITS.maxWaiting + 1 }, () => store.size());
+
+    expect(await answers[CHAT_STORE_LIMITS.maxWaiting]).toEqual({ outcome: 'busy' });
+    await settle();
+    expect(workers[0]?.asked).toHaveLength(CHAT_STORE_LIMITS.maxWaiting);
+  });
+
+  it('sends what was asked before closing, and only then closes', async () => {
+    const { store, workers } = await fakeStore();
+    const answer = store.size();
+    const closing = store.close();
+    await settle();
+
+    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size' }, { close: true }]);
+    workers[0]?.post({ id: 0, outcome: 'done', value: { bytes: 1 } });
+    workers[0]?.stop();
+    expect(await answer).toEqual({ outcome: 'done', value: { bytes: 1 } });
+    await closing;
+  });
+
   it('keeps room for an operation that ends something', async () => {
     const { store, workers } = await fakeStore();
     for (let at = 0; at < CHAT_STORE_LIMITS.maxWaiting; at += 1) {
@@ -118,6 +140,7 @@ describe('the store of saved chats, on its worker', () => {
   it('does nothing once closed', async () => {
     const { store, workers } = await fakeStore();
     const closing = store.close();
+    await settle();
     expect(workers[0]?.asked).toEqual([{ close: true }]);
     workers[0]?.stop();
     await closing;

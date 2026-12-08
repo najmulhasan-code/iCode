@@ -96,6 +96,10 @@ export class ChatStore {
   #stopping: Promise<void> = Promise.resolve();
   #next = 0;
   #closed = false;
+  /** Operations taken and not answered yet. */
+  #taken = 0;
+  /** Operations taken and not sent yet. */
+  readonly #unposted = new Set<Promise<void>>();
   /** Made once when the database was made. */
   readonly databaseId: string;
 
@@ -179,13 +183,9 @@ export class ChatStore {
     return running;
   }
 
-  #isClosed(): boolean {
-    return this.#closed;
-  }
-
-  /** How many operations wait for the worker now. */
+  /** How many operations were taken and are not answered yet. */
   get waiting(): number {
-    return this.#running?.waiting.size ?? 0;
+    return this.#taken;
   }
 
   /** The size of the database with its log. */
@@ -193,13 +193,19 @@ export class ChatStore {
     return this.#ask('size', false);
   }
 
-  /** Copies what the log holds into the database, as far as no reader is in the way. */
+  /**
+   * Copies what the log holds into the database, as far as no reader is in
+   * the way. It may use the room kept in reserve: it is what keeps the log
+   * from growing, which load must not stop.
+   */
   checkpoint(): Promise<ChatOutcome<ChatOps['checkpoint']>> {
     return this.#ask('checkpoint', true);
   }
 
   /**
-   * Sends an operation to the worker, when there is room for it.
+   * Sends an operation to the worker, when there is room for it. The room
+   * is taken at once, before anything is awaited, so that calls made
+   * together are counted together.
    *
    * @param reserved Whether it may use the room kept for operations that
    *   end or remove something.
@@ -209,34 +215,45 @@ export class ChatStore {
       return { outcome: 'closed' };
     }
     const room = CHAT_STORE_LIMITS.maxWaiting + (reserved ? CHAT_STORE_LIMITS.reserve : 0);
-    if (this.waiting >= room) {
+    if (this.#taken >= room) {
       return { outcome: 'busy' };
     }
-    let running = this.#running;
-    if (running === undefined) {
-      // The worker stopped: a new one, once the old one has exited.
-      await this.#stopping;
-      // It may have been closed meanwhile.
-      if (this.#isClosed()) {
-        return { outcome: 'closed' };
-      }
-      running = this.#running ?? this.#restart();
-    }
-    try {
-      await running.opened;
-    } catch {
-      return { outcome: 'failed' };
-    }
-    if (this.#running !== running) {
-      return { outcome: 'unknown' };
-    }
-    const id = this.#next;
-    this.#next += 1;
-    const answer = new Promise<ChatOutcome<unknown>>((resolve) => {
-      running.waiting.set(id, { resolve });
+    this.#taken += 1;
+    let sent!: () => void;
+    // Closing waits for this, so that the worker gets it before it is told to close.
+    const posted = new Promise<void>((resolve) => {
+      sent = resolve;
     });
-    running.worker.postMessage({ id, op });
-    return (await answer) as ChatOutcome<ChatOps[K]>;
+    this.#unposted.add(posted);
+    try {
+      let running = this.#running;
+      if (running === undefined) {
+        // The worker stopped: a new one, once the old one has exited.
+        await this.#stopping;
+        running = this.#running ?? this.#restart();
+      }
+      try {
+        await running.opened;
+      } catch {
+        return { outcome: 'failed' };
+      }
+      if (this.#running !== running) {
+        // It stopped before this was sent: nothing was done.
+        return { outcome: 'failed' };
+      }
+      const id = this.#next;
+      this.#next += 1;
+      const answer = new Promise<ChatOutcome<unknown>>((resolve) => {
+        running.waiting.set(id, { resolve });
+      });
+      running.worker.postMessage({ id, op });
+      sent();
+      return (await answer) as ChatOutcome<ChatOps[K]>;
+    } finally {
+      sent();
+      this.#unposted.delete(posted);
+      this.#taken -= 1;
+    }
   }
 
   #restart(): Running {
@@ -264,8 +281,12 @@ export class ChatStore {
       return;
     }
     this.#closed = true;
+    // What was taken before is sent first.
+    await Promise.all(this.#unposted);
     const running = this.#running;
     if (running === undefined) {
+      // One that stopped on its own: it is let go of once it has exited.
+      await this.#stopping;
       return;
     }
     running.worker.postMessage({ close: true });
