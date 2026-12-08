@@ -61,6 +61,15 @@ export interface ChatOps {
    * the turn's token is as the kind requires. Kept with a receipt.
    */
   writeTurn: { args: TurnWrite; value: TurnWritten };
+  /** A page of the chats of a workspace, the latest first. */
+  listPage: {
+    args: {
+      readonly workspace: string;
+      readonly after: ListCursor | null;
+      readonly limit: number;
+    };
+    value: { readonly entries: readonly ListedChat[]; readonly next: ListCursor | null };
+  };
   /** What became of an operation, by its receipt. */
   outcomeOf: {
     args: { readonly op: string };
@@ -77,6 +86,28 @@ export interface ChatOps {
   };
 }
 export type ChatOp = keyof ChatOps;
+
+/**
+ * One chat in a list. Drawn from what the database keeps beside the
+ * records, which is not checked against them: it is for showing a list,
+ * and never decides anything. A chat is checked when it is opened.
+ */
+export interface ListedChat {
+  readonly chat: string;
+  /** The beginning of the first thing the person wrote, unchecked. */
+  readonly first: string | null;
+  /** How many turns have ended, unchecked. */
+  readonly turns: number;
+  readonly createdAt: number;
+  /** The time of the last record that gave one, unchecked. */
+  readonly lastAt: number;
+}
+
+/** Where a list goes on: after this chat, in the order of the list. */
+export interface ListCursor {
+  readonly lastAt: number;
+  readonly chat: string;
+}
 
 /**
  * - `reserve`: starts a turn; no turn may be open. A new token is made.
@@ -174,6 +205,8 @@ export const CHAT_STORE_LIMITS = {
   maxDbBytes: 4 * 1024 * 1024 * 1024,
   /** How often a read whose chat changed meanwhile is begun again. */
   readTries: 3,
+  /** The most chats one page of a list holds. */
+  listPage: 100,
 } as const;
 
 /** A chat as read and checked, record by record, with the state it is at. */
@@ -344,6 +377,21 @@ export class ChatStore {
     }
     // The header is checked as every record is, from what was stored.
     return this.readChat(chat);
+  }
+
+  /**
+   * A page of the chats of a workspace that are not deleted, the latest
+   * first. Give the `next` of a page to get the page after it.
+   *
+   * @param workspace The workspace, as the extension names it.
+   */
+  listChats(
+    workspace: string,
+    after: ListCursor | null = null,
+    limit: number = CHAT_STORE_LIMITS.listPage,
+  ): Promise<ChatOutcome<ChatOps['listPage']['value']>> {
+    const size = Math.min(Math.max(1, Math.floor(limit)), CHAT_STORE_LIMITS.listPage);
+    return this.#ask('listPage', { workspace, after, limit: size });
   }
 
   /** A new name for an operation, to give it again when its outcome is asked for or it is repeated. */

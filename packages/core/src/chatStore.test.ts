@@ -354,6 +354,33 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'damaged' });
   });
 
+  it('lists the chats of a workspace, the latest first, in pages', async () => {
+    const { store } = await open();
+    const made: string[] = [];
+    for (let at = 1; at <= 5; at += 1) {
+      made.push(done(await store.createChat(WORKSPACE, at)).identity.chat);
+    }
+    done(await store.createChat('c'.repeat(64), 9));
+    const first = done(await store.listChats(WORKSPACE, null, 2));
+    const second = done(await store.listChats(WORKSPACE, first.next, 2));
+    const third = done(await store.listChats(WORKSPACE, second.next, 2));
+
+    expect([...first.entries, ...second.entries, ...third.entries].map(({ chat }) => chat)).toEqual(
+      [...made].reverse(),
+    );
+    expect(third.next).toBeNull();
+  });
+
+  it('shows the beginning of what was first written, and how many turns ended', async () => {
+    const { store } = await open();
+    let chat = done(await store.createChat(WORKSPACE));
+    chat = done(await store.reserveTurn(chat, start));
+    done(await store.finishTurn(chat, end));
+    const [listed] = done(await store.listChats(WORKSPACE)).entries;
+
+    expect(listed).toMatchObject({ chat: chat.identity.chat, first: 'hello', turns: 1, lastAt: 2 });
+  });
+
   it('says so of a chat that is not there', async () => {
     const { store } = await open();
     expect(await store.readChat('b'.repeat(32))).toEqual({ outcome: 'missing' });

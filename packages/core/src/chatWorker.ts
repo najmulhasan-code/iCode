@@ -9,6 +9,7 @@ import {
   type ChatOp,
   type ChatOps,
   type ChatRefusal,
+  type ListedChat,
   type TurnWrite,
   type TurnWritten,
   type WorkerMessage,
@@ -229,6 +230,11 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
     const next =
       kind === 'finish' ? null : kind === 'note' ? token : randomBytes(16).toString('hex');
     const ended = kind === 'finish' || kind === 'takeOver' ? 1 : 0;
+    // For the list: the beginning of the first thing the person wrote.
+    const user = lines.find(([t]) => t === 'turn-start')?.[1].user;
+    chats.db
+      .prepare('update chat set first = coalesce(first, substr(?, 1, 200)) where id = ?')
+      .run(typeof user === 'string' ? user : null, identity.chat);
     chats.db
       .prepare(
         `update chat set revision = revision + 1, count = ?, head = ?, turn_token = ?,
@@ -245,6 +251,48 @@ function writeTurn(chats: ChatDb, args: TurnWrite): TurnWritten {
       )
       .run(op, kind, identity.chat, fingerprint, JSON.stringify(written), Date.now());
     return written;
+  });
+}
+
+function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['listPage']['value'] {
+  return reading(chats, () => {
+    const { workspace, after, limit } = args;
+    const rows = chats.db
+      .prepare(
+        `select id, first, turns, created_at, last_at from chat
+         where epoch = ? and workspace = ? and deleted_at is null
+           and (? is null or last_at < ? or (last_at = ? and id > ?))
+         order by last_at desc, id
+         limit ?`,
+      )
+      .all(
+        epochOf(chats),
+        workspace,
+        after === null ? null : 1,
+        after?.lastAt ?? 0,
+        after?.lastAt ?? 0,
+        after?.chat ?? '',
+        limit + 1,
+      ) as {
+      id: string;
+      first: string | null;
+      turns: number;
+      created_at: number;
+      last_at: number;
+    }[];
+    const entries: ListedChat[] = rows.slice(0, limit).map((row) => ({
+      chat: row.id,
+      first: row.first,
+      turns: row.turns,
+      createdAt: row.created_at,
+      lastAt: row.last_at,
+    }));
+    const last = entries.at(-1);
+    return {
+      entries,
+      next:
+        rows.length > limit && last !== undefined ? { lastAt: last.lastAt, chat: last.chat } : null,
+    };
   });
 }
 
@@ -290,6 +338,8 @@ function run(chats: ChatDb, op: ChatOp, args: unknown): unknown {
       return createChat(chats, args as ChatOps['createChat']['args']);
     case 'writeTurn':
       return writeTurn(chats, args as TurnWrite);
+    case 'listPage':
+      return listPage(chats, args as ChatOps['listPage']['args']);
     case 'outcomeOf':
       return outcomeOf(chats, (args as ChatOps['outcomeOf']['args']).op);
     case 'readPage':
