@@ -396,8 +396,11 @@ export class ChatStore {
         break;
       }
     }
+    // Each page is read at one moment with the state of that moment, and
+    // the state did not move between pages: records that do not match it
+    // are damage, not a change.
     if (lines.length !== identity.count) {
-      return 'changed';
+      return { outcome: 'damaged' };
     }
     const all = new Uint8Array(bytes);
     let at = 0;
@@ -412,6 +415,7 @@ export class ChatStore {
       journal.records.length !== identity.count ||
       journal.state.sum !== identity.head ||
       header?.chat !== chat ||
+      header.file !== chat ||
       header.database !== this.databaseId
     ) {
       return { outcome: 'damaged' };

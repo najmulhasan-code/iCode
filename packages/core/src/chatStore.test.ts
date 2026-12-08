@@ -170,7 +170,7 @@ describe.skipIf(!supported)('the store of saved chats, on a real worker', () => 
   const roots: string[] = [];
   afterAll(async () => {
     for (const root of roots) {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
   const newRoot = async (): Promise<string> => {
@@ -193,10 +193,21 @@ describe.skipIf(!supported)('the store of saved chats, on a real worker', () => 
 
   it('gives two workers that open a new database at once the same one', async () => {
     const root = await newRoot();
-    const [one, two] = await Promise.all([
-      ChatStore.open({ root, workerFile }),
-      ChatStore.open({ root, workerFile }),
-    ]);
+    // One of them may find the other making it and be told to come back:
+    // busy is a right answer, two databases never are.
+    const opening = async (): Promise<ChatStore> => {
+      for (let tries = 0; ; tries += 1) {
+        try {
+          return await ChatStore.open({ root, workerFile });
+        } catch (error) {
+          expect(error).toMatchObject({ why: 'store-busy' });
+          if (tries === 20) {
+            throw error;
+          }
+        }
+      }
+    };
+    const [one, two] = await Promise.all([opening(), opening()]);
 
     expect(one.databaseId).toBe(two.databaseId);
     await Promise.all([one.close(), two.close()]);
@@ -214,7 +225,7 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
       await store.close();
     }
     for (const root of roots) {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
   const open = async (maxDbBytes?: number) => {
@@ -286,6 +297,18 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     db.prepare(
       "update record set line = cast(replace(cast(line as text), 'hello', 'hallo') as blob) where seq = 1",
     ).run();
+    db.close();
+
+    expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'damaged' });
+  });
+
+  it('reads a chat whose records do not match its count as damaged', async () => {
+    const { root, store } = await open();
+    const chat = done(await store.createChat(WORKSPACE));
+    done(await store.append(chat, ['turn-start', start]));
+    const sqlite = (await import('node:sqlite')) as SqliteModule;
+    const db = new sqlite.DatabaseSync(join(root, CHATS_FOLDER, CHATS_FILE));
+    db.prepare('delete from record where seq = 1').run();
     db.close();
 
     expect(await store.readChat(chat.identity.chat)).toEqual({ outcome: 'damaged' });
