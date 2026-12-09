@@ -724,10 +724,6 @@ export class ChatSession {
     }
   }
 
-  /**
-   * Whether a stop was asked for. It is read through a method because the
-   * flag changes while `send` is waiting, which the type checker cannot see.
-   */
   /** Notes the chats a list of the engine gave. */
   #remember(session: CoreSession, listed: ChatsListResult): void {
     if (this.#listed?.generation !== session.generation) {
@@ -759,6 +755,10 @@ export class ChatSession {
     }
   }
 
+  /**
+   * Whether a stop was asked for. It is read through a method because the
+   * flag changes while `send` is waiting, which the type checker cannot see.
+   */
   #wasCancelled(): boolean {
     return this.#cancelRequested;
   }

@@ -60,7 +60,7 @@ export interface TestApi {
   deleteChat(key: number): Promise<boolean>;
   /** Stops iCode's engine, as when it crashes. The next message starts a new one. */
   stopEngine(): Promise<void>;
-  /** Asks the engine for the saved chats again, as showing the chat list does. */
+  /** Asks the engine for the saved chats again, as showing the chat list does, and fails when it cannot. */
   refreshChats(): Promise<void>;
 }
 
@@ -564,6 +564,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     openChat: (key) => panel.open(key),
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),
-    refreshChats: () => panel.refreshSaved(),
+    refreshChats: async () => {
+      // A list that fails is told here; the panel itself shows none then.
+      await session.listSaved();
+      await panel.refreshSaved();
+    },
   };
 }
