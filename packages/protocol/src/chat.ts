@@ -185,7 +185,19 @@ export interface ChatSendResult extends Partial<RequestTiming> {
   readonly usage?: TokenUsage;
   /** The saved chat the conversation is kept in, once it has one. Its id in `chats/list`. */
   readonly chatId?: string;
+  /** Why what was said is not saved, when it is not. Left out while the chat is saved. */
+  readonly notSaved?: NotSavedReason;
 }
+
+/**
+ * Why a conversation is not saved:
+ * - `not-configured`: the client gave no storage, as when no folder is open.
+ * - `unavailable`: the saved chats could not be opened.
+ * - `taken`: another window took the chat over, and saves it from then on.
+ * - `setting`, `too-large`, `full`, `failed`: saving stopped in this chat, for this reason.
+ */
+export type NotSavedReason =
+  'not-configured' | 'unavailable' | 'taken' | 'setting' | 'too-large' | 'full' | 'failed';
 
 export interface ChatDeltaParams {
   /** Id of the chat request this piece belongs to. */
@@ -952,6 +964,8 @@ export interface TurnFailedData extends Partial<RequestTiming> {
   readonly changes?: ChangedByTurn;
   /** As in the answer to a turn that ended well. */
   readonly chatId?: string;
+  /** As in the answer to a turn that ended well. */
+  readonly notSaved?: NotSavedReason;
 }
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */

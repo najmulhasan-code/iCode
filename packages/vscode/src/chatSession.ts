@@ -22,9 +22,12 @@ import {
   type ChatUndoParams,
   type ChatUndoResult,
   type ContextSize,
+  CHATS_DELETE_METHOD,
   CHATS_LIST_METHOD,
   CHATS_OPEN_METHOD,
   type ChatsCursor,
+  type ChatsDeleteParams,
+  type NotSavedReason,
   type ChatsListParams,
   type ChatsListResult,
   type ChatsOpenParams,
@@ -64,6 +67,8 @@ export class ChatError extends Error {
   changes: ChangedByTurn | undefined;
   /** The saved chat the conversation is kept in, when the core said so. */
   chatId: string | undefined;
+  /** Why the conversation is not saved, when the core said so. */
+  notSaved: NotSavedReason | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -132,6 +137,21 @@ export interface ChatSessionDependencies {
 /** The words for a failure of the model, by the kind the core names it with. */
 export function failureWords(kind: string): string {
   return MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.';
+}
+
+const NOT_SAVED: readonly NotSavedReason[] = [
+  'not-configured',
+  'unavailable',
+  'taken',
+  'setting',
+  'too-large',
+  'full',
+  'failed',
+];
+
+/** Why a conversation is not saved, as the core told it, when it is one of the reasons known. */
+function readNotSaved(value: unknown): NotSavedReason | undefined {
+  return NOT_SAVED.find((reason) => reason === value);
 }
 
 /** The id of a saved chat the core told, when it has the form of one. */
@@ -208,6 +228,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly changes?: ChangedByTurn;
   /** The saved chat the conversation is kept in, once it has one. */
   readonly chatId?: string;
+  /** Why the conversation is not saved, when it is not. */
+  readonly notSaved?: NotSavedReason;
 }
 
 function isCount(value: unknown): value is number {
@@ -228,9 +250,10 @@ function readContext(value: unknown): ContextSize | undefined {
 
 /** A failure with what the core said, in its data, of the files the turn changed. */
 function withChanges(failure: ChatError, data: unknown): ChatError {
-  const told = data as { changes?: unknown; chatId?: unknown } | undefined;
+  const told = data as { changes?: unknown; chatId?: unknown; notSaved?: unknown } | undefined;
   failure.changes = readChangedByTurn(told?.changes);
   failure.chatId = readChatId(told?.chatId);
+  failure.notSaved = readNotSaved(told?.notSaved);
   return failure;
 }
 
@@ -477,7 +500,9 @@ export class ChatSession {
         const context = readContext(result.context);
         const changes = readChangedByTurn(result.changes);
         const chatId = readChatId(result.chatId);
+        const notSaved = readNotSaved(result.notSaved);
         return {
+          ...(notSaved === undefined ? {} : { notSaved }),
           ...(changes === undefined ? {} : { changes }),
           ...(chatId === undefined ? {} : { chatId }),
           stopReason: result.stopReason,
@@ -517,6 +542,34 @@ export class ChatSession {
     } catch (error) {
       if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatsOff) {
         return undefined;
+      }
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Deletes a saved chat. A chat that is a conversation of this window ends
+   * with it in the core.
+   *
+   * @throws ChatError when the chat could not be deleted, in words for the person.
+   */
+  async deleteSaved(chatId: string): Promise<void> {
+    try {
+      const session = await this.#dependencies.core.session();
+      const params: ChatsDeleteParams = { chatId };
+      await session.connection.request(CHATS_DELETE_METHOD, params);
+    } catch (error) {
+      if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatInUse) {
+        throw new ChatError(
+          'This chat is writing a reply. Stop it or wait for it, then delete it.',
+        );
+      }
+      if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatUnavailable) {
+        throw new ChatError(
+          (error.data as { why?: unknown } | undefined)?.why === 'busy'
+            ? 'The saved chats are busy. Try again in a moment.'
+            : 'The chat could not be deleted.',
+        );
       }
       throw toChatError(error);
     }

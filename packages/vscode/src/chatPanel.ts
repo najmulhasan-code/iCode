@@ -60,7 +60,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
-import { chatEntriesOf } from './savedChats';
+import { chatEntriesOf, notSavedWords } from './savedChats';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from './panelProtocol';
 
@@ -91,6 +91,8 @@ export interface ChatBackend {
   cancel(): void;
   /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
   listSaved?(): Promise<ChatsListResult | undefined>;
+  /** Deletes a saved chat. */
+  deleteSaved?(chatId: string): Promise<void>;
   /** Opens a saved chat as a conversation of the engine, without making it the current one. */
   openSaved?(
     chatId: string,
@@ -123,6 +125,8 @@ export interface ChatSummary {
   readonly notSent: boolean;
   /** iCode's engine has lost its history, so it can be read but not continued. */
   readonly lost: boolean;
+  /** A saved chat, not the current one, that may be deleted. */
+  readonly deletable?: boolean;
 }
 
 /** What starting a new chat did. `empty`: the current chat was empty, so nothing changed. */
@@ -247,6 +251,8 @@ interface ChatRecord {
   readonly asked: Map<number, { kept: ChatUndoFilesResult; question: DiscardQuestion }>;
   /** The saved chat the engine keeps it in, once the engine said so. */
   savedId: string | undefined;
+  /** Why the chat is not saved, as the engine said with its last answer, when it is not. */
+  notSaved?: string | undefined;
 }
 
 /** How long the list waits for the saved chats before it shows the chats of this window alone. */
@@ -695,6 +701,13 @@ export class ChatPanelController {
       if (url !== '') {
         this.#actions?.openLink(url);
       }
+    } else if (message.type === 'deleteChat' && typeof message.key === 'number') {
+      // A chat the page asked to delete, after the person confirmed it there.
+      void this.deleteChat(message.key).catch((error: unknown) => {
+        if (error instanceof ChatError) {
+          this.#actions?.say?.(error.message);
+        }
+      });
     } else if (message.type === 'open' && typeof message.key === 'number') {
       // A chat picked from the list. An unknown chat changes nothing; one
       // that cannot be opened says why.
@@ -1108,6 +1121,7 @@ export class ChatPanelController {
       left: new Map(),
       asked: new Map(),
       savedId: chatId,
+      ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
     };
     this.#records.set(key, record);
     this.#saved.delete(key);
@@ -1116,6 +1130,34 @@ export class ChatPanelController {
       await this.#show(port, record, false);
     }
     return 'opened';
+  }
+
+  /**
+   * Deletes the saved chat of a row of the list: a saved chat, or a chat of
+   * this window that is saved and is not the current one. Its row goes.
+   * Gives whether there was such a chat.
+   *
+   * @throws ChatError when the engine could not delete it.
+   */
+  deleteChat(key: number): Promise<boolean> {
+    return this.#serialize(async () => {
+      const record = this.#records.get(key);
+      const chatId =
+        record === undefined
+          ? this.#saved.get(key)?.chatId
+          : record === this.#current
+            ? undefined
+            : record.savedId;
+      if (chatId === undefined || this.#chat.deleteSaved === undefined) {
+        return false;
+      }
+      await this.#chat.deleteSaved(chatId);
+      this.#saved.delete(key);
+      this.#savedKeys.delete(chatId);
+      // The engine's conversation ended with its chat.
+      this.#records.delete(key);
+      return true;
+    });
   }
 
   /**
@@ -1221,11 +1263,12 @@ export class ChatPanelController {
       current: false,
       notSent: false,
       lost: false,
+      deletable: true,
     }));
     return (
       [...this.#records.values()]
         .filter((record) => record.entries.length > 0 || fullDraft(record).trim() !== '')
-        .map((record) => {
+        .map((record): ChatSummary => {
           const first = record.entries.find((entry) => entry.kind === 'user');
           return {
             key: record.key,
@@ -1234,6 +1277,9 @@ export class ChatPanelController {
             current: record === this.#current,
             notSent: record.entries.length === 0,
             lost: record.lost,
+            ...(record !== this.#current && record.savedId !== undefined
+              ? { deletable: true }
+              : {}),
           };
         })
         .concat(saved)
@@ -1310,6 +1356,7 @@ export class ChatPanelController {
         draft: record.draft,
         carry,
         ...(record.context === undefined ? {} : { context: record.context }),
+        ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
       });
     });
   }
@@ -1676,6 +1723,7 @@ export class ChatPanelController {
       }
       const { stopReason, context } = ended;
       record.savedId = ended.chatId ?? record.savedId;
+      record.notSaved = ended.notSaved === undefined ? undefined : notSavedWords(ended.notSaved);
       measure();
       notes = thought();
       useTiming(ended);
@@ -1701,6 +1749,7 @@ export class ChatPanelController {
       if (error instanceof ChatError) {
         useTiming(error.timing);
         record.savedId = error.chatId ?? record.savedId;
+        record.notSaved = error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
       }
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,
@@ -1737,7 +1786,10 @@ export class ChatPanelController {
       return;
     }
     this.#recordOutcome(id, outcome);
-    const known = record.context === undefined ? {} : { context: record.context };
+    const known = {
+      ...(record.context === undefined ? {} : { context: record.context }),
+      ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
+    };
     if ('error' in outcome) {
       post(
         lost

@@ -16,6 +16,7 @@ import {
   CHATS_LIST_METHOD,
   CHATS_OPEN_METHOD,
   type ChatsListResult,
+  type NotSavedReason,
   type ChatsOpenResult,
   CONVERSATION_CREATE_METHOD,
   type ChatApprovalParams,
@@ -429,6 +430,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const described = new WeakMap<Model, RequestDescription>();
   /** The database of saved chats, and the workspace it saves for, once open. */
   let chats: { store: SavedChatsStore; workspace: string } | undefined;
+  /** Why no chat is saved on this connection, when none is: no storage was given, or it failed. */
+  let chatsOff: 'not-configured' | 'unavailable' = 'not-configured';
   /** The chats the lists of this connection gave, as they were listed. */
   const listed = new Map<string, ChatIdentity>();
   /** What saves each conversation, and the turn it stops when the chat is taken over. */
@@ -605,6 +608,9 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     initializing = true;
     let savedChats = await openSavedChats(request.params.storage);
+    if (savedChats.state === 'off' && savedChats.why === 'refused') {
+      chatsOff = 'unavailable';
+    }
     const storage = request.params.storage;
     if (savedChats.state === 'on' && storage !== undefined && options.openChats !== undefined) {
       try {
@@ -624,6 +630,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         log(`conversations are kept in memory only: the saved chats could not be opened (${why})`);
         // The client is told the truth: nothing it says is saved.
         savedChats = { state: 'off', why: 'refused', reason: why };
+        chatsOff = 'unavailable';
       }
     }
     const workspace = request.params.workspace;
@@ -1318,10 +1325,20 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
     };
     /** What every answer to the turn tells at its end: what it changed, and the chat it is saved in. */
-    const told = async (): Promise<{ changes?: ChangedByTurn; chatId?: string }> => {
+    const told = async (): Promise<{
+      changes?: ChangedByTurn;
+      chatId?: string;
+      notSaved?: NotSavedReason;
+    }> => {
       const changed = await changedBy();
       const chatId = saver?.chat;
-      return { ...changed, ...(chatId === undefined ? {} : { chatId }) };
+      const notSaved: NotSavedReason | undefined =
+        saver === undefined ? chatsOff : saver.state === 'taken' ? 'taken' : saver.stopped;
+      return {
+        ...changed,
+        ...(chatId === undefined ? {} : { chatId }),
+        ...(notSaved === undefined ? {} : { notSaved }),
+      };
     };
     try {
       const contextTokens = limits.get(model)?.contextTokens;

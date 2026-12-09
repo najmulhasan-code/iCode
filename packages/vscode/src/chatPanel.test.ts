@@ -80,6 +80,10 @@ function fakeChat() {
     chatOf: new Map<string, string>(),
     /** Why a chat is not opened, by its id. */
     refused: new Map<string, Error>(),
+    /** The chats asked to be deleted. */
+    deleted: [] as string[],
+    /** Why each conversation is not saved, when it is not. */
+    notSaved: new Map<string, 'not-configured' | 'full'>(),
   };
   const backend: ChatBackend = {
     send: (text, onText, onThinking, onTool, onChange, onCommand) => {
@@ -103,9 +107,11 @@ function fakeChat() {
           command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
           end: (stopReason, context, timing, changes) => {
             const chatId = saved.chatOf.get(conversation);
+            const notSaved = saved.notSaved.get(conversation);
             resolve({
               stopReason,
               ...(chatId === undefined ? {} : { chatId }),
+              ...(notSaved === undefined ? {} : { notSaved }),
               ...timing,
               ...(changes === undefined ? {} : { changes }),
               ...(context === undefined ? {} : { context }),
@@ -138,6 +144,10 @@ function fakeChat() {
       state.current = conversation;
     },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
+    deleteSaved: (chatId) => {
+      saved.deleted.push(chatId);
+      return Promise.resolve();
+    },
     openSaved: (chatId) => {
       const refused = saved.refused.get(chatId);
       if (refused !== undefined) {
@@ -1438,8 +1448,42 @@ describe('the chat list in the panel', () => {
       type: 'history',
       items: [
         { key: port.key, title: 'topic A', description: 'current' },
-        { key: expect.any(Number) as number, title: 'an older chat', description: '1 hour ago' },
+        {
+          key: expect.any(Number) as number,
+          title: 'an older chat',
+          description: '1 hour ago',
+          deletable: true,
+        },
       ],
+    });
+  });
+
+  it('deletes a saved chat the page asks to, but never the chat that is shown', async () => {
+    const context = await setup();
+    const { controller, port, saved } = context;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    await exchange(context, 1, 'topic A');
+    saved.list = [{ chatId: 'b'.repeat(32), title: 'old chat', turns: 1, lastAt: 1 }];
+    await controller.refreshSaved();
+    const old = controller.chats().find((chat) => chat.text === 'old chat');
+
+    expect(controller.chats().map((chat) => chat.deletable === true)).toEqual([false, true]);
+    controller.handle(port, { type: 'deleteChat', key: old?.key ?? -1 });
+    controller.handle(port, { type: 'deleteChat', key: port.key ?? -1 });
+    await settle();
+    expect(saved.deleted).toEqual(['b'.repeat(32)]);
+    expect(controller.chats().map((chat) => chat.text)).toEqual(['topic A']);
+  });
+
+  it('tells the page why a chat is not saved, with the end of each reply', async () => {
+    const context = await setup();
+    const { port, saved } = context;
+    saved.notSaved.set('c1', 'not-configured');
+    await exchange(context, 1, 'topic A');
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      notSaved: 'This chat is not saved. Chats are saved when a folder is open.',
     });
   });
 

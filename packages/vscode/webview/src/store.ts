@@ -64,6 +64,8 @@ export interface ChatState {
   readonly draft: string;
   /** How full the chat's context is. Null until a reply has ended. */
   readonly context: ContextState | null;
+  /** Why the chat is not saved, in words. Null while it is saved, or nothing is known. */
+  readonly notSaved: string | null;
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
@@ -109,6 +111,7 @@ const INITIAL: ChatState = {
   pending: null,
   draft: '',
   context: null,
+  notSaved: null,
   history: null,
   mode: null,
   access: null,
@@ -737,6 +740,7 @@ export class ChatStore {
         pending: null,
         entries,
         context: data.context ?? null,
+        notSaved: data.notSaved ?? null,
         replyEnded: this.#state.replyEnded + 1,
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
@@ -771,6 +775,7 @@ export class ChatStore {
     this.#set({
       pending: null,
       context,
+      notSaved: data.notSaved ?? null,
       entries,
       replyEnded: this.#state.replyEnded + 1,
       toReport: this.#expectOutcome(data.id, entries.length - 1),
@@ -811,6 +816,7 @@ export class ChatStore {
       entries: data.entries,
       draft: data.carry ? draft : data.draft,
       context: data.context ?? null,
+      notSaved: data.notSaved ?? null,
       focusComposer: this.#state.focusComposer + 1,
     });
   }
@@ -861,6 +867,28 @@ export class ChatStore {
   pick(key: number): void {
     this.closeHistory();
     this.#post({ type: 'open', key });
+  }
+
+  /**
+   * Deletes a saved chat from the list, once the person confirmed it in its
+   * row. The row goes at once; the extension says so when it could not.
+   */
+  deleteChat(key: number): void {
+    const { history } = this.#state;
+    if (history === null) {
+      return;
+    }
+    const items = history.items.filter((item) => item.key !== key);
+    const matching = history.matching.filter((item) => item.key !== key);
+    this.#set({
+      history: {
+        ...history,
+        items,
+        matching,
+        highlighted: Math.min(history.highlighted, matching.length - 1),
+      },
+    });
+    this.#post({ type: 'deleteChat', key });
   }
 
   /** Leaves the list and returns to the chat. */

@@ -9,6 +9,8 @@ export interface ChatListItem {
   readonly key: number;
   readonly title: string;
   readonly description: string;
+  /** Set for a saved chat that may be deleted from the list. */
+  readonly deletable?: true;
 }
 
 /**
@@ -639,6 +641,8 @@ export type PanelMessage =
       readonly context?: ContextState;
       /** What the reply changed in the files, when it changed any. */
       readonly changes?: ChangesNote;
+      /** Why the chat is not saved, in words, when it is not. */
+      readonly notSaved?: string;
     }
   /**
    * With `withdraw`, the message was not sent: it was refused, or the chat
@@ -659,6 +663,8 @@ export type PanelMessage =
       readonly context?: ContextState;
       /** What was changed in the files before the failure, when anything was. */
       readonly changes?: ChangesNote;
+      /** Why the chat is not saved, in words, when it is not. */
+      readonly notSaved?: string;
     }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**
@@ -675,6 +681,8 @@ export type PanelMessage =
       readonly carry: boolean;
       /** Left out for a chat without a reply. */
       readonly context?: ContextState;
+      /** Why the chat is not saved, in words, when it is not. */
+      readonly notSaved?: string;
     }
   /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
   | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
