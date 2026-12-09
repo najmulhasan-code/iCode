@@ -82,7 +82,10 @@ export function startsThings(names: readonly string[]): boolean {
     lower.some((name) => STARTING_FOLDERS.has(name)) ||
     STARTING_FILES.has(last) ||
     // A workspace of the editor in one file, with tasks and settings like the folder.
-    last.endsWith('.code-workspace')
+    last.endsWith('.code-workspace') ||
+    // The rules every later chat of the agent follows: a change to them
+    // would turn what the agent was given into what it is told to do.
+    last === 'agents.md'
   );
 }
 

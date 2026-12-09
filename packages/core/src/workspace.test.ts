@@ -420,6 +420,8 @@ describe('a path through which a change can become something that runs by itself
     '.pre-commit-config.yaml',
     'lefthook.yml',
     '.gitlab-ci.yml',
+    'AGENTS.md',
+    'packages/web/agents.md',
   ])('is %s', (path) => {
     expect(startsThings(path.split('/'))).toBe(true);
   });
@@ -434,6 +436,7 @@ describe('a path through which a change can become something that runs by itself
     'Makefile',
     'lefthook.yml/notes.md',
     'code-workspace',
+    'AGENTS.md.bak',
   ])('is not %s', (path) => {
     expect(startsThings(path.split('/'))).toBe(false);
   });
