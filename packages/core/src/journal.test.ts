@@ -596,6 +596,17 @@ describe('the copy of what is saved', () => {
     expect(Object.isFrozen(kept.a.b)).toBe(true);
   });
 
+  it('gives a copy that is written and read back clean, as the same thing', () => {
+    const body = jsonSnapshot(
+      JSON.parse('{"b":1,"2":1,"1":1,"01":1,"":1,"__proto__":{"a":1},"n":-0}'),
+    )?.value as Record<string, unknown>;
+
+    const read = readJournal(fileOf([HEADER, ['note', body]]));
+
+    expect(read.end).toBe('clean');
+    expect(JSON.stringify(read.records.at(-1)?.body)).toBe(JSON.stringify(body));
+  });
+
   it('takes a large flat list whole', () => {
     const list = Array.from({ length: 200_000 }, (_item, index) => index);
 
@@ -609,7 +620,7 @@ describe('the copy of what is saved', () => {
     const base = Object.prototype as unknown as Record<string, unknown>;
     const lists = Array.prototype as unknown as Record<string, unknown>;
     afterEach(() => {
-      for (const key of ['get', 'set', 'value']) {
+      for (const key of ['get', 'set', 'value', 'turn', 'format']) {
         Reflect.deleteProperty(base, key);
       }
       Reflect.deleteProperty(lists, '0');
@@ -634,6 +645,20 @@ describe('the copy of what is saved', () => {
 
       expect(kept).toEqual([undefined, undefined]);
       expect(reads).toBe(0);
+    });
+
+    it('takes no turn number and no format from there when a file is read', () => {
+      base.turn = 0;
+      base.format = 1;
+      const noFormat = readJournal(fileOf([['header', { sessionId: 's1' }]]));
+      const noTurn = readJournal(fileOf([HEADER, ['turn-start', { user: 'x' }]]));
+      const noEnd = readJournal(fileOf([HEADER, START, ['turn-end', {}]]));
+      Reflect.deleteProperty(base, 'turn');
+      Reflect.deleteProperty(base, 'format');
+
+      expect(noFormat).toMatchObject({ end: 'damaged', reason: 'the header states no format' });
+      expect(noTurn.reason).toBe('a turn starts without its number, which is the next');
+      expect(noEnd.reason).toBe('a turn ends that is not the open one');
     });
 
     it('copies the items of a list themselves, whatever every list inherits', () => {
