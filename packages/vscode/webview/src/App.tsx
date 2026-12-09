@@ -2385,6 +2385,8 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                       event.stopPropagation();
                       setConfirming(null);
                       store.deleteChat(item.key);
+                      // The row goes away, so the focus goes back to the search box.
+                      search.current?.focus();
                     }}
                   >
                     Delete

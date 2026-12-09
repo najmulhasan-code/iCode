@@ -438,6 +438,7 @@ describe('deleting a saved chat from the list', () => {
       { type: 'deleteChat', key: 7 },
     ]);
     await expect.element(page.getByText('old chat')).not.toBeInTheDocument();
+    await expect.element(page.getByRole('combobox', { name: 'Search chats' })).toHaveFocus();
   });
 });
 
