@@ -69,11 +69,20 @@ describe('reading the project rules of a workspace', () => {
     const root = await folderWith({ 'AGENTS.md': Uint8Array.from([0x41, 0x00, 0x42]) });
     const other = await folderWith({ 'AGENTS.md': Uint8Array.from([0xff, 0xfe, 0x41]) });
 
-    expect(await readProjectRules(await Workspace.open([root, other]))).toEqual({
+    const dir = await folderWith({ 'AGENTS.md/inside.md': 'Not the rules.' });
+
+    const read = await readProjectRules(await Workspace.open([root, other, dir]));
+
+    expect(read).toEqual({
       folders: [],
       cut: false,
-      unread: [basename(root), basename(other)],
+      unread: [basename(root), basename(other), basename(dir)],
     });
+    // The model is told, so rules it was told before are not taken as gone.
+    expect(rulesBody(read)).toContain(
+      `The rules file of the folder ${basename(root)} could not be read`,
+    );
+    expect(rulesNoteFor(new Conversation(), read)).toBeDefined();
   });
 
   it('cuts rules past the limit at the end of a line, and leaves out the folders after', async () => {
