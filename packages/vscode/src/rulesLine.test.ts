@@ -12,6 +12,14 @@ describe('the line that names the project rules', () => {
     expect(rulesLine({ files: [{ root: '/', path: 'AGENTS.md' }] })).toEqual({ folders: ['/'] });
   });
 
+  it('names the folders below a root after the roots, and none of them as removed', () => {
+    const below = { root: app.root, path: 'packages/web/AGENTS.md' };
+    expect(rulesLine({ files: [app], nested: [below] })).toEqual({
+      folders: ['app', 'app/packages/web'],
+    });
+    expect(rulesLine({ files: [], nested: [below] })).toEqual({ folders: ['app/packages/web'] });
+  });
+
   it('says when they changed, were cut, could not be read, or were removed', () => {
     expect(rulesLine({ files: [app], unread: [web], cut: true, changed: true })).toEqual({
       folders: ['app'],

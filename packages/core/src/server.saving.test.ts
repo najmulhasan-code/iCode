@@ -398,6 +398,11 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       { role: 'assistant', parts: [{ kind: 'text', text: 'It sets x.' }] },
     ]);
     expect(JSON.stringify(client.model.asked[0]?.messages.at(-1))).not.toContain(NESTED_MARK);
+    // Both answers name the rules file of the folder, the second as read back
+    // from the saved chat.
+    const web = { root: project, path: 'packages/web/AGENTS.md' };
+    expect(told).toMatchObject({ result: { rules: { files: [], nested: [web] } } });
+    expect(sent).toMatchObject({ result: { rules: { files: [], nested: [web] } } });
   });
 
   it('deletes a saved chat, and opens none that its list did not give', async () => {
