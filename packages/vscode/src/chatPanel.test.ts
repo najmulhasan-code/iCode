@@ -1523,21 +1523,26 @@ describe('the chat list in the panel', () => {
     const context = await setup();
     const { controller, port, saved, opened } = context;
     const file = (root: string) => ({ root, path: 'AGENTS.md' });
-    saved.rules.set('c1', { files: [file('/work/app'), file('/work/web')], changed: true });
+    saved.rules.set('c1', {
+      files: [file('/work/app'), file('/work/web')],
+      nested: [{ root: '/work/app', path: 'lib/AGENTS.md' }],
+      changed: true,
+    });
     await exchange(context, 1, 'topic A');
 
     expect(port.posted.at(-1)).toMatchObject({
       type: 'end',
       rules: {
-        folders: ['app', 'web'],
+        folders: ['app', 'web', 'app/lib'],
         note: 'They changed, and the model now has the new ones.',
       },
     });
     // The page names a file only by its place in the line.
     controller.handle(port, { type: 'openRules', index: 1 });
     controller.handle(port, { type: 'openRules', index: 2 });
+    controller.handle(port, { type: 'openRules', index: 3 });
     controller.handle(port, { type: 'openRules', index: '0' });
-    expect(opened).toEqual(['/work/web|AGENTS.md']);
+    expect(opened).toEqual(['/work/web|AGENTS.md', '/work/app|lib/AGENTS.md']);
     // That they changed is said with the answer that told it, and no longer after.
     saved.rules.set('c1', { files: [file('/work/app')] });
     await exchange(context, 2, 'topic B');

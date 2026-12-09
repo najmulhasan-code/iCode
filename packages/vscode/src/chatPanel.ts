@@ -711,7 +711,9 @@ export class ChatPanelController {
     } else if (message.type === 'openRules' && typeof message.index === 'number') {
       // A file of the rules line, by its place in the line. The page names no
       // path, so it can open only a rules file the engine named.
-      const file = this.#current.rules?.files[message.index];
+      const rules = this.#current.rules;
+      const file =
+        rules === undefined ? undefined : [...rules.files, ...(rules.nested ?? [])][message.index];
       if (file !== undefined) {
         this.#actions?.openFile?.(file.root, file.path);
       }

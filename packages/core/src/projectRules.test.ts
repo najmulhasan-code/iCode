@@ -262,6 +262,16 @@ describe('the rules of folders below a root', () => {
     ]);
     expect(first[0]?.startsWith(`${NESTED_MARK} `)).toBe(true);
     expect(await nested.after([request('c', 'list_files', 'packages/web')], [ok('c')])).toEqual([]);
+    // The files told, in order, for the person.
+    const root = read.nested?.[0]?.root ?? '';
+    expect(nested.files()).toEqual([
+      { root, path: 'packages/web/AGENTS.md' },
+      { root, path: 'packages/web/src/AGENTS.md' },
+    ]);
+    // A folder told under a path a client would refuse is not named.
+    const odd = new Conversation();
+    odd.note(nestedNote(`${name}/packages/../web`, { text: 'Odd.', cut: false }, false));
+    expect(new NestedRules(workspace, read, odd).files()).toEqual([]);
   });
 
   it('tells nothing for a tool that failed, a command, or a folder not listed at the start', async () => {

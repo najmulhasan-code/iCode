@@ -556,6 +556,8 @@ describe('the project rules a turn told', () => {
   it('takes the files, the unread ones, and the marks', () => {
     expect(isRulesInUse({ files: [file] })).toBe(true);
     expect(isRulesInUse({ files: [], unread: [file], cut: true, changed: true })).toBe(true);
+    expect(isRulesInUse({ files: [], nested: [{ ...file, path: 'web/AGENTS.md' }] })).toBe(true);
+    expect(isRulesInUse({ files: [], nested: [{ ...file, uncertain: true }] })).toBe(false);
   });
 
   it('refuses what is not of that shape, or names too many files', () => {

@@ -1,6 +1,6 @@
 import { open, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
-import type { RulesInUse } from '@icode/protocol';
+import { isPathFromFolder, type RulesInUse, type TurnFile } from '@icode/protocol';
 import type { Conversation } from './conversation.js';
 import type { ChatMessage } from './model.js';
 import type { ToolRequest, ToolResult } from './tools.js';
@@ -507,6 +507,24 @@ export class NestedRules {
       bytes += Buffer.byteLength(body, 'utf8');
     }
     return bytes;
+  }
+
+  /**
+   * The rules files of folders below the roots the model holds in the chat
+   * now, in the order they were told: not those told as none or unread,
+   * nor one whose path a client would refuse, which would take the others
+   * with it.
+   */
+  files(): TurnFile[] {
+    const files: TurnFile[] = [];
+    for (const [label, body] of this.#told) {
+      const folder = this.#folderOf(label);
+      const path = `${folder?.relative ?? ''}/${RULES_FILE}`;
+      if (folder !== undefined && body !== '' && isPathFromFolder(path)) {
+        files.push({ root: folder.root, path });
+      }
+    }
+    return files;
   }
 
   /** The notes of folders whose rules changed since they were told, for the start of a turn. */
