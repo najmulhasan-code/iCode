@@ -24,6 +24,12 @@
     "Chat"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "iCode reads the project's rules and works on its files, so it runs only in a workspace you trust."
+    }
+  },
   "scripts": {
     "build:webview": "vite build --config vite.webview.config.mjs"
   },
