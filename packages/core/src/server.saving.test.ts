@@ -1,4 +1,4 @@
-﻿import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
+import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

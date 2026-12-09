@@ -1530,7 +1530,7 @@ describe('the chat list in the panel', () => {
       type: 'end',
       rules: {
         folders: ['app', 'web'],
-        note: 'They changed during this chat, and the model has the new ones.',
+        note: 'They changed, and the model now has the new ones.',
       },
     });
     // The page names a file only by its place in the line.
@@ -1538,16 +1538,15 @@ describe('the chat list in the panel', () => {
     controller.handle(port, { type: 'openRules', index: 2 });
     controller.handle(port, { type: 'openRules', index: '0' });
     expect(opened).toEqual(['/work/web|AGENTS.md']);
-    // That they changed stays said for the rest of the chat.
+    // That they changed is said with the answer that told it, and no longer after.
     saved.rules.set('c1', { files: [file('/work/app')] });
     await exchange(context, 2, 'topic B');
-    expect(port.posted.at(-1)).toMatchObject({
-      type: 'end',
-      rules: {
-        folders: ['app'],
-        note: 'They changed during this chat, and the model has the new ones.',
-      },
-    });
+    expect(port.posted.at(-1)).toMatchObject({ type: 'end', rules: { folders: ['app'] } });
+    expect(port.posted.at(-1)).not.toHaveProperty('rules.note');
+    // An answer without rules takes the line away.
+    saved.rules.delete('c1');
+    await exchange(context, 3, 'topic C');
+    expect(port.posted.at(-1)).not.toHaveProperty('rules');
   });
 
   it('tells the page why a chat is not saved, with the end of each reply', async () => {
