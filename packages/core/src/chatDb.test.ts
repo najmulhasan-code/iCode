@@ -145,6 +145,20 @@ describe('the SQLite of the runtime', () => {
 });
 
 describe.skipIf(!supported)('opening the database of saved chats', () => {
+  it('forces the given folder once it has made the folder of the chats in it, and only then', async () => {
+    const root = await temporary();
+    const forced: string[] = [];
+    const forceFolder = (path: string) => {
+      forced.push(path);
+      return Promise.resolve();
+    };
+
+    (await open(root, { forceFolder })).close();
+    (await open(root, { forceFolder })).close();
+
+    expect(forced).toEqual([root.replaceAll('\\', '/')]);
+  });
+
   it('makes the folder and a database that says it is of iCode, in WAL mode', async () => {
     const root = await temporary();
 

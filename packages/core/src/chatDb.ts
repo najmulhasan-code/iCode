@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { type StorageRefusal, StorageRefused, checkedRoot, inside, itself } from './storage.js';
 
@@ -94,6 +94,8 @@ export interface ChatDbOptions {
   readonly loadSqlite?: () => Promise<SqliteModule>;
   /** Waits before a file that is not identified yet is looked at again. */
   readonly pause?: () => Promise<void>;
+  /** Forces a folder to disk. Replaced in tests. */
+  readonly forceFolder?: (path: string) => Promise<void>;
 }
 
 /** An open database of saved chats. */
@@ -372,6 +374,23 @@ function readMeta(db: DatabaseSync, key: string): unknown {
  *
  * @throws StorageRefused with the reason, which names no path.
  */
+/**
+ * Forces a folder to disk. Windows refuses to force a folder it has
+ * opened, and that one refusal is passed over there.
+ */
+async function forceFolder(path: string): Promise<void> {
+  const handle = await open(path, 'r');
+  try {
+    await handle.sync();
+  } catch (error) {
+    if (process.platform !== 'win32' || codeOf(error) !== 'EPERM') {
+      throw error;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function openChatDb(options: ChatDbOptions): Promise<ChatDb> {
   const sqlite = await capable(options.loadSqlite ?? (() => import('node:sqlite')));
   const given = checkedRoot(options.root, options.platform ?? process.platform);
@@ -383,13 +402,22 @@ export async function openChatDb(options: ChatDbOptions): Promise<ChatDb> {
     if ((await kindOf(itself(given))) !== 'folder') {
       throw new StorageRefused('root-not-a-folder');
     }
-    await mkdir(home, { mode: 0o700 }).catch((error: unknown) => {
-      if (codeOf(error) !== 'EEXIST') {
-        throw error;
-      }
-    });
+    const made = await mkdir(home, { mode: 0o700 }).then(
+      () => true,
+      (error: unknown) => {
+        if (codeOf(error) !== 'EEXIST') {
+          throw error;
+        }
+        return false;
+      },
+    );
     if ((await kindOf(home)) !== 'folder') {
       throw new StorageRefused('store-not-a-folder');
+    }
+    if (made) {
+      // The new folder is in the given one for good only once that is
+      // forced: a power cut could otherwise take it, and every chat in it.
+      await (options.forceFolder ?? forceFolder)(itself(given));
     }
     for (const file of [path, `${path}-wal`, `${path}-shm`]) {
       const kind = await kindOf(file);
