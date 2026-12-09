@@ -1877,7 +1877,7 @@ describe('the hooks of a turn', () => {
     expect(asked).toEqual(['read_file false', 'read_file false']);
     expect(outcome.messages[1]?.parts).toEqual([
       { kind: 'tool-result', result: expect.any(Object) as unknown },
-      { kind: 'text', text: 'Rules of web.', note: true },
+      { kind: 'text', text: 'Rules of web.\n\n', note: true },
     ]);
     expect(outcome.messages[3]?.parts.map((part) => part.kind)).toEqual(['tool-result']);
     // The model was sent the note with the results.

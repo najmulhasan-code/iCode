@@ -630,7 +630,13 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         role: 'user',
         parts: [
           ...results.map((result) => ({ kind: 'tool-result' as const, result })),
-          ...notes.map((text) => ({ kind: 'text' as const, text, note: true as const })),
+          // Each ends with an empty line, as the notes told with a
+          // message of the person, so no two run together.
+          ...notes.map((text) => ({
+            kind: 'text' as const,
+            text: `${text}\n\n`,
+            note: true as const,
+          })),
         ],
       });
       if (isStopped()) {

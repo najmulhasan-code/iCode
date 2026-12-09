@@ -52,6 +52,12 @@ export interface ProjectRules {
   readonly nested?: readonly NestedFolder[];
   /** How many more such folders there are, which are not listed and not told. */
   readonly nestedLeftOut?: number;
+  /**
+   * Set when the folders below a root could not be listed now. That is not
+   * the same as none: the list told before is kept, and no folder is told
+   * for the first time.
+   */
+  readonly nestedUnlisted?: true;
 }
 
 /** A folder below a root of the workspace that has an AGENTS.md of its own. */
@@ -75,6 +81,9 @@ export const MAX_NESTED_TOTAL = 64 * 1024;
 /** The most folders below the roots that are listed, and so can be told. */
 export const MAX_NESTED_FOLDERS = 100;
 
+/** How the line that lists the folders below the roots with rules of their own begins. */
+const LIST_START = 'Folders with rules of their own:';
+
 /** How every note of the rules of a folder below a root begins. */
 export const NESTED_MARK = 'Project rules (AGENTS.md) of the folder';
 
@@ -84,6 +93,29 @@ export const NESTED_MARK = 'Project rules (AGENTS.md) of the folder';
  * Nothing when they cannot be listed.
  */
 export type FindRules = (root: string) => Promise<readonly string[] | undefined>;
+
+/**
+ * The label of a root of the workspace, as folders below it are told: its
+ * name, and its place among the roots when another root has the same name.
+ */
+function rootLabel(workspace: Workspace, folder: string): string {
+  const roots = workspace.folders.map((one) => one.folder);
+  const name = nameOf(folder);
+  return roots.filter((one) => nameOf(one) === name).length > 1
+    ? `${name} (${String(roots.indexOf(folder) + 1)})`
+    : name;
+}
+
+/** Whether a path from the listing can be told: no control characters in it. */
+function isPlainPath(path: string): boolean {
+  for (const char of path) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return path !== '';
+}
 
 /** The name of a folder by which the model and the person know it. */
 function nameOf(folder: string): string {
@@ -188,19 +220,29 @@ export async function readProjectRules(
   }
   const nested: NestedFolder[] = [];
   let nestedLeftOut = 0;
+  let nestedUnlisted = false;
   for (const { root, folder } of workspace.folders) {
     if (find === undefined) {
       break;
     }
-    const found = (await find(root)) ?? [];
+    const found = await find(root);
+    if (found === undefined) {
+      nestedUnlisted = true;
+      continue;
+    }
     const below = found
       .filter((path) => posix.basename(path).toLowerCase() === RULES_FILE.toLowerCase())
       .map((path) => posix.dirname(path))
-      .filter((relative) => relative !== '.' && relative !== '' && !relative.includes('\n'))
+      .filter((relative) => relative !== '.' && relative !== '' && isPlainPath(relative))
       .sort();
     for (const relative of [...new Set(below)]) {
       if (nested.length < MAX_NESTED_FOLDERS) {
-        nested.push({ at: root, root: folder, relative, label: `${nameOf(folder)}/${relative}` });
+        nested.push({
+          at: root,
+          root: folder,
+          relative,
+          label: `${rootLabel(workspace, folder)}/${relative}`,
+        });
       } else {
         nestedLeftOut += 1;
       }
@@ -212,6 +254,7 @@ export async function readProjectRules(
     unread,
     ...(nested.length === 0 ? {} : { nested }),
     ...(nestedLeftOut === 0 ? {} : { nestedLeftOut }),
+    ...(nestedUnlisted ? { nestedUnlisted: true as const } : {}),
   };
 }
 
@@ -235,7 +278,7 @@ export function rulesBody(rules: ProjectRules): string {
         ? ''
         : ` There are ${String(rules.nestedLeftOut)} more, whose rules are not given to you.`;
     parts.push(
-      `Folders with rules of their own: ${nested.map(({ label }) => label).join(', ')}. The rules of one are given to you after the results of the first tool that works on a file in it. For a file in a folder, the rules of the closest folder count over those of the folders above it.${more}`,
+      `${LIST_START} ${nested.map(({ label }) => label).join(', ')}. The rules of one are given to you after the results of the first tool that works on a file in it. For a file in a folder, the rules of the closest folder count over those of the folders above it.${more}`,
     );
   }
   return parts.join('\n\n');
@@ -294,8 +337,16 @@ export function rulesTold(conversation: Conversation): string | undefined {
  * note that they changed when they are other now.
  */
 export function rulesNoteFor(conversation: Conversation, rules: ProjectRules): string | undefined {
-  const body = rulesBody(rules);
   const told = rulesTold(conversation);
+  let body = rulesBody(rules);
+  if (rules.nestedUnlisted === true && told !== undefined) {
+    // Folders below a root that could not be listed now are as they were
+    // told: the line that listed them is kept.
+    const line = told.split('\n\n').find((part) => part.startsWith(LIST_START));
+    if (line !== undefined && !body.includes(LIST_START)) {
+      body = body === '' ? line : `${body}\n\n${line}`;
+    }
+  }
   if (told === undefined) {
     return body === '' ? undefined : rulesNote(body, false);
   }
@@ -377,7 +428,7 @@ function nestedNotesOf(messages: readonly ChatMessage[], pending: readonly strin
         continue;
       }
       if (part.note === true) {
-        notes.push(part.text);
+        notes.push(part.text.endsWith('\n\n') ? part.text.slice(0, -2) : part.text);
       } else if (part !== last && part.text.endsWith('\n\n')) {
         notes.push(part.text.slice(0, -2));
       }
@@ -429,6 +480,17 @@ export class NestedRules {
     this.#told = nestedTold(conversation);
   }
 
+  /** The folder a label names, from the roots of the workspace: also one no longer listed. */
+  #folderOf(label: string): NestedFolder | undefined {
+    for (const { root, folder } of this.#workspace.folders) {
+      const start = `${rootLabel(this.#workspace, folder)}/`;
+      if (label.startsWith(start) && label.length > start.length) {
+        return { at: root, root: folder, relative: label.slice(start.length), label };
+      }
+    }
+    return undefined;
+  }
+
   async #read(folder: NestedFolder): Promise<{ text: string; cut: boolean } | 'none' | 'unread'> {
     const read = await readRules(
       this.#workspace,
@@ -451,7 +513,9 @@ export class NestedRules {
   async changed(): Promise<string[]> {
     const notes: string[] = [];
     for (const [label, body] of this.#told) {
-      const folder = this.#listed.find((listed) => listed.label === label);
+      // Read where it was, listed now or not: a listing that failed or
+      // stopped early does not make rules that are there gone.
+      const folder = this.#folderOf(label);
       const read = folder === undefined ? 'none' : await this.#read(folder);
       const text = typeof read === 'string' ? '' : read.text;
       if (text !== body) {

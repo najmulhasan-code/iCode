@@ -338,9 +338,32 @@ describe('the rules of folders below a root', () => {
     expect(await new NestedRules(workspace, read, told).changed()).toEqual([
       nestedNote(label, { text: 'New web rules.', cut: false }, true),
     ]);
-    const gone = await readProjectRules(workspace, () => Promise.resolve([]));
-    expect(await new NestedRules(workspace, gone, told).changed()).toEqual([
+    // A listing that failed changes nothing: neither the folders nor the list told before.
+    const first = rulesNote(rulesBody(read), false);
+    const unlisted = await readProjectRules(workspace, () => Promise.resolve(undefined));
+    told.note(nestedNote(label, { text: 'New web rules.', cut: false }, true));
+    told.note(first);
+    expect(unlisted.nestedUnlisted).toBe(true);
+    expect(await new NestedRules(workspace, unlisted, told).changed()).toEqual([]);
+    expect(rulesNoteFor(told, unlisted)).toBeUndefined();
+    // A file that is gone is told as gone.
+    await rm(join(root, 'packages/web/AGENTS.md'));
+    expect(await new NestedRules(workspace, unlisted, told).changed()).toEqual([
       `${NESTED_MARK} ${label}\nThere are none now.`,
+    ]);
+  });
+
+  it('labels the folders of two roots with the same name apart', async () => {
+    const one = await folderWith({ 'app/packages/web/AGENTS.md': 'One.' });
+    const two = await folderWith({ 'app/packages/web/AGENTS.md': 'Two.' });
+    const workspace = await Workspace.open([join(one, 'app'), join(two, 'app')]);
+    const read = await readProjectRules(workspace, () =>
+      Promise.resolve(['packages/web/AGENTS.md']),
+    );
+
+    expect(read.nested?.map(({ label }) => label)).toEqual([
+      'app (1)/packages/web',
+      'app (2)/packages/web',
     ]);
   });
 
