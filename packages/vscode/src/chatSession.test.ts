@@ -964,3 +964,46 @@ describe('the files a reply changed', () => {
     await expect(discarding).rejects.toThrow('Nothing is kept of this turn.');
   });
 });
+
+describe('ChatSession saved chats after the core started again', () => {
+  // Chat ids are 32 hexadecimal digits.
+  const A = 'a'.repeat(32);
+  const B = 'b'.repeat(32);
+  const item = (chatId: string) => ({ chatId, title: 'a chat', turns: 1, lastAt: 1 });
+  const lastId = (sent: Message[]) => (sent.at(-1) as { id: number }).id;
+
+  it('looks a chat up in the list of a new core, page by page, before opening it', async () => {
+    const context = setup();
+    const { chat, sent, state, fromCore, methods } = context;
+    const listing = chat.listSaved();
+    await settle();
+    fromCore({ id: lastId(sent), result: { chats: [item(A)] } });
+    await listing;
+
+    // The same core opens a chat its list gave at once.
+    const first = chat.openSaved(A);
+    await settle();
+    expect(methods()).toEqual(['chats/list', 'chats/open']);
+    fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
+    await expect(first).rejects.toBeInstanceOf(ChatError);
+
+    // A core started again has listed nothing, so the chat is looked up first.
+    state.generation = 2;
+    const second = chat.openSaved(A);
+    await settle();
+    fromCore({
+      id: lastId(sent),
+      result: { chats: [item(B)], next: { lastAt: 1, chatId: B } },
+    });
+    await settle();
+    expect(sent.at(-1)).toMatchObject({
+      method: 'chats/list',
+      params: { after: { lastAt: 1, chatId: B } },
+    });
+    fromCore({ id: lastId(sent), result: { chats: [item(A)] } });
+    await settle();
+    expect(sent.at(-1)).toMatchObject({ method: 'chats/open', params: { chatId: A } });
+    fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
+    await expect(second).rejects.toBeInstanceOf(ChatError);
+  });
+});

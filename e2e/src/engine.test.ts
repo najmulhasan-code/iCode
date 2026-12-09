@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as vscode from 'vscode';
-import { type TestCase, waitFor } from './harness';
+import type { TestCase } from './harness';
 
 const EXTENSION_ID = 'najmulhasan-code.icode';
 
@@ -28,6 +28,7 @@ interface TestApi {
   openChat(key: number): Promise<string>;
   deleteChat(key: number): Promise<boolean>;
   stopEngine(): Promise<void>;
+  refreshChats(): Promise<void>;
 }
 
 interface SeenRequest {
@@ -384,10 +385,9 @@ export const engineTests: readonly TestCase[] = [
             // Once another chat is shown, it can be deleted, and the list no longer has it.
             assert.equal(await extension.newChat(), 'started');
             assert.equal(await extension.deleteChat(saved.key), true);
-            await vscode.commands.executeCommand('icode.chatHistory');
-            await waitFor(
-              () => !extension.chats().some((chat) => chat.text === 'the word is pear'),
-            );
+            // The engine's own list, asked for again, no longer has it.
+            await extension.refreshChats();
+            assert.ok(!extension.chats().some((chat) => chat.text === 'the word is pear'));
           },
         );
       } finally {
