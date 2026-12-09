@@ -3,7 +3,6 @@ import {
   ErrorCode,
   type Message,
   PROTOCOL_VERSION,
-  type StorageConfig,
   isResponse,
   parseMessage,
 } from '@icode/protocol';
@@ -16,11 +15,9 @@ import {
   type ToolOffer,
   serve,
 } from './server.js';
-import { StorageRefused, openStore } from './storage.js';
-import { MemoryFiles } from './testing/memoryFiles.js';
+import { StorageRefused } from './storage.js';
 
 const ROOT = '/given';
-const HOME = `${ROOT}/saved-chats`;
 const WORKSPACE = 'a'.repeat(64);
 const STORAGE = { root: ROOT, workspace: WORKSPACE };
 const INFO = { name: 'test-core', version: '1.2.3' };
@@ -37,10 +34,7 @@ const initialize = (id: number, storage?: unknown) => ({
 
 /** A client connected to a core that runs in this process. */
 function connect(
-  options: Pick<
-    ServerOptions,
-    'openStore' | 'openChats' | 'openTools' | 'shutdownTimeoutMs' | 'idleMs'
-  > & {
+  options: Pick<ServerOptions, 'openChats' | 'openTools' | 'shutdownTimeoutMs' | 'idleMs'> & {
     failWrites?: boolean;
   } = {},
 ) {
@@ -116,34 +110,36 @@ function connect(
   };
 }
 
-/** Opens the store on a disk in memory, and notes what it was asked with. */
-function onMemory(files: MemoryFiles) {
-  const asked: StorageConfig[] = [];
+/** A database of saved chats that holds nothing, as a stand-in. */
+const emptyStore = (): SavedChatsStore =>
+  ({
+    tidyAll: () => Promise.resolve(0),
+    close: () => Promise.resolve(),
+  }) as unknown as SavedChatsStore;
+
+/** Opens a stand-in database, and notes the folders it was asked to open in. */
+function onDisk() {
+  const asked: string[] = [];
   return {
     asked,
-    openStore: (storage: StorageConfig) => {
-      asked.push(storage);
-      return openStore({
-        files,
-        ...storage,
-        platform: 'linux',
-        pause: () => Promise.resolve(),
-      });
+    openChats: (root: string) => {
+      asked.push(root);
+      return Promise.resolve(emptyStore());
     },
   };
 }
 
 describe('the storage a client gives when it starts', () => {
-  it('saves nothing when no storage is given, and does not ask for a store', async () => {
-    const memory = onMemory(new MemoryFiles(ROOT));
-    const client = connect(memory);
+  it('saves nothing when no storage is given, and opens no database', async () => {
+    const disk = onDisk();
+    const client = connect(disk);
 
     client.send(initialize(1));
 
     expect(await client.response(1)).toMatchObject({
       result: { savedChats: { state: 'off', why: 'not-configured' } },
     });
-    expect(memory.asked).toEqual([]);
+    expect(disk.asked).toEqual([]);
     client.end();
     await client.closed;
   });
@@ -160,10 +156,9 @@ describe('the storage a client gives when it starts', () => {
     await client.closed;
   });
 
-  it('opens the store once with what was given, and says that chats are saved', async () => {
-    const files = new MemoryFiles(ROOT);
-    const memory = onMemory(files);
-    const client = connect(memory);
+  it('opens the database once in the folder that was given, and says that chats are saved', async () => {
+    const disk = onDisk();
+    const client = connect(disk);
 
     client.send(initialize(1, { ...STORAGE, more: 'is left out' }));
 
@@ -177,189 +172,31 @@ describe('the storage a client gives when it starts', () => {
         tools: [],
       },
     });
-    expect(memory.asked).toStrictEqual([STORAGE]);
-    expect(files.paths()).toContain(`${HOME}/icode-store`);
+    expect(disk.asked).toStrictEqual([ROOT]);
     client.end();
     await client.closed;
   });
 
-  it('removes at the start what earlier runs left behind, without making the answer wait', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/1/left`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    let release: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    files.before = async (step) => {
-      if (step === `removeFolder ${HOME}/1/left`) {
-        await held;
-      }
-    };
-    const client = connect(onMemory(files));
+  it.each(['A'.repeat(64), 'a'.repeat(63), '../'.repeat(21) + 'a'])(
+    'refuses a workspace %j that is not named by a hash, and opens nothing',
+    async (workspace) => {
+      const disk = onDisk();
+      const client = connect(disk);
 
-    client.send(initialize(1, STORAGE));
+      client.send(initialize(1, { root: ROOT, workspace }));
 
-    // The answer is there while the cleanup still waits for the disk.
-    expect(await client.response(1)).toMatchObject({ result: { savedChats: { state: 'on' } } });
-    expect(files.paths()).toContain(`${HOME}/1/`);
-    release?.();
-    client.end();
-    await client.closed;
-    expect(files.paths()).toEqual([`${ROOT}/`, `${HOME}/`, `${HOME}/2/`, `${HOME}/icode-store`]);
-    expect(client.logged).toEqual([]);
-  });
-
-  it('tells what the cleanup could not remove as numbers, and fails nothing', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    files.put(`${HOME}/1/held`, new Uint8Array());
-    files.before = (step) => {
-      if (step === `remove ${HOME}/1/held`) {
-        throw Object.assign(new Error(`EBUSY: resource busy, unlink '${HOME}/1/held'`), {
-          code: 'EBUSY',
-        });
-      }
-    };
-    const client = connect(onMemory(files));
-
-    client.send(initialize(1, STORAGE));
-    await client.response(1);
-    client.end();
-    await client.closed;
-
-    expect(client.logged).toEqual([
-      'the cleanup at the start left 1 older generations and 0 files of deleted chats',
-    ]);
-  });
-
-  it('tells a cleanup that failed by the code of the failure, and never with a path', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    let lists = 0;
-    files.before = (step) => {
-      if (step === `list ${HOME}`) {
-        lists += 1;
-        // The first listing is the opening of the store.
-        if (lists > 1) {
-          throw Object.assign(new Error(`EIO: i/o error, scandir '${HOME}'`), { code: 'EIO' });
-        }
-      }
-    };
-    const client = connect(onMemory(files));
-
-    client.send(initialize(1, STORAGE));
-    expect(await client.response(1)).toMatchObject({ result: { savedChats: { state: 'on' } } });
-    client.end();
-    await client.closed;
-
-    expect(client.logged).toEqual(['the cleanup at the start failed: EIO']);
-  });
-
-  it('waits at the end for a cleanup that is running, until it is done', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    let release: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let sweeping = false;
-    files.before = async (step) => {
-      if (step === `removeFolder ${HOME}/1`) {
-        sweeping = true;
-        await held;
-      }
-    };
-    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 60_000 });
-    client.send(initialize(1, STORAGE));
-    await client.response(1);
-    let ended = false;
-    void client.closed.then(() => {
-      ended = true;
-    });
-
-    client.end();
-    await vi.waitFor(() => {
-      expect(sweeping).toBe(true);
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(ended).toBe(false);
-    release?.();
-    await client.closed;
-    expect(files.paths()).not.toContain(`${HOME}/1/`);
-  });
-
-  it('starts no cleanup when the store opens after the client has stopped sending', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    const memory = onMemory(files);
-    let open: (() => void) | undefined;
-    const opened = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    const client = connect({
-      openStore: async (storage) => {
-        await opened;
-        return memory.openStore(storage);
-      },
-      shutdownTimeoutMs: 60_000,
-    });
-
-    client.send(initialize(1, STORAGE));
-    await vi.waitFor(() => {
-      expect(client.received).toEqual([]);
-    });
-    client.end();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    open?.();
-    await client.closed;
-
-    // The older generation is still there: it waits for the next start.
-    expect(files.paths()).toContain(`${HOME}/1/`);
-    expect(files.log.filter((step) => step.startsWith('remove'))).toEqual([]);
-  });
-
-  it('waits for a running cleanup also when the connection has failed', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    let release: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let sweeping = false;
-    files.before = async (step) => {
-      if (step === `removeFolder ${HOME}/1`) {
-        sweeping = true;
-        await held;
-      }
-    };
-    // Every write to the client fails, so the answer to the first request does.
-    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 60_000, failWrites: true });
-    let ended = false;
-    client.closed
-      .catch(() => undefined)
-      .finally(() => {
-        ended = true;
+      expect(await client.response(1)).toMatchObject({
+        result: { savedChats: { state: 'off', why: 'refused', reason: 'workspace' } },
       });
-
-    client.send(initialize(1, STORAGE));
-    await vi.waitFor(() => {
-      expect(sweeping).toBe(true);
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(ended).toBe(false);
-    release?.();
-    await expect(client.closed).rejects.toThrow('the client is gone');
-    expect(files.paths()).not.toContain(`${HOME}/1/`);
-  });
+      expect(disk.asked).toEqual([]);
+      client.end();
+      await client.closed;
+    },
+  );
 
   it.each(['input', 'output'] as const)(
-    'waits for a store that is still being opened when the %s fails, and starts no cleanup after',
+    'waits for a database that is still being opened when the %s fails',
     async (side) => {
-      const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-      files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-      const memory = onMemory(files);
       let open: (() => void) | undefined;
       const gate = new Promise<void>((resolve) => {
         open = resolve;
@@ -367,12 +204,11 @@ describe('the storage a client gives when it starts', () => {
       let opening = false;
       let opened = false;
       const client = connect({
-        openStore: async (storage) => {
+        openChats: async () => {
           opening = true;
           await gate;
-          const store = await memory.openStore(storage);
           opened = true;
-          return store;
+          return emptyStore();
         },
         shutdownTimeoutMs: 60_000,
         failWrites: side === 'output',
@@ -403,16 +239,13 @@ describe('the storage a client gives when it starts', () => {
       await expect(client.closed).rejects.toThrow(
         side === 'input' ? 'the input broke' : 'the client is gone',
       );
-      // The store was opened before the end, and nothing was removed after.
       expect(opened).toBe(true);
-      expect(files.paths()).toContain(`${HOME}/1/`);
-      expect(files.log.filter((step) => step.startsWith('remove'))).toEqual([]);
     },
   );
 
-  it('stops waiting for a store that is being opened when the time for the end is over', async () => {
+  it('stops waiting for a database that is being opened when the time for the end is over', async () => {
     const client = connect({
-      openStore: () => new Promise(() => undefined),
+      openChats: () => new Promise(() => undefined),
       shutdownTimeoutMs: 30,
     });
 
@@ -423,34 +256,10 @@ describe('the storage a client gives when it starts', () => {
     await expect(client.closed).rejects.toThrow('the input broke');
   });
 
-  it('stops waiting for a cleanup when the time for the end is over', async () => {
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    files.put(`${HOME}/icode-store`, new TextEncoder().encode('{"format":1}\n'));
-    let release: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
+  it('turns saving off when the storage is refused, with the reason and no path', async () => {
+    const client = connect({
+      openChats: () => Promise.reject(new StorageRefused('store-not-ours')),
     });
-    files.before = async (step) => {
-      if (step === `removeFolder ${HOME}/1`) {
-        await held;
-      }
-    };
-    const client = connect({ ...onMemory(files), shutdownTimeoutMs: 30 });
-    client.send(initialize(1, STORAGE));
-    await client.response(1);
-
-    client.end();
-    await client.closed;
-
-    expect(files.paths()).toContain(`${HOME}/1/`);
-    release?.();
-  });
-
-  it('turns saving off when the storage is refused, with the reason and no path, and removes nothing', async () => {
-    // A folder with the name of the store that is not marked as iCode's.
-    const files = new MemoryFiles(ROOT, HOME, `${HOME}/1`, `${HOME}/2`);
-    const before = files.paths();
-    const client = connect(onMemory(files));
 
     client.send(initialize(1, STORAGE));
 
@@ -466,13 +275,12 @@ describe('the storage a client gives when it starts', () => {
     });
     client.end();
     await client.closed;
-    expect(files.paths()).toEqual(before);
     expect(client.logged).toEqual(['saved chats are off: store-not-ours']);
   });
 
   it('tells a failure of the disk by its code', async () => {
     const client = connect({
-      openStore: () => Promise.reject(new StorageRefused('failed', 'EACCES')),
+      openChats: () => Promise.reject(new StorageRefused('failed', 'EACCES')),
     });
 
     client.send(initialize(1, STORAGE));
@@ -487,7 +295,7 @@ describe('the storage a client gives when it starts', () => {
 
   it('tells any other failure of opening as failed, and nothing of what it said', async () => {
     const client = connect({
-      openStore: () => Promise.reject(new Error(`cannot open ${ROOT}/secret`)),
+      openChats: () => Promise.reject(new Error(`cannot open ${ROOT}/secret`)),
     });
 
     client.send(initialize(1, STORAGE));
@@ -505,13 +313,13 @@ describe('the storage a client gives when it starts', () => {
     ['without a workspace', { root: ROOT }],
     ['with a root that is no text', { root: 1, workspace: WORKSPACE }],
   ])('refuses the first request with a storage that is %s', async (_name, storage) => {
-    const memory = onMemory(new MemoryFiles(ROOT));
-    const client = connect(memory);
+    const disk = onDisk();
+    const client = connect(disk);
 
     client.send(initialize(1, storage));
 
     expect(await client.response(1)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
-    expect(memory.asked).toEqual([]);
+    expect(disk.asked).toEqual([]);
     // The client can ask again, as after any first request that was refused.
     client.send(initialize(2));
     expect(await client.response(2)).toMatchObject({ result: { core: INFO } });
@@ -519,17 +327,16 @@ describe('the storage a client gives when it starts', () => {
     await client.closed;
   });
 
-  it('takes one first request and no other request while the store is being opened', async () => {
+  it('takes one first request and no other request while the database is being opened', async () => {
     let open: (() => void) | undefined;
     const opened = new Promise<void>((resolve) => {
       open = resolve;
     });
-    const files = new MemoryFiles(ROOT);
-    const memory = onMemory(files);
+    const disk = onDisk();
     const client = connect({
-      openStore: async (storage) => {
+      openChats: async (root) => {
         await opened;
-        return memory.openStore(storage);
+        return disk.openChats(root);
       },
     });
 
@@ -546,7 +353,7 @@ describe('the storage a client gives when it starts', () => {
     expect(client.received.some((message) => isResponse(message) && message.id === 1)).toBe(false);
     open?.();
     expect(await client.response(1)).toMatchObject({ result: { savedChats: { state: 'on' } } });
-    expect(memory.asked).toHaveLength(1);
+    expect(disk.asked).toHaveLength(1);
     // From now on other requests are taken.
     client.send({ jsonrpc: '2.0', id: 4, method: 'conversation/create' });
     expect(await client.response(4)).toMatchObject({ result: {} });
@@ -557,13 +364,12 @@ describe('the storage a client gives when it starts', () => {
 
 describe('the place for snapshots of the workspace', () => {
   /** Starts a core with a workspace, and gives what the tools were offered. */
-  async function offered(storage: unknown, openStoreFails = false): Promise<ToolOffer[]> {
+  async function offered(storage: unknown, openingFails = false): Promise<ToolOffer[]> {
     const offers: ToolOffer[] = [];
-    const memory = onMemory(new MemoryFiles(ROOT));
     const client = connect({
-      openStore: openStoreFails
+      openChats: openingFails
         ? () => Promise.reject(new StorageRefused('root-not-absolute'))
-        : memory.openStore,
+        : onDisk().openChats,
       openTools: (_workspace, offer) => {
         offers.push(offer);
         return Promise.resolve({ names: [], forConversation: () => ({ tools: [] }) });
@@ -589,6 +395,9 @@ describe('the place for snapshots of the workspace', () => {
   it('is not given without a storage, or with one that cannot be used', async () => {
     expect(await offered(undefined)).toEqual([{ changes: true, commands: false }]);
     expect(await offered(STORAGE, true)).toEqual([{ changes: true, commands: false }]);
+    expect(await offered({ root: ROOT, workspace: '../elsewhere' })).toEqual([
+      { changes: true, commands: false },
+    ]);
   });
 });
 
@@ -622,9 +431,8 @@ describe('tidying the saved chats when the connection is quiet', () => {
   }
 
   it('tidies once on a store of its own, opened for it and closed after', async () => {
-    const memory = onMemory(new MemoryFiles(ROOT));
     const { opened, openChats } = stores(() => Promise.resolve(3));
-    const client = connect({ ...memory, openChats, idleMs: 10 });
+    const client = connect({ openChats, idleMs: 10 });
     client.send(initialize(1, STORAGE));
     await client.response(1);
 
@@ -642,7 +450,6 @@ describe('tidying the saved chats when the connection is quiet', () => {
   });
 
   it('stops tidying between steps when the client sends, and answers it', async () => {
-    const memory = onMemory(new MemoryFiles(ROOT));
     let begun = false;
     const { opened, openChats } = stores(async (stop) => {
       begun = true;
@@ -651,7 +458,7 @@ describe('tidying the saved chats when the connection is quiet', () => {
       }
       return 0;
     });
-    const client = connect({ ...memory, openChats, idleMs: 10 });
+    const client = connect({ openChats, idleMs: 10 });
     client.send(initialize(1, STORAGE));
     await client.response(1);
     await vi.waitFor(() => {

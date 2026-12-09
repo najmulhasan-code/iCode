@@ -110,7 +110,6 @@ import {
   isCount,
 } from './model.js';
 import { StorageRefused } from './storage.js';
-import type { Store } from './store.js';
 import { isToolName } from './tools.js';
 
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
@@ -259,15 +258,10 @@ export interface ServerOptions {
     signal: AbortSignal,
   ) => Promise<ListModelsResult>;
   /**
-   * Opens the store of saved chats in the storage the client gives with
-   * `initialize`. Without it nothing is saved. It rejects with a
-   * `StorageRefused` when the storage cannot be used.
-   */
-  readonly openStore?: (storage: StorageConfig) => Promise<Store>;
-  /**
    * Opens the database of saved chats in the storage folder the client
-   * gives, once the storage was found sound. Without it, or when it
-   * rejects, conversations are kept in memory only.
+   * gives with `initialize`. Without it, or when it rejects, conversations
+   * are kept in memory only. It rejects with a `StorageRefused` when the
+   * storage cannot be used.
    */
   readonly openChats?: (root: string) => Promise<SavedChatsStore>;
   /**
@@ -369,6 +363,9 @@ interface Who {
 /** The most characters of a model name told in a note. */
 const MAX_NOTED_NAME = 100;
 
+/** How the client names a workspace: a hash in 64 hexadecimal digits. */
+const WORKSPACE_HASH = /^[0-9a-f]{64}$/;
+
 /**
  * How long the connection is quiet, with nothing running, before the saved
  * chats are tidied: the space of deleted chats is freed then, when no one waits.
@@ -413,7 +410,7 @@ function switchNote(before: Who, now: Who): string {
  * nothing is written after a failed write.
  */
 export async function serve(options: ServerOptions): Promise<void> {
-  const { input, write, info, createModel, openStore, openTools } = options;
+  const { input, write, info, createModel, openTools } = options;
   const given = options.tools ?? [];
   /** The tools of this connection: those given, until a workspace is opened. */
   let toolSet: ToolSet = {
@@ -488,8 +485,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
   /**
-   * Work on the store that needs no client: opening it, and the cleanup at
-   * the start. The end waits for it also when the connection has failed.
+   * Work on the store that needs no client: opening it, saves, and the
+   * tidying when quiet. The end waits for it also when the connection has failed.
    */
   const maintenance = new Set<Promise<void>>();
   /** Set when the client has stopped sending or the connection has failed. */
@@ -535,38 +532,22 @@ export async function serve(options: ServerOptions): Promise<void> {
     send({ jsonrpc: '2.0', id, error: { code, message } });
 
   /**
-   * Removes what earlier runs left behind: generations below the present
-   * one, and what deleted chats no longer need. It never rejects, and what
-   * it could not remove is tried again at the next start.
-   */
-  const cleanUp = async (store: Store): Promise<void> => {
-    try {
-      const left = await store.sweep();
-      const { failed } = await store.clean();
-      if (left.length > 0 || failed.length > 0) {
-        log(
-          `the cleanup at the start left ${String(left.length)} older generations and ${String(failed.length)} files of deleted chats`,
-        );
-      }
-    } catch (error) {
-      // Only the code: the message of a failure of the disk holds a path.
-      log(`the cleanup at the start failed: ${codeOf(error) ?? 'no code'}`);
-    }
-  };
-
-  /**
-   * Opens the store in the storage the client gave, when it gave one and
-   * this core can save. A storage that cannot be used turns saving off and
-   * fails nothing: its reason is told, and never a path.
+   * Opens the saved chats in the storage the client gave, when it gave one
+   * and this core can save. A storage that cannot be used turns saving off
+   * and fails nothing: its reason is told, and never a path.
    */
   const openSavedChats = async (storage: StorageConfig | undefined): Promise<SavedChats> => {
-    if (storage === undefined || openStore === undefined) {
+    const openChats = options.openChats;
+    if (storage === undefined || openChats === undefined) {
       return { state: 'off', why: 'not-configured' };
     }
-    let store: Store;
     try {
+      // The workspace also names the folder of its snapshots: only a hash is taken.
+      if (!WORKSPACE_HASH.test(storage.workspace)) {
+        throw new StorageRefused('workspace');
+      }
       // Taken once: what was checked as text is what is passed on.
-      const opening = openStore({ root: storage.root, workspace: storage.workspace });
+      const opening = openChats(storage.root);
       // Opening works on the disk, so the end waits for it like for any
       // other work on the store, also when the connection has failed.
       const held: Promise<void> = opening
@@ -576,21 +557,17 @@ export async function serve(options: ServerOptions): Promise<void> {
         )
         .finally(() => maintenance.delete(held));
       maintenance.add(held);
-      store = await opening;
+      chats = { store: await opening, workspace: storage.workspace, root: storage.root };
+      return { state: 'on' };
     } catch (error) {
       const refused = error instanceof StorageRefused ? error : undefined;
       const reason = refused?.why ?? 'failed';
       const code = refused?.code;
+      // Only the reason and the code: the message of a failure of the disk holds a path.
       log(`saved chats are off: ${reason}${code === undefined ? '' : ` (${code})`}`);
+      chatsOff = 'unavailable';
       return { state: 'off', why: 'refused', reason, ...(code === undefined ? {} : { code }) };
     }
-    // No cleanup is started once the connection is ending: it would run
-    // on after the end, unseen. What it would remove waits for the next start.
-    if (!ending) {
-      const work = cleanUp(store).finally(() => maintenance.delete(work));
-      maintenance.add(work);
-    }
-    return { state: 'on' };
   };
 
   const initialize = async (request: RequestMessage): Promise<void> => {
@@ -615,32 +592,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     initializing = true;
-    let savedChats = await openSavedChats(request.params.storage);
-    if (savedChats.state === 'off' && savedChats.why === 'refused') {
-      chatsOff = 'unavailable';
-    }
-    const storage = request.params.storage;
-    if (savedChats.state === 'on' && storage !== undefined && options.openChats !== undefined) {
-      try {
-        // Taken once: what was checked as text is what is passed on.
-        const opening = options.openChats(storage.root);
-        const held: Promise<void> = opening
-          .then(
-            () => undefined,
-            () => undefined,
-          )
-          .finally(() => maintenance.delete(held));
-        maintenance.add(held);
-        chats = { store: await opening, workspace: storage.workspace, root: storage.root };
-      } catch (error) {
-        // Only the reason: the message of a failure of the disk holds a path.
-        const why = error instanceof StorageRefused ? error.why : 'failed';
-        log(`conversations are kept in memory only: the saved chats could not be opened (${why})`);
-        // The client is told the truth: nothing it says is saved.
-        savedChats = { state: 'off', why: 'refused', reason: why };
-        chatsOff = 'unavailable';
-      }
-    }
+    const savedChats = await openSavedChats(request.params.storage);
     const workspace = request.params.workspace;
     if (workspace !== undefined && openTools !== undefined) {
       try {

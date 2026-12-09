@@ -1,6 +1,4 @@
 import { posix, win32 } from 'node:path';
-import { Store, StoreRefusal } from './store.js';
-import { type StoreFiles, hasCode } from './storeFiles.js';
 
 // Where the saved chats of this machine are, and whether the engine may
 // use that place.
@@ -11,18 +9,9 @@ import { type StoreFiles, hasCode } from './storeFiles.js';
 // nothing here can prove whose folder a path leads to. What is checked here
 // is what a path and a disk can show.
 //
-// The store is not the given folder but one folder inside it, with a fixed
-// name, that is recognizably the engine's own: it holds a small record the
-// engine writes when it makes the folder. The store removes whole folders
-// of lower generations, so it is never opened on a folder that holds
-// something and does not hold that record.
-
-/** The folder of the store inside the folder that is given. */
-export const STORE_FOLDER = 'saved-chats';
-/** The file that says a folder is a store of iCode. */
-export const OWNER_FILE = 'icode-store';
-/** The format of that file. */
-export const OWNER_FORMAT = 1;
+// The database is not in the given folder itself but in a folder inside
+// it with a fixed name, and it is used only when the database there says
+// of itself that it is iCode's (chatDb.ts).
 
 /** Why saved chats cannot be used here. No reason names a path. */
 export type StorageRefusal =
@@ -34,7 +23,7 @@ export type StorageRefusal =
   | 'root-not-a-folder'
   /** Where the store must be, a file or a link is. */
   | 'store-not-a-folder'
-  /** A folder with the name of the store holds something and is not marked as iCode's. */
+  /** The database there is another program's. */
   | 'store-not-ours'
   /** The workspace is not named by 64 hexadecimal digits. */
   | 'workspace'
@@ -69,40 +58,6 @@ export class StorageRefused extends Error {
   ) {
     super(`saved chats cannot be used here: ${why}`);
     this.name = 'StorageRefused';
-  }
-}
-
-export interface StorageOptions {
-  readonly files: StoreFiles;
-  /** The storage folder of the extension, as the extension host gives it. */
-  readonly root: string;
-  /** The hash of the identity of the workspace: 64 hexadecimal digits. */
-  readonly workspace: string;
-  readonly app?: string;
-  readonly now?: () => number;
-  readonly newId?: () => string;
-  /** The system whose form of a path counts. By default the one this runs on. */
-  readonly platform?: string;
-  /** Waits before the record of another engine is looked for again. */
-  readonly pause?: () => Promise<void>;
-}
-
-/** How often the record is looked for again while another engine may be writing it. */
-const LOOKS = 5;
-
-const ownerRecord = (): Uint8Array =>
-  new TextEncoder().encode(`${JSON.stringify({ format: OWNER_FORMAT })}\n`);
-
-function isOwnerRecord(bytes: Uint8Array): boolean {
-  try {
-    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    return (
-      typeof value === 'object' &&
-      value !== null &&
-      (value as { format?: unknown }).format === OWNER_FORMAT
-    );
-  } catch {
-    return false;
   }
 }
 
@@ -142,97 +97,3 @@ export function checkedRoot(root: unknown, platform: string): string {
 export const inside = (folder: string, name: string): string => `${folder}/${name}`;
 export const itself = (folder: string): string =>
   /^([A-Za-z]:)?$/.test(folder) ? `${folder}/` : folder;
-
-/**
- * Opens the store of saved chats for one workspace, in the folder
- * `saved-chats` inside the given one.
- *
- * The given folder must be there and be a folder: the engine does not make
- * it. The folder of the store is made when it is not there, with the record
- * that says it is iCode's. One that is there is used when it holds that
- * record, or when it is empty, as a start that stopped between the two
- * steps leaves it: then the record is written. One that holds anything
- * else and no record is refused, and nothing in it is touched.
- *
- * Before the store is given, the record and the folders it is in are
- * forced to disk by this call, whoever wrote the record.
- *
- * @throws StorageRefused with the reason, which names no path.
- */
-export async function openStore(options: StorageOptions): Promise<Store> {
-  const { files, workspace, app, now, newId } = options;
-  const given = checkedRoot(options.root, options.platform ?? process.platform);
-  const root = itself(given);
-  const pause = options.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-  const home = inside(given, STORE_FOLDER);
-  const owner = inside(home, OWNER_FILE);
-  let store: Store;
-  try {
-    store = new Store({
-      files,
-      root: home,
-      workspace,
-      ...(app === undefined ? {} : { app }),
-      ...(now === undefined ? {} : { now }),
-      ...(newId === undefined ? {} : { newId }),
-    });
-  } catch (error) {
-    if (error instanceof StoreRefusal) {
-      throw new StorageRefused('workspace');
-    }
-    throw error;
-  }
-  try {
-    if ((await files.kind(root)) !== 'folder') {
-      throw new StorageRefused('root-not-a-folder');
-    }
-    try {
-      await files.makeFolder(home);
-    } catch (error) {
-      if (!hasCode(error, 'EEXIST')) {
-        throw error;
-      }
-    }
-    if ((await files.kind(home)) !== 'folder') {
-      throw new StorageRefused('store-not-a-folder');
-    }
-    for (let look = 0; ; look += 1) {
-      if (look > LOOKS) {
-        throw new StorageRefused('store-not-ours');
-      }
-      const kind = await files.kind(owner);
-      if (kind === 'file' && isOwnerRecord(await files.read(owner))) {
-        // Forced by everyone who relies on it: the engine that wrote it may
-        // not have forced it yet, or may fail to, and a chat must not rest
-        // on a record that a power cut can still take away.
-        await files.forceFile(owner);
-        await files.forceFolder(home);
-        await files.forceFolder(root);
-        break;
-      }
-      if (kind === undefined && (await files.list(home)).length === 0) {
-        // New, or left so by a start that stopped here. Another engine may
-        // write the record at the same moment, and then it is the same one.
-        try {
-          await files.writeNew(owner, ownerRecord());
-        } catch (error) {
-          if (!hasCode(error, 'EEXIST')) {
-            throw error;
-          }
-        }
-        continue;
-      }
-      // Something is there and the record is not, or is not whole: another
-      // engine may be in the middle of writing it. It is looked for again
-      // a few times, and then the folder is taken as not iCode's.
-      await pause();
-    }
-  } catch (error) {
-    if (error instanceof StorageRefused) {
-      throw error;
-    }
-    const code = (error as { code?: unknown } | null)?.code;
-    throw new StorageRefused('failed', typeof code === 'string' ? code : undefined);
-  }
-  return store;
-}
