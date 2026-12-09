@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 interface Manifest {
   readonly icon: string;
+  readonly capabilities?: {
+    readonly untrustedWorkspaces?: { readonly supported?: unknown; readonly description?: unknown };
+  };
   readonly contributes: {
     readonly configuration: {
       readonly properties: Readonly<Record<string, { readonly scope?: string }>>;
@@ -123,5 +126,12 @@ describe('the extension manifest', () => {
       id: 'icode.chat',
       name: 'iCode',
     });
+  });
+});
+
+describe('workspace trust', () => {
+  it('keeps iCode off in a workspace that is not trusted, where a repository could steer the agent', () => {
+    expect(manifest.capabilities?.untrustedWorkspaces?.supported).toBe(false);
+    expect(typeof manifest.capabilities?.untrustedWorkspaces?.description).toBe('string');
   });
 });

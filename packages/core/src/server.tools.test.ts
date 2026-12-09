@@ -7,12 +7,13 @@ import {
 } from '@icode/protocol';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { instructionsFor, openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
+import { RULES_MARK } from './projectRules.js';
 import { type KeptFiles, type ServerOptions, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 import { unpairedTools } from './tools.js';
@@ -318,6 +319,68 @@ describe('the tools of the workspace a client gives', () => {
       { step: 'start', name: 'read_file', target: 'a.ts' },
       { step: 'end', state: 'succeeded', summary: 'lines 1 to 1 of 1' },
     ]);
+    await client.end();
+  });
+
+  it('tells the project rules with the first message, not again, and again when they change', async () => {
+    const root = await workspaceFolder();
+    await writeFile(join(root, 'AGENTS.md'), 'Run the tests with npm test.\n');
+    const client = connect(
+      [
+        { steps: [{ text: 'One.' }] },
+        { steps: [{ text: 'Two.' }] },
+        { steps: [{ text: 'Three.' }] },
+      ],
+      [],
+      { openTools: (workspace) => openBuiltinTools(workspace) },
+      { folders: [root] },
+    );
+    await client.ready;
+    /** The texts of the last message the model was given. */
+    const said = (request: number): string[] =>
+      (client.model.asked[request]?.messages.at(-1)?.parts ?? []).flatMap((part) =>
+        part.kind === 'text' ? [part.text] : [],
+      );
+
+    client.send(chat(3, 'Hello'));
+    await client.response(3);
+    client.send(chat(4, 'Again'));
+    await client.response(4);
+    await writeFile(join(root, 'AGENTS.md'), 'Run the tests with npm run check.\n');
+    client.send(chat(5, 'And now'));
+    await client.response(5);
+
+    const folder = basename(root);
+    expect(said(0)).toEqual([
+      `${RULES_MARK}, written by the authors of this project for coding agents. Follow them for work in the folder they name. When the person says otherwise, the person's words count.
+
+For work in the folder ${folder}:
+<rules>
+Run the tests with npm test.
+</rules>
+
+End of the project rules.
+
+`,
+      'Hello',
+    ]);
+    expect(said(1)).toEqual(['Again']);
+    expect(said(2)).toEqual([
+      `${RULES_MARK} changed. They are now:
+
+For work in the folder ${folder}:
+<rules>
+Run the tests with npm run check.
+</rules>
+
+End of the project rules.
+
+`,
+      'And now',
+    ]);
+    // Nothing before is changed: the system text and the earlier messages stay as they were.
+    expect(client.model.asked[2]?.system).toBe(client.model.asked[0]?.system);
+    expect(client.model.asked[2]?.messages.slice(0, 3)).toEqual(client.model.asked[1]?.messages);
     await client.end();
   });
 
