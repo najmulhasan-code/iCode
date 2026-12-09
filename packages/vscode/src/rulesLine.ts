@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { basename, posix } from 'node:path';
 import type { RulesInUse } from '@icode/protocol';
 import type { RulesLine } from './panelProtocol';
 
@@ -17,7 +17,14 @@ export function rulesLine(rules: RulesInUse | undefined): RulesLine | undefined 
     return undefined;
   }
   const notes: string[] = [];
-  if (rules.files.length === 0 && rules.unread === undefined) {
+  const nested = rules.nested ?? [];
+  // With no file at the roots, the rules there were removed when the answer
+  // says they changed, or when no folder below has rules either.
+  if (
+    rules.files.length === 0 &&
+    rules.unread === undefined &&
+    (nested.length === 0 || rules.changed === true)
+  ) {
     // The rules were there earlier in the chat and are gone now.
     notes.push('The project rules were removed, and the model was told.');
   } else if (rules.changed === true) {
@@ -30,7 +37,14 @@ export function rulesLine(rules: RulesInUse | undefined): RulesLine | undefined 
     notes.push(`The AGENTS.md of ${nameOf(file.root)} could not be read.`);
   }
   return {
-    folders: rules.files.map((file) => nameOf(file.root)),
+    folders: [
+      ...rules.files.map((file) => nameOf(file.root)),
+      // A folder below a root by its path from the root's name.
+      // The name of the root of a drive ends in a separator already.
+      ...nested.map(
+        (file) => `${nameOf(file.root).replace(/[\\/]+$/, '')}/${posix.dirname(file.path)}`,
+      ),
+    ],
     ...(notes.length === 0 ? {} : { note: notes.join(' ') }),
   };
 }

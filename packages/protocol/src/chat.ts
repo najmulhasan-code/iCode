@@ -200,6 +200,11 @@ export interface RulesInUse {
   readonly files: readonly TurnFile[];
   /** Rule files that are there and could not be read: not text, or not a file. */
   readonly unread?: readonly TurnFile[];
+  /**
+   * The rule files of folders below the roots the model holds in the chat,
+   * in the order it was given them. Left out when there are none.
+   */
+  readonly nested?: readonly TurnFile[];
   /** The rules were longer than the limit, and the end of the last file was left out. */
   readonly cut?: true;
   /** This turn told the model that the rules changed since it was last given them. */
@@ -597,7 +602,7 @@ function isLines(value: unknown): value is string[] {
 export const MAX_CHANGE_PATH = 4096;
 
 /** Whether a text is a path from a folder: forward slashes, no way up or out, no drive. */
-function isPathFromFolder(value: unknown): value is string {
+export function isPathFromFolder(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value !== '' &&
@@ -830,6 +835,7 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
   return (
     few(value.files) &&
     (value.unread === undefined || few(value.unread)) &&
+    (value.nested === undefined || few(value.nested)) &&
     (value.cut === undefined || value.cut === true) &&
     (value.changed === undefined || value.changed === true)
   );
