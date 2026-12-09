@@ -569,7 +569,9 @@ export type ChatEntry =
       /** What the reply changed in the files, when it changed any. */
       readonly changes?: ChangesNote;
     }
-  | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number };
+  | { readonly kind: 'error'; readonly text: string; readonly elapsedMs?: number }
+  /** A quiet line about the chat itself, such as a reply of a saved chat that broke off. */
+  | { readonly kind: 'notice'; readonly text: string };
 
 /**
  * What is known about how full a chat's context is, once a reply has ended:

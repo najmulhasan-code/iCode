@@ -321,6 +321,13 @@ function Entry({
   if (entry.kind === 'user') {
     return <UserMessage text={entry.text} />;
   }
+  if (entry.kind === 'notice') {
+    return (
+      <p ref={shownRef} className="text-[var(--vscode-descriptionForeground)]">
+        {entry.text}
+      </p>
+    );
+  }
   if (entry.kind === 'error') {
     const failed = failureNote(entry.elapsedMs);
     return (
