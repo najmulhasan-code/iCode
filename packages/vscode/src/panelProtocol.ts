@@ -588,6 +588,14 @@ export type ContextState =
  * A message from the extension to the page. Every reply message names the
  * request it belongs to.
  */
+/** The line that names the project rules (AGENTS.md) the model follows in a chat. */
+export interface RulesLine {
+  /** The names of the folders whose rules file the model follows, in order. The page opens one by its place here. */
+  readonly folders: readonly string[];
+  /** What else the person should know of the rules, in words. */
+  readonly note?: string;
+}
+
 export type PanelMessage =
   | { readonly type: 'text'; readonly id: number; readonly text: string }
   /**
@@ -643,6 +651,8 @@ export type PanelMessage =
       readonly changes?: ChangesNote;
       /** Why the chat is not saved, in words, when it is not. */
       readonly notSaved?: string;
+      /** The project rules the model follows in the chat, when there are any. */
+      readonly rules?: RulesLine;
     }
   /**
    * With `withdraw`, the message was not sent: it was refused, or the chat
@@ -665,6 +675,8 @@ export type PanelMessage =
       readonly changes?: ChangesNote;
       /** Why the chat is not saved, in words, when it is not. */
       readonly notSaved?: string;
+      /** The project rules the model follows in the chat, when there are any. */
+      readonly rules?: RulesLine;
     }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**
@@ -683,6 +695,8 @@ export type PanelMessage =
       readonly context?: ContextState;
       /** Why the chat is not saved, in words, when it is not. */
       readonly notSaved?: string;
+      /** The project rules the model follows in the chat, when there are any. */
+      readonly rules?: RulesLine;
     }
   /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
   | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }

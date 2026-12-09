@@ -342,13 +342,17 @@ describe('the tools of the workspace a client gives', () => {
         part.kind === 'text' ? [part.text] : [],
       );
 
+    // Each answer names the file the rules come from, for the panel.
+    const file = { root, path: 'AGENTS.md' };
     client.send(chat(3, 'Hello'));
-    await client.response(3);
+    expect(await client.response(3)).toMatchObject({ result: { rules: { files: [file] } } });
     client.send(chat(4, 'Again'));
-    await client.response(4);
+    expect(await client.response(4)).toMatchObject({ result: { rules: { files: [file] } } });
     await writeFile(join(root, 'AGENTS.md'), 'Run the tests with npm run check.\n');
     client.send(chat(5, 'And now'));
-    await client.response(5);
+    expect(await client.response(5)).toMatchObject({
+      result: { rules: { files: [file], changed: true } },
+    });
 
     const folder = basename(root);
     expect(said(0)).toEqual([
