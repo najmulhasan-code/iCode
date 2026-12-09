@@ -24,7 +24,18 @@ export interface ProviderBlock {
  * the core.
  */
 export type MessagePart =
-  | { readonly kind: 'text'; readonly text: string; readonly source?: ProviderBlock | undefined }
+  | {
+      readonly kind: 'text';
+      readonly text: string;
+      readonly source?: ProviderBlock | undefined;
+      /**
+       * Set on iCode's own note after the results of tools, such as the
+       * project rules of a folder a tool worked in. Only in a message of the
+       * user, after its results. Kept as it is, so a chat sent again is sent
+       * as it was.
+       */
+      readonly note?: true;
+    }
   | { readonly kind: 'provider'; readonly source: ProviderBlock }
   /** The model asks for a tool. Only in a message of the assistant. */
   | {

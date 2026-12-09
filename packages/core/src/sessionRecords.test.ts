@@ -24,6 +24,7 @@ import {
   type TurnStart,
   messagesForRequest,
   readSession,
+  readStep,
   readTurnEnd,
   readTurnStart,
   pendingBody,
@@ -2151,6 +2152,37 @@ describe('a turn with tools, saved step by step', () => {
 
     expect(read.damage).toBe(
       'a step of results does not answer the requests before it, in their order',
+    );
+  });
+});
+
+describe("a step of results with iCode's notes", () => {
+  const result = { kind: 'tool-result', result: { requestKey: 'k', content: 'x', failed: false } };
+  const note = { kind: 'text', text: 'Rules of web.', note: true };
+  const step = (role: string, parts: unknown[]) =>
+    readStep({ turn: 0, index: 1, message: { role, parts } });
+
+  it('keeps the notes after the results, marked as notes', () => {
+    expect(step('user', [result, note])).toMatchObject({
+      message: { role: 'user', parts: [result, note] },
+    });
+  });
+
+  it('refuses a note before the results, one in a reply, or text of another kind', () => {
+    expect(step('user', [note, result])).toBe(
+      'a step of results holds more than results and notes of iCode',
+    );
+    expect(step('user', [note])).toBe(
+      'a step of results holds more than results and notes of iCode',
+    );
+    expect(step('user', [result, { kind: 'text', text: 'words' }])).toBe(
+      'a step of results holds more than results and notes of iCode',
+    );
+    expect(step('assistant', [{ kind: 'text', text: 'Hi.' }, note])).toBe(
+      "a reply of the model holds a tool's result or a note of iCode",
+    );
+    expect(step('user', [result, { ...note, note: 'yes' }])).toBe(
+      'a note of iCode is not a plain text',
     );
   });
 });

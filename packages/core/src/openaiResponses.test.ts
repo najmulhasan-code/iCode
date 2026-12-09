@@ -264,6 +264,46 @@ describe('the OpenAI Responses adapter', () => {
     expect(api.requests[2]?.body.input).toEqual([{ role: 'user', content: 'Read a.ts' }, ...items]);
   });
 
+  it("sends iCode's notes after results as a developer message, before the person's words", async () => {
+    const api = await standIn((response) => {
+      send(response, [words('done'), completed]);
+    });
+    const request = {
+      key: 'r0-0',
+      providerId: 'call_1',
+      name: 'read_file',
+      rawInput: '{"path":"a.ts"}',
+      state: 'valid' as const,
+      input: { path: 'a.ts' },
+    };
+    const results: ChatMessage = {
+      role: 'user',
+      parts: [
+        { kind: 'tool-result', result: { requestKey: 'r0-0', content: 'x', failed: false } },
+        { kind: 'text', text: 'Rules of web.', note: true },
+      ],
+    };
+    const asked: ChatMessage = { role: 'assistant', parts: [{ kind: 'tool-request', request }] };
+
+    // In a turn: the notes after the results, as the model goes on.
+    await ask(modelFor(api.url), [QUESTION, asked, results]);
+    // A stopped turn the person goes on from: results, the notes, then the person.
+    await ask(modelFor(api.url), [
+      QUESTION,
+      asked,
+      { role: 'user', parts: [...results.parts, { kind: 'text', text: 'Go on.' }] },
+    ]);
+
+    const output = { type: 'function_call_output', call_id: 'call_1', output: 'x' };
+    const developer = { role: 'developer', content: 'Rules of web.' };
+    expect((api.requests[0]?.body.input as unknown[]).slice(-2)).toEqual([output, developer]);
+    expect((api.requests[1]?.body.input as unknown[]).slice(-3)).toEqual([
+      output,
+      developer,
+      { role: 'user', content: 'Go on.' },
+    ]);
+  });
+
   it('keeps no thinking that cannot go back: one without its sealed content, or one of a reply that was cut off', async () => {
     const api = await standIn((response, _request, count) => {
       send(

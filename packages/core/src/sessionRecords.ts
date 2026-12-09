@@ -489,6 +489,12 @@ function readPart(value: unknown): MessagePart | string {
     };
   }
   if (value.kind === 'text' && typeof value.text === 'string') {
+    if (value.note !== undefined) {
+      // iCode's own note after results: never from a provider.
+      return value.note === true && source === undefined
+        ? { kind: 'text', text: value.text, note: true }
+        : 'a note of iCode is not a plain text';
+    }
     return source === undefined
       ? { kind: 'text', text: value.text }
       : { kind: 'text', text: value.text, source };
@@ -586,11 +592,18 @@ export function readStep(body: Readonly<Record<string, unknown>>): Step | string
     parts.push(part);
   }
   const results = parts.filter((part) => part.kind === 'tool-result');
-  if (message.role === 'assistant' && results.length > 0) {
-    return "a reply of the model holds a tool's result";
+  const notes = parts.filter((part) => part.kind === 'text' && part.note === true);
+  if (message.role === 'assistant' && (results.length > 0 || notes.length > 0)) {
+    return "a reply of the model holds a tool's result or a note of iCode";
   }
-  if (message.role === 'user' && results.length !== parts.length) {
-    return 'a step of results holds more than results';
+  // A step of results holds its results, and after them only iCode's notes.
+  if (
+    message.role === 'user' &&
+    ((notes.length > 0 && results.length === 0) ||
+      results.length + notes.length !== parts.length ||
+      parts.slice(0, results.length).some((part) => part.kind !== 'tool-result'))
+  ) {
+    return 'a step of results holds more than results and notes of iCode';
   }
   const measured = readMeasured(body);
   if (typeof measured === 'string') {
