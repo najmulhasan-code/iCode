@@ -1,6 +1,6 @@
 import { open, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
-import type { RulesInUse, TurnFile } from '@icode/protocol';
+import { isPathFromFolder, type RulesInUse, type TurnFile } from '@icode/protocol';
 import type { Conversation } from './conversation.js';
 import type { ChatMessage } from './model.js';
 import type { ToolRequest, ToolResult } from './tools.js';
@@ -511,14 +511,17 @@ export class NestedRules {
 
   /**
    * The rules files of folders below the roots the model holds in the chat
-   * now, in the order they were told: not those told as none or unread.
+   * now, in the order they were told: not those told as none or unread,
+   * nor one whose path a client would refuse, which would take the others
+   * with it.
    */
   files(): TurnFile[] {
     const files: TurnFile[] = [];
     for (const [label, body] of this.#told) {
       const folder = this.#folderOf(label);
-      if (folder !== undefined && body !== '') {
-        files.push({ root: folder.root, path: `${folder.relative}/${RULES_FILE}` });
+      const path = `${folder?.relative ?? ''}/${RULES_FILE}`;
+      if (folder !== undefined && body !== '' && isPathFromFolder(path)) {
+        files.push({ root: folder.root, path });
       }
     }
     return files;

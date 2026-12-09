@@ -602,7 +602,7 @@ function isLines(value: unknown): value is string[] {
 export const MAX_CHANGE_PATH = 4096;
 
 /** Whether a text is a path from a folder: forward slashes, no way up or out, no drive. */
-function isPathFromFolder(value: unknown): value is string {
+export function isPathFromFolder(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value !== '' &&

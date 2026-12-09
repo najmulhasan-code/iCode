@@ -18,7 +18,13 @@ export function rulesLine(rules: RulesInUse | undefined): RulesLine | undefined 
   }
   const notes: string[] = [];
   const nested = rules.nested ?? [];
-  if (rules.files.length === 0 && rules.unread === undefined && nested.length === 0) {
+  // With no file at the roots, the rules there were removed when the answer
+  // says they changed, or when no folder below has rules either.
+  if (
+    rules.files.length === 0 &&
+    rules.unread === undefined &&
+    (nested.length === 0 || rules.changed === true)
+  ) {
     // The rules were there earlier in the chat and are gone now.
     notes.push('The project rules were removed, and the model was told.');
   } else if (rules.changed === true) {
@@ -34,7 +40,10 @@ export function rulesLine(rules: RulesInUse | undefined): RulesLine | undefined 
     folders: [
       ...rules.files.map((file) => nameOf(file.root)),
       // A folder below a root by its path from the root's name.
-      ...nested.map((file) => `${nameOf(file.root)}/${posix.dirname(file.path)}`),
+      // The name of the root of a drive ends in a separator already.
+      ...nested.map(
+        (file) => `${nameOf(file.root).replace(/[\\/]+$/, '')}/${posix.dirname(file.path)}`,
+      ),
     ],
     ...(notes.length === 0 ? {} : { note: notes.join(' ') }),
   };
