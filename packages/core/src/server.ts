@@ -17,6 +17,7 @@ import {
   CHATS_OPEN_METHOD,
   type ChatsListResult,
   type NotSavedReason,
+  type RulesInUse,
   type ChatsOpenResult,
   CONVERSATION_CREATE_METHOD,
   type ChatApprovalParams,
@@ -87,7 +88,7 @@ import {
 } from './agentLoop.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
-import { type ProjectRules, rulesNoteFor } from './projectRules.js';
+import { type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { Conversation } from './conversation.js';
@@ -1047,14 +1048,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     const cancelled = whenAborted(controller.signal);
     // The project rules: told with the first message, and again only when
     // they changed. Read before the turn begins, and the conversation is
-    // held meanwhile, so no other request starts or changes it.
+    // held meanwhile, so no other request starts or changes it. They are
+    // told with this message alone: kept with it when the turn is kept, and
+    // read and told again with the next one when it is not.
+    let rules: RulesInUse | undefined;
+    let rulesNote: string | undefined;
     if (toolSet.rules !== undefined) {
       preparing.add(conversation);
       try {
-        const note = rulesNoteFor(conversation, await toolSet.rules());
-        if (note !== undefined) {
-          conversation.note(note);
-        }
+        const read = await toolSet.rules();
+        rulesNote = rulesNoteFor(conversation, read);
+        rules = rulesInUse(read, rulesNote);
       } catch (error) {
         // Only the code: the message of a failure of the disk holds a path.
         log(`the project rules could not be read: ${codeOf(error) ?? 'no code'}`);
@@ -1067,7 +1071,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     const who = whoIs.get(model);
     const before = repliedBy.get(conversation);
     const switched = who !== undefined && before !== undefined && before.key !== who.key;
-    const turn = conversation.begin(text, switched ? [switchNote(before, who)] : []);
+    const turn = conversation.begin(text, [
+      ...(rulesNote === undefined ? [] : [rulesNote]),
+      ...(switched ? [switchNote(before, who)] : []),
+    ]);
     const saving = saverOf(conversation);
     if (saving !== undefined) {
       saving.turn = controller;
@@ -1314,6 +1321,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       changes?: ChangedByTurn;
       chatId?: string;
       notSaved?: NotSavedReason;
+      rules?: RulesInUse;
     }> => {
       const changed = await changedBy();
       const chatId = saver?.chat;
@@ -1323,6 +1331,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...changed,
         ...(chatId === undefined ? {} : { chatId }),
         ...(notSaved === undefined ? {} : { notSaved }),
+        ...(rules === undefined ? {} : { rules }),
       };
     };
     try {
