@@ -69,7 +69,7 @@ export class CoreProcess {
    */
   async stop(): Promise<void> {
     const child = this.#child;
-    if (child === undefined || child.exitCode !== null) {
+    if (child?.exitCode !== null || child.signalCode !== null) {
       return;
     }
     const exited = new Promise<void>((resolve) =>
