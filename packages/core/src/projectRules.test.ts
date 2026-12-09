@@ -268,6 +268,10 @@ describe('the rules of folders below a root', () => {
       { root, path: 'packages/web/AGENTS.md' },
       { root, path: 'packages/web/src/AGENTS.md' },
     ]);
+    // A folder told under a path a client would refuse is not named.
+    const odd = new Conversation();
+    odd.note(nestedNote(`${name}/packages/../web`, { text: 'Odd.', cut: false }, false));
+    expect(new NestedRules(workspace, read, odd).files()).toEqual([]);
   });
 
   it('tells nothing for a tool that failed, a command, or a folder not listed at the start', async () => {

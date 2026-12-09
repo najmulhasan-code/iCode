@@ -18,6 +18,13 @@ describe('the line that names the project rules', () => {
       folders: ['app', 'app/packages/web'],
     });
     expect(rulesLine({ files: [], nested: [below] })).toEqual({ folders: ['app/packages/web'] });
+    expect(rulesLine({ files: [], changed: true, nested: [below] })).toEqual({
+      folders: ['app/packages/web'],
+      note: 'The project rules were removed, and the model was told.',
+    });
+    expect(rulesLine({ files: [], nested: [{ root: '/', path: 'web/AGENTS.md' }] })).toEqual({
+      folders: ['/web'],
+    });
   });
 
   it('says when they changed, were cut, could not be read, or were removed', () => {
