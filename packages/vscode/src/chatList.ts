@@ -48,5 +48,6 @@ export function chatListItems(chats: readonly ChatSummary[], now: number): ChatL
     key: chat.key,
     title: chatTitle(chat),
     description: chatDescription(chat, now),
+    ...(chat.deletable === true ? { deletable: true as const } : {}),
   }));
 }

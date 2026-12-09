@@ -170,7 +170,12 @@ describe('chat/send', () => {
     expect(response).toEqual({
       jsonrpc: '2.0',
       id: 2,
-      result: { stopReason: 'end', elapsedMs: expect.any(Number) as number },
+      // No storage was given, so the answer says that nothing is saved.
+      result: {
+        stopReason: 'end',
+        elapsedMs: expect.any(Number) as number,
+        notSaved: 'not-configured',
+      },
     });
     expect(deltas(client.received)).toEqual(['Hello', ', ', 'world']);
     expect(client.received.filter(isNotification)).toEqual(

@@ -416,6 +416,52 @@ describe('showing another chat', () => {
   });
 });
 
+describe('deleting a saved chat from the list', () => {
+  it('asks in the row first, and deletes only when the person confirms', async () => {
+    const { store, posted } = await open();
+    store.receive({
+      type: 'history',
+      items: [
+        { key: 1, title: 'current chat', description: 'current' },
+        { key: 7, title: 'old chat', description: '1 hour ago', deletable: true },
+      ],
+    });
+    const trash = page.getByRole('button', { name: 'Delete chat' });
+
+    await expect.element(trash).toBeVisible();
+    await trash.click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    expect(posted.filter((message) => message.type === 'deleteChat')).toEqual([]);
+    await trash.click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    expect(posted.filter((message) => message.type === 'deleteChat')).toEqual([
+      { type: 'deleteChat', key: 7 },
+    ]);
+    await expect.element(page.getByText('old chat')).not.toBeInTheDocument();
+    await expect.element(page.getByRole('combobox', { name: 'Search chats' })).toHaveFocus();
+  });
+});
+
+describe('deleting a saved chat with the keyboard', () => {
+  it('moves to the question, and Escape and Enter neither close the list nor open the chat', async () => {
+    const { store, posted } = await open();
+    store.receive({
+      type: 'history',
+      items: [{ key: 7, title: 'old chat', description: '1 hour ago', deletable: true }],
+    });
+    const trash = page.getByRole('button', { name: 'Delete chat' });
+    await trash.click();
+
+    await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await focus(page.getByRole('combobox', { name: 'Search chats' }));
+    await userEvent.keyboard('{Enter}');
+    expect(posted.filter((message) => message.type === 'open')).toEqual([]);
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByText('Delete this chat?')).not.toBeInTheDocument();
+    await expect.element(page.getByText('old chat')).toBeVisible();
+  });
+});
+
 describe('a saved chat shown again', () => {
   it('shows a notice of the chat as a quiet line between its turns', async () => {
     const { store } = await open();

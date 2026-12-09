@@ -234,7 +234,9 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     expect(client.initialized).toMatchObject({
       result: { savedChats: { state: 'off', why: 'refused', reason: 'failed' } },
     });
-    expect(await client.chat(3, 'Hello')).toMatchObject({ result: { stopReason: 'end' } });
+    expect(await client.chat(3, 'Hello')).toMatchObject({
+      result: { stopReason: 'end', notSaved: 'unavailable' },
+    });
     expect(await client.ask(4, 'chats/list')).toMatchObject({ error: { code: -32012 } });
     await client.end();
   });

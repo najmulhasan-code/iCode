@@ -56,6 +56,8 @@ export interface TestApi {
   chats(): ChatSummary[];
   /** Opens a chat in the panel, as picking it from the chat list does. */
   openChat(key: number): Promise<OpenResult>;
+  /** Deletes the saved chat of a row of the chat list, as confirming its delete does. */
+  deleteChat(key: number): Promise<boolean>;
 }
 
 /** Brings the chat panel into view. An opening panel shows the current chat. */
@@ -556,5 +558,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
+    deleteChat: (key) => panel.deleteChat(key),
   };
 }

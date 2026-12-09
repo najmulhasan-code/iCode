@@ -178,6 +178,11 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       </div>
       {empty ? <Welcome store={store} state={state} /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
+      {state.notSaved !== null && (
+        <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+          {state.notSaved}
+        </p>
+      )}
     </div>
   );
 }
@@ -2263,6 +2268,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
 
 function History({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const history = state.history;
+  /** The row whose chat the person is asked to delete, once they pressed its trash button. */
+  const [confirming, setConfirming] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
     search.current?.focus();
@@ -2288,7 +2295,13 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
-          store.closeHistory();
+          // Escape first leaves the question in a row, then the list.
+          if (confirming === null) {
+            store.closeHistory();
+          } else {
+            setConfirming(null);
+            search.current?.focus();
+          }
         }
       }}
     >
@@ -2328,7 +2341,10 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               store.moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
             } else if (event.key === 'Enter') {
               event.preventDefault();
-              store.pickHighlighted();
+              // A row that asks whether to delete its chat is not opened by Enter.
+              if (history.matching[history.highlighted]?.key !== confirming) {
+                store.pickHighlighted();
+              }
             }
           }}
           className="min-w-0 flex-1 rounded-md border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-2 py-1 text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)] focus:border-[var(--vscode-focusBorder)]"
@@ -2351,15 +2367,69 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               id={`history-item-${String(item.key)}`}
               role="option"
               aria-selected={index === history.highlighted}
-              className="history-item flex cursor-pointer flex-col gap-0.5 px-4 py-1.5"
+              className="history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
               onClick={() => {
-                store.pick(item.key);
+                if (confirming !== item.key) {
+                  store.pick(item.key);
+                }
               }}
             >
-              <span className="truncate">{item.title}</span>
-              <span className="history-description text-[0.9em] text-[var(--vscode-descriptionForeground)]">
-                {item.description}
-              </span>
+              {confirming === item.key ? (
+                // Asked here, in the row: a deleted chat cannot be brought back.
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate">Delete this chat?</span>
+                  <button
+                    type="button"
+                    className="rounded px-2 py-0.5 text-[var(--vscode-button-foreground)] bg-[var(--vscode-button-background)]"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setConfirming(null);
+                      store.deleteChat(item.key);
+                      // The row goes away, so the focus goes back to the search box.
+                      search.current?.focus();
+                    }}
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded px-2 py-0.5"
+                    // The question takes the focus from the trash button it replaced.
+                    autoFocus
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setConfirming(null);
+                      search.current?.focus();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </span>
+              ) : (
+                <>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate">{item.title}</span>
+                    <span className="history-description text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                      {item.description}
+                    </span>
+                  </span>
+                  {item.deletable === true && (
+                    <span
+                      onClick={(event) => {
+                        event.stopPropagation();
+                      }}
+                    >
+                      <IconButton
+                        label="Delete chat"
+                        icon="trash"
+                        onClick={() => {
+                          setConfirming(item.key);
+                        }}
+                      />
+                    </span>
+                  )}
+                </>
+              )}
             </li>
           ))}
         </ul>
