@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SEARCH_LIMITS, listFilesTool, searchTextTool } from './searchTools.js';
+import { SEARCH_LIMITS, listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
 import { SECRET_GLOBS, Workspace, holdsSecrets } from './workspace.js';
 
 /**
@@ -276,6 +276,32 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
 });
 
 // These tests start a program each time, which is slow on a machine that is busy.
+describe.skipIf(program === undefined)('the rules files below a root', { timeout: 30_000 }, () => {
+  it('are found at any depth, without those ignored or in hidden folders', async () => {
+    const { root } = await project({
+      'AGENTS.md': 'root',
+      'packages/web/AGENTS.md': 'web',
+      'packages/web/src/agents.md': 'src',
+      'build/AGENTS.md': 'ignored',
+      '.hidden/AGENTS.md': 'hidden',
+      '.gitignore': 'build/\n',
+    });
+
+    const found = await rulesFilesFinder(program ?? 'rg')(root);
+
+    expect([...(found ?? [])].sort()).toEqual([
+      'AGENTS.md',
+      'packages/web/AGENTS.md',
+      'packages/web/src/agents.md',
+    ]);
+  });
+
+  it('are nothing when the program cannot run', async () => {
+    const { root } = await project({ 'a/AGENTS.md': 'a' });
+    expect(await rulesFilesFinder(join(root, 'missing'))(root)).toBeUndefined();
+  });
+});
+
 describe.skipIf(program === undefined)('list_files', { timeout: 30_000 }, () => {
   it('lists the files, the most recently changed first, without what is ignored or secret', async () => {
     const { root, files } = await project(FILES);

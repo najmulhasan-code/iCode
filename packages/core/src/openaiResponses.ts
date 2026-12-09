@@ -588,9 +588,12 @@ function toInput(
       continue;
     }
     let text = '';
+    let noted = '';
     let results = false;
     for (const part of message.parts) {
-      if (part.kind === 'tool-result') {
+      if (part.kind === 'text' && part.note === true) {
+        noted += part.text;
+      } else if (part.kind === 'tool-result') {
         results = true;
         sent.push({
           type: 'function_call_output',
@@ -602,6 +605,12 @@ function toInput(
       } else if (part.kind === 'text') {
         text += part.text;
       }
+    }
+    // iCode's notes after results go as a developer message: a message of
+    // the user there would end the turn, and with it the model's reasoning
+    // so far (seen with gpt-5.5). They come before the person's words.
+    if (noted !== '') {
+      sent.push({ role: 'developer', content: noted });
     }
     if (!results || text !== '') {
       sent.push({ role: 'user', content: text });

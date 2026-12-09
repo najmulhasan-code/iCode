@@ -1,14 +1,22 @@
 import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
 import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
 import { ChatStore } from './chatStore.js';
-import { type ProjectRules, RULES_MARK } from './projectRules.js';
-import { type ServerOptions, serve } from './server.js';
+import { openBuiltinTools } from './builtinTools.js';
+import {
+  NESTED_MARK,
+  NestedRules,
+  type ProjectRules,
+  RULES_MARK,
+  readProjectRules,
+} from './projectRules.js';
+import { Workspace } from './workspace.js';
+import { type ServerOptions, type ToolSet, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 /** Whether this runtime has the SQLite the store needs. The runtime VS Code ships has. */
@@ -47,8 +55,9 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     openChats: ServerOptions['openChats'] = (at) => ChatStore.open({ root: at, workerFile }),
     // The folder of an earlier connection, as after the editor restarts.
     again?: string,
-    // The project rules of an open workspace, which then gives the tools.
-    rules?: ProjectRules,
+    // The project rules of an open workspace, which then gives the tools,
+    // or the tools of an open workspace as they are opened.
+    rules?: ProjectRules | (() => Promise<ToolSet>),
   ) {
     const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
     if (again === undefined) {
@@ -103,12 +112,15 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       ...(rules === undefined
         ? {}
         : {
-            openTools: () =>
-              Promise.resolve({
-                names: tools.map((tool) => tool.definition.name),
-                forConversation: () => ({ tools }),
-                rules: () => Promise.resolve(rules),
-              }),
+            openTools:
+              typeof rules === 'function'
+                ? rules
+                : () =>
+                    Promise.resolve({
+                      names: tools.map((tool) => tool.definition.name),
+                      forConversation: () => ({ tools }),
+                      rules: () => Promise.resolve(rules),
+                    }),
           }),
     });
     const response = async (id: number): Promise<Message> => {
@@ -328,6 +340,64 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     expect(texts?.[0]).toContain(RULES_MARK);
     expect(texts?.[2]).toMatch(/Sure\?$/);
     expect(texts?.[2]).not.toContain(RULES_MARK);
+  });
+
+  it('saves the rules of a folder told after the results of a tool, and sends them again as they were', async () => {
+    const project = await mkdtemp(join(tmpdir(), 'icode-engine-nested-'));
+    roots.push(project);
+    await mkdir(join(project, 'packages', 'web'), { recursive: true });
+    await writeFile(join(project, 'packages', 'web', 'AGENTS.md'), 'Use tabs.');
+    await writeFile(join(project, 'packages', 'web', 'app.ts'), 'export const x = 1;\n');
+    const opened = async (): Promise<ToolSet> => {
+      const real = await openBuiltinTools({ folders: [project] });
+      const workspace = await Workspace.open([project]);
+      return {
+        ...real,
+        rules: () => readProjectRules(workspace, () => Promise.resolve(['packages/web/AGENTS.md'])),
+        nested: (read, conversation) => new NestedRules(workspace, read, conversation),
+      };
+    };
+    const first = await connect(
+      [
+        { steps: [{ tool: 'read_file', input: { path: 'packages/web/app.ts' } }] },
+        { steps: [{ text: 'It sets x.' }] },
+      ],
+      [],
+      undefined,
+      undefined,
+      opened,
+    );
+    const told = await first.chat(3, 'What is in the web app?');
+    await first.end();
+    const client = await connect(
+      [{ steps: [{ text: 'Yes.' }] }],
+      [],
+      undefined,
+      first.root,
+      opened,
+    );
+    const listed = await client.ask(10, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    await client.ask(11, 'chats/open', { chatId });
+    const sent = await client.chat(12, 'Sure?', 'c2');
+    await client.end();
+
+    expect(told).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect(told).not.toMatchObject({ result: { notSaved: expect.anything() as unknown } });
+    expect(sent).not.toMatchObject({ result: { notSaved: expect.anything() as unknown } });
+    // The note came after the results, marked as iCode's, and the model was
+    // sent the same messages after the restart, with the note told no more.
+    const results = first.model.asked[1]?.messages[2];
+    expect(results?.parts.at(-1)).toMatchObject({
+      kind: 'text',
+      note: true,
+      text: expect.stringContaining(`${NESTED_MARK} ${basename(project)}/packages/web`) as unknown,
+    });
+    expect(client.model.asked[0]?.messages.slice(0, 4)).toEqual([
+      ...(first.model.asked[1]?.messages ?? []),
+      { role: 'assistant', parts: [{ kind: 'text', text: 'It sets x.' }] },
+    ]);
+    expect(JSON.stringify(client.model.asked[0]?.messages.at(-1))).not.toContain(NESTED_MARK);
   });
 
   it('deletes a saved chat, and opens none that its list did not give', async () => {

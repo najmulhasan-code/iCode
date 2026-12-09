@@ -313,6 +313,16 @@ export interface TurnOptions {
    * text refuses the change, and the model is told that text as the reason.
    */
   readonly beforeChange?: () => Promise<string | undefined>;
+  /**
+   * Asked after the tools of a reply ran, with the requests and their
+   * results in order: the notes iCode adds after those results, such as the
+   * project rules of a folder a tool worked in. A listener that fails adds
+   * nothing.
+   */
+  readonly notesAfter?: (
+    requests: readonly ToolRequest[],
+    results: readonly ToolResult[],
+  ) => Promise<readonly string[]>;
 }
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
@@ -608,9 +618,26 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           failed: true,
         }));
       }
+      let notes: readonly string[] = [];
+      if (options.notesAfter !== undefined && !isStopped()) {
+        try {
+          notes = await options.notesAfter(requests, results);
+        } catch {
+          notes = [];
+        }
+      }
       await add({
         role: 'user',
-        parts: results.map((result) => ({ kind: 'tool-result' as const, result })),
+        parts: [
+          ...results.map((result) => ({ kind: 'tool-result' as const, result })),
+          // Each ends with an empty line, as the notes told with a
+          // message of the person, so no two run together.
+          ...notes.map((text) => ({
+            kind: 'text' as const,
+            text: `${text}\n\n`,
+            note: true as const,
+          })),
+        ],
       });
       if (isStopped()) {
         return outcome({ kind: 'stopped' });

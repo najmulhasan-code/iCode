@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Conversation } from './conversation.js';
 import {
   MAX_RULES_BYTES,
+  NESTED_MARK,
+  NestedRules,
   RULES_MARK,
   type ProjectRules,
   readProjectRules,
@@ -13,7 +15,10 @@ import {
   rulesNoteFor,
   rulesInUse,
   rulesTold,
+  nestedNote,
+  nestedTold,
 } from './projectRules.js';
+import type { ToolRequest, ToolResult } from './tools.js';
 import { Workspace } from './workspace.js';
 
 const folders: string[] = [];
@@ -196,5 +201,192 @@ describe('the rules as the person is shown them', () => {
 
     expect(rulesInUse(none, undefined)).toBeUndefined();
     expect(rulesInUse(none, rulesNote('', true))).toEqual({ files: [], changed: true });
+  });
+});
+
+describe('the rules of folders below a root', () => {
+  /** A workspace of one folder with rules below its root, read with the files listed as given. */
+  async function nestedWorkspace(files: Readonly<Record<string, string>>) {
+    const root = await folderWith(files);
+    const workspace = await Workspace.open([root]);
+    const listed = Object.keys(files);
+    const read = await readProjectRules(workspace, () => Promise.resolve(listed));
+    return { root, workspace, read, name: basename(root) };
+  }
+  const request = (key: string, name: string, path?: string): ToolRequest => ({
+    key,
+    name,
+    rawInput: '',
+    state: 'valid',
+    input: path === undefined ? {} : { path },
+  });
+  const ok = (key: string): ToolResult => ({ requestKey: key, content: 'x', failed: false });
+
+  it('lists the folders with rules of their own, not the root, and says so in the first note', async () => {
+    const { read, name } = await nestedWorkspace({
+      'AGENTS.md': 'Root rules.',
+      'packages/web/AGENTS.md': 'Web rules.',
+      'packages/web/src/AGENTS.md': 'Src rules.',
+      'packages/web/src/app.ts': 'x',
+    });
+
+    expect(read.nested?.map(({ label }) => label)).toEqual([
+      `${name}/packages/web`,
+      `${name}/packages/web/src`,
+    ]);
+    expect(rulesBody(read)).toContain(
+      `Folders with rules of their own: ${name}/packages/web, ${name}/packages/web/src.`,
+    );
+  });
+
+  it('tells the rules of a folder after the first tool that works in it, closest last, and once', async () => {
+    const { workspace, read, name } = await nestedWorkspace({
+      'packages/web/AGENTS.md': 'Web rules.',
+      'packages/web/src/AGENTS.md': 'Src rules.',
+      'packages/web/src/app.ts': 'x',
+      'packages/api/main.ts': 'x',
+    });
+    const conversation = new Conversation();
+    const nested = new NestedRules(workspace, read, conversation);
+
+    const first = await nested.after(
+      [
+        request('a', 'read_file', 'packages/web/src/app.ts'),
+        request('b', 'read_file', 'packages/api/main.ts'),
+      ],
+      [ok('a'), ok('b')],
+    );
+    expect(first).toEqual([
+      nestedNote(`${name}/packages/web`, { text: 'Web rules.', cut: false }, false),
+      nestedNote(`${name}/packages/web/src`, { text: 'Src rules.', cut: false }, false),
+    ]);
+    expect(first[0]?.startsWith(`${NESTED_MARK} `)).toBe(true);
+    expect(await nested.after([request('c', 'list_files', 'packages/web')], [ok('c')])).toEqual([]);
+  });
+
+  it('tells nothing for a tool that failed, a command, or a folder not listed at the start', async () => {
+    const { root, workspace, read } = await nestedWorkspace({
+      'packages/web/AGENTS.md': 'Web rules.',
+      'packages/web/app.ts': 'x',
+    });
+    await mkdir(join(root, 'vendor'), { recursive: true });
+    await writeFile(join(root, 'vendor', 'AGENTS.md'), 'Planted during the turn.');
+    await writeFile(join(root, 'vendor', 'lib.ts'), 'x');
+    const nested = new NestedRules(workspace, read, new Conversation());
+
+    expect(
+      await nested.after(
+        [
+          request('a', 'read_file', 'packages/web/app.ts'),
+          request('b', 'run_command'),
+          request('c', 'read_file', 'vendor/lib.ts'),
+        ],
+        [{ requestKey: 'a', content: 'no', failed: true }, ok('b'), ok('c')],
+      ),
+    ).toEqual([]);
+  });
+
+  it('reads told rules back from the chat, and never takes them for the rules of the root', async () => {
+    const { workspace, read, name } = await nestedWorkspace({
+      'AGENTS.md': 'Root rules.',
+      'packages/web/AGENTS.md': 'Web rules.',
+      'packages/web/app.ts': 'x',
+    });
+    const conversation = new Conversation();
+    conversation.note(rulesNote(rulesBody(read), false));
+    const turn = conversation.begin('Read the app.');
+    const notes = await new NestedRules(workspace, read, conversation).after(
+      [request('a', 'read_file', 'packages/web/app.ts')],
+      [ok('a')],
+    );
+    turn.endWith(
+      [
+        {
+          role: 'assistant',
+          parts: [
+            { kind: 'tool-request', request: request('a', 'read_file', 'packages/web/app.ts') },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            { kind: 'tool-result', result: ok('a') },
+            ...notes.map((text) => ({ kind: 'text' as const, text, note: true as const })),
+          ],
+        },
+        { role: 'assistant', parts: [{ kind: 'text', text: 'Done.' }] },
+      ],
+      true,
+    );
+
+    expect(nestedTold(conversation)).toEqual(new Map([[`${name}/packages/web`, 'Web rules.']]));
+    // The root rules are as told: no note that they changed.
+    expect(rulesNoteFor(conversation, read)).toBeUndefined();
+    expect(await new NestedRules(workspace, read, conversation).changed()).toEqual([]);
+  });
+
+  it('tells at the start of a turn that told rules changed, or are gone', async () => {
+    const { root, workspace, read, name } = await nestedWorkspace({
+      'packages/web/AGENTS.md': 'Web rules.',
+      'packages/web/app.ts': 'x',
+    });
+    const label = `${name}/packages/web`;
+    const told = new Conversation();
+    told.note(nestedNote(label, { text: 'Web rules.', cut: false }, false));
+    await writeFile(join(root, 'packages/web/AGENTS.md'), 'New web rules.');
+
+    expect(await new NestedRules(workspace, read, told).changed()).toEqual([
+      nestedNote(label, { text: 'New web rules.', cut: false }, true),
+    ]);
+    // A listing that failed changes nothing: neither the folders nor the list told before.
+    const first = rulesNote(rulesBody(read), false);
+    const unlisted = await readProjectRules(workspace, () => Promise.resolve(undefined));
+    told.note(nestedNote(label, { text: 'New web rules.', cut: false }, true));
+    told.note(first);
+    expect(unlisted.nestedUnlisted).toBe(true);
+    expect(await new NestedRules(workspace, unlisted, told).changed()).toEqual([]);
+    expect(rulesNoteFor(told, unlisted)).toBeUndefined();
+    // A file that is gone is told as gone.
+    await rm(join(root, 'packages/web/AGENTS.md'));
+    expect(await new NestedRules(workspace, unlisted, told).changed()).toEqual([
+      `${NESTED_MARK} ${label}\nThere are none now.`,
+    ]);
+  });
+
+  it('labels the folders of two roots with the same name apart', async () => {
+    const one = await folderWith({ 'app/packages/web/AGENTS.md': 'One.' });
+    const two = await folderWith({ 'app/packages/web/AGENTS.md': 'Two.' });
+    const workspace = await Workspace.open([join(one, 'app'), join(two, 'app')]);
+    const read = await readProjectRules(workspace, () =>
+      Promise.resolve(['packages/web/AGENTS.md']),
+    );
+
+    expect(read.nested?.map(({ label }) => label)).toEqual([
+      'app (1)/packages/web',
+      'app (2)/packages/web',
+    ]);
+  });
+
+  it('gives no more rules of folders once those told reach the limit', async () => {
+    const big = `${'a'.repeat(99)}\n`.repeat(160);
+    const files: Record<string, string> = { 'packages/x/f.ts': 'x' };
+    for (const folder of ['a', 'b', 'c', 'd', 'e']) {
+      files[`packages/${folder}/AGENTS.md`] = big;
+      files[`packages/${folder}/f.ts`] = 'x';
+    }
+    const { workspace, read, name } = await nestedWorkspace(files);
+    const nested = new NestedRules(workspace, read, new Conversation());
+    const notes = await nested.after(
+      ['a', 'b', 'c', 'd', 'e'].map((folder) =>
+        request(folder, 'read_file', `packages/${folder}/f.ts`),
+      ),
+      ['a', 'b', 'c', 'd', 'e'].map(ok),
+    );
+
+    expect(notes).toHaveLength(5);
+    expect(notes.slice(0, 4).every((note) => note.startsWith(NESTED_MARK))).toBe(true);
+    expect(notes[4]).toBe(
+      `The rules of the folder ${name}/packages/e are not given to you: the rules of folders given in this chat reached their limit.`,
+    );
   });
 });
