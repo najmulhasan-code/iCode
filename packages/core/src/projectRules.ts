@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import type { Conversation } from './conversation.js';
 import type { Workspace } from './workspace.js';
@@ -54,6 +54,11 @@ async function readRules(
   }
   let handle;
   try {
+    // Only a plain file is opened: opening a pipe waits until something
+    // writes to it, and the chat would wait with it.
+    if (!(await stat(located.real)).isFile()) {
+      return 'unread';
+    }
     handle = await open(located.real, 'r');
   } catch {
     return 'unread';
@@ -131,6 +136,11 @@ export function rulesBody(rules: ProjectRules): string {
   const parts = rules.folders.map(
     ({ folder, text }) => `For work in the folder ${folder}:\n<rules>\n${text}\n</rules>`,
   );
+  for (const folder of rules.unread) {
+    parts.push(
+      `The rules file of the folder ${folder} could not be read: it is not text in UTF-8, or not a file.`,
+    );
+  }
   if (rules.cut) {
     parts.push('The rules were longer than is told. What follows the last line above is left out.');
   }
