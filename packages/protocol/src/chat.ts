@@ -187,6 +187,23 @@ export interface ChatSendResult extends Partial<RequestTiming> {
   readonly chatId?: string;
   /** Why what was said is not saved, when it is not. Left out while the chat is saved. */
   readonly notSaved?: NotSavedReason;
+  /** The project rules the model was given for this turn. Left out when there are none. */
+  readonly rules?: RulesInUse;
+}
+
+/**
+ * The project rules (AGENTS.md) the model follows in a conversation, so
+ * the person can see which files they come from.
+ */
+export interface RulesInUse {
+  /** The rule files the model was given, one for each folder, in order. */
+  readonly files: readonly TurnFile[];
+  /** Rule files that are there and could not be read: not text, or not a file. */
+  readonly unread?: readonly TurnFile[];
+  /** The rules were longer than the limit, and the end of the last file was left out. */
+  readonly cut?: true;
+  /** This turn told the model that the rules changed since it was last given them. */
+  readonly changed?: true;
 }
 
 /**
@@ -798,6 +815,26 @@ function isTurnFiles(value: unknown): value is readonly TurnFile[] {
   return true;
 }
 
+/** The most rule files one answer names: one for each folder of the workspace. */
+export const MAX_RULE_FILES = 1000;
+
+/** Whether a value is the project rules of a turn, as the core tells them. */
+export function isRulesInUse(value: unknown): value is RulesInUse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const few = (files: unknown): boolean =>
+    isTurnFiles(files) &&
+    files.length <= MAX_RULE_FILES &&
+    files.every((file) => file.uncertain === undefined);
+  return (
+    few(value.files) &&
+    (value.unread === undefined || few(value.unread)) &&
+    (value.cut === undefined || value.cut === true) &&
+    (value.changed === undefined || value.changed === true)
+  );
+}
+
 /** The most characters the name of a list of files of a turn has. */
 export const MAX_CHECKPOINT_NAME = 64;
 
@@ -966,6 +1003,8 @@ export interface TurnFailedData extends Partial<RequestTiming> {
   readonly chatId?: string;
   /** As in the answer to a turn that ended well. */
   readonly notSaved?: NotSavedReason;
+  /** As in the answer to a turn that ended well. */
+  readonly rules?: RulesInUse;
 }
 
 /** Carried in the `data` of a `ModelRequestFailed` error. */

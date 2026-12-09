@@ -7,6 +7,7 @@ import type {
   PastEntry,
   ProposedChange,
   RequestTiming,
+  RulesInUse,
   StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
@@ -84,6 +85,8 @@ function fakeChat() {
     deleted: [] as string[],
     /** Why each conversation is not saved, when it is not. */
     notSaved: new Map<string, 'not-configured' | 'full'>(),
+    /** The project rules the engine tells with the end of each reply, by conversation. */
+    rules: new Map<string, RulesInUse>(),
   };
   const backend: ChatBackend = {
     send: (text, onText, onThinking, onTool, onChange, onCommand) => {
@@ -108,7 +111,9 @@ function fakeChat() {
           end: (stopReason, context, timing, changes) => {
             const chatId = saved.chatOf.get(conversation);
             const notSaved = saved.notSaved.get(conversation);
+            const rules = saved.rules.get(conversation);
             resolve({
+              ...(rules === undefined ? {} : { rules }),
               stopReason,
               ...(chatId === undefined ? {} : { chatId }),
               ...(notSaved === undefined ? {} : { notSaved }),
@@ -277,6 +282,8 @@ async function setup(mode: ChangeMode = 'ask') {
   const chat = fakeChat();
   /** What the panel told the person beside the chat. */
   const said: string[] = [];
+  /** The files the panel opened in the editor, as root and path. */
+  const opened: string[] = [];
   const clock = { now: 1_000_000, elapsed: 5_000 };
   /** What the person's settings and editor hold. */
   const editor = {
@@ -290,6 +297,9 @@ async function setup(mode: ChangeMode = 'ask') {
     actions: {
       copy: () => Promise.resolve(),
       openLink: () => undefined,
+      openFile: (root, path) => {
+        opened.push(`${root}|${path}`);
+      },
       say: (message) => {
         said.push(message);
       },
@@ -311,7 +321,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said };
+  return { ...chat, clock, controller, port, editor, said, opened };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -1506,6 +1516,37 @@ describe('the chat list in the panel', () => {
     expect(port.posted.at(-1)).toMatchObject({
       type: 'error',
       notSaved: 'This chat is not saved. Chats are saved when a folder is open.',
+    });
+  });
+
+  it('names the project rules with the end of a reply, and opens a file the page picks', async () => {
+    const context = await setup();
+    const { controller, port, saved, opened } = context;
+    const file = (root: string) => ({ root, path: 'AGENTS.md' });
+    saved.rules.set('c1', { files: [file('/work/app'), file('/work/web')], changed: true });
+    await exchange(context, 1, 'topic A');
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      rules: {
+        folders: ['app', 'web'],
+        note: 'They changed during this chat, and the model has the new ones.',
+      },
+    });
+    // The page names a file only by its place in the line.
+    controller.handle(port, { type: 'openRules', index: 1 });
+    controller.handle(port, { type: 'openRules', index: 2 });
+    controller.handle(port, { type: 'openRules', index: '0' });
+    expect(opened).toEqual(['/work/web|AGENTS.md']);
+    // That they changed stays said for the rest of the chat.
+    saved.rules.set('c1', { files: [file('/work/app')] });
+    await exchange(context, 2, 'topic B');
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      rules: {
+        folders: ['app'],
+        note: 'They changed during this chat, and the model has the new ones.',
+      },
     });
   });
 

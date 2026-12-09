@@ -17,6 +17,7 @@ import {
   isModelsNote,
   type PanelMessage,
   type ReplyPart,
+  type RulesLine,
   type ThinkingNote,
   textOf,
   withText,
@@ -66,6 +67,8 @@ export interface ChatState {
   readonly context: ContextState | null;
   /** Why the chat is not saved, in words. Null while it is saved, or nothing is known. */
   readonly notSaved: string | null;
+  /** The project rules the model follows in the chat. Null when there are none, or nothing is known. */
+  readonly rules: RulesLine | null;
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
@@ -112,6 +115,7 @@ const INITIAL: ChatState = {
   draft: '',
   context: null,
   notSaved: null,
+  rules: null,
   history: null,
   mode: null,
   access: null,
@@ -624,6 +628,11 @@ export class ChatStore {
     return [...this.#state.toReport, { id, index }];
   }
 
+  /** Asks the extension to open the rules file of a folder of the rules line, by its place in the line. */
+  openRules(index: number): void {
+    this.#post({ type: 'openRules', index });
+  }
+
   /** Asks the extension to open a link. The extension checks it again. */
   openLink(url: string): void {
     this.#post({ type: 'openLink', url });
@@ -741,6 +750,7 @@ export class ChatStore {
         entries,
         context: data.context ?? null,
         notSaved: data.notSaved ?? null,
+        rules: data.rules ?? null,
         replyEnded: this.#state.replyEnded + 1,
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
@@ -776,6 +786,7 @@ export class ChatStore {
       pending: null,
       context,
       notSaved: data.notSaved ?? null,
+      rules: data.rules ?? null,
       entries,
       replyEnded: this.#state.replyEnded + 1,
       toReport: this.#expectOutcome(data.id, entries.length - 1),
@@ -817,6 +828,7 @@ export class ChatStore {
       draft: data.carry ? draft : data.draft,
       context: data.context ?? null,
       notSaved: data.notSaved ?? null,
+      rules: data.rules ?? null,
       focusComposer: this.#state.focusComposer + 1,
     });
   }

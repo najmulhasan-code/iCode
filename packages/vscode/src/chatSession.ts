@@ -28,6 +28,8 @@ import {
   type ChatsCursor,
   type ChatsDeleteParams,
   type NotSavedReason,
+  type RulesInUse,
+  isRulesInUse,
   type ChatsListParams,
   type ChatsListResult,
   type ChatsOpenParams,
@@ -69,6 +71,8 @@ export class ChatError extends Error {
   chatId: string | undefined;
   /** Why the conversation is not saved, when the core said so. */
   notSaved: NotSavedReason | undefined;
+  /** The project rules the model was given, when the core said so. */
+  rules: RulesInUse | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -230,6 +234,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly chatId?: string;
   /** Why the conversation is not saved, when it is not. */
   readonly notSaved?: NotSavedReason;
+  /** The project rules the model was given for the turn, when there are any. */
+  readonly rules?: RulesInUse;
 }
 
 function isCount(value: unknown): value is number {
@@ -250,10 +256,12 @@ function readContext(value: unknown): ContextSize | undefined {
 
 /** A failure with what the core said, in its data, of the files the turn changed. */
 function withChanges(failure: ChatError, data: unknown): ChatError {
-  const told = data as { changes?: unknown; chatId?: unknown; notSaved?: unknown } | undefined;
+  const told = data as
+    { changes?: unknown; chatId?: unknown; notSaved?: unknown; rules?: unknown } | undefined;
   failure.changes = readChangedByTurn(told?.changes);
   failure.chatId = readChatId(told?.chatId);
   failure.notSaved = readNotSaved(told?.notSaved);
+  failure.rules = isRulesInUse(told?.rules) ? told.rules : undefined;
   return failure;
 }
 
@@ -503,7 +511,9 @@ export class ChatSession {
         const changes = readChangedByTurn(result.changes);
         const chatId = readChatId(result.chatId);
         const notSaved = readNotSaved(result.notSaved);
+        const rules = isRulesInUse(result.rules) ? result.rules : undefined;
         return {
+          ...(rules === undefined ? {} : { rules }),
           ...(notSaved === undefined ? {} : { notSaved }),
           ...(changes === undefined ? {} : { changes }),
           ...(chatId === undefined ? {} : { chatId }),

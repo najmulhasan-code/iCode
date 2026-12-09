@@ -1,4 +1,4 @@
-import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
+﻿import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
 import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
 import { ChatStore } from './chatStore.js';
+import { type ProjectRules, RULES_MARK } from './projectRules.js';
 import { type ServerOptions, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -46,6 +47,8 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     openChats: ServerOptions['openChats'] = (at) => ChatStore.open({ root: at, workerFile }),
     // The folder of an earlier connection, as after the editor restarts.
     again?: string,
+    // The project rules of an open workspace, which then gives the tools.
+    rules?: ProjectRules,
   ) {
     const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
     if (again === undefined) {
@@ -97,6 +100,16 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       info: { name: 'test-core', version: '0' },
       log: (text) => logged.push(text),
       openChats,
+      ...(rules === undefined
+        ? {}
+        : {
+            openTools: () =>
+              Promise.resolve({
+                names: tools.map((tool) => tool.definition.name),
+                forConversation: () => ({ tools }),
+                rules: () => Promise.resolve(rules),
+              }),
+          }),
     });
     const response = async (id: number): Promise<Message> => {
       for (;;) {
@@ -115,6 +128,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
         protocolVersion: PROTOCOL_VERSION,
         client: { name: 'test', version: '0' },
         storage: { root, workspace: WORKSPACE },
+        ...(rules === undefined ? {} : { workspace: { folders: [root] } }),
       },
     });
     const initialized = await response(1);
@@ -279,6 +293,41 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       'user',
       'reply',
     ]);
+  });
+
+  it('saves the project rules told with a message, and tells them no more after a restart', async () => {
+    const rules: ProjectRules = {
+      folders: [{ root: '/work/app', folder: 'app', text: 'Use pnpm.' }],
+      cut: false,
+      unread: [],
+    };
+    const first = await connect(
+      [{ steps: [{ text: 'With pnpm.' }] }],
+      [],
+      undefined,
+      undefined,
+      rules,
+    );
+    const told = await first.chat(3, 'How do I install?');
+    await first.end();
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], undefined, first.root, rules);
+    const listed = await client.ask(10, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    await client.ask(11, 'chats/open', { chatId });
+    const sent = await client.chat(12, 'Sure?', 'c2');
+    await client.end();
+
+    expect(told).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect(told).not.toMatchObject({ result: { notSaved: expect.anything() as unknown } });
+    expect(sent).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect(sent).not.toMatchObject({ result: { notSaved: expect.anything() as unknown } });
+    // The rules went with the first message, were saved with it, and are not told again.
+    const texts = client.model.asked[0]?.messages.map(({ parts }) =>
+      parts.map((part) => (part.kind === 'text' ? part.text : '')).join(''),
+    );
+    expect(texts?.[0]).toContain(RULES_MARK);
+    expect(texts?.[2]).toMatch(/Sure\?$/);
+    expect(texts?.[2]).not.toContain(RULES_MARK);
   });
 
   it('deletes a saved chat, and opens none that its list did not give', async () => {
