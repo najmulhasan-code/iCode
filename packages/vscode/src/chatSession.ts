@@ -73,6 +73,20 @@ export class ChatError extends Error {
 }
 
 /**
+ * A saved chat to open is already a conversation of this window: the core
+ * names it.
+ */
+export class SavedChatInUseError extends ChatError {
+  readonly conversationId: string;
+
+  constructor(conversationId: string) {
+    super('This chat is already open.');
+    this.name = 'SavedChatInUseError';
+    this.conversationId = conversationId;
+  }
+}
+
+/**
  * The core that held the conversation has stopped since, so the model no
  * longer has its history. Sending in it would silently begin again without it.
  */
@@ -531,6 +545,15 @@ export class ChatSession {
     } catch (error) {
       if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatUnavailable) {
         throw new ChatError(unavailableWords(error.data));
+      }
+      const named = (error instanceof RpcError ? error.data : undefined) as
+        { conversationId?: unknown } | undefined;
+      if (
+        error instanceof RpcError &&
+        error.code === CoreErrorCode.SavedChatInUse &&
+        typeof named?.conversationId === 'string'
+      ) {
+        throw new SavedChatInUseError(named.conversationId);
       }
       throw toChatError(error);
     }

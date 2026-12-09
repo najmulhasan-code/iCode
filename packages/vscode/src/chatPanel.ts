@@ -54,6 +54,7 @@ import {
   ChatError,
   ConversationLostError,
   type ConversationRef,
+  SavedChatInUseError,
   type ReplyEnd,
   type ThinkingStep,
   type TurnRef,
@@ -695,8 +696,13 @@ export class ChatPanelController {
         this.#actions?.openLink(url);
       }
     } else if (message.type === 'open' && typeof message.key === 'number') {
-      // A chat picked from the list. An unknown chat changes nothing.
-      void this.open(message.key).catch(() => undefined);
+      // A chat picked from the list. An unknown chat changes nothing; one
+      // that cannot be opened says why.
+      void this.open(message.key).catch((error: unknown) => {
+        if (error instanceof ChatError) {
+          this.#actions?.say?.(error.message);
+        }
+      });
     } else if (message.type === 'shown' || message.type === 'notShown') {
       this.#handleShown(message);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
@@ -1029,6 +1035,10 @@ export class ChatPanelController {
       if (target === undefined) {
         return 'gone';
       }
+      // A chat the engine lost when it restarted goes on from what it saved.
+      if (target.lost && target.savedId !== undefined) {
+        return this.#openSaved(port, key, target.savedId);
+      }
       if (target === this.#current) {
         port?.post({ type: 'focus' });
         return 'current';
@@ -1064,11 +1074,27 @@ export class ChatPanelController {
       return 'gone';
     }
     // Opened before anything is set aside: a chat that cannot be opened changes nothing.
-    const { conversation, opened } = await this.#chat.openSaved(chatId);
+    let found: Awaited<ReturnType<NonNullable<ChatBackend['openSaved']>>>;
+    try {
+      found = await this.#chat.openSaved(chatId);
+    } catch (error) {
+      if (error instanceof SavedChatInUseError) {
+        return this.#openInWindow(port, key, chatId, error.conversationId);
+      }
+      throw error;
+    }
+    const { conversation, opened } = found;
     await this.#stopActive();
     const previous = this.#current;
     previous.conversation = await this.#chat.setAside();
-    await this.#chat.resume(conversation);
+    try {
+      await this.#chat.resume(conversation);
+    } catch (error) {
+      // The shown chat and the engine's conversation stay together.
+      await this.#chat.resume(previous.conversation);
+      previous.conversation = undefined;
+      throw error;
+    }
     const record: ChatRecord = {
       key,
       entries: chatEntriesOf(opened.entries),
@@ -1088,6 +1114,40 @@ export class ChatPanelController {
     this.#current = record;
     if (port !== undefined && this.#port === port) {
       await this.#show(port, record, false);
+    }
+    return 'opened';
+  }
+
+  /**
+   * A saved chat that is already a chat of this window, whose saved id the
+   * panel had not heard yet, as during its first reply: its row goes, and
+   * that chat is shown. A chat set aside holds its conversation; the
+   * current one is the only other place it can be.
+   */
+  async #openInWindow(
+    port: PanelPort | undefined,
+    row: number,
+    chatId: string,
+    conversationId: string,
+  ): Promise<OpenResult> {
+    this.#saved.delete(row);
+    const holder =
+      [...this.#records.values()].find((record) => record.conversation?.id === conversationId) ??
+      this.#current;
+    holder.savedId = chatId;
+    if (holder === this.#current) {
+      port?.post({ type: 'focus' });
+      return 'current';
+    }
+    await this.#stopActive();
+    const previous = this.#current;
+    previous.conversation = await this.#chat.setAside();
+    await this.#chat.resume(holder.conversation);
+    holder.conversation = undefined;
+    holder.lastUsed = this.#now();
+    this.#current = holder;
+    if (port !== undefined && this.#port === port) {
+      await this.#show(port, holder, false);
     }
     return 'opened';
   }
