@@ -1853,6 +1853,37 @@ describe('the hooks of a turn', () => {
     expect(told).toStrictEqual(outcome.messages);
   });
 
+  it("adds iCode's notes after the results of a step, and nothing when asking for them fails", async () => {
+    const read = tool('read_file');
+    const asked: string[] = [];
+
+    const { outcome, model } = await turn(
+      [
+        { steps: [{ tool: 'read_file', input: { path: 'web/a.ts' } }] },
+        { steps: [{ tool: 'read_file', input: { path: 'web/b.ts' } }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [read],
+      {
+        notesAfter: (requests, results) => {
+          asked.push(`${requests[0]?.name ?? ''} ${String(results[0]?.failed)}`);
+          return asked.length === 1
+            ? Promise.resolve(['Rules of web.'])
+            : Promise.reject(new Error('no rules'));
+        },
+      },
+    );
+
+    expect(asked).toEqual(['read_file false', 'read_file false']);
+    expect(outcome.messages[1]?.parts).toEqual([
+      { kind: 'tool-result', result: expect.any(Object) as unknown },
+      { kind: 'text', text: 'Rules of web.', note: true },
+    ]);
+    expect(outcome.messages[3]?.parts.map((part) => part.kind)).toEqual(['tool-result']);
+    // The model was sent the note with the results.
+    expect(model.asked[1]?.messages.at(-1)).toEqual(outcome.messages[1]);
+  });
+
   it('can be stopped while it waits for a message to be told', async () => {
     const stop = new AbortController();
     const write = tool('write_file', { changes: true });
