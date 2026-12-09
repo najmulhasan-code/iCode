@@ -260,8 +260,6 @@ interface ChatRecord {
   notSaved?: string | undefined;
   /** The project rules the engine gave the model with its last answer, when there were any. */
   rules?: RulesInUse | undefined;
-  /** Whether the project rules changed at some time in the chat. */
-  rulesChanged?: boolean;
 }
 
 /** How long the list waits for the saved chats before it shows the chats of this window alone. */
@@ -1355,17 +1353,9 @@ export class ChatPanelController {
     return record;
   }
 
-  /** Keeps the project rules the engine told with an answer about a turn of the chat. */
-  #useRules(record: ChatRecord, rules: RulesInUse | undefined): void {
-    record.rules = rules;
-    if (rules?.changed === true) {
-      record.rulesChanged = true;
-    }
-  }
-
   /** The line of the project rules of a chat, as the page is sent it. */
   #rulesOf(record: ChatRecord): { rules?: RulesLine } {
-    const line = rulesLine(record.rules, record.rulesChanged === true);
+    const line = rulesLine(record.rules);
     return line === undefined ? {} : { rules: line };
   }
 
@@ -1764,7 +1754,7 @@ export class ChatPanelController {
       const { stopReason, context } = ended;
       record.savedId = ended.chatId ?? record.savedId;
       record.notSaved = ended.notSaved === undefined ? undefined : notSavedWords(ended.notSaved);
-      this.#useRules(record, ended.rules);
+      record.rules = ended.rules;
       measure();
       notes = thought();
       useTiming(ended);
@@ -1792,12 +1782,15 @@ export class ChatPanelController {
         record.savedId = error.chatId ?? record.savedId;
         // Only an answer of the engine says how saving stands: a failure on
         // the way, such as a core that stopped, leaves the line as it was.
-        if (error.notSaved !== undefined || error.chatId !== undefined) {
+        // The same holds for the rules: an answer of the engine without them says there are none.
+        if (
+          error.notSaved !== undefined ||
+          error.chatId !== undefined ||
+          error.rules !== undefined
+        ) {
           record.notSaved =
             error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
-        }
-        if (error.rules !== undefined) {
-          this.#useRules(record, error.rules);
+          record.rules = error.rules;
         }
       }
       outcome = { error: message };

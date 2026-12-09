@@ -7,19 +7,20 @@ const web = { root: join('work', 'web'), path: 'AGENTS.md' };
 
 describe('the line that names the project rules', () => {
   it('names the folders, and is nothing without rules', () => {
-    expect(rulesLine({ files: [app, web] }, false)).toEqual({ folders: ['app', 'web'] });
-    expect(rulesLine(undefined, true)).toBeUndefined();
+    expect(rulesLine({ files: [app, web] })).toEqual({ folders: ['app', 'web'] });
+    expect(rulesLine(undefined)).toBeUndefined();
+    expect(rulesLine({ files: [{ root: '/', path: 'AGENTS.md' }] })).toEqual({ folders: ['/'] });
   });
 
   it('says when they changed, were cut, could not be read, or were removed', () => {
-    expect(rulesLine({ files: [app], unread: [web], cut: true }, true)).toEqual({
+    expect(rulesLine({ files: [app], unread: [web], cut: true, changed: true })).toEqual({
       folders: ['app'],
       note:
-        'They changed during this chat, and the model has the new ones. ' +
+        'They changed, and the model now has the new ones. ' +
         'They are longer than iCode gives the model, so the end is left out. ' +
         'The AGENTS.md of web could not be read.',
     });
-    expect(rulesLine({ files: [], changed: true }, true)).toEqual({
+    expect(rulesLine({ files: [], changed: true })).toEqual({
       folders: [],
       note: 'The project rules were removed, and the model was told.',
     });
