@@ -87,6 +87,7 @@ import {
 } from './agentLoop.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
+import { type ProjectRules, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { Conversation } from './conversation.js';
@@ -162,6 +163,8 @@ export interface ToolSet {
    * it works, and how the tools are meant. The same for every conversation.
    */
   readonly system?: string;
+  /** Reads the project rules of the workspace as they are now. */
+  rules?(): Promise<ProjectRules>;
   /**
    * The tools for one conversation. Each conversation has its own, since a
    * tool can keep what that conversation was shown.
@@ -423,6 +426,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const undoing = new WeakSet<Conversation>();
   /** The conversations whose saved chat is being deleted. No turn starts in them meanwhile. */
   const deleting = new WeakSet<Conversation>();
+  /** The conversations whose turn reads the project rules before it begins. */
+  const preparing = new WeakSet<Conversation>();
   let model = options.model;
   /** Who each model is. A model given by the options has no name. */
   const whoIs = new WeakMap<Model, Who>();
@@ -889,7 +894,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { chatId } = request.params;
     const open = conversationOfChat(chatId);
-    if (open !== undefined && (open[1].busy || undoing.has(open[1]) || deleting.has(open[1]))) {
+    if (
+      open !== undefined &&
+      (open[1].busy || preparing.has(open[1]) || undoing.has(open[1]) || deleting.has(open[1]))
+    ) {
       await inUse(request, open[0]);
       return;
     }
@@ -1037,6 +1045,23 @@ export async function serve(options: ServerOptions): Promise<void> {
     const controller = new AbortController();
     running.set(request.id, controller);
     const cancelled = whenAborted(controller.signal);
+    // The project rules: told with the first message, and again only when
+    // they changed. Read before the turn begins, and the conversation is
+    // held meanwhile, so no other request starts or changes it.
+    if (toolSet.rules !== undefined) {
+      preparing.add(conversation);
+      try {
+        const note = rulesNoteFor(conversation, await toolSet.rules());
+        if (note !== undefined) {
+          conversation.note(note);
+        }
+      } catch (error) {
+        // Only the code: the message of a failure of the disk holds a path.
+        log(`the project rules could not be read: ${codeOf(error) ?? 'no code'}`);
+      } finally {
+        preparing.delete(conversation);
+      }
+    }
     // A model that goes on from replies another model wrote is told so,
     // or it takes them, and what they say it did, as its own.
     const who = whoIs.get(model);
@@ -1502,7 +1527,12 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     // As for taking the turn back: what is kept is still changing while a
     // reply runs, a stopped tool still writes, or a turn is being taken back.
-    if (conversation.busy || undoing.has(conversation) || conversation.unsettled.size > 0) {
+    if (
+      conversation.busy ||
+      preparing.has(conversation) ||
+      undoing.has(conversation) ||
+      conversation.unsettled.size > 0
+    ) {
       await fail(
         request.id,
         CoreErrorCode.ConversationBusy,
@@ -1552,7 +1582,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     // A tool that was stopped and still writes belongs to a turn that is not over.
-    if (conversation.busy || undoing.has(conversation) || conversation.unsettled.size > 0) {
+    if (
+      conversation.busy ||
+      preparing.has(conversation) ||
+      undoing.has(conversation) ||
+      conversation.unsettled.size > 0
+    ) {
       await fail(
         request.id,
         CoreErrorCode.ConversationBusy,
@@ -1815,7 +1850,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    if (conversation.busy || undoing.has(conversation) || deleting.has(conversation)) {
+    if (
+      conversation.busy ||
+      preparing.has(conversation) ||
+      undoing.has(conversation) ||
+      deleting.has(conversation)
+    ) {
       void fail(
         request.id,
         CoreErrorCode.ConversationBusy,
