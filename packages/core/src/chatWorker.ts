@@ -645,10 +645,14 @@ post({ open: chats.databaseId });
 
 port.on('message', (request: WorkerRequest) => {
   if ('close' in request) {
-    try {
-      chats.db.exec('pragma wal_checkpoint(truncate)');
-    } catch {
-      // What the log holds is still read from it next time.
+    // A store opened only to tidy leaves the log to the store that saves:
+    // a full checkpoint holds off its writers while it runs.
+    if (request.checkpoint) {
+      try {
+        chats.db.exec('pragma wal_checkpoint(truncate)');
+      } catch {
+        // What the log holds is still read from it next time.
+      }
     }
     chats.close();
     port.close();

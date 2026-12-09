@@ -595,9 +595,14 @@ describe('the place for snapshots of the workspace', () => {
 describe('tidying the saved chats when the connection is quiet', () => {
   /** Stores that note how they were tidied and closed. The first is the one chats are saved in. */
   function stores(tidyAll: (stop: () => boolean) => Promise<number>) {
-    const opened: { tidied: number; closed: boolean; stopped: boolean }[] = [];
+    const opened: {
+      tidied: number;
+      closed: boolean;
+      stopped: boolean;
+      checkpoint?: boolean | undefined;
+    }[] = [];
     const openChats = (): Promise<SavedChatsStore> => {
-      const notes = { tidied: 0, closed: false, stopped: false };
+      const notes: (typeof opened)[number] = { tidied: 0, closed: false, stopped: false };
       opened.push(notes);
       return Promise.resolve({
         tidyAll: async (stop: () => boolean) => {
@@ -606,8 +611,9 @@ describe('tidying the saved chats when the connection is quiet', () => {
           notes.stopped = stop();
           return removed;
         },
-        close: () => {
+        close: (options?: { checkpoint?: boolean }) => {
           notes.closed = true;
+          notes.checkpoint = options?.checkpoint;
           return Promise.resolve();
         },
       } as unknown as SavedChatsStore);
@@ -629,6 +635,8 @@ describe('tidying the saved chats when the connection is quiet', () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(opened.length).toBe(2);
     expect(opened.map(({ tidied }) => tidied)).toEqual([0, 1]);
+    // Closed without a full checkpoint, which would hold off the saves of the other store.
+    expect(opened[1]?.checkpoint).toBe(false);
     client.end();
     await client.closed;
   });

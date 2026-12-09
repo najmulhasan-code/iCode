@@ -1719,12 +1719,15 @@ export async function serve(options: ServerOptions): Promise<void> {
    */
   const tidyWhenQuiet = (): void => {
     idleTimer = undefined;
-    if (ending || chats === undefined || tidying !== undefined || tidiedSinceSent) {
+    if (ending || tidiedSinceSent) {
       return;
     }
-    if (tasks.size > 0 || running.size > 0) {
-      // A reply is still being written: quiet means after it.
+    if (tasks.size > 0 || running.size > 0 || tidying !== undefined) {
+      // A start, a reply or the last tidying is still under way: quiet means after it.
       idleTimer = setTimeout(tidyWhenQuiet, idleMs);
+      return;
+    }
+    if (chats === undefined) {
       return;
     }
     const { root } = chats;
@@ -1745,7 +1748,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         const why = error instanceof StorageRefused ? error.why : (codeOf(error) ?? 'no code');
         log(`tidying the saved chats failed: ${why}`);
       } finally {
-        await store?.close().catch(() => undefined);
+        await store?.close({ checkpoint: false }).catch(() => undefined);
         tidying = undefined;
       }
     })().finally(() => maintenance.delete(work));
