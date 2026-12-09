@@ -2295,7 +2295,13 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
-          store.closeHistory();
+          // Escape first leaves the question in a row, then the list.
+          if (confirming === null) {
+            store.closeHistory();
+          } else {
+            setConfirming(null);
+            search.current?.focus();
+          }
         }
       }}
     >
@@ -2335,7 +2341,10 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               store.moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
             } else if (event.key === 'Enter') {
               event.preventDefault();
-              store.pickHighlighted();
+              // A row that asks whether to delete its chat is not opened by Enter.
+              if (history.matching[history.highlighted]?.key !== confirming) {
+                store.pickHighlighted();
+              }
             }
           }}
           className="min-w-0 flex-1 rounded-md border border-[var(--vscode-input-border,transparent)] bg-[var(--vscode-input-background)] px-2 py-1 text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)] focus:border-[var(--vscode-focusBorder)]"
@@ -2383,9 +2392,12 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                   <button
                     type="button"
                     className="rounded px-2 py-0.5"
+                    // The question takes the focus from the trash button it replaced.
+                    autoFocus
                     onClick={(event) => {
                       event.stopPropagation();
                       setConfirming(null);
+                      search.current?.focus();
                     }}
                   >
                     Cancel

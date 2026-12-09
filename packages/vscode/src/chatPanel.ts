@@ -1151,11 +1151,20 @@ export class ChatPanelController {
       if (chatId === undefined || this.#chat.deleteSaved === undefined) {
         return false;
       }
+      // A saved row may be a chat of this window whose id the list did not
+      // know yet: that chat decides, and the shown chat is never deleted.
+      const holder = [...this.#records.values()].find((one) => one.savedId === chatId);
+      if (holder === this.#current) {
+        throw new ChatError('The chat that is shown cannot be deleted. Open another chat first.');
+      }
       await this.#chat.deleteSaved(chatId);
       this.#saved.delete(key);
       this.#savedKeys.delete(chatId);
       // The engine's conversation ended with its chat.
       this.#records.delete(key);
+      if (holder !== undefined) {
+        this.#records.delete(holder.key);
+      }
       return true;
     });
   }
@@ -1749,7 +1758,12 @@ export class ChatPanelController {
       if (error instanceof ChatError) {
         useTiming(error.timing);
         record.savedId = error.chatId ?? record.savedId;
-        record.notSaved = error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
+        // Only an answer of the engine says how saving stands: a failure on
+        // the way, such as a core that stopped, leaves the line as it was.
+        if (error.notSaved !== undefined || error.chatId !== undefined) {
+          record.notSaved =
+            error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
+        }
       }
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,

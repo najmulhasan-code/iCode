@@ -441,6 +441,26 @@ describe('deleting a saved chat from the list', () => {
   });
 });
 
+describe('deleting a saved chat with the keyboard', () => {
+  it('moves to the question, and Escape and Enter neither close the list nor open the chat', async () => {
+    const { store, posted } = await open();
+    store.receive({
+      type: 'history',
+      items: [{ key: 7, title: 'old chat', description: '1 hour ago', deletable: true }],
+    });
+    const trash = page.getByRole('button', { name: 'Delete chat' });
+    await trash.click();
+
+    await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await focus(page.getByRole('combobox', { name: 'Search chats' }));
+    await userEvent.keyboard('{Enter}');
+    expect(posted.filter((message) => message.type === 'open')).toEqual([]);
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByText('Delete this chat?')).not.toBeInTheDocument();
+    await expect.element(page.getByText('old chat')).toBeVisible();
+  });
+});
+
 describe('a saved chat shown again', () => {
   it('shows a notice of the chat as a quiet line between its turns', async () => {
     const { store } = await open();

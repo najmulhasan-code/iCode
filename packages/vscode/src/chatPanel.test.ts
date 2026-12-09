@@ -1475,6 +1475,40 @@ describe('the chat list in the panel', () => {
     expect(controller.chats().map((chat) => chat.text)).toEqual(['topic A']);
   });
 
+  it('never deletes the shown chat through a saved row listed before its id was known', async () => {
+    const context = await setup();
+    const { controller, port, saved, sends, said } = context;
+    port.send(1, 'first message');
+    // Listed while the first reply ran: the chat shows as a saved row too.
+    saved.list = [{ chatId: 'a'.repeat(32), title: 'first message', turns: 0, lastAt: 1 }];
+    await controller.refreshSaved();
+    const row = controller.chats().find((chat) => chat.deletable === true)?.key ?? -1;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    sends[0]?.piece('ok');
+    sends[0]?.end('end');
+    await settle();
+
+    controller.handle(port, { type: 'deleteChat', key: row });
+    await settle();
+    expect(saved.deleted).toEqual([]);
+    expect(said).toEqual(['The chat that is shown cannot be deleted. Open another chat first.']);
+  });
+
+  it('keeps the not-saved line when a reply fails before the engine answers', async () => {
+    const context = await setup();
+    const { port, saved, sends } = context;
+    saved.notSaved.set('c1', 'not-configured');
+    await exchange(context, 1, 'topic A');
+    port.send(2, 'again');
+    sends[1]?.fail('The connection to the engine was lost.');
+    await settle();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      notSaved: 'This chat is not saved. Chats are saved when a folder is open.',
+    });
+  });
+
   it('tells the page why a chat is not saved, with the end of each reply', async () => {
     const context = await setup();
     const { port, saved } = context;
