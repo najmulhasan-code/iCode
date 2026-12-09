@@ -1335,13 +1335,18 @@ export async function serve(options: ServerOptions): Promise<void> {
     }> => {
       const changed = await changedBy();
       const chatId = saver?.chat;
+      // The rules of folders below the roots the model holds now, told
+      // before this turn or in it.
+      const inFolders = nested?.files() ?? [];
+      const given: RulesInUse | undefined =
+        inFolders.length === 0 ? rules : { ...(rules ?? { files: [] }), nested: inFolders };
       const notSaved: NotSavedReason | undefined =
         saver === undefined ? chatsOff : saver.state === 'taken' ? 'taken' : saver.stopped;
       return {
         ...changed,
         ...(chatId === undefined ? {} : { chatId }),
         ...(notSaved === undefined ? {} : { notSaved }),
-        ...(rules === undefined ? {} : { rules }),
+        ...(given === undefined ? {} : { rules: given }),
       };
     };
     try {
