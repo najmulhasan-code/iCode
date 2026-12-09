@@ -26,6 +26,9 @@ interface TestApi {
   newChat(): Promise<string>;
   chats(): { readonly key: number; readonly text: string; readonly current: boolean }[];
   openChat(key: number): Promise<string>;
+  deleteChat(key: number): Promise<boolean>;
+  stopEngine(): Promise<void>;
+  refreshChats(): Promise<void>;
 }
 
 interface SeenRequest {
@@ -336,6 +339,55 @@ export const engineTests: readonly TestCase[] = [
               { role: 'user', content: 'what was the word?' },
             ]);
             assert.ok(!JSON.stringify(sent).includes('a new topic'));
+          },
+        );
+      } finally {
+        await server.close();
+      }
+    },
+  },
+  {
+    name: 'chat panel: a chat outlives a restart of the engine, goes on from what was saved, and can be deleted',
+    async run() {
+      const server = await startModelServer((response) => {
+        streamReply(response, ['Noted.']);
+      });
+      try {
+        const extension = await api();
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            assert.equal((await extension.submitInChatView('the word is pear')).stopReason, 'end');
+
+            // The engine stops, as when it crashes. The model's history goes with it.
+            await extension.stopEngine();
+            const refused = await extension.submitInChatView('still there?');
+            assert.match(refused.error ?? '', /can no longer be continued/);
+
+            // Picked again, the chat is opened from what the engine saved.
+            const saved = extension.chats().find((chat) => chat.text === 'the word is pear');
+            assert.ok(saved !== undefined);
+            assert.equal(await extension.openChat(saved.key), 'opened');
+            assert.equal(
+              (await extension.submitInChatView('what was the word?')).stopReason,
+              'end',
+            );
+            const sent = server.requests.at(-1)?.body.messages as unknown[];
+            assert.deepEqual(sent.slice(-3), [
+              { role: 'user', content: 'the word is pear' },
+              { role: 'assistant', content: 'Noted.' },
+              { role: 'user', content: 'what was the word?' },
+            ]);
+
+            // Once another chat is shown, it can be deleted, and the list no longer has it.
+            assert.equal(await extension.newChat(), 'started');
+            assert.equal(await extension.deleteChat(saved.key), true);
+            // The engine's own list, asked for again, no longer has it.
+            await extension.refreshChats();
+            assert.ok(!extension.chats().some((chat) => chat.text === 'the word is pear'));
           },
         );
       } finally {

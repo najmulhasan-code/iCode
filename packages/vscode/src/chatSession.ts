@@ -303,6 +303,8 @@ export class ChatSession {
   /** Settles when the send that is running has ended. */
   #sendDone: Promise<void> = Promise.resolve();
   #cancelRequested = false;
+  /** The saved chats the engine's lists gave, and the engine run that gave them. */
+  #listed: { readonly generation: number; readonly chats: Set<string> } | undefined;
 
   constructor(dependencies: ChatSessionDependencies) {
     this.#dependencies = dependencies;
@@ -538,6 +540,7 @@ export class ChatSession {
       if (!isChatsListResult(listed)) {
         throw new ChatError('The core did not list the saved chats.');
       }
+      this.#remember(session, listed);
       return listed;
     } catch (error) {
       if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatsOff) {
@@ -556,6 +559,7 @@ export class ChatSession {
   async deleteSaved(chatId: string): Promise<void> {
     try {
       const session = await this.#dependencies.core.session();
+      await this.#lookUp(session, chatId);
       const params: ChatsDeleteParams = { chatId };
       await session.connection.request(CHATS_DELETE_METHOD, params);
     } catch (error) {
@@ -586,6 +590,7 @@ export class ChatSession {
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }> {
     try {
       const session = await this.#dependencies.core.session();
+      await this.#lookUp(session, chatId);
       const params: ChatsOpenParams = { chatId };
       const opened = await session.connection.request(CHATS_OPEN_METHOD, params);
       if (!isChatsOpenResult(opened)) {
@@ -716,6 +721,37 @@ export class ChatSession {
     await this.#sendDone;
     if (this.#sending) {
       throw new ChatError('A reply is still being written. Wait for it or stop it first.');
+    }
+  }
+
+  /** Notes the chats a list of the engine gave. */
+  #remember(session: CoreSession, listed: ChatsListResult): void {
+    if (this.#listed?.generation !== session.generation) {
+      this.#listed = { generation: session.generation, chats: new Set() };
+    }
+    for (const chat of listed.chats) {
+      this.#listed.chats.add(chat.chatId);
+    }
+  }
+
+  /**
+   * The engine opens and deletes only the saved chats its lists gave. A chat
+   * known from before the engine restarted is looked up in the new engine's
+   * list first, page by page, until it is found or the list ends.
+   */
+  async #lookUp(session: CoreSession, chatId: string): Promise<void> {
+    let after: ChatsCursor | undefined;
+    while (this.#listed?.generation !== session.generation || !this.#listed.chats.has(chatId)) {
+      const params: ChatsListParams = after === undefined ? {} : { after };
+      const listed = await session.connection.request(CHATS_LIST_METHOD, params);
+      if (!isChatsListResult(listed)) {
+        return;
+      }
+      this.#remember(session, listed);
+      if (listed.next === undefined) {
+        return;
+      }
+      after = listed.next;
     }
   }
 

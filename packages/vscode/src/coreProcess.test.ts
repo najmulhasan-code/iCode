@@ -60,6 +60,17 @@ describe('CoreProcess', { timeout: 30_000 }, () => {
     ).rejects.toMatchObject({ name: 'RpcError', code: CoreErrorCode.ModelNotSet });
   });
 
+  it('stops the running core when asked, and starts a new one at the next request', async () => {
+    const { core } = createCore();
+    expect((await core.session()).generation).toBe(1);
+
+    await core.stop();
+    // A second stop finds nothing running and returns at once.
+    await core.stop();
+
+    expect((await core.session()).generation).toBe(2);
+  });
+
   it('does not start a core once it has been disposed', async () => {
     const { core, logged } = createCore();
     core.dispose();

@@ -62,6 +62,25 @@ export class CoreProcess {
     return this.#session;
   }
 
+  /**
+   * Stops the running core, as when it crashes, and resolves once it has
+   * exited. The next request starts a new one, which has lost every
+   * conversation. Used by the end-to-end tests.
+   */
+  async stop(): Promise<void> {
+    const child = this.#child;
+    if (child?.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    const exited = new Promise<void>((resolve) =>
+      child.once('exit', () => {
+        resolve();
+      }),
+    );
+    child.kill();
+    await exited;
+  }
+
   /** Stops the core for good. Requests that are waiting are rejected, and no new core is started. */
   dispose(): void {
     this.#disposed = true;
