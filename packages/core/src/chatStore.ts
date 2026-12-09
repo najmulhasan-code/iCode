@@ -228,7 +228,8 @@ export interface WorkerStart {
 }
 /** A request to the worker. */
 export type WorkerRequest =
-  { readonly id: number; readonly op: ChatOp; readonly args: unknown } | { readonly close: true };
+  | { readonly id: number; readonly op: ChatOp; readonly args: unknown }
+  | { readonly close: true; readonly checkpoint: boolean };
 /** What the worker posts. */
 export type WorkerMessage =
   | { readonly open: string }
@@ -271,8 +272,11 @@ export const CHAT_STORE_LIMITS = {
   maxBranchBytes: 64 * 1024 * 1024,
   /** How many rows one step of cleanup removes at most. */
   tidyBatch: 500,
-  /** How many bytes of records one step of cleanup removes at most, past the first. */
-  tidyBytes: 8 * 1024 * 1024,
+  /**
+   * How many bytes of records one step of cleanup removes at most, past the
+   * first. Small, so that a save waits for a step well within its busy wait.
+   */
+  tidyBytes: 1024 * 1024,
   /**
    * How long a receipt is kept. An operation older than this is answered
    * unknown, never "not done". Provisional.
@@ -990,9 +994,10 @@ export class ChatStore {
 
   /**
    * Ends the worker in order: what it was given is answered, its log is
-   * copied into the database, and the database is closed.
+   * copied into the database, unless `checkpoint` is false, and the
+   * database is closed.
    */
-  async close(): Promise<void> {
+  async close(options: { readonly checkpoint?: boolean } = {}): Promise<void> {
     if (this.#closed) {
       return;
     }
@@ -1005,7 +1010,7 @@ export class ChatStore {
       await this.#stopping;
       return;
     }
-    running.worker.postMessage({ close: true });
+    running.worker.postMessage({ close: true, checkpoint: options.checkpoint ?? true });
     await running.exited;
   }
 }

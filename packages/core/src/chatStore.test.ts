@@ -90,7 +90,10 @@ describe('the store of saved chats, on its worker', () => {
     const closing = store.close();
     await settle();
 
-    expect(workers[0]?.asked).toEqual([{ id: 0, op: 'size', args: null }, { close: true }]);
+    expect(workers[0]?.asked).toEqual([
+      { id: 0, op: 'size', args: null },
+      { close: true, checkpoint: true },
+    ]);
     workers[0]?.post({ id: 0, outcome: 'done', value: { bytes: 1 } });
     workers[0]?.stop();
     expect(await answer).toEqual({ outcome: 'done', value: { bytes: 1 } });
@@ -139,11 +142,20 @@ describe('the store of saved chats, on its worker', () => {
     await expect(opening).rejects.toMatchObject({ why: 'store-not-ours' });
   });
 
+  it('closes without copying the log into the database when asked, as a store that only tidies does', async () => {
+    const { store, workers } = await fakeStore();
+    const closing = store.close({ checkpoint: false });
+    await settle();
+    expect(workers[0]?.asked).toEqual([{ close: true, checkpoint: false }]);
+    workers[0]?.stop();
+    await closing;
+  });
+
   it('does nothing once closed', async () => {
     const { store, workers } = await fakeStore();
     const closing = store.close();
     await settle();
-    expect(workers[0]?.asked).toEqual([{ close: true }]);
+    expect(workers[0]?.asked).toEqual([{ close: true, checkpoint: true }]);
     workers[0]?.stop();
     await closing;
 

@@ -9,7 +9,13 @@ import {
 } from '@icode/protocol';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { SNAPSHOT_FOLDER, type ServerOptions, type ToolOffer, serve } from './server.js';
+import {
+  SNAPSHOT_FOLDER,
+  type SavedChatsStore,
+  type ServerOptions,
+  type ToolOffer,
+  serve,
+} from './server.js';
 import { StorageRefused, openStore } from './storage.js';
 import { MemoryFiles } from './testing/memoryFiles.js';
 
@@ -31,7 +37,10 @@ const initialize = (id: number, storage?: unknown) => ({
 
 /** A client connected to a core that runs in this process. */
 function connect(
-  options: Pick<ServerOptions, 'openStore' | 'openTools' | 'shutdownTimeoutMs'> & {
+  options: Pick<
+    ServerOptions,
+    'openStore' | 'openChats' | 'openTools' | 'shutdownTimeoutMs' | 'idleMs'
+  > & {
     failWrites?: boolean;
   } = {},
 ) {
@@ -580,5 +589,81 @@ describe('the place for snapshots of the workspace', () => {
   it('is not given without a storage, or with one that cannot be used', async () => {
     expect(await offered(undefined)).toEqual([{ changes: true, commands: false }]);
     expect(await offered(STORAGE, true)).toEqual([{ changes: true, commands: false }]);
+  });
+});
+
+describe('tidying the saved chats when the connection is quiet', () => {
+  /** Stores that note how they were tidied and closed. The first is the one chats are saved in. */
+  function stores(tidyAll: (stop: () => boolean) => Promise<number>) {
+    const opened: {
+      tidied: number;
+      closed: boolean;
+      stopped: boolean;
+      checkpoint?: boolean | undefined;
+    }[] = [];
+    const openChats = (): Promise<SavedChatsStore> => {
+      const notes: (typeof opened)[number] = { tidied: 0, closed: false, stopped: false };
+      opened.push(notes);
+      return Promise.resolve({
+        tidyAll: async (stop: () => boolean) => {
+          notes.tidied += 1;
+          const removed = await tidyAll(stop);
+          notes.stopped = stop();
+          return removed;
+        },
+        close: (options?: { checkpoint?: boolean }) => {
+          notes.closed = true;
+          notes.checkpoint = options?.checkpoint;
+          return Promise.resolve();
+        },
+      } as unknown as SavedChatsStore);
+    };
+    return { opened, openChats };
+  }
+
+  it('tidies once on a store of its own, opened for it and closed after', async () => {
+    const memory = onMemory(new MemoryFiles(ROOT));
+    const { opened, openChats } = stores(() => Promise.resolve(3));
+    const client = connect({ ...memory, openChats, idleMs: 10 });
+    client.send(initialize(1, STORAGE));
+    await client.response(1);
+
+    await vi.waitFor(() => {
+      expect(opened[1]?.closed).toBe(true);
+    });
+    // One quiet time is tidied once, however long it lasts.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(opened.length).toBe(2);
+    expect(opened.map(({ tidied }) => tidied)).toEqual([0, 1]);
+    // Closed without a full checkpoint, which would hold off the saves of the other store.
+    expect(opened[1]?.checkpoint).toBe(false);
+    client.end();
+    await client.closed;
+  });
+
+  it('stops tidying between steps when the client sends, and answers it', async () => {
+    const memory = onMemory(new MemoryFiles(ROOT));
+    let begun = false;
+    const { opened, openChats } = stores(async (stop) => {
+      begun = true;
+      while (!stop()) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return 0;
+    });
+    const client = connect({ ...memory, openChats, idleMs: 10 });
+    client.send(initialize(1, STORAGE));
+    await client.response(1);
+    await vi.waitFor(() => {
+      expect(begun).toBe(true);
+    });
+
+    client.send({ jsonrpc: '2.0', id: 2, method: 'nothing/here' });
+    await client.response(2);
+    await vi.waitFor(() => {
+      expect(opened[1]).toMatchObject({ stopped: true, closed: true });
+    });
+    client.end();
+    await client.closed;
   });
 });

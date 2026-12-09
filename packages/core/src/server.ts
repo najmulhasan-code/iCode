@@ -296,6 +296,8 @@ export interface ServerOptions {
   readonly elapsed?: () => number;
   /** How long to wait for pending output after the client stops sending. */
   readonly shutdownTimeoutMs?: number;
+  /** How long the connection is quiet before the saved chats are tidied. By default `IDLE_TIDY_MS`. */
+  readonly idleMs?: number;
 }
 
 /** Failures of a provider that can be gone a little later. */
@@ -367,9 +369,15 @@ interface Who {
 /** The most characters of a model name told in a note. */
 const MAX_NOTED_NAME = 100;
 
+/**
+ * How long the connection is quiet, with nothing running, before the saved
+ * chats are tidied: the space of deleted chats is freed then, when no one waits.
+ */
+export const IDLE_TIDY_MS = 60_000;
+
 /** What the core needs of the store of saved chats. Replaced in tests. */
 export type SavedChatsStore = SavingStore &
-  Pick<ChatStore, 'listChats' | 'readChat' | 'deleteChat' | 'close'>;
+  Pick<ChatStore, 'listChats' | 'readChat' | 'deleteChat' | 'tidyAll' | 'close'>;
 
 /** Who a model chosen with `params` is. */
 function whoFor(params: SetModelParams): Who {
@@ -428,8 +436,8 @@ export async function serve(options: ServerOptions): Promise<void> {
   const repliedBy = new WeakMap<Conversation, Who>();
   /** How a request to each model is described in a saved chat. */
   const described = new WeakMap<Model, RequestDescription>();
-  /** The database of saved chats, and the workspace it saves for, once open. */
-  let chats: { store: SavedChatsStore; workspace: string } | undefined;
+  /** The database of saved chats, the workspace it saves for, and its folder, once open. */
+  let chats: { store: SavedChatsStore; workspace: string; root: string } | undefined;
   /** Why no chat is saved on this connection, when none is: no storage was given, or it failed. */
   let chatsOff: 'not-configured' | 'unavailable' = 'not-configured';
   /** The chats the lists of this connection gave, as they were listed. */
@@ -623,7 +631,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           )
           .finally(() => maintenance.delete(held));
         maintenance.add(held);
-        chats = { store: await opening, workspace: storage.workspace };
+        chats = { store: await opening, workspace: storage.workspace, root: storage.root };
       } catch (error) {
         // Only the reason: the message of a failure of the disk holds a path.
         const why = error instanceof StorageRefused ? error.why : 'failed';
@@ -1697,6 +1705,68 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, {});
   };
 
+  const idleMs = options.idleMs ?? IDLE_TIDY_MS;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The tidying under way, which stops between steps once `stop` is set. */
+  let tidying: { stop: boolean } | undefined;
+  /** Set once a quiet time was tidied, until the client sends again. */
+  let tidiedSinceSent = false;
+
+  /**
+   * Tidies the saved chats on a store of its own, opened for it and closed
+   * after, so that a save never waits behind it. It stops between short
+   * steps when the client sends anything.
+   */
+  const tidyWhenQuiet = (): void => {
+    idleTimer = undefined;
+    if (ending || tidiedSinceSent) {
+      return;
+    }
+    if (tasks.size > 0 || running.size > 0 || tidying !== undefined) {
+      // A start, a reply or the last tidying is still under way: quiet means after it.
+      idleTimer = setTimeout(tidyWhenQuiet, idleMs);
+      return;
+    }
+    if (chats === undefined) {
+      return;
+    }
+    const { root } = chats;
+    const openChats = options.openChats;
+    if (openChats === undefined) {
+      return;
+    }
+    const job = { stop: false };
+    tidying = job;
+    tidiedSinceSent = true;
+    const work = (async () => {
+      let store: SavedChatsStore | undefined;
+      try {
+        store = await openChats(root);
+        await store.tidyAll(() => job.stop || ending);
+      } catch (error) {
+        // Only the reason: the message of a failure of the disk holds a path.
+        const why = error instanceof StorageRefused ? error.why : (codeOf(error) ?? 'no code');
+        log(`tidying the saved chats failed: ${why}`);
+      } finally {
+        await store?.close({ checkpoint: false }).catch(() => undefined);
+        tidying = undefined;
+      }
+    })().finally(() => maintenance.delete(work));
+    maintenance.add(work);
+  };
+
+  /** The client sent something: tidying stops, and waits for the next quiet time. */
+  const sent = (): void => {
+    if (tidying !== undefined) {
+      tidying.stop = true;
+    }
+    tidiedSinceSent = false;
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+    }
+    idleTimer = setTimeout(tidyWhenQuiet, idleMs);
+  };
+
   const handleRequest = (request: RequestMessage): void => {
     if (request.method === INITIALIZE_METHOD) {
       const task = initialize(request)
@@ -1823,6 +1893,7 @@ export async function serve(options: ServerOptions): Promise<void> {
   };
 
   const handleLine = (line: string): void => {
+    sent();
     let message: Message;
     try {
       message = parseMessage(line);
@@ -1865,6 +1936,9 @@ export async function serve(options: ServerOptions): Promise<void> {
     // The client has stopped sending: stop the model requests, then give
     // their final answers a bounded time to be written.
     ending = true;
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+    }
     for (const controller of running.values()) {
       controller.abort();
     }
