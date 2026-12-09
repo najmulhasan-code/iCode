@@ -3,6 +3,9 @@ import type {
   ChangedByTurn,
   ChatUndoFilesResult,
   ChatUndoResult,
+  ChatsListResult,
+  ChatsOpenResult,
+  SavedChatItem,
   StopReason,
 } from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
@@ -56,6 +59,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
+import { chatEntriesOf } from './savedChats';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from './panelProtocol';
 
@@ -84,6 +88,12 @@ export interface ChatBackend {
     onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
   ): Promise<ReplyEnd>;
   cancel(): void;
+  /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
+  listSaved?(): Promise<ChatsListResult | undefined>;
+  /** Opens a saved chat as a conversation of the engine, without making it the current one. */
+  openSaved?(
+    chatId: string,
+  ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
   /** Says which files are kept of a turn. Changes nothing. */
   discardFiles?(turn: TurnRef): Promise<ChatUndoFilesResult>;
   /**
@@ -234,7 +244,12 @@ interface ChatRecord {
   readonly left: Map<number, LeftFiles>;
   /** What the engine keeps of them, while the person is asked whether to put it back. */
   readonly asked: Map<number, { kept: ChatUndoFilesResult; question: DiscardQuestion }>;
+  /** The saved chat the engine keeps it in, once the engine said so. */
+  savedId: string | undefined;
 }
+
+/** How long the list waits for the saved chats before it shows the chats of this window alone. */
+const SAVED_LIST_WAIT_MS = 2000;
 
 /**
  * What the person is shown of the files the engine keeps of a reply. With
@@ -427,6 +442,10 @@ export class ChatPanelController {
   #switching = 0;
   /** The chat list was asked for while no page was open. */
   #historyWanted = false;
+  /** The saved chats the last list gave that are not chats of this window, by the key of their row. */
+  #saved = new Map<number, SavedChatItem>();
+  /** The key of each saved chat's row, kept for as long as the window is open. */
+  readonly #savedKeys = new Map<string, number>();
 
   constructor(
     chat: ChatBackend,
@@ -499,7 +518,7 @@ export class ChatPanelController {
       }
       if (this.#port === port && this.#historyWanted) {
         this.#historyWanted = false;
-        this.#postHistory(port);
+        void this.#postHistory(port);
       }
     }).catch(() => undefined);
   }
@@ -994,10 +1013,18 @@ export class ChatPanelController {
     });
   }
 
-  /** Opens a chat from the list. A reply being written is stopped first. */
+  /**
+   * Opens a chat from the list. A reply being written is stopped first. A
+   * saved chat that is not a chat of this window is opened from the engine
+   * and becomes one.
+   */
   open(key: number): Promise<OpenResult> {
     return this.#serialize(async (): Promise<OpenResult> => {
       const port = this.#port;
+      const saved = this.#saved.get(key);
+      if (saved !== undefined && !this.#records.has(key)) {
+        return this.#openSaved(port, key, saved.chatId);
+      }
       const target = this.#records.get(key);
       if (target === undefined) {
         return 'gone';
@@ -1029,6 +1056,43 @@ export class ChatPanelController {
   }
 
   /**
+   * Opens a saved chat from the engine as a chat of this window, under the
+   * key of its row, and shows it. The chat that was shown stays in the list.
+   */
+  async #openSaved(port: PanelPort | undefined, key: number, chatId: string): Promise<OpenResult> {
+    if (this.#chat.openSaved === undefined) {
+      return 'gone';
+    }
+    // Opened before anything is set aside: a chat that cannot be opened changes nothing.
+    const { conversation, opened } = await this.#chat.openSaved(chatId);
+    await this.#stopActive();
+    const previous = this.#current;
+    previous.conversation = await this.#chat.setAside();
+    await this.#chat.resume(conversation);
+    const record: ChatRecord = {
+      key,
+      entries: chatEntriesOf(opened.entries),
+      draft: '',
+      returns: new Map(),
+      conversation: undefined,
+      lastUsed: this.#now(),
+      lost: false,
+      context: opened.context === undefined ? undefined : { kind: 'known', ...opened.context },
+      turns: new Map(),
+      left: new Map(),
+      asked: new Map(),
+      savedId: chatId,
+    };
+    this.#records.set(key, record);
+    this.#saved.delete(key);
+    this.#current = record;
+    if (port !== undefined && this.#port === port) {
+      await this.#show(port, record, false);
+    }
+    return 'opened';
+  }
+
+  /**
    * Shows the chat list in the panel. With no page open, the next page shows
    * it once it has shown the current chat.
    */
@@ -1036,21 +1100,71 @@ export class ChatPanelController {
     if (this.#port === undefined) {
       this.#historyWanted = true;
     } else {
-      this.#postHistory(this.#port);
+      void this.#postHistory(this.#port);
     }
   }
 
-  #postHistory(port: PanelPort): void {
-    port.post({ type: 'history', items: chatListItems(this.chats(), this.#now()) });
+  /**
+   * Posts the chat list, with the saved chats when the engine gives them in
+   * time. Without them it shows the chats of this window, as before.
+   */
+  async #postHistory(port: PanelPort): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, SAVED_LIST_WAIT_MS);
+    });
+    await Promise.race([this.refreshSaved(), late]);
+    clearTimeout(timer);
+    if (this.#port === port) {
+      port.post({ type: 'history', items: chatListItems(this.chats(), this.#now()) });
+    }
   }
 
-  /** The chats of this window that hold anything, the most recently used first. */
+  /**
+   * Asks the engine for the saved chats, the latest first, and keeps those
+   * that are not chats of this window for the list. A failure keeps none.
+   */
+  async refreshSaved(): Promise<void> {
+    let listed: ChatsListResult | undefined;
+    try {
+      listed = await this.#chat.listSaved?.();
+    } catch {
+      listed = undefined;
+    }
+    const mine = new Set([...this.#records.values()].map((record) => record.savedId));
+    const saved = new Map<number, SavedChatItem>();
+    for (const item of listed?.chats ?? []) {
+      if (mine.has(item.chatId)) {
+        continue;
+      }
+      let key = this.#savedKeys.get(item.chatId);
+      if (key === undefined) {
+        // From the same numbers as the chats of this window, so no two rows share one.
+        key = this.#nextKey;
+        this.#nextKey += 1;
+        this.#savedKeys.set(item.chatId, key);
+      }
+      saved.set(key, item);
+    }
+    this.#saved = saved;
+  }
+
+  /**
+   * The chats of this window that hold anything, and the saved chats of the
+   * last list that are not among them, the most recently used first.
+   */
   chats(): ChatSummary[] {
+    const saved: ChatSummary[] = [...this.#saved].map(([key, item]) => ({
+      key,
+      text: item.title,
+      lastUsed: item.lastAt,
+      current: false,
+      notSent: false,
+      lost: false,
+    }));
     return (
       [...this.#records.values()]
         .filter((record) => record.entries.length > 0 || fullDraft(record).trim() !== '')
-        // Of two chats used at the same moment, the one begun later comes first.
-        .sort((a, b) => b.lastUsed - a.lastUsed || b.key - a.key)
         .map((record) => {
           const first = record.entries.find((entry) => entry.kind === 'user');
           return {
@@ -1062,6 +1176,9 @@ export class ChatPanelController {
             lost: record.lost,
           };
         })
+        .concat(saved)
+        // Of two chats used at the same moment, the one begun later comes first.
+        .sort((a, b) => b.lastUsed - a.lastUsed || b.key - a.key)
     );
   }
 
@@ -1100,6 +1217,7 @@ export class ChatPanelController {
       turns: new Map(),
       left: new Map(),
       asked: new Map(),
+      savedId: undefined,
     };
     this.#nextKey += 1;
     this.#records.set(record.key, record);
@@ -1497,6 +1615,7 @@ export class ChatPanelController {
         end();
       }
       const { stopReason, context } = ended;
+      record.savedId = ended.chatId ?? record.savedId;
       measure();
       notes = thought();
       useTiming(ended);
@@ -1521,6 +1640,7 @@ export class ChatPanelController {
       notes = thought();
       if (error instanceof ChatError) {
         useTiming(error.timing);
+        record.savedId = error.chatId ?? record.savedId;
       }
       outcome = { error: message };
       // A failed request leaves an estimate that can no longer be trusted,

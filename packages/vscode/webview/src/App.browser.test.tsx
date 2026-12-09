@@ -416,6 +416,30 @@ describe('showing another chat', () => {
   });
 });
 
+describe('a saved chat shown again', () => {
+  it('shows a notice of the chat as a quiet line between its turns', async () => {
+    const { store } = await open();
+    store.receive({
+      type: 'show',
+      seq: 2,
+      key: 2,
+      entries: [
+        { kind: 'user', text: 'Fix it' },
+        {
+          kind: 'notice',
+          text: 'This reply broke off before it ended, as when the editor closes.',
+        },
+      ],
+      draft: '',
+      carry: false,
+    });
+
+    await expect
+      .element(page.getByText('This reply broke off before it ended, as when the editor closes.'))
+      .toBeVisible();
+  });
+});
+
 describe('how changes are made, chosen above the message box', () => {
   const mode = (name: string) => page.getByRole('button', { name, exact: true });
   const choice = (name: RegExp) => page.getByRole('menuitemradio', { name });

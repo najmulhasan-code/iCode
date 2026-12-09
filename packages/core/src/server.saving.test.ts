@@ -266,7 +266,8 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       },
     });
     expect(again).toMatchObject({ error: { code: -32014, data: { conversationId: 'c2' } } });
-    expect(sent).toMatchObject({ result: { stopReason: 'end' } });
+    // The answer names the chat it was saved in: the one that was opened.
+    expect(sent).toMatchObject({ result: { stopReason: 'end', chatId } });
     // The model was sent the saved turn before the new message.
     expect(client.model.asked[0]?.messages.map(({ role }) => role)).toEqual([
       'user',

@@ -22,7 +22,16 @@ import {
   type ChatUndoParams,
   type ChatUndoResult,
   type ContextSize,
+  CHATS_LIST_METHOD,
+  CHATS_OPEN_METHOD,
+  type ChatsCursor,
+  type ChatsListParams,
+  type ChatsListResult,
+  type ChatsOpenParams,
+  type ChatsOpenResult,
   CoreErrorCode,
+  isChatsListResult,
+  isChatsOpenResult,
   type RequestTiming,
   type NotificationMessage,
   type RequestId,
@@ -53,6 +62,8 @@ export class ChatError extends Error {
   turn: TurnRef | undefined;
   /** What the core said the turn changed in the files, when it said so. */
   changes: ChangedByTurn | undefined;
+  /** The saved chat the conversation is kept in, when the core said so. */
+  chatId: string | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -104,6 +115,16 @@ export interface ChatSessionDependencies {
   readonly elapsed?: () => number;
 }
 
+/** The words for a failure of the model, by the kind the core names it with. */
+export function failureWords(kind: string): string {
+  return MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.';
+}
+
+/** The id of a saved chat the core told, when it has the form of one. */
+function readChatId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+}
+
 const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
   [
     'authentication',
@@ -126,6 +147,23 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
   ],
   ['connection', 'The provider could not be reached. Check the connection and the address.'],
 ]);
+
+/** Why a saved chat could not be had, in words for the person. */
+function unavailableWords(data: unknown): string {
+  const why = (data as { why?: unknown } | undefined)?.why;
+  switch (why) {
+    case 'missing':
+      return 'This chat is no longer saved.';
+    case 'damaged':
+      return 'This saved chat is damaged and cannot be opened.';
+    case 'too-large':
+      return 'This saved chat is too large to open.';
+    case 'busy':
+      return 'The saved chats are busy. Try again in a moment.';
+    default:
+      return 'The saved chat could not be opened.';
+  }
+}
 
 /** One step of the model's thinking during a reply, as the core tells it. */
 export type ThinkingStep =
@@ -154,6 +192,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly turn?: TurnRef;
   /** What the turn changed in the files that the core can put back. */
   readonly changes?: ChangedByTurn;
+  /** The saved chat the conversation is kept in, once it has one. */
+  readonly chatId?: string;
 }
 
 function isCount(value: unknown): value is number {
@@ -174,7 +214,9 @@ function readContext(value: unknown): ContextSize | undefined {
 
 /** A failure with what the core said, in its data, of the files the turn changed. */
 function withChanges(failure: ChatError, data: unknown): ChatError {
-  failure.changes = readChangedByTurn((data as { changes?: unknown } | undefined)?.changes);
+  const told = data as { changes?: unknown; chatId?: unknown } | undefined;
+  failure.changes = readChangedByTurn(told?.changes);
+  failure.chatId = readChatId(told?.chatId);
   return failure;
 }
 
@@ -186,7 +228,7 @@ function toChatError(error: unknown): ChatError {
     if (error.code === CoreErrorCode.ModelRequestFailed) {
       const data = error.data as { kind?: unknown; reason?: unknown } | undefined;
       const kind = typeof data?.kind === 'string' ? data.kind : '';
-      const words = MESSAGE_BY_FAILURE_KIND.get(kind) ?? 'The model request failed.';
+      const words = failureWords(kind);
       // What the provider said, where the core passes it on: one line of plain text.
       const reason =
         typeof data?.reason === 'string' && data.reason !== '' && data.reason.length <= 400
@@ -420,8 +462,10 @@ export class ChatSession {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
         const changes = readChangedByTurn(result.changes);
+        const chatId = readChatId(result.chatId);
         return {
           ...(changes === undefined ? {} : { changes }),
+          ...(chatId === undefined ? {} : { chatId }),
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),
@@ -438,6 +482,57 @@ export class ChatSession {
     } finally {
       this.#sending = false;
       ended();
+    }
+  }
+
+  /**
+   * A page of the chats the core saved for this workspace, the latest
+   * first. Nothing when the core saves no chats.
+   *
+   * @throws ChatError when the core could not list them.
+   */
+  async listSaved(after?: ChatsCursor): Promise<ChatsListResult | undefined> {
+    try {
+      const session = await this.#dependencies.core.session();
+      const params: ChatsListParams = after === undefined ? {} : { after };
+      const listed = await session.connection.request(CHATS_LIST_METHOD, params);
+      if (!isChatsListResult(listed)) {
+        throw new ChatError('The core did not list the saved chats.');
+      }
+      return listed;
+    } catch (error) {
+      if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatsOff) {
+        return undefined;
+      }
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Opens a saved chat as a conversation of the core, without making it the
+   * current one: `resume` does that.
+   *
+   * @throws ChatError when the chat could not be opened.
+   */
+  async openSaved(
+    chatId: string,
+  ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }> {
+    try {
+      const session = await this.#dependencies.core.session();
+      const params: ChatsOpenParams = { chatId };
+      const opened = await session.connection.request(CHATS_OPEN_METHOD, params);
+      if (!isChatsOpenResult(opened)) {
+        throw new ChatError('The core did not open the saved chat.');
+      }
+      return {
+        conversation: { generation: session.generation, id: opened.conversationId },
+        opened,
+      };
+    } catch (error) {
+      if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatUnavailable) {
+        throw new ChatError(unavailableWords(error.data));
+      }
+      throw toChatError(error);
     }
   }
 

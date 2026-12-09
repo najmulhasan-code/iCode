@@ -4,6 +4,7 @@ import type {
   ChatUndoFilesResult,
   ChatUndoResult,
   ContextSize,
+  PastEntry,
   ProposedChange,
   RequestTiming,
   StopReason,
@@ -70,6 +71,13 @@ function fakeChat() {
     /** While set, resuming waits for it. */
     hold?: Promise<void> | undefined;
   } = { current: undefined, lost: new Set() };
+  /** What the engine has saved: the list, each chat's past turns, and each conversation's chat. */
+  const saved = {
+    list: undefined as
+      { chatId: string; title: string; turns: number; lastAt: number }[] | undefined,
+    entries: new Map<string, PastEntry[]>(),
+    chatOf: new Map<string, string>(),
+  };
   const backend: ChatBackend = {
     send: (text, onText, onThinking, onTool, onChange, onCommand) => {
       if (state.current !== undefined && state.lost.has(state.current.id)) {
@@ -91,8 +99,10 @@ function fakeChat() {
           change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
           command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
           end: (stopReason, context, timing, changes) => {
+            const chatId = saved.chatOf.get(conversation);
             resolve({
               stopReason,
+              ...(chatId === undefined ? {} : { chatId }),
               ...timing,
               ...(changes === undefined ? {} : { changes }),
               ...(context === undefined ? {} : { context }),
@@ -124,8 +134,22 @@ function fakeChat() {
       await state.hold;
       state.current = conversation;
     },
+    listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
+    openSaved: (chatId) => {
+      created += 1;
+      const conversationId = `c${String(created)}`;
+      saved.chatOf.set(conversationId, chatId);
+      return Promise.resolve({
+        conversation: { generation: 1, id: conversationId },
+        opened: {
+          conversationId,
+          entries: saved.entries.get(chatId) ?? [],
+          saving: { state: 'on' as const },
+        },
+      });
+    },
   };
-  return { backend, sends, state, cancels: () => cancels, discards, undo };
+  return { backend, sends, state, saved, cancels: () => cancels, discards, undo };
 }
 
 /** Lets everything that is ready to run, run. */
@@ -1382,6 +1406,59 @@ describe('a page that does not confirm a switch', () => {
 });
 
 describe('the chat list in the panel', () => {
+  it('shows the saved chats beside the chats of this window, each chat once', async () => {
+    const context = await setup();
+    const { controller, port, clock, saved } = context;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    await exchange(context, 1, 'topic A');
+    saved.list = [
+      { chatId: 'a'.repeat(32), title: 'topic A', turns: 1, lastAt: clock.now },
+      { chatId: 'b'.repeat(32), title: 'an older chat', turns: 3, lastAt: clock.now - 3_600_000 },
+    ];
+
+    controller.showHistory();
+    await settle();
+    expect(port.posted.at(-1)).toEqual({
+      type: 'history',
+      items: [
+        { key: port.key, title: 'topic A', description: 'current' },
+        { key: expect.any(Number) as number, title: 'an older chat', description: '1 hour ago' },
+      ],
+    });
+  });
+
+  it('opens a saved chat with its past turns, and goes on in its conversation', async () => {
+    const context = await setup();
+    const { controller, port, saved, sends } = context;
+    await exchange(context, 1, 'topic A');
+    saved.list = [{ chatId: 'b'.repeat(32), title: 'an older chat', turns: 1, lastAt: 1 }];
+    saved.entries.set('b'.repeat(32), [
+      { kind: 'user', text: 'an older chat' },
+      { kind: 'reply', parts: [{ kind: 'text', text: 'Old answer.' }], stopReason: 'end' },
+      { kind: 'error', failure: 'rate_limit' },
+    ]);
+    await controller.refreshSaved();
+    const key = controller.chats().find((chat) => chat.text === 'an older chat')?.key ?? -1;
+
+    expect(await controller.open(key)).toBe('opened');
+    expect(port.shows.at(-1)).toMatchObject({
+      key,
+      entries: [
+        { kind: 'user', text: 'an older chat' },
+        { kind: 'reply', text: 'Old answer.', stopReason: 'end' },
+        {
+          kind: 'error',
+          text: 'The provider is limiting requests right now. Try again in a moment.',
+        },
+      ],
+    });
+    port.send(2, 'and now?');
+    expect(sends.at(-1)?.conversation).toBe('c2');
+    // Listed again, it is the chat of this window, once.
+    await controller.refreshSaved();
+    expect(controller.chats().filter((chat) => chat.text === 'an older chat')).toHaveLength(1);
+  });
+
   it('is sent to the page with each chat named and described', async () => {
     const context = await setup();
     const { controller, port, clock } = context;
@@ -1391,6 +1468,7 @@ describe('the chat list in the panel', () => {
     port.type('half a thought');
 
     controller.showHistory();
+    await settle();
     expect(port.posted.at(-1)).toEqual({
       type: 'history',
       items: [
