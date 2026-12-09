@@ -104,6 +104,47 @@ function problemOf(ran: Ran): string | undefined {
 /** Said after an answer of a run in which some files could not be read. */
 const SOME_UNREAD = '\n[Some files could not be read and were left out.]';
 
+/** The most rules files below a root that are looked for. */
+const MAX_RULES_FILES = 1000;
+
+/**
+ * The paths of the AGENTS.md files below a root, as the files of the project
+ * are listed: files that are ignored, hidden or kept from the model left
+ * out. Nothing when they cannot be listed, or the listing takes too long.
+ */
+export function rulesFilesFinder(program: string): (root: string) => Promise<string[] | undefined> {
+  return async (root) => {
+    const args = [
+      '--no-config',
+      '--color=never',
+      '--files',
+      '--path-separator=/',
+      '--no-follow',
+      ...EVERYWHERE,
+      '--glob',
+      '**/AGENTS.md',
+      ...LEFT_OUT,
+      '--',
+      '.',
+    ];
+    try {
+      const ran = await runSearch(
+        program,
+        args,
+        root,
+        AbortSignal.timeout(10_000),
+        MAX_RULES_FILES,
+      );
+      if (ran.code !== 0 && ran.code !== 1) {
+        return undefined;
+      }
+      return ran.lines.map((line) => line.replace(/^\.\//, ''));
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 /**
  * Runs the search program and takes its output up to a number of lines and
  * bytes. Once enough is taken the program is ended: nothing more is read.

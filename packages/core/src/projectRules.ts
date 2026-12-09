@@ -2,6 +2,8 @@ import { open, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import type { RulesInUse } from '@icode/protocol';
 import type { Conversation } from './conversation.js';
+import type { ChatMessage } from './model.js';
+import type { ToolRequest, ToolResult } from './tools.js';
 import type { Workspace } from './workspace.js';
 
 // The rules the authors of a project write for coding agents, in a file
@@ -10,6 +12,12 @@ import type { Workspace } from './workspace.js';
 // system text and every message before stay as they were, so the provider's
 // cache of them and the binding of earlier thinking hold. They are told
 // once, and again only when they changed, as a note of their own.
+//
+// A folder below a root can have an AGENTS.md of its own. Those folders are
+// listed with the rules of the roots, and the rules of one are told after the
+// results of the first tool that works on a file in it, as a note of iCode
+// of their own (see NestedRules). Only folders in the list read at the start
+// of the turn are told: a file a command made during the turn is not.
 
 /** The file of the rules, at the root of each folder of the workspace. */
 export const RULES_FILE = 'AGENTS.md';
@@ -40,7 +48,42 @@ export interface ProjectRules {
   readonly cut: boolean;
   /** The folders whose rules file is there and was not read: not text, or not a file. */
   readonly unread: readonly RulesFolder[];
+  /** The folders below the roots with an AGENTS.md of their own, as far as they are listed. */
+  readonly nested?: readonly NestedFolder[];
+  /** How many more such folders there are, which are not listed and not told. */
+  readonly nestedLeftOut?: number;
 }
+
+/** A folder below a root of the workspace that has an AGENTS.md of its own. */
+export interface NestedFolder {
+  /** The root it is in, as the disk resolves it. */
+  readonly at: string;
+  /** The root it is in, as the client gave it. */
+  readonly root: string;
+  /** The folder from that root, with forward slashes. */
+  readonly relative: string;
+  /** How the model and the person are told the folder: the name of its root, then the folder. */
+  readonly label: string;
+}
+
+/** The most bytes of the rules of one folder below a root. */
+export const MAX_NESTED_BYTES = 16 * 1024;
+
+/** The most bytes of the rules of folders below the roots told in one chat. */
+export const MAX_NESTED_TOTAL = 64 * 1024;
+
+/** The most folders below the roots that are listed, and so can be told. */
+export const MAX_NESTED_FOLDERS = 100;
+
+/** How every note of the rules of a folder below a root begins. */
+export const NESTED_MARK = 'Project rules (AGENTS.md) of the folder';
+
+/**
+ * Lists the rules files below a root, as the disk resolves it: their paths
+ * from it, with forward slashes, files that are ignored or hidden left out.
+ * Nothing when they cannot be listed.
+ */
+export type FindRules = (root: string) => Promise<readonly string[] | undefined>;
 
 /** The name of a folder by which the model and the person know it. */
 function nameOf(folder: string): string {
@@ -48,14 +91,25 @@ function nameOf(folder: string): string {
   return path.basename(folder) || folder;
 }
 
+/** Text within a number of bytes, cut at the end of a line, so no rule is told half. */
+function toLines(text: string, limit: number): { text: string; cut: boolean } {
+  if (Buffer.byteLength(text, 'utf8') <= limit) {
+    return { text, cut: false };
+  }
+  const fits = Buffer.from(text, 'utf8').subarray(0, limit).toString('utf8');
+  const end = fits.lastIndexOf('\n');
+  return { text: end === -1 ? '' : fits.slice(0, end).trimEnd(), cut: true };
+}
+
 /** The text of one rules file, or why it is not told. */
 async function readRules(
   workspace: Workspace,
-  root: string,
+  folder: string,
+  limit = MAX_RULES_BYTES,
 ): Promise<{ text: string } | 'none' | 'unread'> {
   // Through the checks of every tool: inside the workspace, no link that
   // leads out, not a file kept from the model.
-  const located = await workspace.locate(`${root}/${RULES_FILE}`, 'read');
+  const located = await workspace.locate(`${folder}/${RULES_FILE}`, 'read');
   if ('refused' in located || !located.exists) {
     return 'none';
   }
@@ -77,7 +131,7 @@ async function readRules(
       return 'unread';
     }
     // At most one byte past the limit: what is past it is cut anyway.
-    const buffer = Buffer.alloc(Math.min(found.size, MAX_RULES_BYTES + 1));
+    const buffer = Buffer.alloc(Math.min(found.size, limit + 1));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     bytes = buffer.subarray(0, bytesRead);
   } catch {
@@ -91,7 +145,7 @@ async function readRules(
   let text: string;
   try {
     // A file cut at the limit may end inside a character: that part is let go.
-    text = new TextDecoder('utf-8', { fatal: bytes.length <= MAX_RULES_BYTES }).decode(bytes);
+    text = new TextDecoder('utf-8', { fatal: bytes.length <= limit }).decode(bytes);
   } catch {
     return 'unread';
   }
@@ -103,7 +157,10 @@ async function readRules(
  * folders, within the limit for all. What does not fit is cut at the end
  * of a line, and the folders after it are left out.
  */
-export async function readProjectRules(workspace: Workspace): Promise<ProjectRules> {
+export async function readProjectRules(
+  workspace: Workspace,
+  find?: FindRules,
+): Promise<ProjectRules> {
   const folders: FolderRules[] = [];
   const unread: RulesFolder[] = [];
   let left = MAX_RULES_BYTES;
@@ -121,21 +178,41 @@ export async function readProjectRules(workspace: Workspace): Promise<ProjectRul
       // No room is left: these rules are left out, and that is said.
       continue;
     }
-    let text = read.text;
-    const size = Buffer.byteLength(text, 'utf8');
-    if (size > left) {
-      // Whole lines only, so no rule is told half.
-      const fits = Buffer.from(text, 'utf8').subarray(0, left).toString('utf8');
-      const end = fits.lastIndexOf('\n');
-      text = end === -1 ? '' : fits.slice(0, end).trimEnd();
-      cut = true;
-    }
+    const fitted = toLines(read.text, left);
+    const text = fitted.text;
+    cut = fitted.cut;
     if (text !== '') {
       folders.push({ root: folder, folder: nameOf(folder), text });
       left -= Buffer.byteLength(text, 'utf8');
     }
   }
-  return { folders, cut, unread };
+  const nested: NestedFolder[] = [];
+  let nestedLeftOut = 0;
+  for (const { root, folder } of workspace.folders) {
+    if (find === undefined) {
+      break;
+    }
+    const found = (await find(root)) ?? [];
+    const below = found
+      .filter((path) => posix.basename(path).toLowerCase() === RULES_FILE.toLowerCase())
+      .map((path) => posix.dirname(path))
+      .filter((relative) => relative !== '.' && relative !== '' && !relative.includes('\n'))
+      .sort();
+    for (const relative of [...new Set(below)]) {
+      if (nested.length < MAX_NESTED_FOLDERS) {
+        nested.push({ at: root, root: folder, relative, label: `${nameOf(folder)}/${relative}` });
+      } else {
+        nestedLeftOut += 1;
+      }
+    }
+  }
+  return {
+    folders,
+    cut,
+    unread,
+    ...(nested.length === 0 ? {} : { nested }),
+    ...(nestedLeftOut === 0 ? {} : { nestedLeftOut }),
+  };
 }
 
 /** The rules as they are told, without the line that says why they are told now. */
@@ -150,6 +227,16 @@ export function rulesBody(rules: ProjectRules): string {
   }
   if (rules.cut) {
     parts.push('The rules were longer than is told. What follows the last line above is left out.');
+  }
+  const nested = rules.nested ?? [];
+  if (nested.length > 0) {
+    const more =
+      rules.nestedLeftOut === undefined
+        ? ''
+        : ` There are ${String(rules.nestedLeftOut)} more, whose rules are not given to you.`;
+    parts.push(
+      `Folders with rules of their own: ${nested.map(({ label }) => label).join(', ')}. The rules of one are given to you after the results of the first tool that works on a file in it. For a file in a folder, the rules of the closest folder count over those of the folders above it.${more}`,
+    );
   }
   return parts.join('\n\n');
 }
@@ -166,7 +253,7 @@ export function rulesNote(body: string, changed: boolean): string {
 
 /** The rules a note told, or nothing when it is no note of rules. */
 function bodyOf(note: string): string | undefined {
-  if (!note.startsWith(RULES_MARK)) {
+  if (!note.startsWith(RULES_MARK) || note.startsWith(NESTED_MARK)) {
     return undefined;
   }
   const start = note.indexOf('\n\n');
@@ -190,7 +277,7 @@ export function rulesTold(conversation: Conversation): string | undefined {
     // A note is a text of its own that ends with an empty line, and the
     // person's words come last. Results of tools are no text of this kind.
     for (const part of message.parts.slice(0, -1)) {
-      if (part.kind === 'text' && part.text.endsWith('\n\n')) {
+      if (part.kind === 'text' && part.note !== true && part.text.endsWith('\n\n')) {
         last = bodyOf(part.text.slice(0, -2)) ?? last;
       }
     }
@@ -234,4 +321,212 @@ export function rulesInUse(rules: ProjectRules, note: string | undefined): Rules
     ...(rules.cut ? { cut: true as const } : {}),
     ...(changed ? { changed: true as const } : {}),
   };
+}
+
+/** The rules of a folder below a root as a note: what it holds, or that it holds none. */
+export function nestedNote(
+  label: string,
+  read: { text: string; cut: boolean } | 'none' | 'unread',
+  changed: boolean,
+): string {
+  const head = `${NESTED_MARK} ${label}`;
+  if (read === 'none' || (read !== 'unread' && read.text === '')) {
+    return `${head}\nThere are none now.`;
+  }
+  if (read === 'unread') {
+    return `${head}\nIts AGENTS.md could not be read: it is not text in UTF-8, or not a file.`;
+  }
+  const cut = read.cut
+    ? '\nThey were longer than is told. What follows the last line above is left out.'
+    : '';
+  return `${head}\n<rules>\n${read.text}\n</rules>${cut}\n${
+    changed ? 'They changed since they were given to you, and these hold now. ' : ''
+  }For a file in this folder they count over the rules of the folders above it. When the person says otherwise, the person's words count.`;
+}
+
+/** The folder and the rules a note of a folder below a root told, or nothing when it is none. */
+function nestedOf(note: string): { label: string; body: string } | undefined {
+  if (!note.startsWith(`${NESTED_MARK} `)) {
+    return undefined;
+  }
+  const end = note.indexOf('\n');
+  if (end === -1) {
+    return undefined;
+  }
+  const label = note.slice(NESTED_MARK.length + 1, end);
+  const start = note.indexOf('\n<rules>\n', end - 1);
+  const close = note.lastIndexOf('\n</rules>');
+  return {
+    label,
+    body: start === end && close > start ? note.slice(start + '\n<rules>\n'.length, close) : '',
+  };
+}
+
+/** The notes of folders below a root in messages and waiting notes, in order. */
+function nestedNotesOf(messages: readonly ChatMessage[], pending: readonly string[]): string[] {
+  const notes: string[] = [];
+  for (const message of messages) {
+    if (message.role !== 'user') {
+      continue;
+    }
+    // iCode's notes after results, and notes told with a message of the
+    // person: never the person's words, which come last.
+    const last = message.parts.at(-1);
+    for (const part of message.parts) {
+      if (part.kind !== 'text') {
+        continue;
+      }
+      if (part.note === true) {
+        notes.push(part.text);
+      } else if (part !== last && part.text.endsWith('\n\n')) {
+        notes.push(part.text.slice(0, -2));
+      }
+    }
+  }
+  return [...notes, ...pending];
+}
+
+/** The rules of folders below a root a conversation was told last, by folder. */
+export function nestedTold(conversation: Conversation): Map<string, string> {
+  const told = new Map<string, string>();
+  for (const note of nestedNotesOf(conversation.messages, conversation.pending)) {
+    const found = nestedOf(note);
+    if (found !== undefined) {
+      told.set(found.label, found.body);
+    }
+  }
+  return told;
+}
+
+/** The tools that work on a file or a folder, and which their path names. */
+const WORKING_TOOLS: ReadonlyMap<string, 'file' | 'folder'> = new Map([
+  ['read_file', 'file'],
+  ['edit_file', 'file'],
+  ['create_file', 'file'],
+  ['list_files', 'folder'],
+]);
+
+/** Paths are told apart without case where the disk does so. */
+const FOLD_CASE = process.platform === 'win32' || process.platform === 'darwin';
+const same = (path: string): string => (FOLD_CASE ? path.toLowerCase() : path);
+
+/**
+ * The rules of folders below the roots in one turn: what changed since they
+ * were told, at its start, and after the results of each step, the rules of
+ * the folders a tool worked in that were not told in the chat yet.
+ */
+export class NestedRules {
+  readonly #workspace: Workspace;
+  readonly #listed: readonly NestedFolder[];
+  /** The rules told of each folder, by its label, in the chat and in this turn. */
+  readonly #told: Map<string, string>;
+  /** Folders whose rules did not fit, told so once in this turn. */
+  readonly #leftOut = new Set<string>();
+
+  constructor(workspace: Workspace, rules: ProjectRules, conversation: Conversation) {
+    this.#workspace = workspace;
+    this.#listed = rules.nested ?? [];
+    this.#told = nestedTold(conversation);
+  }
+
+  async #read(folder: NestedFolder): Promise<{ text: string; cut: boolean } | 'none' | 'unread'> {
+    const read = await readRules(
+      this.#workspace,
+      `${folder.at}/${folder.relative}`,
+      MAX_NESTED_BYTES,
+    );
+    return typeof read === 'string' ? read : toLines(read.text, MAX_NESTED_BYTES);
+  }
+
+  /** The bytes of the rules of folders told in the chat until now. */
+  #toldBytes(): number {
+    let bytes = 0;
+    for (const body of this.#told.values()) {
+      bytes += Buffer.byteLength(body, 'utf8');
+    }
+    return bytes;
+  }
+
+  /** The notes of folders whose rules changed since they were told, for the start of a turn. */
+  async changed(): Promise<string[]> {
+    const notes: string[] = [];
+    for (const [label, body] of this.#told) {
+      const folder = this.#listed.find((listed) => listed.label === label);
+      const read = folder === undefined ? 'none' : await this.#read(folder);
+      const text = typeof read === 'string' ? '' : read.text;
+      if (text !== body) {
+        const note = nestedNote(label, read, true);
+        notes.push(note);
+        this.#told.set(label, nestedOf(note)?.body ?? '');
+      }
+    }
+    return notes;
+  }
+
+  /** The notes to add after the results of a step: the rules of folders worked in, not told yet. */
+  async after(requests: readonly ToolRequest[], results: readonly ToolResult[]): Promise<string[]> {
+    if (this.#listed.length === 0) {
+      return [];
+    }
+    const worked: NestedFolder[] = [];
+    for (const request of requests) {
+      const kind = WORKING_TOOLS.get(request.name);
+      const result = results.find((one) => one.requestKey === request.key);
+      if (
+        kind === undefined ||
+        request.state !== 'valid' ||
+        result === undefined ||
+        result.failed
+      ) {
+        continue;
+      }
+      const path = request.input.path ?? (kind === 'folder' ? '.' : undefined);
+      if (typeof path !== 'string') {
+        continue;
+      }
+      const located = await this.#workspace.locate(path, 'read');
+      if ('refused' in located) {
+        continue;
+      }
+      const relative = kind === 'file' ? posix.dirname(located.relative) : located.relative;
+      const at = same(located.root);
+      const inside = same(relative === '.' ? '' : relative);
+      for (const folder of this.#listed) {
+        const own = same(folder.relative);
+        if (same(folder.at) === at && (inside === own || inside.startsWith(`${own}/`))) {
+          if (!worked.includes(folder)) {
+            worked.push(folder);
+          }
+        }
+      }
+    }
+    // The folders above first, so the closest is told last.
+    worked.sort((a, b) => a.relative.length - b.relative.length);
+    const notes: string[] = [];
+    for (const folder of worked) {
+      if (this.#told.has(folder.label) || this.#leftOut.has(folder.label)) {
+        continue;
+      }
+      const read = await this.#read(folder);
+      const body = typeof read === 'string' ? '' : read.text;
+      if (this.#toldBytes() + Buffer.byteLength(body, 'utf8') > MAX_NESTED_TOTAL) {
+        this.#leftOut.add(folder.label);
+        notes.push(
+          `The rules of the folder ${folder.label} are not given to you: the rules of folders given in this chat reached their limit.`,
+        );
+        continue;
+      }
+      if (read === 'none' || body === '') {
+        // Nothing to tell: the file went away or is empty.
+        if (read === 'unread') {
+          notes.push(nestedNote(folder.label, read, false));
+          this.#told.set(folder.label, '');
+        }
+        continue;
+      }
+      notes.push(nestedNote(folder.label, read, false));
+      this.#told.set(folder.label, body);
+    }
+    return notes;
+  }
 }

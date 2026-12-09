@@ -88,7 +88,7 @@ import {
 } from './agentLoop.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
-import { type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
+import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { Conversation } from './conversation.js';
@@ -166,6 +166,8 @@ export interface ToolSet {
   readonly system?: string;
   /** Reads the project rules of the workspace as they are now. */
   rules?(): Promise<ProjectRules>;
+  /** The rules of the folders below the roots, for one turn of a conversation. */
+  nested?(rules: ProjectRules, conversation: Conversation): NestedRules;
   /**
    * The tools for one conversation. Each conversation has its own, since a
    * tool can keep what that conversation was shown.
@@ -1052,13 +1054,21 @@ export async function serve(options: ServerOptions): Promise<void> {
     // told with this message alone: kept with it when the turn is kept, and
     // read and told again with the next one when it is not.
     let rules: RulesInUse | undefined;
-    let rulesNote: string | undefined;
+    const rulesNotes: string[] = [];
+    // The rules of folders below the roots: told after the results of the
+    // first tool that works in one, and at the start of a turn when they changed.
+    let nested: NestedRules | undefined;
     if (toolSet.rules !== undefined) {
       preparing.add(conversation);
       try {
         const read = await toolSet.rules();
-        rulesNote = rulesNoteFor(conversation, read);
+        const rulesNote = rulesNoteFor(conversation, read);
         rules = rulesInUse(read, rulesNote);
+        nested = toolSet.nested?.(read, conversation);
+        rulesNotes.push(
+          ...(rulesNote === undefined ? [] : [rulesNote]),
+          ...((await nested?.changed()) ?? []),
+        );
       } catch (error) {
         // Only the code: the message of a failure of the disk holds a path.
         log(`the project rules could not be read: ${codeOf(error) ?? 'no code'}`);
@@ -1072,7 +1082,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     const before = repliedBy.get(conversation);
     const switched = who !== undefined && before !== undefined && before.key !== who.key;
     const turn = conversation.begin(text, [
-      ...(rulesNote === undefined ? [] : [rulesNote]),
+      ...rulesNotes,
       ...(switched ? [switchNote(before, who)] : []),
     ]);
     const saving = saverOf(conversation);
@@ -1363,6 +1373,9 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(contextTokens === undefined ? {} : { contextTokens }),
         ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
         onEvent,
+        ...(nested === undefined
+          ? {}
+          : { notesAfter: (requests, results) => nested.after(requests, results) }),
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
         ...(saver === undefined
