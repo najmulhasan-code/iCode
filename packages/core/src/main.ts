@@ -8,8 +8,6 @@ import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { serve } from './server.js';
 import { listModels } from './modelList.js';
 import { ChatStore } from './chatStore.js';
-import { openStore } from './storage.js';
-import { diskFiles } from './storeFiles.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
 function writeToStdout(text: string): Promise<void> {
@@ -72,7 +70,6 @@ async function main(): Promise<void> {
     write: writeToStdout,
     createModel,
     listModels: (params, signal) => listModels(params, { signal }),
-    openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0.0.0' }),
     openChats: (root) => ChatStore.open({ root }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },

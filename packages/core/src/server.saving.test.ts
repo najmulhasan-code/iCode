@@ -8,8 +8,6 @@ import type { Tool } from './agentLoop.js';
 import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
 import { ChatStore } from './chatStore.js';
 import { type ServerOptions, serve } from './server.js';
-import { openStore } from './storage.js';
-import { diskFiles } from './storeFiles.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 /** Whether this runtime has the SQLite the store needs. The runtime VS Code ships has. */
@@ -98,7 +96,6 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       },
       info: { name: 'test-core', version: '0' },
       log: (text) => logged.push(text),
-      openStore: (storage) => openStore({ files: diskFiles, ...storage, app: '0' }),
       openChats,
     });
     const response = async (id: number): Promise<Message> => {
