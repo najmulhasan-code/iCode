@@ -254,6 +254,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
+      // A rules file the engine named, in a folder of the workspace.
+      openFile: (root, path) => {
+        const uri = vscode.Uri.joinPath(vscode.Uri.file(root), path);
+        void vscode.window.showTextDocument(uri).then(undefined, () => {
+          void vscode.window.showInformationMessage(`iCode could not open ${path}.`);
+        });
+      },
       say: (message) => void vscode.window.showInformationMessage(message),
       keys: {
         save: (key, place, address, name) => {

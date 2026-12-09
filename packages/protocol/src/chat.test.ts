@@ -3,6 +3,7 @@ import {
   MAX_CHANGE_CHARS,
   MAX_CHANGE_PATH,
   MAX_TOOL_WORDS,
+  MAX_RULE_FILES,
   MAX_UNDONE_FILES,
   isChatApprovalParams,
   isChatCommandApprovalParams,
@@ -15,6 +16,7 @@ import {
   isChatThinkingParams,
   isChatToolParams,
   isProposedChange,
+  isRulesInUse,
   wholeChange,
   readChangedByTurn,
   readRequestTiming,
@@ -545,5 +547,26 @@ describe('a file of which it is not known that the turn changed it', () => {
     expect(isChatUndoParams({ ...params, uncertain: true })).toBe(true);
     expect(isChatUndoParams({ ...params, uncertain: 'yes' })).toBe(false);
     expect(isChatUndoParams({ ...params, uncertain: false })).toBe(false);
+  });
+});
+
+describe('the project rules a turn told', () => {
+  const file = { root: '/work/app', path: 'AGENTS.md' };
+
+  it('takes the files, the unread ones, and the marks', () => {
+    expect(isRulesInUse({ files: [file] })).toBe(true);
+    expect(isRulesInUse({ files: [], unread: [file], cut: true, changed: true })).toBe(true);
+  });
+
+  it('refuses what is not of that shape, or names too many files', () => {
+    expect(isRulesInUse(undefined)).toBe(false);
+    expect(isRulesInUse({})).toBe(false);
+    expect(isRulesInUse({ files: [{ root: '', path: 'AGENTS.md' }] })).toBe(false);
+    expect(isRulesInUse({ files: [{ ...file, uncertain: true }] })).toBe(false);
+    expect(isRulesInUse({ files: [file], cut: false })).toBe(false);
+    expect(isRulesInUse({ files: [file], unread: 'x' })).toBe(false);
+    expect(isRulesInUse({ files: Array.from({ length: MAX_RULE_FILES + 1 }, () => file) })).toBe(
+      false,
+    );
   });
 });

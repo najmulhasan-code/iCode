@@ -11,6 +11,7 @@ import {
   rulesBody,
   rulesNote,
   rulesNoteFor,
+  rulesInUse,
   rulesTold,
 } from './projectRules.js';
 import { Workspace } from './workspace.js';
@@ -34,7 +35,7 @@ async function folderWith(files: Readonly<Record<string, string | Uint8Array>>):
 }
 
 const rules = (text: string, folder = 'app'): ProjectRules => ({
-  folders: [{ folder, text }],
+  folders: [{ root: `/work/${folder}`, folder, text }],
   cut: false,
   unread: [],
 });
@@ -47,8 +48,8 @@ describe('reading the project rules of a workspace', () => {
 
     expect(await readProjectRules(workspace)).toEqual({
       folders: [
-        { folder: basename(first), text: 'Use pnpm.' },
-        { folder: basename(second), text: 'Write tests first.' },
+        { root: first, folder: basename(first), text: 'Use pnpm.' },
+        { root: second, folder: basename(second), text: 'Write tests first.' },
       ],
       cut: false,
       unread: [],
@@ -76,7 +77,7 @@ describe('reading the project rules of a workspace', () => {
     expect(read).toEqual({
       folders: [],
       cut: false,
-      unread: [basename(root), basename(other), basename(dir)],
+      unread: [root, other, dir].map((folder) => ({ root: folder, folder: basename(folder) })),
     });
     // The model is told, so rules it was told before are not taken as gone.
     expect(rulesBody(read)).toContain(
@@ -170,5 +171,30 @@ describe('what a conversation is told of the rules', () => {
     expect(rulesNoteFor(reopened, rules('Use npm.'))).toBe(
       rulesNote(rulesBody(rules('Use npm.')), true),
     );
+  });
+});
+
+describe('the rules as the person is shown them', () => {
+  it('names the files, the unread ones, a cut, and a change', () => {
+    const read: ProjectRules = {
+      folders: [{ root: '/work/app', folder: 'app', text: 'Use pnpm.' }],
+      cut: true,
+      unread: [{ root: '/work/web', folder: 'web' }],
+    };
+
+    expect(rulesInUse(read, undefined)).toEqual({
+      files: [{ root: '/work/app', path: 'AGENTS.md' }],
+      unread: [{ root: '/work/web', path: 'AGENTS.md' }],
+      cut: true,
+    });
+    expect(rulesInUse(read, rulesNote(rulesBody(read), true))?.changed).toBe(true);
+    expect(rulesInUse(read, rulesNote(rulesBody(read), false))?.changed).toBeUndefined();
+  });
+
+  it('is nothing without rules, unless this turn told they are gone', () => {
+    const none: ProjectRules = { folders: [], cut: false, unread: [] };
+
+    expect(rulesInUse(none, undefined)).toBeUndefined();
+    expect(rulesInUse(none, rulesNote('', true))).toEqual({ files: [], changed: true });
   });
 });

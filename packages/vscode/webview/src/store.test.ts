@@ -423,6 +423,21 @@ describe('the chat page', () => {
     expect(page.posted).toContainEqual({ type: 'rejected', token: 5 });
   });
 
+  it('keeps the rules line each end tells, and asks to open a rules file by its place', () => {
+    const page = open();
+    page.show(1);
+    const first = page.send('hello');
+    const rules = { folders: ['app'], note: 'They changed during this chat.' };
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', rules });
+    expect(page.state().rules).toEqual(rules);
+    page.store.openRules(0);
+    expect(page.posted.at(-1)).toEqual({ type: 'openRules', index: 0 });
+
+    const second = page.send('again');
+    page.store.receive({ type: 'end', id: second.id, stopReason: 'end' });
+    expect(page.state().rules).toBeNull();
+  });
+
   it('asks the extension to stop and to open a link', () => {
     const page = open();
     page.store.stop();

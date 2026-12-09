@@ -24,6 +24,7 @@ import {
   type ModelsNote,
   type ChatEntry,
   type ReplyPart,
+  type RulesLine,
   type ThinkingNote,
   type ToolNote,
   usedTools,
@@ -178,12 +179,46 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       </div>
       {empty ? <Welcome store={store} state={state} /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
+      {state.rules !== null && <RulesNote store={store} rules={state.rules} />}
       {state.notSaved !== null && (
         <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
           {state.notSaved}
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * The quiet line that names the project rules (AGENTS.md) the model follows
+ * in this chat. Each folder name opens its file.
+ */
+function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): ReactNode {
+  return (
+    <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+      {rules.folders.length > 0 && (
+        <>
+          Following AGENTS.md in{' '}
+          {rules.folders.map((folder, index) => (
+            <span key={index}>
+              {index > 0 && ', '}
+              <button
+                type="button"
+                className="icode-link"
+                title={`Open the AGENTS.md of ${folder}`}
+                onClick={() => {
+                  store.openRules(index);
+                }}
+              >
+                {folder}
+              </button>
+            </span>
+          ))}
+          .
+        </>
+      )}
+      {rules.note !== undefined && (rules.folders.length > 0 ? ' ' : '') + rules.note}
+    </p>
   );
 }
 

@@ -1,5 +1,6 @@
 import { open, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
+import type { RulesInUse } from '@icode/protocol';
 import type { Conversation } from './conversation.js';
 import type { Workspace } from './workspace.js';
 
@@ -19,10 +20,16 @@ export const MAX_RULES_BYTES = 32 * 1024;
 /** How every note of project rules begins: the mark the model is told of. */
 export const RULES_MARK = 'Project rules (AGENTS.md)';
 
-/** The rules of one folder of the workspace. */
-export interface FolderRules {
+/** A folder of the workspace. */
+export interface RulesFolder {
+  /** The folder as the client gave it. */
+  readonly root: string;
   /** The name of the folder, as the person knows it. */
   readonly folder: string;
+}
+
+/** The rules of one folder of the workspace. */
+export interface FolderRules extends RulesFolder {
   readonly text: string;
 }
 
@@ -32,7 +39,7 @@ export interface ProjectRules {
   /** Whether the last rules were cut to the limit. */
   readonly cut: boolean;
   /** The folders whose rules file is there and was not read: not text, or not a file. */
-  readonly unread: readonly string[];
+  readonly unread: readonly RulesFolder[];
 }
 
 /** The name of a folder by which the model and the person know it. */
@@ -98,13 +105,13 @@ async function readRules(
  */
 export async function readProjectRules(workspace: Workspace): Promise<ProjectRules> {
   const folders: FolderRules[] = [];
-  const unread: string[] = [];
+  const unread: RulesFolder[] = [];
   let left = MAX_RULES_BYTES;
   let cut = false;
   for (const { root, folder } of workspace.folders) {
     const read = await readRules(workspace, root);
     if (read === 'unread') {
-      unread.push(nameOf(folder));
+      unread.push({ root: folder, folder: nameOf(folder) });
       continue;
     }
     if (read === 'none' || read.text === '') {
@@ -124,7 +131,7 @@ export async function readProjectRules(workspace: Workspace): Promise<ProjectRul
       cut = true;
     }
     if (text !== '') {
-      folders.push({ folder: nameOf(folder), text });
+      folders.push({ root: folder, folder: nameOf(folder), text });
       left -= Buffer.byteLength(text, 'utf8');
     }
   }
@@ -136,7 +143,7 @@ export function rulesBody(rules: ProjectRules): string {
   const parts = rules.folders.map(
     ({ folder, text }) => `For work in the folder ${folder}:\n<rules>\n${text}\n</rules>`,
   );
-  for (const folder of rules.unread) {
+  for (const { folder } of rules.unread) {
     parts.push(
       `The rules file of the folder ${folder} could not be read: it is not text in UTF-8, or not a file.`,
     );
@@ -206,4 +213,25 @@ export function rulesNoteFor(conversation: Conversation, rules: ProjectRules): s
     return body === '' ? undefined : rulesNote(body, false);
   }
   return told === body ? undefined : rulesNote(body, true);
+}
+
+/**
+ * The rules as the person is shown them: the files they come from. Nothing
+ * when there are none, and none were taken away by this turn.
+ */
+export function rulesInUse(rules: ProjectRules, note: string | undefined): RulesInUse | undefined {
+  const changed = note?.startsWith(`${RULES_MARK} changed`) === true;
+  if (rules.folders.length === 0 && rules.unread.length === 0 && !changed) {
+    return undefined;
+  }
+  const file = ({ root }: RulesFolder): { root: string; path: string } => ({
+    root,
+    path: RULES_FILE,
+  });
+  return {
+    files: rules.folders.map(file),
+    ...(rules.unread.length === 0 ? {} : { unread: rules.unread.map(file) }),
+    ...(rules.cut ? { cut: true as const } : {}),
+    ...(changed ? { changed: true as const } : {}),
+  };
 }

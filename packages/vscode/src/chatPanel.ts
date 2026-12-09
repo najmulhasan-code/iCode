@@ -5,6 +5,7 @@ import type {
   ChatUndoResult,
   ChatsListResult,
   ChatsOpenResult,
+  RulesInUse,
   SavedChatItem,
   StopReason,
 } from '@icode/protocol';
@@ -39,6 +40,7 @@ import {
   type ContextState,
   type PanelMessage,
   type ReplyPart,
+  type RulesLine,
   type ThinkingNote,
   type ToolStep,
   textOf,
@@ -60,6 +62,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
+import { rulesLine } from './rulesLine';
 import { chatEntriesOf, notSavedWords } from './savedChats';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from './panelProtocol';
@@ -144,6 +147,8 @@ export interface PanelActions {
   copy(text: string): Promise<void>;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
+  /** Opens a file of the workspace in the editor: a folder as the engine was given it, and the path from it. */
+  openFile?(root: string, path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
   /**
@@ -253,6 +258,10 @@ interface ChatRecord {
   savedId: string | undefined;
   /** Why the chat is not saved, as the engine said with its last answer, when it is not. */
   notSaved?: string | undefined;
+  /** The project rules the engine gave the model with its last answer, when there were any. */
+  rules?: RulesInUse | undefined;
+  /** Whether the project rules changed at some time in the chat. */
+  rulesChanged?: boolean;
 }
 
 /** How long the list waits for the saved chats before it shows the chats of this window alone. */
@@ -700,6 +709,13 @@ export class ChatPanelController {
       const url = validateLink(message.url);
       if (url !== '') {
         this.#actions?.openLink(url);
+      }
+    } else if (message.type === 'openRules' && typeof message.index === 'number') {
+      // A file of the rules line, by its place in the line. The page names no
+      // path, so it can open only a rules file the engine named.
+      const file = this.#current.rules?.files[message.index];
+      if (file !== undefined) {
+        this.#actions?.openFile?.(file.root, file.path);
       }
     } else if (message.type === 'deleteChat' && typeof message.key === 'number') {
       // A chat the page asked to delete, after the person confirmed it there.
@@ -1339,6 +1355,20 @@ export class ChatPanelController {
     return record;
   }
 
+  /** Keeps the project rules the engine told with an answer about a turn of the chat. */
+  #useRules(record: ChatRecord, rules: RulesInUse | undefined): void {
+    record.rules = rules;
+    if (rules?.changed === true) {
+      record.rulesChanged = true;
+    }
+  }
+
+  /** The line of the project rules of a chat, as the page is sent it. */
+  #rulesOf(record: ChatRecord): { rules?: RulesLine } {
+    const line = rulesLine(record.rules, record.rulesChanged === true);
+    return line === undefined ? {} : { rules: line };
+  }
+
   /**
    * Tells the page to show a chat, and resolves once it has, or has closed.
    * A page that does not confirm in time is loaded again, and the switch goes
@@ -1366,6 +1396,7 @@ export class ChatPanelController {
         carry,
         ...(record.context === undefined ? {} : { context: record.context }),
         ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
+        ...this.#rulesOf(record),
       });
     });
   }
@@ -1733,6 +1764,7 @@ export class ChatPanelController {
       const { stopReason, context } = ended;
       record.savedId = ended.chatId ?? record.savedId;
       record.notSaved = ended.notSaved === undefined ? undefined : notSavedWords(ended.notSaved);
+      this.#useRules(record, ended.rules);
       measure();
       notes = thought();
       useTiming(ended);
@@ -1763,6 +1795,9 @@ export class ChatPanelController {
         if (error.notSaved !== undefined || error.chatId !== undefined) {
           record.notSaved =
             error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
+        }
+        if (error.rules !== undefined) {
+          this.#useRules(record, error.rules);
         }
       }
       outcome = { error: message };
@@ -1803,6 +1838,7 @@ export class ChatPanelController {
     const known = {
       ...(record.context === undefined ? {} : { context: record.context }),
       ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
+      ...this.#rulesOf(record),
     };
     if ('error' in outcome) {
       post(
