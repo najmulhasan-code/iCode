@@ -3529,4 +3529,31 @@ describe('chats in tabs', () => {
     ]);
     expect(controller.shownBy(tab)).toBe(old);
   });
+
+  it('open a chat the engine lost from what it saved, as the side view does', async () => {
+    const context = await setup();
+    const { controller, port, saved, sends, state } = context;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    saved.entries.set('a'.repeat(32), [
+      { kind: 'user', text: 'topic A' },
+      { kind: 'reply', parts: [{ kind: 'text', text: 'ok' }], stopReason: 'end' },
+    ]);
+    await exchange(context, 1, 'topic A');
+    state.lost.add('c1');
+    port.send(2, 'still there?');
+    await settle();
+    const key = port.key ?? -1;
+    await controller.newChat();
+
+    const tab = page(controller);
+    controller.attach(tab, key);
+    await settle();
+    expect(tab.shows.map((show) => show.key)).toEqual([key]);
+    expect(tab.shows.at(-1)?.entries).toMatchObject([
+      { kind: 'user', text: 'topic A' },
+      { kind: 'reply', text: 'ok' },
+    ]);
+    tab.send(3, 'and now?');
+    expect(sends.at(-1)?.conversation).toBe('c2');
+  });
 });

@@ -122,4 +122,45 @@ describe('PageLoads', () => {
     });
     expect(controller.isOpen).toBe(false);
   });
+
+  it('loads a tab again with the chat it was switched to, when the switch was not confirmed', async () => {
+    const first = setup({ confirmTimeout: 20, tab: { chat: 999 } });
+    first.loads.receive({ type: 'ready', load: 1 });
+    await settle();
+    first.confirm(1);
+    const other = first.loads.chat;
+    first.loads.receive({ type: 'draft', chat: other, text: 'kept', returned: [], load: 1 });
+    first.loads.dispose();
+
+    // A second tab of the same window switches to that chat, and its page never confirms.
+    const { controller } = first;
+    const rendered: number[] = [];
+    const posted: PanelMessage[] = [];
+    const loads = new PageLoads(
+      controller,
+      (message) => posted.push(message),
+      (load) => rendered.push(load),
+      { chat: 999 },
+    );
+    loads.load();
+    loads.receive({ type: 'ready', load: 1 });
+    await settle();
+    const show = posted.filter((message) => message.type === 'show').at(-1);
+    loads.receive({
+      type: 'switched',
+      seq: show?.type === 'show' ? show.seq : 0,
+      left: null,
+      load: 1,
+    });
+    loads.receive({ type: 'open', key: other, load: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(rendered).toEqual([1, 2]);
+    loads.receive({ type: 'ready', load: 2 });
+    await settle();
+    expect(posted.filter((message) => message.type === 'show').at(-1)).toMatchObject({
+      key: other,
+      draft: 'kept',
+    });
+  });
 });
