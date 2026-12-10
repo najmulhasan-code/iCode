@@ -442,6 +442,19 @@ describe('deleting a saved chat from the list', () => {
   });
 });
 
+describe('a chat tab', () => {
+  it('shows its own buttons for a new chat and the chat list, which the side view does not', async () => {
+    const { store, posted } = await open();
+    const newChat = page.getByRole('button', { name: 'New chat' });
+    await expect.element(newChat).not.toBeInTheDocument();
+
+    store.receive({ type: 'inTab' });
+    await newChat.click();
+    await page.getByRole('button', { name: 'Chat history' }).click();
+    expect(posted.slice(-2)).toEqual([{ type: 'newChat' }, { type: 'historyWanted' }]);
+  });
+});
+
 describe('deleting a saved chat with the keyboard', () => {
   it('moves to the question, and Escape and Enter neither close the list nor open the chat', async () => {
     const { store, posted } = await open();

@@ -635,6 +635,9 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
+    if (!place.side) {
+      port.post({ type: 'inTab' });
+    }
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
@@ -795,6 +798,11 @@ export class ChatPanelController {
       if (record !== undefined) {
         this.#stop(record);
       }
+    } else if (message.type === 'newChat') {
+      // From the buttons of a tab.
+      void this.newChat(port);
+    } else if (message.type === 'historyWanted') {
+      this.showHistory(port);
     } else if (message.type === 'openInTab' && typeof message.key === 'number') {
       // From the chat's row in the list.
       this.openInTab(message.key);

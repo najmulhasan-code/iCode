@@ -36,11 +36,6 @@ export class PageLoads {
     this.#tab = tab === undefined ? undefined : { ...tab };
   }
 
-  /** The way to the document shown now, if any. */
-  get port(): PanelPort | undefined {
-    return this.#port;
-  }
-
   /** Whether this is the way to the document shown now. */
   owns(port: PanelPort): boolean {
     return this.#port === port;
