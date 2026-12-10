@@ -79,10 +79,30 @@ describe('the extension manifest', () => {
       light: 'media/brand/mark/icode-mark-one-colour-black.svg',
       dark: 'media/brand/mark/icode-mark-one-colour-white.svg',
     });
-    expect(manifest.contributes.menus['editor/title']).toEqual([
-      { command: 'icode.open', group: 'navigation' },
-    ]);
+    expect(
+      manifest.contributes.menus['editor/title']?.filter((entry) => entry.when === undefined),
+    ).toEqual([{ command: 'icode.open', group: 'navigation' }]);
   });
+
+  it.each([
+    ['icode.tab.newChat', '$(add)', 'navigation@1'],
+    ['icode.tab.chatHistory', '$(history)', 'navigation@2'],
+  ])(
+    'shows %s in the title bar of a chat tab only, and not in the command list',
+    (name, icon, group) => {
+      const command = manifest.contributes.commands.find((entry) => entry.command === name);
+      expect(command?.icon).toBe(icon);
+      expect(manifest.contributes.menus['editor/title']).toContainEqual({
+        command: name,
+        when: "activeWebviewPanelId == 'icode.chatTab'",
+        group,
+      });
+      expect(manifest.contributes.menus.commandPalette).toContainEqual({
+        command: name,
+        when: 'false',
+      });
+    },
+  );
 
   it('shows the brand files it names, each of a kind its place takes', () => {
     const container = manifest.contributes.viewsContainers.secondarySidebar?.[0];

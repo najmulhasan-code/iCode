@@ -16,24 +16,29 @@ export class PageLoads {
   readonly #render: (load: number) => void;
   #load = 0;
   #port: PanelPort | undefined;
-  /** For a tab, the chat it shows. */
-  readonly #tab: { chat: number } | undefined;
+  /** For a tab, the chat it shows, or none yet for a new chat. */
+  readonly #tab: { chat?: number } | undefined;
 
   /**
    * @param post Sends a message to the document shown now.
    * @param render Replaces the document with a new one that carries this number.
-   * @param tab For the documents of a tab, the chat it opens with.
+   * @param tab For the documents of a tab, the chat it opens with; none for a new chat.
    */
   constructor(
     controller: ChatPanelController,
     post: (message: PanelMessage) => void,
     render: (load: number) => void,
-    tab?: { chat: number },
+    tab?: { chat?: number },
   ) {
     this.#controller = controller;
     this.#post = post;
     this.#render = render;
     this.#tab = tab === undefined ? undefined : { ...tab };
+  }
+
+  /** The way to the document shown now, if any. */
+  get port(): PanelPort | undefined {
+    return this.#port;
   }
 
   /** Whether this is the way to the document shown now. */
@@ -87,7 +92,7 @@ export class PageLoads {
       return;
     }
     if ((message as { type?: unknown }).type === 'ready') {
-      this.#controller.attach(port, this.#tab?.chat);
+      this.#controller.attach(port, this.#tab);
     } else {
       this.#controller.handle(port, message);
     }
