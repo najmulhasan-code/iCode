@@ -9,7 +9,8 @@ import { createFileTool, editFileTool } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
-import { SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
+import { SNAPSHOT_WAITS, SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
+import { WriteRecord } from './writeRecord.js';
 import { SNAPSHOT_KEEPING, SnapshotStore, liesIn, sweepStores } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
 import { Workspace } from './workspace.js';
@@ -165,13 +166,15 @@ export async function openBuiltinTools(
     offer.changes && offer.snapshots !== undefined
       ? await openSnapshots(workspace, offer.snapshots, log)
       : undefined;
+  // When each conversation wrote, so that one never takes back what another wrote.
+  const writes = new WriteRecord();
   const forConversation = (): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
     const bySnapshots =
       offer.changes && snapshots !== undefined
-        ? new SnapshotChanges(snapshots, ledger, log)
+        ? new SnapshotChanges(snapshots, ledger, log, SNAPSHOT_WAITS.beforeMs, writes)
         : undefined;
     const changes = bySnapshots ?? (offer.changes ? new TurnChanges(ledger) : undefined);
     return {

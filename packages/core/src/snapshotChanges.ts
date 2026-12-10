@@ -5,6 +5,7 @@ import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
 import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore } from './snapshotStore.js';
 import { TurnChanges, type UndoneFile } from './turnChanges.js';
+import { type WriteRecord, writeKey } from './writeRecord.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back, by snapshots of the folders of the workspace: one taken before the
@@ -124,6 +125,8 @@ export class SnapshotChanges implements ChangeRecorder {
   readonly #ledger: ReadLedger;
   readonly #log: (text: string) => void;
   readonly #beforeMs: number;
+  /** When the conversations of the workspace wrote, shared by all of them. */
+  readonly #writes: WriteRecord | undefined;
   #running: RunningTurn | undefined;
   /** The work after the turns that ended: over when what they changed is known. */
   #settling: Promise<void> = Promise.resolve();
@@ -144,11 +147,13 @@ export class SnapshotChanges implements ChangeRecorder {
     ledger: ReadLedger,
     log: (text: string) => void = () => undefined,
     beforeMs: number = SNAPSHOT_WAITS.beforeMs,
+    writes?: WriteRecord,
   ) {
     this.#folders = folders;
     this.#ledger = ledger;
     this.#log = log;
     this.#beforeMs = beforeMs;
+    this.#writes = writes;
     this.#memory = new TurnChanges(ledger);
   }
 
@@ -385,6 +390,21 @@ export class SnapshotChanges implements ChangeRecorder {
     if (running === undefined) {
       return run();
     }
+    // Other conversations learn by the window that this one may write
+    // anything while it is open, and this one learns what they wrote.
+    const window = this.#writes?.window(this);
+    try {
+      return await this.#around(running, run, window);
+    } finally {
+      window?.end();
+    }
+  }
+
+  async #around<T>(
+    running: RunningTurn,
+    run: () => Promise<T>,
+    window: ReturnType<WriteRecord['window']> | undefined,
+  ): Promise<T> {
     const first = running.before === undefined;
     // Not waited for longer than for a change: the command is not held up
     // by a store that is slow, and is then not taken back.
@@ -402,7 +422,9 @@ export class SnapshotChanges implements ChangeRecorder {
       if (start === undefined || end === undefined) {
         this.#log('what a command changed is not known');
       } else {
-        for (const [at, { store }] of this.#folders.entries()) {
+        // What another conversation wrote while the command ran is theirs.
+        const others = window?.others();
+        for (const [at, { root, store }] of this.#folders.entries()) {
           const changed = await store
             .changed(start[at]?.id ?? '', end[at]?.id ?? '')
             .catch(() => []);
@@ -447,6 +469,12 @@ export class SnapshotChanges implements ChangeRecorder {
             }
           }
           for (const { path } of changed) {
+            if (
+              others !== undefined &&
+              (others.unknown || others.paths.has(writeKey(join(root, path))))
+            ) {
+              running.foreign[at]?.add(path);
+            }
             running.paths[at]?.add(path);
             running.uncertain[at]?.add(path);
             // The command may have written it: what a tool left there counts
@@ -483,6 +511,11 @@ export class SnapshotChanges implements ChangeRecorder {
     } catch {
       return false;
     }
+  }
+
+  writing(real: string): () => void {
+    const span = this.#writes?.writing(this, [real]);
+    return () => span?.end();
   }
 
   /** The turn that runs: a change worked out in it is of it, and of no later one. */
@@ -617,9 +650,12 @@ export class SnapshotChanges implements ChangeRecorder {
     uncertain = false,
   ): Promise<readonly UndoneFile[] | 'running' | 'nothing-kept' | 'out-of-date'> {
     if (this.#memory.keeps(turn)) {
-      return this.#running === undefined
-        ? this.#memory.undo(turn, stamp, unsaved)
-        : Promise.resolve('running');
+      if (this.#running !== undefined) {
+        return Promise.resolve('running');
+      }
+      // Which paths it writes is not known here.
+      const span = this.#writes?.writing(this);
+      return this.#memory.undo(turn, stamp, unsaved).finally(() => span?.end());
     }
     return alone(async () => {
       const kept = await this.#keptOf(turn);
@@ -642,57 +678,70 @@ export class SnapshotChanges implements ChangeRecorder {
       // From here on paths may leave what is kept, however this ends.
       kept.stamp = newStamp();
       const done: UndoneFile[] = [];
-      for (const [at, { root, folder, store }] of this.#folders.entries()) {
-        const paths = kept.paths[at];
-        const [before, after] = [kept.before[at], kept.after[at]];
-        if (
-          paths === undefined ||
-          paths.size === 0 ||
-          before === undefined ||
-          after === undefined
-        ) {
-          continue;
-        }
-        const why = (path: string): string | undefined =>
-          !paths.has(path)
-            ? NOT_ASKED
-            : kept.foreign[at]?.has(path) === true
-              ? CHANGED_DURING
-              : open[at]?.has(path) === true
-                ? UNSAVED
-                : !uncertain && kept.uncertain[at]?.has(path) === true
-                  ? UNCERTAIN
-                  : undefined;
-        try {
-          for (const result of await store.restore(before, after, why)) {
-            const { path, state } = result;
-            if (!paths.has(path)) {
-              continue;
+      // Other conversations learn by it which paths this may write now.
+      const span = this.#writes?.writing(
+        this,
+        this.#folders.flatMap(({ root }, at) =>
+          [...(kept.paths[at] ?? [])].map((path) => join(root, path)),
+        ),
+      );
+      try {
+        for (const [at, { root, folder, store }] of this.#folders.entries()) {
+          const paths = kept.paths[at];
+          const [before, after] = [kept.before[at], kept.after[at]];
+          if (
+            paths === undefined ||
+            paths.size === 0 ||
+            before === undefined ||
+            after === undefined
+          ) {
+            continue;
+          }
+          const why = (path: string): string | undefined =>
+            !paths.has(path)
+              ? NOT_ASKED
+              : kept.foreign[at]?.has(path) === true
+                ? CHANGED_DURING
+                : open[at]?.has(path) === true
+                  ? UNSAVED
+                  : !uncertain && kept.uncertain[at]?.has(path) === true
+                    ? UNCERTAIN
+                    : undefined;
+          try {
+            for (const result of await store.restore(before, after, why)) {
+              const { path, state } = result;
+              if (!paths.has(path)) {
+                continue;
+              }
+              done.push({
+                folder,
+                path,
+                state,
+                ...(result.why === undefined ? {} : { why: result.why }),
+              });
+              const forNow =
+                state === 'left' &&
+                result.why !== undefined &&
+                (result.why === UNSAVED ||
+                  result.why === UNCERTAIN ||
+                  LEFT_FOR_NOW.has(result.why));
+              if (!forNow) {
+                paths.delete(path);
+              }
+              if (state !== 'left') {
+                // What the conversation was shown of the file holds no longer.
+                this.#ledger.forget(join(root, path));
+              }
             }
-            done.push({
-              folder,
-              path,
-              state,
-              ...(result.why === undefined ? {} : { why: result.why }),
-            });
-            const forNow =
-              state === 'left' &&
-              result.why !== undefined &&
-              (result.why === UNSAVED || result.why === UNCERTAIN || LEFT_FOR_NOW.has(result.why));
-            if (!forNow) {
-              paths.delete(path);
-            }
-            if (state !== 'left') {
-              // What the conversation was shown of the file holds no longer.
-              this.#ledger.forget(join(root, path));
+          } catch {
+            // The paths of this folder stay kept, and are answered for.
+            for (const path of paths) {
+              done.push({ folder, path, state: 'left', why: FAILED });
             }
           }
-        } catch {
-          // The paths of this folder stay kept, and are answered for.
-          for (const path of paths) {
-            done.push({ folder, path, state: 'left', why: FAILED });
-          }
         }
+      } finally {
+        span?.end();
       }
       if (this.#kept.get(turn) === kept && kept.paths.every((paths) => paths.size === 0)) {
         this.#kept.delete(turn);
