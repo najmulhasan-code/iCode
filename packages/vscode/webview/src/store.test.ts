@@ -529,6 +529,14 @@ describe('the chat list in the panel', () => {
     expect(page.state().history).toBeNull();
   });
 
+  it('opens a chat in a tab from its row, and closes the list', () => {
+    const page = withList();
+    page.store.openInTab(2);
+
+    expect(page.posted.at(-1)).toEqual({ type: 'openInTab', key: 2 });
+    expect(page.state().history).toBeNull();
+  });
+
   it('closes without opening anything, and gives the cursor back to the composer', () => {
     const page = withList();
     const before = page.state().focusComposer;

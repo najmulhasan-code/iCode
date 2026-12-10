@@ -12,6 +12,7 @@ import {
   type SubmitResult,
   type WorkingCount,
 } from './chatPanel';
+import { ChatTabs } from './chatTab';
 import { ChatViewProvider } from './chatView';
 import { latestOnly, saveKey } from './apiKeyFlow';
 import type { KeyPlace } from './keyRules';
@@ -57,6 +58,8 @@ export interface TestApi {
   chats(): ChatSummary[];
   /** Opens a chat in the panel, as picking it from the chat list does. */
   openChat(key: number): Promise<OpenResult>;
+  /** Opens a chat of the list in a tab, as its row does. */
+  openInTab(key: number): void;
   /** Deletes the saved chat of a row of the chat list, as confirming its delete does. */
   deleteChat(key: number): Promise<boolean>;
   /** Stops iCode's engine, as when it crashes. The next message starts a new one. */
@@ -206,6 +209,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let commandWrites = Promise.resolve();
   // The side view is made after the panel, and shows the count from then on.
   let showWorking: (count: WorkingCount) => void = () => undefined;
+  // The tabs are made after the panel too.
+  let tabs: ChatTabs | undefined = undefined;
   const panel = new ChatPanelController(session, {
     changes: {
       mode: readChangeMode,
@@ -265,6 +270,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
+      reveal: (port) => {
+        if (port === undefined || tabs?.reveal(port) !== true) {
+          void vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`);
+        }
+      },
+      openTab: (chat) => {
+        tabs?.open(chat);
+      },
       working: (count) => {
         showWorking(count);
       },
@@ -505,6 +518,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   showWorking = (count) => {
     chatView.setWorking(count);
   };
+  tabs = new ChatTabs(context.extensionUri, panel);
 
   context.subscriptions.push(
     log,
@@ -591,6 +605,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
+    openInTab: (key) => {
+      panel.openInTab(key);
+    },
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),
     refreshChats: async () => {
