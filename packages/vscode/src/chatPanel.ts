@@ -1578,7 +1578,14 @@ export class ChatPanelController {
         shown.returns.set(id, trimmed);
       }
       this.#recordOutcome(id, { error: reason });
-      port.post({ type: 'error', id, message: reason, withdraw: true });
+      const refused: PanelMessage = { type: 'error', id, message: reason, withdraw: true };
+      // Not after a show of another chat: that show took the message back, and
+      // a reply of that chat may run with the same number.
+      if (shown === undefined) {
+        port.post(refused);
+      } else {
+        this.#postFor(shown, refused);
+      }
     };
     if (trimmed === '') {
       refuse('The message is empty.');
@@ -1927,8 +1934,11 @@ export class ChatPanelController {
     const told =
       this.#port !== undefined && (this.#pending?.record.key ?? this.#pageKey) === record.key;
     if (lost) {
-      // The page puts the message back into its composer and says so; without the page, the record does.
-      if (told) {
+      // The page puts the message back into its composer and says so. A page
+      // that is leaving the chat reports its composer text without it, so the
+      // record keeps it apart until the chat is shown again. Without the page,
+      // the record holds it as unsent text.
+      if (told || (this.#port !== undefined && this.#pageKey === record.key)) {
         record.returns.set(id, text);
       } else {
         record.draft = joinDraft(text, record.draft);
