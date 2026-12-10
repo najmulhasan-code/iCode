@@ -419,3 +419,23 @@ describe('the end of a turn', () => {
     expect(await waiting).toBe('refuse');
   });
 });
+
+describe('a switch of the mode made for another chat', () => {
+  it('ends the acceptance of the rest of the turn and lets nothing through that waits', async () => {
+    const { decisions, shown, state } = setup('ask');
+    const first = decisions.decide(question());
+    shown[0]?.answer('rest');
+    await first;
+
+    state.mode = 'auto';
+    const waiting = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
+    decisions.restEnded();
+    state.mode = 'ask';
+    void decisions.decide(question());
+
+    // The next ordinary change is asked about again, and the marked one still waits.
+    expect(shown).toHaveLength(3);
+    shown[1]?.answer('refuse');
+    expect(await waiting).toBe('refuse');
+  });
+});

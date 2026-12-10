@@ -36,11 +36,13 @@ import {
   type ModelsNote,
   COMMAND_ANSWERS,
   type CommandAnswer,
+  type ChatActivity,
   type ChatEntry,
   type ContextState,
   type PanelMessage,
   type ReplyPart,
   type RulesLine,
+  type RunningNote,
   type ThinkingNote,
   type ToolStep,
   textOf,
@@ -54,6 +56,7 @@ import { KEY_PLACES, type KeyPlace, MAX_ADDRESS } from './keyRules';
 const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
+  type ChatLine,
   ConversationLostError,
   type ConversationRef,
   SavedChatInUseError,
@@ -83,15 +86,11 @@ export interface PanelPort {
 
 /** The part of a chat session the panel uses. */
 export interface ChatBackend {
-  send(
-    text: string,
-    onText: (text: string) => void,
-    onThinking?: (step: ThinkingStep) => void,
-    onTool?: (step: ToolStep) => void,
-    onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
-    onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
-  ): Promise<ReplyEnd>;
-  cancel(): void;
+  /**
+   * A chat of its own, which writes its replies beside those of the other
+   * chats: in a conversation of the engine, or one its first message begins.
+   */
+  chat(conversation?: ConversationRef): ChatLine;
   /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
   listSaved?(): Promise<ChatsListResult | undefined>;
   /** Deletes a saved chat. */
@@ -112,8 +111,6 @@ export interface ChatBackend {
     unsaved: (root: string, path: string) => boolean,
     uncertain: boolean,
   ): Promise<ChatUndoResult>;
-  setAside(): Promise<ConversationRef | undefined>;
-  resume(conversation: ConversationRef | undefined): Promise<void>;
 }
 
 /** A chat as the chat list shows it. */
@@ -130,6 +127,14 @@ export interface ChatSummary {
   readonly lost: boolean;
   /** A saved chat, not the current one, that may be deleted. */
   readonly deletable?: boolean;
+  /** Set while a reply of the chat is being written, or waits for the person. */
+  readonly state?: ChatActivity;
+}
+
+/** How many chats of the window are writing a reply, and how many of them wait for the person. */
+export interface WorkingCount {
+  readonly working: number;
+  readonly waiting: number;
 }
 
 /** What starting a new chat did. `empty`: the current chat was empty, so nothing changed. */
@@ -151,6 +156,8 @@ export interface PanelActions {
   openFile?(root: string, path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
+  /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
+  working?(count: WorkingCount): void;
   /**
    * What the list of saved keys above the message box asks for. A page
    * names a saved key only by its id. A new key comes from the form of the
@@ -212,14 +219,31 @@ export interface ChangeSettings {
   };
 }
 
-/** The request that is running: who asked, and the way to its waiting changes. */
-interface ActiveRequest {
-  readonly port: PanelPort;
+/**
+ * The reply a chat is writing: what it has come to, for a page that shows
+ * the chat later, and the way to its waiting changes.
+ */
+interface RunningReply {
   readonly id: number;
+  /** The message it answers. */
+  readonly text: string;
+  /** When it was accepted, on the clock that only moves forward. */
+  readonly started: number;
+  /** The reply so far in the order things happened: its text and its tool requests. */
+  parts: readonly ReplyPart[];
+  /**
+   * The model's thinking, block by block in the order it started. Each
+   * block starts once and ends once.
+   */
+  readonly blocks: Map<number, { summary: string; from: number; elapsedMs?: number }>;
+  /** Whether a change or a command of the reply waits for the person. */
+  readonly waiting: () => boolean;
   /** The person's answer to the change or the command of one tool request. */
   readonly answer: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
-  /** The person switched the mode. */
+  /** The person switched the mode in this chat. */
   readonly modeChanged: () => void;
+  /** The mode was switched elsewhere: only the acceptance of the rest of the turn ends. */
+  readonly restEnded: () => void;
   /** Nothing more is accepted for this request. */
   readonly end: () => void;
 }
@@ -240,8 +264,14 @@ interface ChatRecord {
    * page reports that it put the text back into the composer.
    */
   readonly returns: Map<number, string>;
-  /** The core's conversation, while the chat is not the current one. */
-  conversation: ConversationRef | undefined;
+  /** The chat's own line to the engine, with its conversation once it has one. */
+  line: ChatLine;
+  /** The reply that is being written, while one is. */
+  running: RunningReply | undefined;
+  /** Settles when the reply that was written last has ended and been recorded. */
+  done: Promise<void>;
+  /** What the page and the editor were last told the chat is doing. */
+  told?: ChatActivity | undefined;
   lastUsed: number;
   /** The host the last message of the chat went to. */
   sentTo?: string;
@@ -377,8 +407,12 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
 
 /**
  * The logic behind the chat panel, without the editor: it accepts requests
- * from the page, runs them one at a time, and sends each piece and each
- * outcome back to the page that asked.
+ * from the page, runs them, one at a time in each chat, and sends each piece
+ * and each outcome to the page while it shows that chat. A reply goes on
+ * when the page shows another chat or goes away; a page that shows its chat
+ * again is given what the reply has come to, and goes on showing it. Only
+ * the person stops a reply: from the page, from the chat's row in the list,
+ * or by deleting the chat.
  *
  * It keeps every chat of this window: what each one shows, its unsent text,
  * and its conversation in the core. The page only draws the chat it is told
@@ -410,7 +444,11 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  *
  * Changes to files are decided here, one set of decisions for each request,
  * which ends with the request on every way it ends. Until changes are set
- * up, the mode is the one that asks, and no file counts as unsaved.
+ * up, the mode is the one that asks, and no file counts as unsaved. The
+ * mode is one for the window. A switch from the page lets through what
+ * waits only in the chat it shows; in every chat, an acceptance of the rest
+ * of a turn ends with any switch. A question that waits is never answered
+ * for the person, also while no page shows its chat.
  */
 export class ChatPanelController {
   readonly #chat: ChatBackend;
@@ -419,11 +457,8 @@ export class ChatPanelController {
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
   #port: PanelPort | undefined;
-  #active: ActiveRequest | undefined;
   readonly #changes: ChangeSettings | undefined;
   #mode: ChangeMode;
-  /** Settles when the running request has ended and been recorded. */
-  #activeDone: Promise<void> = Promise.resolve();
   readonly #outcomes = new Map<number, ChatOutcome>();
   readonly #tokenByRequest = new Map<number, number>();
   /** Stops waiting for a display report, by request. */
@@ -445,7 +480,7 @@ export class ChatPanelController {
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
-  /** The chat the core's current conversation belongs to. */
+  /** The chat the window shows, or shows once a page is open. */
   #current: ChatRecord;
   /** The chat the open page has confirmed it shows. */
   #pageKey: number | undefined;
@@ -498,9 +533,8 @@ export class ChatPanelController {
   }
 
   /**
-   * A page has opened. A reply still being written for an earlier page is
-   * stopped, and the page is shown the current chat once that reply has
-   * ended and been recorded.
+   * A page has opened. It is shown the current chat, with the reply that
+   * chat is writing, if any.
    */
   attach(port: PanelPort): void {
     this.detach();
@@ -526,7 +560,6 @@ export class ChatPanelController {
       }
     }
     void this.#serialize(async () => {
-      await this.#activeDone;
       if (this.#port === port) {
         await this.#show(port, this.#current, false);
       }
@@ -537,7 +570,7 @@ export class ChatPanelController {
     }).catch(() => undefined);
   }
 
-  /** The page is gone. Its reply is stopped, and nothing more is sent to it. */
+  /** The page is gone. Nothing more is sent to it. The replies being written go on. */
   detach(port?: PanelPort): void {
     if (port !== undefined && port !== this.#port) {
       return;
@@ -548,7 +581,6 @@ export class ChatPanelController {
       this.#models = undefined;
       this.#actions?.models?.close();
     }
-    this.#stop();
     this.#port = undefined;
     this.#pageKey = undefined;
     // A switch waiting for this page goes on without it.
@@ -579,28 +611,43 @@ export class ChatPanelController {
       return;
     }
     if (message.type === 'cancel') {
-      if (this.#active?.port === port) {
-        this.#stop();
+      // Only the reply of the chat the page shows.
+      const record =
+        typeof message.chat === 'number' && message.chat === this.#pageKey
+          ? this.#records.get(message.chat)
+          : undefined;
+      if (record !== undefined) {
+        this.#stop(record);
+      }
+    } else if (message.type === 'stopChat' && typeof message.key === 'number') {
+      // From the chat's row in the list.
+      const record = this.#records.get(message.key);
+      if (record !== undefined) {
+        this.#stop(record);
       }
     } else if (message.type === 'decide') {
-      // The answer to a change counts only for the request that is running,
-      // from the page it runs for. Any other is too late or not the person's.
+      // The answer to a change counts only for the reply that is running in
+      // the chat the page shows. Any other is too late or not the person's.
       const { id, call, answer } = message;
-      const active = this.#active;
+      const running =
+        this.#pageKey === undefined ? undefined : this.#records.get(this.#pageKey)?.running;
       const known = [...CHANGE_ANSWERS, ...COMMAND_ANSWERS].find((one) => one === answer);
       if (
-        active?.port === port &&
-        active.id === id &&
+        running !== undefined &&
+        running.id === id &&
         typeof call === 'number' &&
         known !== undefined
       ) {
-        active.answer(call, known);
+        running.answer(call, known);
       }
     } else if (message.type === 'mode') {
       const mode = CHANGE_MODES.find((one) => one === message.mode);
       if (mode !== undefined) {
         this.#changes?.keepMode(mode);
-        this.#switchMode(mode);
+        this.#switchMode(
+          mode,
+          this.#pageKey === undefined ? undefined : this.#records.get(this.#pageKey),
+        );
       }
     } else if (message.type === 'saveKey') {
       const { key, address, name } = message;
@@ -783,17 +830,27 @@ export class ChatPanelController {
   /**
    * The person's settings name another mode. A mode that is the same as
    * now changes nothing: it is the settings saying what the panel was told.
+   * It counts for every change from now on, and lets nothing through that waits.
    */
   setMode(mode: ChangeMode): void {
     if (mode !== this.#mode) {
-      this.#switchMode(mode);
+      this.#switchMode(mode, undefined);
     }
   }
 
-  /** A switch of the mode counts at once, also for the changes that wait. */
-  #switchMode(mode: ChangeMode): void {
+  /**
+   * A switch of the mode counts at once in every chat. In the chat it was
+   * made in, it counts for the changes that wait too.
+   */
+  #switchMode(mode: ChangeMode, madeIn: ChatRecord | undefined): void {
     this.#mode = mode;
-    this.#active?.modeChanged();
+    for (const record of this.#records.values()) {
+      if (record === madeIn) {
+        record.running?.modeChanged();
+      } else {
+        record.running?.restEnded();
+      }
+    }
     this.#port?.post({ type: 'mode', mode });
   }
 
@@ -811,7 +868,7 @@ export class ChatPanelController {
       note === undefined ||
       note.state === 'discarded' ||
       note.final === true ||
-      this.#active !== undefined ||
+      record.running !== undefined ||
       this.#switching > 0 ||
       this.#discarding
       ? undefined
@@ -962,9 +1019,47 @@ export class ChatPanelController {
 
   /** Tells the page what became of the changes of a reply, when it shows that chat. */
   #tellChanges(record: ChatRecord, changes: ChangesNote): void {
-    if (this.#pageKey === record.key) {
-      this.#port?.post({ type: 'changes', chat: record.key, changes });
+    this.#postFor(record, { type: 'changes', chat: record.key, changes });
+  }
+
+  /**
+   * Posts a message about a chat to the page while it shows that chat, or
+   * will show it once it reads the message: the page reads them in order.
+   */
+  #postFor(record: ChatRecord, message: PanelMessage): void {
+    if ((this.#pending?.record.key ?? this.#pageKey) === record.key) {
+      this.#port?.post(message);
     }
+  }
+
+  /** What a chat is doing now. */
+  #activityOf(record: ChatRecord): ChatActivity | undefined {
+    const { running } = record;
+    return running === undefined ? undefined : running.waiting() ? 'waiting' : 'working';
+  }
+
+  /** Tells the page and the editor what a chat is doing, when that changed. */
+  #tellActivity(record: ChatRecord): void {
+    const state = this.#activityOf(record);
+    if (state === record.told) {
+      return;
+    }
+    record.told = state;
+    this.#port?.post({
+      type: 'chatState',
+      key: record.key,
+      ...(state === undefined ? {} : { state }),
+    });
+    let working = 0;
+    let waiting = 0;
+    for (const one of this.#records.values()) {
+      if (one.told === 'working') {
+        working += 1;
+      } else if (one.told === 'waiting') {
+        waiting += 1;
+      }
+    }
+    this.#actions?.working?.({ working: working + waiting, waiting });
   }
 
   /**
@@ -989,11 +1084,11 @@ export class ChatPanelController {
     record.asked.clear();
   }
 
-  /** Stops the running request. Its waiting changes are refused first. */
-  #stop(): void {
-    if (this.#active !== undefined) {
-      this.#active.end();
-      this.#chat.cancel();
+  /** Stops the reply a chat is writing. Its waiting changes are refused first. */
+  #stop(record: ChatRecord): void {
+    if (record.running !== undefined) {
+      record.running.end();
+      record.line.cancel();
     }
   }
 
@@ -1020,10 +1115,9 @@ export class ChatPanelController {
   }
 
   /**
-   * Starts a new chat. A reply being written is stopped first, and the new
-   * chat begins once it has ended. The previous chat stays in the list. When
-   * the previous chat can no longer be continued, its unsent text moves to
-   * the new chat.
+   * Starts a new chat. The previous chat stays in the list, and a reply it
+   * is writing goes on. When the previous chat can no longer be continued,
+   * its unsent text moves to the new chat.
    */
   newChat(): Promise<NewChatResult> {
     return this.#serialize(async (): Promise<NewChatResult> => {
@@ -1032,9 +1126,7 @@ export class ChatPanelController {
         port?.post({ type: 'focus' });
         return 'empty';
       }
-      await this.#stopActive();
       const previous = this.#current;
-      previous.conversation = await this.#chat.setAside();
       this.#current = this.#create();
       if (port !== undefined && this.#port === port) {
         await this.#show(port, this.#current, previous.lost);
@@ -1049,9 +1141,9 @@ export class ChatPanelController {
   }
 
   /**
-   * Opens a chat from the list. A reply being written is stopped first. A
-   * saved chat that is not a chat of this window is opened from the engine
-   * and becomes one.
+   * Opens a chat from the list. A reply being written in the chat that was
+   * shown goes on. A saved chat that is not a chat of this window is opened
+   * from the engine and becomes one.
    */
   open(key: number): Promise<OpenResult> {
     return this.#serialize(async (): Promise<OpenResult> => {
@@ -1072,18 +1164,6 @@ export class ChatPanelController {
         port?.post({ type: 'focus' });
         return 'current';
       }
-      await this.#stopActive();
-      const previous = this.#current;
-      previous.conversation = await this.#chat.setAside();
-      try {
-        await this.#chat.resume(target.conversation);
-      } catch (error) {
-        // The core's conversation and the shown chat must stay together.
-        await this.#chat.resume(previous.conversation);
-        previous.conversation = undefined;
-        throw error;
-      }
-      target.conversation = undefined;
       target.lastUsed = this.#now();
       this.#current = target;
       // Without the page that asked, the next page shows this chat.
@@ -1113,23 +1193,14 @@ export class ChatPanelController {
       throw error;
     }
     const { conversation, opened } = found;
-    await this.#stopActive();
-    const previous = this.#current;
-    previous.conversation = await this.#chat.setAside();
-    try {
-      await this.#chat.resume(conversation);
-    } catch (error) {
-      // The shown chat and the engine's conversation stay together.
-      await this.#chat.resume(previous.conversation);
-      previous.conversation = undefined;
-      throw error;
-    }
     const record: ChatRecord = {
       key,
       entries: chatEntriesOf(opened.entries),
       draft: '',
       returns: new Map(),
-      conversation: undefined,
+      line: this.#chat.chat(conversation),
+      running: undefined,
+      done: Promise.resolve(),
       lastUsed: this.#now(),
       lost: false,
       context: opened.context === undefined ? undefined : { kind: 'known', ...opened.context },
@@ -1150,8 +1221,8 @@ export class ChatPanelController {
 
   /**
    * Deletes the saved chat of a row of the list: a saved chat, or a chat of
-   * this window that is saved and is not the current one. Its row goes.
-   * Gives whether there was such a chat.
+   * this window that is saved and is not the current one. Its row goes. A
+   * reply it is writing is stopped first. Gives whether there was such a chat.
    *
    * @throws ChatError when the engine could not delete it.
    */
@@ -1173,6 +1244,12 @@ export class ChatPanelController {
       if (holder === this.#current) {
         throw new ChatError('The chat that is shown cannot be deleted. Open another chat first.');
       }
+      for (const one of new Set([record, holder])) {
+        if (one !== undefined) {
+          this.#stop(one);
+          await one.done;
+        }
+      }
       await this.#chat.deleteSaved(chatId);
       this.#saved.delete(key);
       this.#savedKeys.delete(chatId);
@@ -1187,9 +1264,8 @@ export class ChatPanelController {
 
   /**
    * A saved chat that is already a chat of this window, whose saved id the
-   * panel had not heard yet, as during its first reply: its row goes, and
-   * that chat is shown. A chat set aside holds its conversation; the
-   * current one is the only other place it can be.
+   * panel had not heard yet: its row goes, and that chat is shown. It is
+   * found by its conversation.
    */
   async #openInWindow(
     port: PanelPort | undefined,
@@ -1199,18 +1275,14 @@ export class ChatPanelController {
   ): Promise<OpenResult> {
     this.#saved.delete(row);
     const holder =
-      [...this.#records.values()].find((record) => record.conversation?.id === conversationId) ??
-      this.#current;
+      [...this.#records.values()].find(
+        (record) => record.line.conversation?.id === conversationId,
+      ) ?? this.#current;
     holder.savedId = chatId;
     if (holder === this.#current) {
       port?.post({ type: 'focus' });
       return 'current';
     }
-    await this.#stopActive();
-    const previous = this.#current;
-    previous.conversation = await this.#chat.setAside();
-    await this.#chat.resume(holder.conversation);
-    holder.conversation = undefined;
     holder.lastUsed = this.#now();
     this.#current = holder;
     if (port !== undefined && this.#port === port) {
@@ -1295,6 +1367,7 @@ export class ChatPanelController {
         .filter((record) => record.entries.length > 0 || fullDraft(record).trim() !== '')
         .map((record): ChatSummary => {
           const first = record.entries.find((entry) => entry.kind === 'user');
+          const state = this.#activityOf(record);
           return {
             key: record.key,
             text: first?.text ?? fullDraft(record),
@@ -1305,6 +1378,7 @@ export class ChatPanelController {
             ...(record !== this.#current && record.savedId !== undefined
               ? { deletable: true }
               : {}),
+            ...(state === undefined ? {} : { state }),
           };
         })
         .concat(saved)
@@ -1341,7 +1415,9 @@ export class ChatPanelController {
       entries: [],
       draft: '',
       returns: new Map(),
-      conversation: undefined,
+      line: this.#chat.chat(),
+      running: undefined,
+      done: Promise.resolve(),
       lastUsed: this.#now(),
       lost: false,
       context: undefined,
@@ -1371,6 +1447,10 @@ export class ChatPanelController {
     this.#nextSeq += 1;
     // The page is given the whole text, so from now on the page holds it.
     foldReturns(record);
+    // A reply of the chat the page leaves goes on: the message the page waits for there was taken.
+    const left = this.#pageKey === undefined ? undefined : this.#records.get(this.#pageKey);
+    const leftRunning = left?.running?.id;
+    const running = record.running === undefined ? undefined : this.#runningNote(record.running);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this.#pending?.seq === seq && this.#port === port) {
@@ -1383,14 +1463,32 @@ export class ChatPanelController {
         type: 'show',
         seq,
         key: record.key,
-        entries: [...record.entries],
+        // The message of a reply being written is the page's to draw, with the reply.
+        entries: running === undefined ? [...record.entries] : record.entries.slice(0, -1),
         draft: record.draft,
         carry,
         ...(record.context === undefined ? {} : { context: record.context }),
         ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
         ...this.#rulesOf(record),
+        ...(running === undefined ? {} : { running }),
+        ...(leftRunning === undefined ? {} : { leftRunning }),
       });
     });
+  }
+
+  /** What a reply being written has come to, for a page that shows its chat. */
+  #runningNote(running: RunningReply): RunningNote {
+    return {
+      id: running.id,
+      text: running.text,
+      parts: running.parts,
+      thinking: [...running.blocks].map(([block, one]) => ({
+        block,
+        summary: one.summary,
+        ...(one.elapsedMs === undefined ? {} : { elapsedMs: one.elapsedMs }),
+      })),
+      elapsedMs: Math.max(0, Math.floor(this.#elapsed() - running.started)),
+    };
   }
 
   /** The page confirms a switch, with the final unsent text of the chat it left. */
@@ -1457,12 +1555,6 @@ export class ChatPanelController {
     return result;
   }
 
-  /** Stops the running request, if any, and waits until it has been recorded. */
-  async #stopActive(): Promise<void> {
-    this.#stop();
-    await this.#activeDone;
-  }
-
   #handleSend(port: PanelPort, message: Record<string, unknown>): void {
     const { id, text, token, chat, draft } = message;
     if (typeof id !== 'number' || typeof text !== 'string') {
@@ -1490,7 +1582,7 @@ export class ChatPanelController {
     };
     if (trimmed === '') {
       refuse('The message is empty.');
-    } else if (this.#active !== undefined) {
+    } else if (shown?.running !== undefined) {
       refuse('A reply is still being written. Wait for it or stop it first.');
     } else if (this.#switching > 0) {
       refuse('The chat is being switched. Send the message again in a moment.');
@@ -1518,30 +1610,28 @@ export class ChatPanelController {
       }
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
-      this.#activeDone = this.#run(port, id, trimmed, record, this.#elapsed());
+      record.done = this.#run(id, trimmed, record, this.#elapsed());
     }
   }
 
-  /** Runs one request and records it in the chat it was sent in, whatever happens to the page. */
-  async #run(
-    port: PanelPort,
-    id: number,
-    text: string,
-    record: ChatRecord,
-    started: number,
-  ): Promise<void> {
-    // Pieces and the outcome go only to the page that asked, while it is still open.
+  /**
+   * Runs one request and records it in the chat it was sent in, whatever
+   * happens to the page. Its pieces and its outcome go to the page while
+   * it shows that chat.
+   */
+  async #run(id: number, text: string, record: ChatRecord, started: number): Promise<void> {
     const post = (message: PanelMessage): void => {
-      if (this.#port === port) {
-        port.post(message);
-      }
+      this.#postFor(record, message);
     };
-    // The reply in the order things happened: its text and its tool requests.
-    let parts: readonly ReplyPart[] = [];
     // The changes the person is asked about now, by tool request.
     const asked = new Map<
       number,
       { readonly question: ChangeQuestion; readonly give: (answer: ChangeAnswer) => void }
+    >();
+    // The commands the person is asked about now, by tool request.
+    const askedCommands = new Map<
+      number,
+      { readonly question: CommandQuestion; readonly give: (answer: CommandAnswer) => void }
     >();
     /** Whether a change was shown as one that waits. */
     const shown = new Set<number>();
@@ -1555,8 +1645,9 @@ export class ChatPanelController {
         waiting,
         must: alwaysAsked(question),
       };
-      parts = withTool(parts, step);
+      running.parts = withTool(running.parts, step);
       post({ type: 'tool', id, ...step });
+      this.#tellActivity(record);
     };
     const decisions = new TurnChangeDecisions({
       mode: () => this.#mode,
@@ -1583,11 +1674,6 @@ export class ChatPanelController {
       }
       return decision;
     };
-    // The commands the person is asked about now, by tool request.
-    const askedCommands = new Map<
-      number,
-      { readonly question: CommandQuestion; readonly give: (answer: CommandAnswer) => void }
-    >();
     const noteCommand = (question: CommandQuestion, waiting: boolean): void => {
       const allowing = partsToAllow(question) ?? [];
       const step: ToolStep = {
@@ -1599,8 +1685,9 @@ export class ChatPanelController {
         always: allowing.length > 0,
         ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
       };
-      parts = withTool(parts, step);
+      running.parts = withTool(running.parts, step);
       post({ type: 'tool', id, ...step });
+      this.#tellActivity(record);
     };
     const commandDecisions = new TurnCommandDecisions({
       allowed: (root) => this.#changes?.commands?.allowed(root) ?? [],
@@ -1625,9 +1712,14 @@ export class ChatPanelController {
       decisions.end();
       commandDecisions.end();
     };
-    this.#active = {
-      port,
+    // Read by the steps above only once the reply runs.
+    const running: RunningReply = {
       id,
+      text,
+      started,
+      parts: [],
+      blocks: new Map(),
+      waiting: () => asked.size > 0 || askedCommands.size > 0,
       answer: (call, answer) => {
         const waits = asked.get(call);
         if (waits !== undefined) {
@@ -1651,11 +1743,18 @@ export class ChatPanelController {
       modeChanged: () => {
         decisions.modeChanged();
       },
+      restEnded: () => {
+        decisions.restEnded();
+      },
       end,
     };
+    record.running = running;
+    this.#tellActivity(record);
+    const { blocks } = running;
     let reply = '';
     /** The parts, for a reply in which a tool was asked for. */
-    const steps = (): { parts?: readonly ReplyPart[] } => (usedTools(parts) ? { parts } : {});
+    const steps = (): { parts?: readonly ReplyPart[] } =>
+      usedTools(running.parts) ? { parts: running.parts } : {};
     /** The note of what the reply changed in the files, kept with the turn it can be discarded by. */
     const changed = (
       turn: TurnRef | undefined,
@@ -1685,12 +1784,10 @@ export class ChatPanelController {
     const measure = (): void => {
       elapsedMs = since(started);
     };
-    // The model's thinking, block by block in the order it started. Each block
-    // starts once and ends once; anything late or out of order is ignored.
-    // The core measures and reports all of this with its answer. What is
-    // gathered here is used only when no answer of the core arrives, as when
-    // it stops in the middle of a reply.
-    const blocks = new Map<number, { summary: string; from: number; elapsedMs?: number }>();
+    // Anything late or out of order in the thinking is ignored. The core
+    // measures and reports all of this with its answer. What is gathered
+    // here is used only when no answer of the core arrives, as when it
+    // stops in the middle of a reply.
     const onThinking = (step: ThinkingStep): void => {
       const block = blocks.get(step.block);
       if (step.step === 'start') {
@@ -1734,20 +1831,24 @@ export class ChatPanelController {
     try {
       let ended: ReplyEnd;
       try {
-        ended = await this.#chat.send(
+        ended = await record.line.send(
           text,
           (piece) => {
-            parts = withText(parts, piece);
-            reply = textOf(parts);
+            running.parts = withText(running.parts, piece);
+            reply = textOf(running.parts);
             post({ type: 'text', id, text: piece });
           },
           onThinking,
           (step) => {
-            parts = withTool(parts, step);
+            running.parts = withTool(running.parts, step);
             post({ type: 'tool', id, ...step });
           },
           onChange,
           onCommand,
+          (chatId) => {
+            // Known from the start of the turn, so the list shows the chat once.
+            record.savedId = chatId;
+          },
         );
       } finally {
         // On every way the request ends, no change waits any longer.
@@ -1807,14 +1908,9 @@ export class ChatPanelController {
         record.lost = true;
         record.entries.pop();
         record.entries.push({ kind: 'error', text: message });
-        if (this.#port === port) {
-          record.returns.set(id, text);
-        } else {
-          record.draft = joinDraft(text, record.draft);
-        }
       } else {
         // What was written, thought and done before the failure stays readable.
-        if (reply !== '' || notes.thinking !== undefined || usedTools(parts)) {
+        if (reply !== '' || notes.thinking !== undefined || usedTools(running.parts)) {
           kept =
             error instanceof ChatError
               ? changed(error.turn, error.changes)
@@ -1824,9 +1920,21 @@ export class ChatPanelController {
         record.entries.push({ kind: 'error', text: message, elapsedMs });
       }
     }
-    this.#active = undefined;
+    record.running = undefined;
     record.lastUsed = this.#now();
-    if (this.#port !== port) {
+    this.#tellActivity(record);
+    // The page shows the chat, or will once it reads this: it is told how the reply ended.
+    const told =
+      this.#port !== undefined && (this.#pending?.record.key ?? this.#pageKey) === record.key;
+    if (lost) {
+      // The page puts the message back into its composer and says so; without the page, the record does.
+      if (told) {
+        record.returns.set(id, text);
+      } else {
+        record.draft = joinDraft(text, record.draft);
+      }
+    }
+    if (!told) {
       return;
     }
     this.#recordOutcome(id, outcome);

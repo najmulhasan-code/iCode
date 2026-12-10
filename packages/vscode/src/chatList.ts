@@ -49,5 +49,6 @@ export function chatListItems(chats: readonly ChatSummary[], now: number): ChatL
     title: chatTitle(chat),
     description: chatDescription(chat, now),
     ...(chat.deletable === true ? { deletable: true as const } : {}),
+    ...(chat.state === undefined ? {} : { state: chat.state }),
   }));
 }
