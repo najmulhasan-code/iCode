@@ -10,6 +10,7 @@ import {
   type NewChatResult,
   type OpenResult,
   type SubmitResult,
+  type WorkingCount,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
 import { latestOnly, saveKey } from './apiKeyFlow';
@@ -203,6 +204,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // command out of them takes it back.
   const allowedHere = new Map<string, (readonly string[])[]>();
   let commandWrites = Promise.resolve();
+  // The side view is made after the panel, and shows the count from then on.
+  let showWorking: (count: WorkingCount) => void = () => undefined;
   const panel = new ChatPanelController(session, {
     changes: {
       mode: readChangeMode,
@@ -262,6 +265,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
+      working: (count) => {
+        showWorking(count);
+      },
       keys: {
         save: (key, place, address, name) => {
           saveTyped(key, place, address, name);
@@ -496,6 +502,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }
   });
   const chatView = new ChatViewProvider(context.extensionUri, panel);
+  showWorking = (count) => {
+    chatView.setWorking(count);
+  };
 
   context.subscriptions.push(
     log,

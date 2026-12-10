@@ -440,11 +440,13 @@ describe('the chat page', () => {
 
   it('asks the extension to stop and to open a link', () => {
     const page = open();
+    page.show(3);
+    page.posted.length = 0;
     page.store.stop();
     page.store.openLink('https://example.com/');
 
     expect(page.posted).toEqual([
-      { type: 'cancel' },
+      { type: 'cancel', chat: 3 },
       { type: 'openLink', url: 'https://example.com/' },
     ]);
   });
@@ -950,5 +952,71 @@ describe('what a reply changed in the files', () => {
     page.store.confirmDiscard(4, false);
 
     expect(page.posted).toHaveLength(before);
+  });
+});
+
+describe('a chat that writes a reply while the page shows another', () => {
+  it('goes on being written: the page lets go of the message, and shows the reply again with its chat', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('topic A');
+    page.store.receive({ type: 'text', id, text: 'part ' });
+
+    page.store.receive({
+      type: 'show',
+      seq: 10,
+      key: 2,
+      entries: [],
+      draft: '',
+      carry: false,
+      leftRunning: id,
+    });
+    // Not taken back into the composer: it was sent.
+    expect(page.state().pending).toBeNull();
+    expect(page.state().draft).toBe('');
+    expect(page.posted.at(-1)).toMatchObject({ type: 'switched', left: { key: 1, returned: [] } });
+
+    page.store.receive({
+      type: 'show',
+      seq: 11,
+      key: 1,
+      entries: [{ kind: 'user', text: 'topic A' }],
+      draft: '',
+      carry: false,
+      running: {
+        id,
+        text: 'topic A',
+        parts: [{ kind: 'text', text: 'part ' }],
+        thinking: [],
+        elapsedMs: 0,
+      },
+    });
+    page.store.receive({ type: 'text', id, text: 'two' });
+    page.store.receive({ type: 'end', id, stopReason: 'end' });
+    expect(page.state().pending).toBeNull();
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', text: 'part two' });
+    // The next message takes a number of its own.
+    expect(page.send('more').id).toBeGreaterThan(id);
+  });
+
+  it('shows its state in its row while the list is open, and is stopped from there', () => {
+    const page = open();
+    page.show(1);
+    page.store.receive({
+      type: 'history',
+      items: [{ key: 4, title: 'topic A', description: 'just now' }],
+    });
+    page.store.receive({ type: 'chatState', key: 4, state: 'waiting' });
+    expect(page.state().history?.items[0]?.state).toBe('waiting');
+    expect(page.state().history?.matching[0]?.state).toBe('waiting');
+    page.store.receive({ type: 'chatState', key: 4 });
+    expect(page.state().history?.items[0]?.state).toBeUndefined();
+
+    page.store.stopChat(4);
+    page.store.stop();
+    expect(page.posted.slice(-2)).toEqual([
+      { type: 'stopChat', key: 4 },
+      { type: 'cancel', chat: 1 },
+    ]);
   });
 });

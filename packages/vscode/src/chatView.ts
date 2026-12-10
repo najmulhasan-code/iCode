@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ChatPanelController } from './chatPanel';
+import type { ChatPanelController, WorkingCount } from './chatPanel';
 import { PageLoads } from './pageLoads';
 
 /**
@@ -19,13 +19,44 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   readonly #pageUri: vscode.Uri;
   readonly #controller: ChatPanelController;
+  #view: vscode.WebviewView | undefined;
+  #working: WorkingCount = { working: 0, waiting: 0 };
 
   constructor(extensionUri: vscode.Uri, controller: ChatPanelController) {
     this.#pageUri = vscode.Uri.joinPath(extensionUri, 'dist', 'webview');
     this.#controller = controller;
   }
 
+  /**
+   * Shows on the view's icon how many chats write a reply, so it is seen
+   * while the view is hidden, with how many of them wait for the person.
+   */
+  setWorking(count: WorkingCount): void {
+    this.#working = count;
+    this.#showWorking();
+  }
+
+  #showWorking(): void {
+    if (this.#view === undefined) {
+      return;
+    }
+    const { working, waiting } = this.#working;
+    const chats = (count: number): string => `${String(count)} chat${count === 1 ? '' : 's'}`;
+    this.#view.badge =
+      working === 0
+        ? undefined
+        : {
+            value: working,
+            tooltip:
+              waiting === 0
+                ? `${chats(working)} working`
+                : `${chats(working)} working, ${String(waiting)} waiting for you`,
+          };
+  }
+
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.#view = view;
+    this.#showWorking();
     const { webview } = view;
     webview.options = {
       enableScripts: true,
@@ -47,6 +78,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       loads.receive(message);
     });
     view.onDidDispose(() => {
+      if (this.#view === view) {
+        this.#view = undefined;
+      }
       loads.dispose();
     });
     loads.load();

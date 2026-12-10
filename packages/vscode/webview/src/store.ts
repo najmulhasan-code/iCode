@@ -1,4 +1,5 @@
 import {
+  CHAT_ACTIVITIES,
   CHANGE_MODES,
   type ChangeAnswer,
   type CommandAnswer,
@@ -17,6 +18,7 @@ import {
   isModelsNote,
   type PanelMessage,
   type ReplyPart,
+  type RunningNote,
   type RulesLine,
   type ThinkingNote,
   textOf,
@@ -295,6 +297,9 @@ export class ChatStore {
       case 'history':
         this.#openHistory(data.items);
         return;
+      case 'chatState':
+        this.#noteChatState(data.key, data.state);
+        return;
       case 'focus':
         if (this.#state.history === null) {
           this.#set({ focusComposer: this.#state.focusComposer + 1 });
@@ -383,9 +388,17 @@ export class ChatStore {
     return this.#submit(this.#state.draft, undefined, true);
   }
 
-  /** The person pressed Stop. */
+  /** The person pressed Stop. It stops the reply of the chat shown. */
   stop(): void {
-    this.#post({ type: 'cancel' });
+    const { chatKey } = this.#state;
+    if (chatKey !== null) {
+      this.#post({ type: 'cancel', chat: chatKey });
+    }
+  }
+
+  /** The person stopped a chat from its row in the list. */
+  stopChat(key: number): void {
+    this.#post({ type: 'stopChat', key });
   }
 
   /** The person answered the change or the command that a tool request of the running reply waits with. */
@@ -816,7 +829,12 @@ export class ChatStore {
     this.#abandonOutcomes();
     // A switch always ends on the chat itself.
     this.#set({ history: null });
-    this.#withdrawPending();
+    if (this.#state.pending !== null && this.#state.pending.id === data.leftRunning) {
+      // The reply goes on in the chat the page leaves, and is shown again with it.
+      this.#set({ pending: null });
+    } else {
+      this.#withdrawPending();
+    }
     const { chatKey, draft } = this.#state;
     // The final unsent text of the chat this page leaves.
     const left = chatKey === null ? null : { key: chatKey, draft, returned: this.#returned };
@@ -829,7 +847,57 @@ export class ChatStore {
       context: data.context ?? null,
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
+      pending: this.#runningOf(data.running),
       focusComposer: this.#state.focusComposer + 1,
+    });
+  }
+
+  /** A reply the chat shown is writing, as far as it has come, to go on showing. */
+  #runningOf(running: RunningNote | undefined): Pending | null {
+    if (
+      running === undefined ||
+      !isCount(running.id) ||
+      typeof running.text !== 'string' ||
+      !Array.isArray(running.parts) ||
+      !Array.isArray(running.thinking) ||
+      !isCount(running.elapsedMs)
+    ) {
+      return null;
+    }
+    // The page's next message takes a number of its own.
+    this.#nextId = Math.max(this.#nextId, running.id + 1);
+    return {
+      id: running.id,
+      text: running.text,
+      reply: textOf(running.parts),
+      startedAt: this.#clock() - running.elapsedMs,
+      thinking: running.thinking,
+      parts: running.parts,
+    };
+  }
+
+  /** What a chat of the list is doing now. */
+  #noteChatState(key: number, state: unknown): void {
+    const { history } = this.#state;
+    if (history === null) {
+      return;
+    }
+    const known = CHAT_ACTIVITIES.find((one) => one === state);
+    const update = (items: readonly ChatListItem[]): readonly ChatListItem[] =>
+      items.map((item) => {
+        if (item.key !== key) {
+          return item;
+        }
+        const idle: ChatListItem = {
+          key: item.key,
+          title: item.title,
+          description: item.description,
+          ...(item.deletable === true ? { deletable: true as const } : {}),
+        };
+        return known === undefined ? idle : { ...idle, state: known };
+      });
+    this.#set({
+      history: { ...history, items: update(history.items), matching: update(history.matching) },
     });
   }
 
