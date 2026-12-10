@@ -3469,4 +3469,22 @@ describe('chats in tabs', () => {
     expect(again.shows.at(-1)?.entries).toEqual([]);
     expect(new Set([unknown.key, again.key, tab.key]).size).toBe(3);
   });
+
+  it('leave the side view its chat when the tab closes before it was shown, and forget an empty chat of a closed tab', async () => {
+    const { controller, port } = await setup();
+    port.send(1, 'topic A');
+    const a = port.key ?? 0;
+    const tab = page(controller);
+    controller.attach(tab, a);
+    controller.detach(tab);
+    await settle();
+    expect(port.key).toBe(a);
+
+    const empty = page(controller);
+    controller.attach(empty, 999);
+    await settle();
+    const key = empty.key;
+    controller.detach(empty);
+    expect(await controller.open(key ?? -1)).toBe('gone');
+  });
 });

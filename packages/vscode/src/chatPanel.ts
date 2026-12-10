@@ -638,9 +638,9 @@ export class ChatPanelController {
       }
     }
     void this.#serialize(async () => {
-      // The side view lets go of a chat that moves to the tab.
+      // The side view lets go of a chat that moves to the tab, while the tab is open.
       const side = this.#side;
-      if (!place.side && side.current === place.current) {
+      if (!place.side && this.#pages.get(port) === page && side.current === place.current) {
         side.current = this.#create();
         if (side.page !== undefined) {
           await this.#show(side.page, side.current, false);
@@ -687,6 +687,16 @@ export class ChatPanelController {
     page.place.page = undefined;
     if (!page.place.side) {
       this.#tabs.delete(page.place);
+      // A chat left with nothing in it is not kept.
+      const left = page.place.current;
+      if (
+        this.#placeOf(left) === undefined &&
+        left.running === undefined &&
+        left.entries.length === 0 &&
+        fullDraft(left) === ''
+      ) {
+        this.#records.delete(left.key);
+      }
     }
     // A switch waiting for this page goes on without it.
     if (page.pending !== undefined) {
