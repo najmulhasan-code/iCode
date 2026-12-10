@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { quietPipes } from './childPipes.js';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { SECRET_GLOBS, type Workspace } from './workspace.js';
 
@@ -162,6 +163,7 @@ function runSearch(
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    quietPipes(child);
     const lines: string[] = [];
     let pending = '';
     let bytes = 0;

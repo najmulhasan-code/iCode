@@ -325,6 +325,17 @@ describe('a machine without a usable git program', SLOW, () => {
       await SnapshotStore.open(join(base, 'nogit-store'), folder, { git: 'icode-no-such-git' }),
     ).toBeUndefined();
   });
+
+  it('has none where git cannot start, in a store too deep for Windows, and nothing is thrown', async () => {
+    const folder = join(base, 'deep');
+    mkdirSync(folder);
+    const store = join(base, 'a'.repeat(90), 'b'.repeat(90), 'c'.repeat(90));
+
+    const opened = await SnapshotStore.open(store, folder);
+
+    // Windows starts no program in a folder whose path is this long. Elsewhere the store works.
+    expect(opened === undefined).toBe(process.platform === 'win32');
+  });
 });
 
 describe('what the snapshot from before could not see', SLOW, () => {

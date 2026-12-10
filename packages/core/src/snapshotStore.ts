@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { quietPipes } from './childPipes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   chmod,
@@ -462,7 +463,7 @@ export class SnapshotStore {
           }
         },
       );
-      child.stdin?.on('error', () => undefined);
+      quietPipes(child);
       child.stdin?.end(input ?? '');
     });
   }
