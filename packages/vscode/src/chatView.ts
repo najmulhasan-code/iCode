@@ -87,7 +87,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-function renderChatHtml(
+export function renderChatHtml(
   cspSource: string,
   styleUri: string,
   scriptUri: string,

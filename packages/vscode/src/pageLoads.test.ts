@@ -15,7 +15,7 @@ const backend: ChatBackend = {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A view that records what it renders and what it is sent. */
-function setup(options: { confirmTimeout?: number } = {}) {
+function setup(options: { confirmTimeout?: number; tab?: { chat: number } } = {}) {
   const controller = new ChatPanelController(backend, options);
   const rendered: number[] = [];
   const posted: PanelMessage[] = [];
@@ -23,6 +23,7 @@ function setup(options: { confirmTimeout?: number } = {}) {
     controller,
     (message) => posted.push(message),
     (load) => rendered.push(load),
+    options.tab,
   );
   loads.load();
   /** A document confirms each `show` it receives, as the real page does. */
@@ -100,5 +101,66 @@ describe('PageLoads', () => {
     loads.receive({ type: 'ready', load: 1 });
     await settle();
     expect(controller.isOpen).toBe(false);
+  });
+
+  it('attaches the documents of a tab with the chat the tab shows, also after a reload', async () => {
+    const { controller, loads, posted, confirm } = setup({ tab: { chat: 999 } });
+    loads.receive({ type: 'ready', load: 1 });
+    await settle();
+    confirm(1);
+    // A chat that is not known gives a new chat in the tab.
+    const shown = loads.chat;
+    expect(shown).not.toBe(999);
+    loads.receive({ type: 'draft', chat: shown, text: 'kept', returned: [], load: 1 });
+
+    loads.load();
+    loads.receive({ type: 'ready', load: 2 });
+    await settle();
+    expect(posted.filter((message) => message.type === 'show').at(-1)).toMatchObject({
+      key: shown,
+      draft: 'kept',
+    });
+    expect(controller.isOpen).toBe(false);
+  });
+
+  it('loads a tab again with the chat it was switched to, when the switch was not confirmed', async () => {
+    const first = setup({ confirmTimeout: 20, tab: { chat: 999 } });
+    first.loads.receive({ type: 'ready', load: 1 });
+    await settle();
+    first.confirm(1);
+    const other = first.loads.chat;
+    first.loads.receive({ type: 'draft', chat: other, text: 'kept', returned: [], load: 1 });
+    first.loads.dispose();
+
+    // A second tab of the same window switches to that chat, and its page never confirms.
+    const { controller } = first;
+    const rendered: number[] = [];
+    const posted: PanelMessage[] = [];
+    const loads = new PageLoads(
+      controller,
+      (message) => posted.push(message),
+      (load) => rendered.push(load),
+      { chat: 999 },
+    );
+    loads.load();
+    loads.receive({ type: 'ready', load: 1 });
+    await settle();
+    const show = posted.filter((message) => message.type === 'show').at(-1);
+    loads.receive({
+      type: 'switched',
+      seq: show?.type === 'show' ? show.seq : 0,
+      left: null,
+      load: 1,
+    });
+    loads.receive({ type: 'open', key: other, load: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(rendered).toEqual([1, 2]);
+    loads.receive({ type: 'ready', load: 2 });
+    await settle();
+    expect(posted.filter((message) => message.type === 'show').at(-1)).toMatchObject({
+      key: other,
+      draft: 'kept',
+    });
   });
 });
