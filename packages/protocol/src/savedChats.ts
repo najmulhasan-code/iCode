@@ -52,6 +52,11 @@ export interface SavedChatItem {
   readonly turns: number;
   /** When it last changed, in milliseconds since 1970. */
   readonly lastAt: number;
+  /**
+   * A turn had not ended when the chat was last written: another window may
+   * still be writing it, or ended without saying so.
+   */
+  readonly open?: true;
 }
 
 export interface ChatsListResult {
@@ -158,7 +163,8 @@ export function isChatsListResult(value: unknown): value is ChatsListResult {
         typeof item.title === 'string' &&
         item.title.length <= MAX_CHAT_TITLE &&
         isTime(item.turns) &&
-        isTime(item.lastAt),
+        isTime(item.lastAt) &&
+        (item.open === undefined || item.open === true),
     ) &&
     (value.next === undefined || isCursor(value.next))
   );
