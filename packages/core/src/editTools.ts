@@ -53,6 +53,12 @@ export interface ChangeRecorder {
    * is then of no turn, and never of the next one.
    */
   mark(): unknown;
+  /**
+   * Told just before a file is written: what is returned is called once the
+   * writing is over, made or not. Other conversations learn by it that the
+   * file was written then by this one.
+   */
+  writing?(real: string): () => void;
   /** Told once a change was made: what the file held before, and the hashes around the change. */
   made(change: {
     readonly real: string;
@@ -67,6 +73,20 @@ export interface ChangeRecorder {
     /** The mark taken when the change was worked out. */
     readonly mark: unknown;
   }): void;
+}
+
+/** Does the writing of a file, told to the recorder while it lasts. */
+async function writtenBy<T>(
+  recorder: ChangeRecorder | undefined,
+  real: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const over = recorder?.writing?.(real);
+  try {
+    return await work();
+  } finally {
+    over?.();
+  }
 }
 
 /** A failure. Its words are this file's own, so they are also what the person is told. */
@@ -512,57 +532,59 @@ export function editFileTool(
       }
       const apply = (): Promise<ToolOutcome> => {
         const until = Date.now() + EDIT_LIMITS.applyMs;
-        return alone(async () => {
-          /** Whether the file is still what the change was worked out from. */
-          const still = async (): Promise<boolean> => {
-            const now = await readForChange(located.real, name);
-            return !('content' in now) && hashOf(now.bytes) === hashBefore;
-          };
-          const problem = await putInPlace(
-            located.real,
-            bytes,
-            read.mode,
-            still,
-            () => Date.now() > until,
-          );
-          if (problem !== undefined) {
-            return failed(`Not edited: ${name} was left as it is, because ${problem}.`);
-          }
-          // What the conversation was shown is now the new content: the
-          // lines before the change as they were, the lines of the change,
-          // which the model wrote, and the lines after it, moved.
-          const moved = lines.added.length - lines.removed.length;
-          const end = lines.line + lines.removed.length - 1;
-          const known: number[] = [];
-          for (const [from, to] of receipt.ranges) {
-            for (let line = from; line <= to; line += 1) {
-              if (line < lines.line) {
-                known.push(line);
-              } else if (line > end) {
-                known.push(line + moved);
+        return alone(() =>
+          writtenBy(recorder, located.real, async () => {
+            /** Whether the file is still what the change was worked out from. */
+            const still = async (): Promise<boolean> => {
+              const now = await readForChange(located.real, name);
+              return !('content' in now) && hashOf(now.bytes) === hashBefore;
+            };
+            const problem = await putInPlace(
+              located.real,
+              bytes,
+              read.mode,
+              still,
+              () => Date.now() > until,
+            );
+            if (problem !== undefined) {
+              return failed(`Not edited: ${name} was left as it is, because ${problem}.`);
+            }
+            // What the conversation was shown is now the new content: the
+            // lines before the change as they were, the lines of the change,
+            // which the model wrote, and the lines after it, moved.
+            const moved = lines.added.length - lines.removed.length;
+            const end = lines.line + lines.removed.length - 1;
+            const known: number[] = [];
+            for (const [from, to] of receipt.ranges) {
+              for (let line = from; line <= to; line += 1) {
+                if (line < lines.line) {
+                  known.push(line);
+                } else if (line > end) {
+                  known.push(line + moved);
+                }
               }
             }
-          }
-          for (let index = 0; index < lines.added.length; index += 1) {
-            known.push(lines.line + index);
-          }
-          ledger.replace(located.real, { hash: hashAfter, ranges: rangesOf(known) });
-          recorder?.made({
-            real: located.real,
-            folder: located.folder,
-            path: located.relative,
-            before: read.bytes,
-            after: bytes,
-            hashBefore,
-            hashAfter,
-            mark,
-          });
-          const words = `${String(lines.removed.length)} ${lines.removed.length === 1 ? 'line' : 'lines'} removed, ${String(lines.added.length)} added`;
-          return {
-            content: `Edited ${name} from line ${String(lines.line)}: ${words}. You need not read it again to go on editing it.`,
-            summary: words,
-          };
-        });
+            for (let index = 0; index < lines.added.length; index += 1) {
+              known.push(lines.line + index);
+            }
+            ledger.replace(located.real, { hash: hashAfter, ranges: rangesOf(known) });
+            recorder?.made({
+              real: located.real,
+              folder: located.folder,
+              path: located.relative,
+              before: read.bytes,
+              after: bytes,
+              hashBefore,
+              hashAfter,
+              mark,
+            });
+            const words = `${String(lines.removed.length)} ${lines.removed.length === 1 ? 'line' : 'lines'} removed, ${String(lines.added.length)} added`;
+            return {
+              content: `Edited ${name} from line ${String(lines.line)}: ${words}. You need not read it again to go on editing it.`,
+              summary: words,
+            };
+          }),
+        );
       };
       return { ask: change, apply };
     },
@@ -700,65 +722,67 @@ export function createFileTool(
       }
       const apply = (): Promise<ToolOutcome> => {
         const until = Date.now() + EDIT_LIMITS.applyMs;
-        return alone(async () => {
-          if (Date.now() > until) {
-            return failed(`Not created: ${name} could not be made in time.`);
-          }
-          let handle;
-          try {
-            // Exclusively, on the name itself: a file that appeared in the
-            // meantime is never written over.
-            handle = await open(located.real, 'wx');
-          } catch (error) {
-            return failed(
-              (error as { code?: string }).code === 'EEXIST'
-                ? `Not created: ${name} appeared in the meantime, and was left as it is.`
-                : `Not created: ${name} could not be made.`,
-            );
-          }
-          // What the file was left holding here: nothing so far.
-          let left: Uint8Array | undefined = new Uint8Array(0);
-          try {
-            // Opening takes time of its own: nothing is written after the time is over.
+        return alone(() =>
+          writtenBy(recorder, located.real, async () => {
             if (Date.now() > until) {
-              throw new Error('late');
+              return failed(`Not created: ${name} could not be made in time.`);
             }
-            // While it is written, how much of it is in the file is not known.
-            left = undefined;
-            await handle.writeFile(bytes);
-            left = bytes;
-            await handle.sync();
-          } catch {
-            const gone = await takenBack(located.real, handle, left);
-            return failed(
-              gone
-                ? `Not created: the content of ${name} could not be written.`
-                : `The file ${name} was made, and writing its content failed. What it holds is not known.`,
-            );
-          }
-          // The content is on the disk: closing adds nothing to it.
-          await handle.close().catch(() => undefined);
-          // The model wrote every line of it.
-          ledger.replace(located.real, {
-            hash: hashAfter,
-            ranges: lines.length === 0 ? [] : [[1, lines.length]],
-          });
-          recorder?.made({
-            real: located.real,
-            folder: located.folder,
-            path: located.relative,
-            before: undefined,
-            after: bytes,
-            hashBefore: undefined,
-            hashAfter,
-            mark,
-          });
-          const words = `${String(lines.length)} ${lines.length === 1 ? 'line' : 'lines'}`;
-          return {
-            content: `Created ${name} with ${words}. You need not read it to go on editing it.`,
-            summary: words,
-          };
-        });
+            let handle;
+            try {
+              // Exclusively, on the name itself: a file that appeared in the
+              // meantime is never written over.
+              handle = await open(located.real, 'wx');
+            } catch (error) {
+              return failed(
+                (error as { code?: string }).code === 'EEXIST'
+                  ? `Not created: ${name} appeared in the meantime, and was left as it is.`
+                  : `Not created: ${name} could not be made.`,
+              );
+            }
+            // What the file was left holding here: nothing so far.
+            let left: Uint8Array | undefined = new Uint8Array(0);
+            try {
+              // Opening takes time of its own: nothing is written after the time is over.
+              if (Date.now() > until) {
+                throw new Error('late');
+              }
+              // While it is written, how much of it is in the file is not known.
+              left = undefined;
+              await handle.writeFile(bytes);
+              left = bytes;
+              await handle.sync();
+            } catch {
+              const gone = await takenBack(located.real, handle, left);
+              return failed(
+                gone
+                  ? `Not created: the content of ${name} could not be written.`
+                  : `The file ${name} was made, and writing its content failed. What it holds is not known.`,
+              );
+            }
+            // The content is on the disk: closing adds nothing to it.
+            await handle.close().catch(() => undefined);
+            // The model wrote every line of it.
+            ledger.replace(located.real, {
+              hash: hashAfter,
+              ranges: lines.length === 0 ? [] : [[1, lines.length]],
+            });
+            recorder?.made({
+              real: located.real,
+              folder: located.folder,
+              path: located.relative,
+              before: undefined,
+              after: bytes,
+              hashBefore: undefined,
+              hashAfter,
+              mark,
+            });
+            const words = `${String(lines.length)} ${lines.length === 1 ? 'line' : 'lines'}`;
+            return {
+              content: `Created ${name} with ${words}. You need not read it to go on editing it.`,
+              summary: words,
+            };
+          }),
+        );
       };
       return { ask: change, apply };
     },
