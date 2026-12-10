@@ -7,9 +7,10 @@ import { openBuiltinTools } from './builtinTools.js';
 import { hashOf } from './editTools.js';
 import { runCommandTool } from './commandTools.js';
 import { ReadLedger } from './fileTools.js';
-import { SnapshotChanges } from './snapshotChanges.js';
+import { SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
 import { type Snapshot, SnapshotStore } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
+import { WriteRecord } from './writeRecord.js';
 
 // The real tools and the real git program work here, on folders of the test.
 
@@ -698,6 +699,34 @@ describe('what another conversation wrote while a command ran', SLOW, () => {
     expect(await work.back('a1')).toEqual([{ path: 'y.txt', state: 'left', why }]);
     expect(await other.back('b1')).toEqual([{ path: 'y.txt', state: 'left', why }]);
     expect(work.text('y.txt')).toBe('written\n');
+  });
+
+  it('is known of a command whose turn keeps its changes in memory', async () => {
+    const writes = new WriteRecord();
+    // A store whose snapshot never comes: the turn keeps its changes in memory.
+    const slow = new SnapshotChanges(
+      [
+        {
+          root: base,
+          folder: base,
+          store: { take: () => new Promise(() => undefined) } as unknown as SnapshotFolder['store'],
+        },
+      ],
+      new ReadLedger(),
+      undefined,
+      10,
+      writes,
+    );
+    slow.begin('t1');
+    const seen = await slow.aroundCommand(() => {
+      const other = writes.window({});
+      const others = other.others();
+      other.end();
+      return Promise.resolve(others.unknown);
+    });
+    slow.end('t1');
+
+    expect(seen).toBe(true);
   });
 
   it('does not count when it was written before the command began', async () => {
