@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
-import { ChatSession } from './chatSession';
+import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
 import {
   ChatPanelController,
   type ChatSummary,
@@ -557,6 +557,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {
     return undefined;
   }
+  // The chat that messages sent without the panel go to, one after another.
+  let direct = session.chat();
   return {
     useModel: async ({ provider, apiKey, baseUrl, model }) => {
       const added = await keys.add(provider, baseUrl ?? ownAddress(provider), apiKey, model);
@@ -569,10 +571,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
     sendMessage: async (text) => {
       let reply = '';
-      const { stopReason } = await session.send(text, (piece) => {
+      const onText = (piece: string): void => {
         reply += piece;
-      });
-      return { text: reply, stopReason };
+      };
+      let ended: ReplyEnd;
+      try {
+        ended = await direct.send(text, onText);
+      } catch (error) {
+        // A chat the engine lost when it restarted is begun again: nothing was sent.
+        if (!(error instanceof ConversationLostError)) {
+          throw error;
+        }
+        direct = session.chat();
+        ended = await direct.send(text, onText);
+      }
+      return { text: reply, stopReason: ended.stopReason };
     },
     submitInChatView: (text) => panel.submit(text),
     newChat: () => panel.newChat(),
