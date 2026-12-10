@@ -321,6 +321,14 @@ export class ChatSaver {
    * that comes while a turn runs, or before the chat is made, waits until
    * the turn has ended or the next one begins.
    */
+  /** Resolves once the writes asked for so far have ended, however they ended. */
+  settled(): Promise<void> {
+    return this.#queue.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
   between(note: string): Promise<void> {
     this.#waiting.push(note);
     return this.#next(async () => {

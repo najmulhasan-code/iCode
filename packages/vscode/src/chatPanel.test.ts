@@ -91,6 +91,8 @@ function fakeChat() {
     lost: Set<string>;
     /** While set, a message waits for it before it leaves. */
     late?: Promise<void> | undefined;
+    /** Set when the engine refuses to let go of a conversation. */
+    closeRefused?: boolean;
   } = { lost: new Set() };
   /** What the engine has saved: the list, each chat's past turns, and each conversation's chat. */
   const saved = {
@@ -191,7 +193,9 @@ function fakeChat() {
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
     close: (conversation) => {
       closed.push(conversation.id);
-      return Promise.resolve();
+      return state.closeRefused === true
+        ? Promise.reject(new ChatError('still working'))
+        : Promise.resolve();
     },
     deleteSaved: (chatId) => {
       saved.deleted.push(chatId);
@@ -3632,5 +3636,24 @@ describe('chats in tabs', () => {
     await settle();
     expect(closed).toEqual([]);
     expect(await controller.open(a)).toBe('opened');
+  });
+
+  it('keep a chat whose conversation the engine refuses to let go of', async () => {
+    const context = await setup();
+    const { controller, port, saved, closed, state } = context;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    await exchange(context, 1, 'topic A');
+    const a = port.key ?? -1;
+    const tab = page(controller);
+    controller.attach(tab, { chat: a });
+    await settle();
+    state.closeRefused = true;
+
+    controller.closeTab(tab);
+    await settle();
+    expect(closed).toEqual(['c1']);
+    expect(await controller.open(a)).toBe('opened');
+    port.send(2, 'and now?');
+    expect(context.sends.at(-1)?.conversation).toBe('c1');
   });
 });
