@@ -802,18 +802,37 @@ export class ChatPanelController {
     ) {
       return;
     }
-    this.#records.delete(record.key);
-    this.#savedKeys.set(savedId, record.key);
-    const first = record.entries.find((entry) => entry.kind === 'user');
-    this.#saved.set(record.key, {
-      chatId: savedId,
-      title: first?.kind === 'user' ? first.text.slice(0, MAX_CHAT_TITLE) : '',
-      turns: record.entries.filter((entry) => entry.kind === 'user').length,
-      lastAt: record.lastUsed,
-    });
-    // Before the chat can be opened again, which waits for this.
+    const chat = this.#chat;
+    if (chat.close === undefined) {
+      return;
+    }
+    // Before the chat can be opened again, which waits for this. The window
+    // keeps the chat until the engine has let go of it: one it refuses to
+    // let go of, because something still works in it, stays as it is.
     void this.#serialize(async () => {
-      await this.#chat.close?.(conversation);
+      try {
+        await chat.close?.(conversation);
+      } catch {
+        return;
+      }
+      if (this.#records.get(record.key) !== record) {
+        return;
+      }
+      if (this.#placeOf(record) !== undefined || record.running !== undefined) {
+        // Shown or used again meanwhile: the engine no longer has its
+        // conversation, so it goes on from what was saved.
+        record.lost = true;
+        return;
+      }
+      this.#records.delete(record.key);
+      this.#savedKeys.set(savedId, record.key);
+      const first = record.entries.find((entry) => entry.kind === 'user');
+      this.#saved.set(record.key, {
+        chatId: savedId,
+        title: first?.kind === 'user' ? first.text.slice(0, MAX_CHAT_TITLE) : '',
+        turns: record.entries.filter((entry) => entry.kind === 'user').length,
+        lastAt: record.lastUsed,
+      });
     }).catch(() => undefined);
   }
 

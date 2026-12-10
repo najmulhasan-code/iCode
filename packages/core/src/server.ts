@@ -1559,18 +1559,29 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { conversationId } = request.params;
     const conversation = conversations.get(conversationId);
-    if (
+    const working = (): boolean =>
       conversation !== undefined &&
       (conversation.busy ||
         preparing.has(conversation) ||
         undoing.has(conversation) ||
         deleting.has(conversation) ||
-        conversation.unsettled.size > 0)
-    ) {
+        conversation.unsettled.size > 0);
+    if (working()) {
       await fail(request.id, CoreErrorCode.ConversationBusy, 'the conversation is still working');
       return;
     }
-    conversations.delete(conversationId);
+    // What is still being saved, such as a note after a discard, is saved
+    // before the chat can be opened again.
+    if (conversation !== undefined) {
+      await savers.get(conversation)?.saver.settled();
+    }
+    if (working()) {
+      await fail(request.id, CoreErrorCode.ConversationBusy, 'the conversation is still working');
+      return;
+    }
+    if (conversations.get(conversationId) === conversation) {
+      conversations.delete(conversationId);
+    }
     await reply(request.id, {});
   };
 
