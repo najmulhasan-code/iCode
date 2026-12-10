@@ -167,6 +167,30 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     };
   }
 
+  it('tells the saved chat when the turn begins, before the reply, and only when it is saved', async () => {
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }], []);
+    const answer = await client.chat(3, 'Hello');
+    await client.end();
+    const chatId = (answer as { result: { chatId: string } }).result.chatId;
+    const methods = client.received.map((message) => ('method' in message ? message.method : ''));
+
+    expect(client.received).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'chat/saved',
+      params: { requestId: 3, chatId },
+    });
+    expect(methods.indexOf('chat/saved')).toBeLessThan(methods.indexOf('chat/delta'));
+
+    const unsaved = await connect([{ steps: [{ text: 'Hi.' }] }], [], () =>
+      Promise.reject(new Error('no store')),
+    );
+    await unsaved.chat(3, 'Hello');
+    await unsaved.end();
+    expect(
+      unsaved.received.some((message) => 'method' in message && message.method === 'chat/saved'),
+    ).toBe(false);
+  });
+
   it('saves each turn with its tool steps, and the saved chat is what the model was sent', async () => {
     const read: Tool = {
       definition: { name: 'read_file', description: 'Reads.', inputSchema: { type: 'object' } },

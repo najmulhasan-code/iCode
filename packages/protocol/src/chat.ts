@@ -22,6 +22,31 @@ export const CHAT_THINKING_METHOD = 'chat/thinking';
 export const CHAT_TOOL_METHOD = 'chat/tool';
 
 /**
+ * Notification from the core: the saved chat a turn is kept in, told once
+ * its saving has begun, before the model is asked. A client knows the chat
+ * by it while the reply is written. Not sent when the turn is not saved.
+ */
+export const CHAT_SAVED_METHOD = 'chat/saved';
+
+export interface ChatSavedParams {
+  readonly requestId: RequestId;
+  /** The id of the saved chat, as `chats/list` gives it. */
+  readonly chatId: string;
+}
+
+export function isChatSavedParams(value: unknown): value is ChatSavedParams {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const { requestId, chatId } = value as { requestId?: unknown; chatId?: unknown };
+  return (
+    (typeof requestId === 'string' || typeof requestId === 'number') &&
+    typeof chatId === 'string' &&
+    /^[0-9a-f]{32}$/.test(chatId)
+  );
+}
+
+/**
  * Notification from the core: a change waits for an answer. The client
  * answers with `chat/approve`, for the person or with what they said.
  * Sent only to a client that said at `initialize` that it does this.

@@ -10,7 +10,9 @@ import {
   isChatUndoParams,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
+  CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
+  type ChatSavedParams,
   CHAT_SEND_METHOD,
   CHATS_DELETE_METHOD,
   CHATS_LIST_METHOD,
@@ -1367,6 +1369,12 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(turn.told.pending === 0 ? {} : { pending: turn.told.pending }),
         ...(turn.told.joins ? { joins: true as const } : {}),
       });
+      // The client knows the chat from here on, while the reply is written.
+      const savedIn = saver?.chat;
+      if (savedIn !== undefined && saver?.state === 'saving') {
+        const params: ChatSavedParams = { requestId: request.id, chatId: savedIn };
+        await send({ jsonrpc: '2.0', method: CHAT_SAVED_METHOD, params });
+      }
       const outcome = await runTurn({
         model,
         tools: own.tools,
