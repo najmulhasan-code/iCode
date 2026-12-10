@@ -586,33 +586,37 @@ export class ChatPanelController {
   }
 
   /**
-   * A page has opened. Without `chat`, it is the page of the side view, and
-   * a page that was open there before is let go. With `chat`, it is a tab of
-   * that chat: a chat the side view shows moves to the tab, and the side view
-   * shows a new chat. A saved chat is opened in the tab. A chat shown in
-   * another tab, or one that is not known, gives a new chat in the tab. Each page is shown its chat with the reply
-   * that chat is writing, if any.
+   * A page has opened. Without `tab`, it is the page of the side view, and a
+   * page that was open there before is let go. With `tab`, it is a tab, of a
+   * new chat or of the chat it names: a chat the side view shows moves to the
+   * tab, and the side view shows a new chat. A saved chat is opened in the
+   * tab. A chat shown in another tab, or one that is not known, gives a new
+   * chat in the tab. Each page is shown its chat with the reply that chat is
+   * writing, if any.
    */
-  attach(port: PanelPort, chat?: number): void {
+  attach(port: PanelPort, tab?: { readonly chat?: number }): void {
+    const chat = tab?.chat;
     let place: Place;
     /** The saved chat a tab opens from. */
     let saved: { readonly chatId: string } | undefined;
-    if (chat === undefined) {
+    if (tab === undefined) {
       if (this.#side.page !== undefined) {
         this.detach(this.#side.page.port);
       }
       place = this.#side;
     } else {
       this.detach(port);
-      const record = this.#records.get(chat);
+      const record = chat === undefined ? undefined : this.#records.get(chat);
       // A chat the engine lost when it restarted goes on from what it saved,
       // unless another place shows it.
       saved =
-        record === undefined
-          ? this.#saved.get(chat)
-          : record.lost && record.savedId !== undefined && this.#placeOf(record) === undefined
-            ? { chatId: record.savedId }
-            : undefined;
+        chat === undefined
+          ? undefined
+          : record === undefined
+            ? this.#saved.get(chat)
+            : record.lost && record.savedId !== undefined && this.#placeOf(record) === undefined
+              ? { chatId: record.savedId }
+              : undefined;
       const free =
         record !== undefined && saved === undefined && this.#tabsShowing(record) === undefined;
       place = { current: free ? record : this.#create(), page: undefined, side: false };
@@ -631,6 +635,9 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
+    if (!place.side) {
+      port.post({ type: 'inTab' });
+    }
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
@@ -791,6 +798,11 @@ export class ChatPanelController {
       if (record !== undefined) {
         this.#stop(record);
       }
+    } else if (message.type === 'newChat') {
+      // From the buttons of a tab.
+      void this.newChat(port);
+    } else if (message.type === 'historyWanted') {
+      this.showHistory(port);
     } else if (message.type === 'openInTab' && typeof message.key === 'number') {
       // From the chat's row in the list.
       this.openInTab(message.key);
@@ -1306,12 +1318,16 @@ export class ChatPanelController {
   }
 
   /**
-   * Starts a new chat. The previous chat stays in the list, and a reply it
-   * is writing goes on. When the previous chat can no longer be continued,
-   * its unsent text moves to the new chat.
+   * Starts a new chat in the side view, or in the tab of a page. The
+   * previous chat stays in the list, and a reply it is writing goes on. When
+   * the previous chat can no longer be continued, its unsent text moves to
+   * the new chat. A page that is not open changes nothing.
    */
-  newChat(): Promise<NewChatResult> {
-    const place = this.#side;
+  newChat(port?: PanelPort): Promise<NewChatResult> {
+    const place = port === undefined ? this.#side : this.#pages.get(port)?.place;
+    if (place === undefined) {
+      return Promise.resolve('empty');
+    }
     return this.#serialize(async (): Promise<NewChatResult> => {
       const { page } = place;
       if (place.current.entries.length === 0) {
@@ -1492,13 +1508,14 @@ export class ChatPanelController {
   }
 
   /**
-   * Shows the chat list in the panel. With no page open, the next page shows
-   * it once it has shown the current chat.
+   * Shows the chat list in the side view, or in the tab of a page. With no
+   * page open in the side view, its next page shows it once it has shown the
+   * current chat.
    */
-  showHistory(): void {
-    const page = this.#side.page;
+  showHistory(port?: PanelPort): void {
+    const page = port === undefined ? this.#side.page : this.#pages.get(port);
     if (page === undefined) {
-      this.#historyWanted = true;
+      this.#historyWanted ||= port === undefined;
     } else {
       void this.#postHistory(page);
     }

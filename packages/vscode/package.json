@@ -84,6 +84,12 @@
         "title": "Chat History",
         "category": "iCode",
         "icon": "$(history)"
+      },
+      {
+        "command": "icode.newChatInTab",
+        "title": "New Chat in Tab",
+        "category": "iCode",
+        "icon": "$(empty-window)"
       }
     ],
     "menus": {

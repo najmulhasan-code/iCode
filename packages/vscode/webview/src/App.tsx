@@ -177,6 +177,25 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       <div role="status" className="sr-only">
         {working && state.pending.reply === '' ? 'iCode is working' : ''}
       </div>
+      {state.inTab && (
+        // A tab has no view title of its own for these, as the side view has.
+        <div className="flex justify-end gap-1 px-2 pt-1">
+          <IconButton
+            label="New chat"
+            icon="add"
+            onClick={() => {
+              store.newChat();
+            }}
+          />
+          <IconButton
+            label="Chat history"
+            icon="history"
+            onClick={() => {
+              store.askHistory();
+            }}
+          />
+        </div>
+      )}
       {empty ? <Welcome store={store} state={state} /> : <Thread store={store} state={state} />}
       <Composer store={store} state={state} />
       {state.rules !== null && <RulesNote store={store} rules={state.rules} />}

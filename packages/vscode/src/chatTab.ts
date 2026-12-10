@@ -36,11 +36,11 @@ export class ChatTabs {
     this.#controller = controller;
   }
 
-  /** Opens a new tab for a chat, in the editor group in front. */
-  open(chat: number): void {
+  /** Opens a new tab for a chat, or for a new chat, in the editor group in front. */
+  open(chat?: number): void {
     const panel = vscode.window.createWebviewPanel(
       ChatTabs.viewType,
-      this.#titleOf(chat),
+      chat === undefined ? 'New chat' : this.#titleOf(chat),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -62,7 +62,7 @@ export class ChatTabs {
       (load) => {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
-      { chat },
+      chat === undefined ? {} : { chat },
     );
     const tab: ChatTab = { panel, loads };
     this.#tabs.add(tab);

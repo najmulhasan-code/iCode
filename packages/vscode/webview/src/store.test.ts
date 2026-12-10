@@ -529,6 +529,16 @@ describe('the chat list in the panel', () => {
     expect(page.state().history).toBeNull();
   });
 
+  it('shows the buttons of a tab once told it is one, and asks for a new chat or the list', () => {
+    const page = withList();
+    expect(page.state().inTab).toBe(false);
+    page.store.receive({ type: 'inTab' });
+    expect(page.state().inTab).toBe(true);
+    page.store.newChat();
+    page.store.askHistory();
+    expect(page.posted.slice(-2)).toEqual([{ type: 'newChat' }, { type: 'historyWanted' }]);
+  });
+
   it('opens a chat in a tab from its row, and closes the list', () => {
     const page = withList();
     page.store.openInTab(2);
