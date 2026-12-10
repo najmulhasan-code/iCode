@@ -70,6 +70,15 @@ describe('chatDescription', () => {
     expect(chatDescription(chat({ current: true }), 120_000)).toBe('current');
   });
 
+  it('says when another window works in a chat, or took it over', () => {
+    expect(chatDescription(chat({ elsewhere: 'working' }), 0)).toBe(
+      'just now, working in another window',
+    );
+    expect(chatDescription(chat({ elsewhere: 'taken' }), 0)).toBe(
+      'just now, taken over by another window',
+    );
+  });
+
   it('says when nothing was sent, and when a chat cannot be continued', () => {
     expect(chatDescription(chat({ current: true, notSent: true }), 0)).toBe('current, not sent');
     expect(chatDescription(chat({ lost: true }), 0)).toBe('just now, cannot be continued');

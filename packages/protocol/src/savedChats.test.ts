@@ -21,6 +21,12 @@ describe('saved chats requests', () => {
       true,
     );
     expect(
+      isChatsListResult({ chats: [{ chatId, title: 'Fix it', turns: 1, lastAt: 5, open: true }] }),
+    ).toBe(true);
+    expect(
+      isChatsListResult({ chats: [{ chatId, title: 'Fix it', turns: 1, lastAt: 5, open: false }] }),
+    ).toBe(false);
+    expect(
       isChatsListResult({ chats: [{ chatId, title: 'x'.repeat(201), turns: 1, lastAt: 5 }] }),
     ).toBe(false);
     expect(

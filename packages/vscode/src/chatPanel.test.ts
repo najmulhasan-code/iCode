@@ -97,7 +97,7 @@ function fakeChat() {
   /** What the engine has saved: the list, each chat's past turns, and each conversation's chat. */
   const saved = {
     list: undefined as
-      { chatId: string; title: string; turns: number; lastAt: number }[] | undefined,
+      { chatId: string; title: string; turns: number; lastAt: number; open?: true }[] | undefined,
     entries: new Map<string, PastEntry[]>(),
     chatOf: new Map<string, string>(),
     /** Why a chat is not opened, by its id. */
@@ -105,7 +105,7 @@ function fakeChat() {
     /** The chats asked to be deleted. */
     deleted: [] as string[],
     /** Why each conversation is not saved, when it is not. */
-    notSaved: new Map<string, 'not-configured' | 'full'>(),
+    notSaved: new Map<string, 'not-configured' | 'full' | 'taken'>(),
     /** The project rules the engine tells with the end of each reply, by conversation. */
     rules: new Map<string, RulesInUse>(),
   };
@@ -3655,5 +3655,95 @@ describe('chats in tabs', () => {
     expect(await controller.open(a)).toBe('opened');
     port.send(2, 'and now?');
     expect(context.sends.at(-1)?.conversation).toBe('c1');
+  });
+});
+
+describe('a chat another window is in', () => {
+  it('is said to work there in its row while its open reply was written to lately', async () => {
+    const { controller, saved, clock } = await setup();
+    saved.list = [
+      { chatId: 'b'.repeat(32), title: 'lately', turns: 1, lastAt: clock.now - 60_000, open: true },
+      {
+        chatId: 'c'.repeat(32),
+        title: 'long ago',
+        turns: 1,
+        lastAt: clock.now - 3_600_000,
+        open: true,
+      },
+      { chatId: 'd'.repeat(32), title: 'ended', turns: 1, lastAt: clock.now - 120_000 },
+    ];
+    await controller.refreshSaved();
+
+    expect(controller.chats().map((chat) => [chat.text, chat.elsewhere])).toEqual([
+      ['lately', 'working'],
+      ['ended', undefined],
+      ['long ago', undefined],
+    ]);
+  });
+
+  it('asks once before a message stops a reply another window may still write', async () => {
+    const context = await setup();
+    const { controller, port, saved, sends, clock } = context;
+    saved.list = [
+      { chatId: 'b'.repeat(32), title: 'theirs', turns: 0, lastAt: clock.now - 60_000, open: true },
+    ];
+    saved.entries.set('b'.repeat(32), [
+      { kind: 'user', text: 'theirs' },
+      { kind: 'notice', notice: 'open' },
+    ]);
+    await controller.refreshSaved();
+    const key = controller.chats()[0]?.key ?? -1;
+    expect(await controller.open(key)).toBe('opened');
+    expect(controller.chats()[0]?.elsewhere).toBe('working');
+
+    port.send(1, 'go on');
+    await settle();
+    expect(sends).toHaveLength(0);
+    expect(port.posted.at(-1)).toMatchObject({ type: 'error', id: 1, withdraw: true });
+    expect(port.draft).toBe('go on');
+    port.send(2, 'go on');
+    expect(sends).toHaveLength(1);
+  });
+
+  it("is not asked about for an old chat a window left open, nor for this window's own", async () => {
+    const context = await setup();
+    const { controller, port, saved, sends, state, clock } = context;
+    saved.list = [
+      { chatId: 'b'.repeat(32), title: 'old', turns: 0, lastAt: clock.now - 3_600_000, open: true },
+    ];
+    saved.entries.set('b'.repeat(32), [
+      { kind: 'user', text: 'old' },
+      { kind: 'notice', notice: 'open' },
+    ]);
+    await controller.refreshSaved();
+    expect(await controller.open(controller.chats()[0]?.key ?? -1)).toBe('opened');
+    port.send(1, 'go on');
+    expect(sends).toHaveLength(1);
+    sends[0]?.end('end');
+    await settle();
+
+    // This window's own chat, reopened after the engine lost it, ends open too.
+    await controller.newChat();
+    saved.chatOf.set('c2', 'a'.repeat(32));
+    saved.entries.set('a'.repeat(32), [
+      { kind: 'user', text: 'mine' },
+      { kind: 'notice', notice: 'open' },
+    ]);
+    await exchange(context, 2, 'mine');
+    state.lost.add('c2');
+    port.send(3, 'again');
+    await settle();
+    expect(await controller.open(port.key ?? -1)).toBe('opened');
+    port.send(4, 'and now');
+    expect(sends.at(-1)?.text).toBe('and now');
+  });
+
+  it('is said to have taken over a chat of this window', async () => {
+    const context = await setup();
+    const { controller, saved } = context;
+    saved.notSaved.set('c1', 'taken');
+    await exchange(context, 1, 'topic A');
+
+    expect(controller.chats()[0]?.elsewhere).toBe('taken');
   });
 });
