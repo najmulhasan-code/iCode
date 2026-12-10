@@ -595,7 +595,8 @@ export class ChatPanelController {
    */
   attach(port: PanelPort, chat?: number): void {
     let place: Place;
-    let saved: SavedChatItem | undefined;
+    /** The saved chat a tab opens from. */
+    let saved: { readonly chatId: string } | undefined;
     if (chat === undefined) {
       if (this.#side.page !== undefined) {
         this.detach(this.#side.page.port);
@@ -604,10 +605,18 @@ export class ChatPanelController {
     } else {
       this.detach(port);
       const record = this.#records.get(chat);
-      const free = record !== undefined && this.#tabsShowing(record) === undefined;
+      // A chat the engine lost when it restarted goes on from what it saved,
+      // unless another place shows it.
+      saved =
+        record === undefined
+          ? this.#saved.get(chat)
+          : record.lost && record.savedId !== undefined && this.#placeOf(record) === undefined
+            ? { chatId: record.savedId }
+            : undefined;
+      const free =
+        record !== undefined && saved === undefined && this.#tabsShowing(record) === undefined;
       place = { current: free ? record : this.#create(), page: undefined, side: false };
       this.#tabs.add(place);
-      saved = record === undefined ? this.#saved.get(chat) : undefined;
     }
     const page: PageState = {
       port,
@@ -660,7 +669,7 @@ export class ChatPanelController {
             this.#actions?.say?.(error.message);
           }
         }
-        if (place.current !== empty) {
+        if (place.current !== empty && this.#records.get(empty.key) === empty) {
           this.#records.delete(empty.key);
         }
       }

@@ -53,6 +53,11 @@ export class PageLoads {
     const port: PanelPort = {
       post: (message) => {
         if (this.#load === load) {
+          // A tab is loaded again with the chat it was shown last, also when
+          // the controller let go of the page before asking for a new one.
+          if (this.#tab !== undefined && message.type === 'show') {
+            this.#tab.chat = message.key;
+          }
           this.#post(message);
         }
       },
@@ -64,9 +69,6 @@ export class PageLoads {
       },
     };
     if (this.#port !== undefined) {
-      if (this.#tab !== undefined) {
-        this.#tab.chat = this.#controller.shownBy(this.#port) ?? this.#tab.chat;
-      }
       this.#controller.detach(this.#port);
     }
     this.#port = port;
