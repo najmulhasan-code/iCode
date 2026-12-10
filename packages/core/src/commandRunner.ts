@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { quietPipes } from './childPipes.js';
 
 // Runs one command of the system's shell for a tool, within fixed limits: a
 // time limit, a cap on what is kept of its output, no keyboard, and an end
@@ -209,6 +210,7 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
       notStarted(error instanceof Error ? error.message : 'it was refused.');
       return;
     }
+    quietPipes(child);
     let ended: CommandResult['ended'] = 'exited';
     let exited = false;
     let exitCode: number | null = null;
