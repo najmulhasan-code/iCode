@@ -67,6 +67,15 @@ export const CHAT_UNDO_FILES_METHOD = 'chat/undoFiles';
 /** Request from a client: take back what one turn of a conversation changed in files. */
 export const CHAT_UNDO_METHOD = 'chat/undo';
 
+/**
+ * Request from a client: let go of a conversation, its messages and what
+ * its tools keep, when the client no longer needs it. A saved chat stays
+ * saved and can be opened again. A conversation that is writing a reply,
+ * or whose turn or chat is being taken back or deleted, is refused as busy.
+ * One that is not known is answered as closed.
+ */
+export const CHAT_CLOSE_METHOD = 'chat/close';
+
 /** Notification from a client: stop the request with the given id. */
 export const CANCEL_METHOD = '$/cancel';
 
@@ -455,6 +464,10 @@ export interface ChatApproveParams {
   readonly decision: ApprovalAnswer;
 }
 
+export interface ChatCloseParams {
+  readonly conversationId: string;
+}
+
 export interface ChatUndoFilesParams {
   readonly conversationId: string;
   /** The id of the chat request whose turn is asked about. */
@@ -805,6 +818,10 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
     isApprovalId(value.approval) &&
     APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer)
   );
+}
+
+export function isChatCloseParams(value: unknown): value is ChatCloseParams {
+  return isRecord(value) && typeof value.conversationId === 'string' && value.conversationId !== '';
 }
 
 export function isChatUndoFilesParams(value: unknown): value is ChatUndoFilesParams {

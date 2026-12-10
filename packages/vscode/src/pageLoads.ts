@@ -93,10 +93,14 @@ export class PageLoads {
     }
   }
 
-  /** The view is gone. */
+  /** The view is gone. A tab that is closed lets its chat go, when nothing is lost by it. */
   dispose(): void {
     if (this.#port !== undefined) {
-      this.#controller.detach(this.#port);
+      if (this.#tab === undefined) {
+        this.#controller.detach(this.#port);
+      } else {
+        this.#controller.closeTab(this.#port);
+      }
       this.#port = undefined;
     }
   }

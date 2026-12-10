@@ -377,6 +377,35 @@ describe('a conversation', () => {
   });
 });
 
+describe('chat/close', () => {
+  it('lets go of a conversation once nothing works in it, and answers for one it does not know', async () => {
+    const client = connect([{ events: say('Partly'), hang: true }]);
+    await client.request('conversation/create');
+    const first = client.start('c1', 'first');
+
+    expect(await client.request('chat/close', { conversationId: 'c1' })).toMatchObject({
+      error: { code: CoreErrorCode.ConversationBusy },
+    });
+    client.send({ method: '$/cancel', params: { id: first } });
+    await client.response(first);
+    expect(await client.request('chat/close', { conversationId: 'c1' })).toMatchObject({
+      result: {},
+    });
+    expect(
+      await client.request('chat/send', { conversationId: 'c1', text: 'again' }),
+    ).toMatchObject({
+      error: { code: CoreErrorCode.UnknownConversation },
+    });
+    expect(await client.request('chat/close', { conversationId: 'c1' })).toMatchObject({
+      result: {},
+    });
+    expect(await client.request('chat/close', {})).toMatchObject({
+      error: { code: ErrorCode.InvalidParams },
+    });
+    await client.end();
+  });
+});
+
 describe('the thinking of a model', () => {
   const thinking = (block: number, step: 'start' | 'end'): ModelEvent => ({
     type: 'thinking',
