@@ -570,19 +570,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('icode.newChatInTab', () => {
       chatTabs.open();
     }),
-    // The buttons of a chat tab act on the tab in front.
-    vscode.commands.registerCommand('icode.tab.newChat', async () => {
-      const port = chatTabs.activePort();
-      if (port !== undefined) {
-        await panel.newChat(port);
-      }
-    }),
-    vscode.commands.registerCommand('icode.tab.chatHistory', () => {
-      const port = chatTabs.activePort();
-      if (port !== undefined) {
-        panel.showHistory(port);
-      }
-    }),
   );
 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {

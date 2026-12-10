@@ -78,11 +78,6 @@ export class ChatTabs {
     loads.load();
   }
 
-  /** The page of the tab in front, if a tab of a chat is in front. */
-  activePort(): PanelPort | undefined {
-    return [...this.#tabs].find((tab) => tab.panel.active)?.loads.port;
-  }
-
   /** Brings forward the tab of a page. Gives whether there was one. */
   reveal(port: PanelPort): boolean {
     const tab = [...this.#tabs].find((one) => one.loads.owns(port));
