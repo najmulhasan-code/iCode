@@ -84,13 +84,51 @@
         "title": "Chat History",
         "category": "iCode",
         "icon": "$(history)"
+      },
+      {
+        "command": "icode.newChatInTab",
+        "title": "New Chat in Tab",
+        "category": "iCode",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "icode.tab.newChat",
+        "title": "New Chat",
+        "category": "iCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "icode.tab.chatHistory",
+        "title": "Chat History",
+        "category": "iCode",
+        "icon": "$(history)"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "icode.tab.newChat",
+          "when": "false"
+        },
+        {
+          "command": "icode.tab.chatHistory",
+          "when": "false"
+        }
+      ],
       "editor/title": [
         {
           "command": "icode.open",
           "group": "navigation"
+        },
+        {
+          "command": "icode.tab.newChat",
+          "when": "activeWebviewPanelId == 'icode.chatTab'",
+          "group": "navigation@1"
+        },
+        {
+          "command": "icode.tab.chatHistory",
+          "when": "activeWebviewPanelId == 'icode.chatTab'",
+          "group": "navigation@2"
         }
       ],
       "view/title": [
