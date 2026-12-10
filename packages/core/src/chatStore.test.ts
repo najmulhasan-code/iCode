@@ -495,6 +495,22 @@ describe.skipIf(!supported)('a chat and its records, on a real worker', () => {
     expect(listed).toMatchObject({ chat: chat.identity.chat, first: 'hello', turns: 1, lastAt: 2 });
   });
 
+  it('says which chats have a turn that has not ended', async () => {
+    const { store } = await open();
+    const ended = done(await store.createChat(WORKSPACE, 1));
+    done(await store.finishTurn(done(await store.reserveTurn(ended, start)), end));
+    const running = done(await store.createChat(WORKSPACE, 2));
+    done(await store.reserveTurn(running, start));
+    const listed = done(await store.listChats(WORKSPACE)).entries;
+
+    expect(listed.map((chat) => [chat.chat, chat.open])).toEqual(
+      expect.arrayContaining([
+        [ended.identity.chat, false],
+        [running.identity.chat, true],
+      ]),
+    );
+  });
+
   it('deletes a chat: it is in no list, is read as deleted, and takes no write', async () => {
     const { store } = await open();
     const chat = done(await store.createChat(WORKSPACE));

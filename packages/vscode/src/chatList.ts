@@ -39,6 +39,11 @@ export function chatDescription(chat: ChatSummary, now: number): string {
   if (chat.lost) {
     parts.push('cannot be continued');
   }
+  if (chat.elsewhere === 'working') {
+    parts.push('working in another window');
+  } else if (chat.elsewhere === 'taken') {
+    parts.push('taken over by another window');
+  }
   return parts.join(', ');
 }
 

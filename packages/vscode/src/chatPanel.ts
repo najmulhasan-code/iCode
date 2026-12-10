@@ -5,6 +5,7 @@ import {
   type ChatUndoResult,
   type ChatsListResult,
   type ChatsOpenResult,
+  type PastEntry,
   MAX_CHAT_TITLE,
   type RulesInUse,
   type SavedChatItem,
@@ -128,6 +129,11 @@ export interface ChatSummary {
   readonly notSent: boolean;
   /** iCode's engine has lost its history, so it can be read but not continued. */
   readonly lost: boolean;
+  /**
+   * Another window is in it: `working`, it had a reply that has not ended
+   * and was written to lately; `taken`, it took this window's chat over.
+   */
+  readonly elsewhere?: 'working' | 'taken';
   /** A saved chat, not the current one, that may be deleted. */
   readonly deletable?: boolean;
   /** Set while a reply of the chat is being written, or waits for the person. */
@@ -148,6 +154,13 @@ export type OpenResult = 'opened' | 'current' | 'gone' | 'elsewhere';
 
 /** The most text a page may ask to copy at once. */
 const MAX_COPY_LENGTH = 1_000_000;
+
+/**
+ * How long a saved chat with a reply that has not ended counts as working
+ * in another window after it was last written. A window that ended without
+ * ending its reply leaves the same mark, so an old one says nothing.
+ */
+const OTHER_WINDOW_MS = 10 * 60_000;
 
 /** What the controller may do in the editor on the page's behalf. */
 export interface PanelActions {
@@ -295,6 +308,13 @@ interface ChatRecord {
   savedId: string | undefined;
   /** Why the chat is not saved, as the engine said with its last answer, when it is not. */
   notSaved?: string | undefined;
+  /** Another window took the chat over: it saves the chat from then on. */
+  taken?: boolean;
+  /**
+   * Opened while another window may still write a reply in it. The first
+   * message sent asks first, since sending stops that reply.
+   */
+  theirs?: boolean;
   /** The project rules the engine gave the model with its last answer, when there were any. */
   rules?: RulesInUse | undefined;
 }
@@ -421,6 +441,11 @@ function joinDraft(text: string, draft: string): string {
 }
 
 /** The unsent text of a chat, with the text of messages not yet given back to the page. */
+/** Whether a past entry says a reply had not ended when the chat was last saved. */
+function isOpenNotice(entry: PastEntry | undefined): boolean {
+  return entry?.kind === 'notice' && entry.notice === 'open';
+}
+
 function fullDraft(record: ChatRecord): string {
   let draft = record.draft;
   for (const text of record.returns.values()) {
@@ -1500,6 +1525,7 @@ export class ChatPanelController {
       asked: new Map(),
       savedId: chatId,
       ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
+      ...(isOpenNotice(opened.entries.at(-1)) ? { theirs: true } : {}),
     };
     this.#records.set(key, record);
     this.#saved.delete(key);
@@ -1643,6 +1669,7 @@ export class ChatPanelController {
    */
   chats(port?: PanelPort): ChatSummary[] {
     const place = (port === undefined ? undefined : this.#pages.get(port)?.place) ?? this.#side;
+    const now = this.#now();
     const saved: ChatSummary[] = [...this.#saved].map(([key, item]) => ({
       key,
       text: item.title,
@@ -1650,6 +1677,9 @@ export class ChatPanelController {
       current: false,
       notSent: false,
       lost: false,
+      ...(item.open === true && now - item.lastAt < OTHER_WINDOW_MS
+        ? { elsewhere: 'working' as const }
+        : {}),
       deletable: true,
     }));
     return (
@@ -1669,6 +1699,11 @@ export class ChatPanelController {
               ? { deletable: true }
               : {}),
             ...(state === undefined ? {} : { state }),
+            ...(record.taken === true
+              ? { elsewhere: 'taken' as const }
+              : record.theirs === true
+                ? { elsewhere: 'working' as const }
+                : {}),
           };
         })
         .concat(saved)
@@ -1897,6 +1932,12 @@ export class ChatPanelController {
       refuse('The chat was switched before this message arrived. Send it again.');
     } else if (place.current.lost) {
       refuse(new ConversationLostError().message);
+    } else if (place.current.theirs === true) {
+      // Asked once: the same message sent again goes.
+      place.current.theirs = false;
+      refuse(
+        'This chat may still be writing a reply in another window. Sending here stops that reply. Send again to go ahead.',
+      );
     } else {
       const record = place.current;
       // A question about a discard is not left open over a new reply.
@@ -2162,6 +2203,7 @@ export class ChatPanelController {
       const { stopReason, context } = ended;
       record.savedId = ended.chatId ?? record.savedId;
       record.notSaved = ended.notSaved === undefined ? undefined : notSavedWords(ended.notSaved);
+      record.taken ||= ended.notSaved === 'taken';
       record.rules = ended.rules;
       measure();
       notes = thought();
@@ -2198,6 +2240,7 @@ export class ChatPanelController {
         ) {
           record.notSaved =
             error.notSaved === undefined ? undefined : notSavedWords(error.notSaved);
+          record.taken ||= error.notSaved === 'taken';
           record.rules = error.rules;
         }
       }

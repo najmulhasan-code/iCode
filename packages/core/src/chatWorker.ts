@@ -289,7 +289,7 @@ function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['li
     // SQLite from using the cursor, and a late page would read every row
     // before it.
     const columns =
-      'select id, first, turns, created_at, last_at, epoch, revision, count, head from chat';
+      'select id, first, turns, created_at, last_at, epoch, revision, count, head, turn_token is not null as open from chat';
     const where = 'where epoch = ? and workspace = ? and deleted_at is null';
     const order = 'order by last_at desc, id limit ?';
     const rows = (
@@ -308,6 +308,7 @@ function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['li
       turns: number;
       created_at: number;
       last_at: number;
+      open: number;
     }[];
     const entries: ListedChat[] = rows.slice(0, limit).map((row) => ({
       chat: row.id,
@@ -322,6 +323,7 @@ function listPage(chats: ChatDb, args: ChatOps['listPage']['args']): ChatOps['li
       turns: row.turns,
       createdAt: row.created_at,
       lastAt: row.last_at,
+      open: row.open === 1,
     }));
     const last = entries.at(-1);
     return {

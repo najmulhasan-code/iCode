@@ -60,9 +60,22 @@ describe('saved chats as a client shows them', () => {
       turns: 2,
       createdAt: 1,
       lastAt: 5,
+      open: false,
     });
 
     expect(row.title).toBe(`Fix this ${'x'.repeat(190)}`);
     expect(row).toMatchObject({ chatId: identity.chat, turns: 2, lastAt: 5 });
+    expect(row).not.toHaveProperty('open');
+    expect(
+      chatItem({
+        chat: identity.chat,
+        identity,
+        first: null,
+        turns: 0,
+        createdAt: 1,
+        lastAt: 5,
+        open: true,
+      }),
+    ).toMatchObject({ open: true });
   });
 });
