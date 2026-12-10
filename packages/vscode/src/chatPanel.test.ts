@@ -3343,4 +3343,38 @@ describe('several chats at once', () => {
     await expect(deleting).resolves.toBe(true);
     expect(saved.deleted).toEqual(['chat-a']);
   });
+
+  it('keep a message whose chat was lost while the page was leaving that chat', async () => {
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend);
+    const port = page(controller, { held: true });
+    controller.attach(port);
+    await settle();
+    port.deliver();
+    await settle();
+    port.send(1, 'topic A');
+    chat.sends[0]?.end('end');
+    await settle();
+    const a = port.key ?? 0;
+
+    let release!: () => void;
+    chat.state.late = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.state.lost.add('c1');
+    port.send(2, 'and then?');
+    const started = controller.newChat();
+    await settle();
+    // The page has not confirmed the switch yet when the chat turns out lost.
+    release();
+    await settle();
+    port.deliver();
+    await started;
+    const opening = controller.open(a);
+    await settle();
+    port.deliver();
+    await opening;
+    expect(chat.sends).toHaveLength(1);
+    expect(port.draft).toBe('and then?');
+  });
 });
