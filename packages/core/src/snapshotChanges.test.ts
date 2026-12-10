@@ -54,7 +54,17 @@ async function project(files: Record<string, string> = {}) {
     commands: true,
     snapshots: join(base, `snapshots${String(made)}`),
   });
-  const own = set.forConversation();
+  const conversation = () => conversationIn(set.forConversation(), root, write);
+  /** Another conversation in the same folder, with tools of its own. */
+  return { ...conversation(), other: conversation };
+}
+
+/** The tools of one conversation in a project, and ways to use them as a turn does. */
+function conversationIn(
+  own: ReturnType<Awaited<ReturnType<typeof openBuiltinTools>>['forConversation']>,
+  root: string,
+  write: (path: string, content: string) => void,
+) {
   const changes = own.changes;
   if (!(changes instanceof SnapshotChanges)) {
     throw new Error('the git program is needed for these tests');
@@ -630,6 +640,82 @@ describe('what changed while a command ran', SLOW, () => {
     expect(await work.uncertain('t1')).toEqual(['mine.txt']);
     await work.back('t1', [], false);
     expect(work.text('mine.txt')).toBe('v2\n');
+  });
+});
+
+describe('what another conversation wrote while a command ran', SLOW, () => {
+  const why = 'it was changed by something else during the turn';
+
+  it('is never taken back: an edit of the other one', async () => {
+    const work = await project({ 'x.txt': 'x\n' });
+    const other = work.other();
+    work.changes.begin('a1');
+    other.changes.begin('b1');
+    await work.changes.aroundCommand(async () => {
+      await other.edit('x.txt', 'x', 'B');
+    });
+    work.changes.end('a1');
+    other.changes.end('b1');
+
+    expect(await work.back('a1')).toEqual([{ path: 'x.txt', state: 'left', why }]);
+    expect(work.text('x.txt')).toBe('B\n');
+    // The other one takes its own edit back.
+    expect(await other.back('b1')).toEqual([{ path: 'x.txt', state: 'restored' }]);
+    expect(work.text('x.txt')).toBe('x\n');
+  });
+
+  it('is never taken back: a discard of the other one, which stays discarded', async () => {
+    const work = await project({ 'f.txt': 'f\n' });
+    const other = work.other();
+    other.changes.begin('b1');
+    await other.edit('f.txt', 'f', 'B');
+    other.changes.end('b1');
+    work.changes.begin('a1');
+    await work.changes.aroundCommand(async () => {
+      await other.back('b1');
+    });
+    work.changes.end('a1');
+
+    expect(work.text('f.txt')).toBe('f\n');
+    expect(await work.back('a1')).toEqual([{ path: 'f.txt', state: 'left', why }]);
+    expect(work.text('f.txt')).toBe('f\n');
+  });
+
+  it('is never taken back by either, when their commands ran at the same time', async () => {
+    const work = await project();
+    const other = work.other();
+    work.changes.begin('a1');
+    other.changes.begin('b1');
+    await work.changes.aroundCommand(() =>
+      other.changes.aroundCommand(() => {
+        work.write('y.txt', 'written\n');
+        return Promise.resolve();
+      }),
+    );
+    work.changes.end('a1');
+    other.changes.end('b1');
+
+    expect(await work.back('a1')).toEqual([{ path: 'y.txt', state: 'left', why }]);
+    expect(await other.back('b1')).toEqual([{ path: 'y.txt', state: 'left', why }]);
+    expect(work.text('y.txt')).toBe('written\n');
+  });
+
+  it('does not count when it was written before the command began', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n', 'z.txt': 'z\n' });
+    const other = work.other();
+    other.changes.begin('b1');
+    await other.edit('z.txt', 'z', 'B');
+    other.changes.end('b1');
+    work.changes.begin('a1');
+    await work.run('node change.js');
+    work.changes.end('a1');
+
+    expect(await work.back('a1')).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'gone.txt', state: 'restored' },
+      { path: 'made.txt', state: 'removed' },
+    ]);
+    expect(work.text('z.txt')).toBe('B\n');
   });
 });
 
