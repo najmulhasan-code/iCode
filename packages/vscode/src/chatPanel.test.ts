@@ -15,6 +15,7 @@ import {
   type ChatBackend,
   ChatPanelController,
   type PanelMessage,
+  type PanelPort,
   questionOf,
   type WorkingCount,
 } from './chatPanel';
@@ -334,6 +335,8 @@ async function setup(mode: ChangeMode = 'ask') {
   const working: WorkingCount[] = [];
   /** The files the panel opened in the editor, as root and path. */
   const opened: string[] = [];
+  /** The places brought forward: the page of a tab, or undefined for the side view. */
+  const revealed: (PanelPort | undefined)[] = [];
   const clock = { now: 1_000_000, elapsed: 5_000 };
   /** What the person's settings and editor hold. */
   const editor = {
@@ -356,6 +359,9 @@ async function setup(mode: ChangeMode = 'ask') {
       working: (count) => {
         working.push(count);
       },
+      reveal: (shown) => {
+        revealed.push(shown);
+      },
     },
     changes: {
       mode: () => mode,
@@ -374,7 +380,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working };
+  return { ...chat, clock, controller, port, editor, said, opened, working, revealed };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -3376,5 +3382,109 @@ describe('several chats at once', () => {
     await opening;
     expect(chat.sends).toHaveLength(1);
     expect(port.draft).toBe('and then?');
+  });
+});
+
+describe('chats in tabs', () => {
+  /** Chat A writes a reply in the side view, and then a tab opens on it. */
+  async function tabOnRunning() {
+    const context = await setup();
+    const { controller, port, sends } = context;
+    port.send(1, 'topic A');
+    const a = port.key ?? 0;
+    const inA = sends[0];
+    if (inA === undefined) {
+      throw new Error('chat A sent nothing');
+    }
+    inA.piece('first');
+    const tab = page(controller);
+    controller.attach(tab, a);
+    await settle();
+    return { ...context, a, inA, tab };
+  }
+
+  it('move a chat from the side view, which shows a new chat, and each page gets only its own chat', async () => {
+    const { controller, port, tab, a, inA, sends } = await tabOnRunning();
+    expect(tab.key).toBe(a);
+    expect(tab.shows.at(-1)?.running).toMatchObject({
+      id: 1,
+      text: 'topic A',
+      parts: [{ kind: 'text', text: 'first' }],
+    });
+    expect(port.key).not.toBe(a);
+    expect(port.shows.at(-1)?.entries).toEqual([]);
+
+    const sidePosted = port.posted.length;
+    inA.piece(' second');
+    expect(tab.posted.at(-1)).toEqual({ type: 'text', id: 1, text: ' second' });
+    expect(port.posted.length).toBe(sidePosted);
+
+    port.send(2, 'topic B');
+    const inB = sends[1];
+    expect(inB?.conversation).not.toBe(inA.conversation);
+    inB?.piece('for B');
+    expect(port.posted.at(-1)).toEqual({ type: 'text', id: 2, text: 'for B' });
+    expect(tab.posted.some((message) => 'id' in message && message.id === 2)).toBe(false);
+
+    // A choice for every chat reaches every page.
+    controller.setMode('auto');
+    expect([port.modes.at(-1), tab.modes.at(-1)]).toEqual(['auto', 'auto']);
+  });
+
+  it('bring forward the place that shows a chat, which stays where it is', async () => {
+    const { controller, port, tab, a, revealed } = await tabOnRunning();
+    const side = port.key;
+    expect(await controller.open(a)).toBe('elsewhere');
+    expect(revealed).toEqual([tab]);
+    expect([port.key, tab.key]).toEqual([side, a]);
+    // The chat a tab shows cannot be deleted from the list.
+    expect(controller.chats().find((chat) => chat.key === a)?.deletable).toBeFalsy();
+  });
+
+  it('keep writing the reply when the tab closes, which the side view shows once opened', async () => {
+    const { controller, port, tab, a, inA, cancels } = await tabOnRunning();
+    controller.detach(tab);
+    inA.piece(' second');
+    inA.end('end');
+    await settle();
+    expect(cancels()).toBe(0);
+    expect(await controller.open(a)).toBe('opened');
+    expect(port.shows.at(-1)?.entries).toEqual([
+      { kind: 'user', text: 'topic A' },
+      { kind: 'reply', text: 'first second', stopReason: 'end', elapsedMs: 0 },
+    ]);
+    // A message from the closed tab changes nothing.
+    controller.handle(tab, { type: 'send', chat: a, id: 9, text: 'late', draft: '' });
+    expect(port.posted.some((message) => 'id' in message && message.id === 9)).toBe(false);
+  });
+
+  it('show a new chat for a chat that is not known or that another tab shows', async () => {
+    const { controller, tab, a } = await tabOnRunning();
+    const unknown = page(controller);
+    controller.attach(unknown, 999);
+    const again = page(controller);
+    controller.attach(again, a);
+    await settle();
+    expect(unknown.shows.at(-1)?.entries).toEqual([]);
+    expect(again.shows.at(-1)?.entries).toEqual([]);
+    expect(new Set([unknown.key, again.key, tab.key]).size).toBe(3);
+  });
+
+  it('leave the side view its chat when the tab closes before it was shown, and forget an empty chat of a closed tab', async () => {
+    const { controller, port } = await setup();
+    port.send(1, 'topic A');
+    const a = port.key ?? 0;
+    const tab = page(controller);
+    controller.attach(tab, a);
+    controller.detach(tab);
+    await settle();
+    expect(port.key).toBe(a);
+
+    const empty = page(controller);
+    controller.attach(empty, 999);
+    await settle();
+    const key = empty.key;
+    controller.detach(empty);
+    expect(await controller.open(key ?? -1)).toBe('gone');
   });
 });
