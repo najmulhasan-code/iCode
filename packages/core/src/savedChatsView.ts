@@ -29,6 +29,7 @@ export function chatItem(listed: ListedChat): SavedChatItem {
     title: /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut,
     turns: wholeOrZero(listed.turns),
     lastAt: wholeOrZero(listed.lastAt),
+    ...(listed.open ? { open: true as const } : {}),
   };
 }
 

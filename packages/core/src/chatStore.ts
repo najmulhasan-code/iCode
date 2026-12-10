@@ -146,6 +146,8 @@ export interface ListedChat {
   readonly createdAt: number;
   /** The time of the last record that gave one, unchecked. */
   readonly lastAt: number;
+  /** A turn had not ended when the chat was last written: an engine may still be writing it. */
+  readonly open: boolean;
 }
 
 /** Where a list goes on: after this chat, in the order of the list. */
