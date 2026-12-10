@@ -740,5 +740,7 @@ export type PanelMessage =
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
   /** Move the cursor to the composer. */
   | { readonly type: 'focus' }
+  /** The page is a chat tab: it shows its own buttons for a new chat and the chat list. */
+  | { readonly type: 'inTab' }
   /** Whether the text of copy request `id` reached the clipboard. */
   | { readonly type: 'copied'; readonly id: number; readonly ok: boolean };

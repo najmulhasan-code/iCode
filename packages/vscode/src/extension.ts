@@ -518,7 +518,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   showWorking = (count) => {
     chatView.setWorking(count);
   };
-  tabs = new ChatTabs(context.extensionUri, panel);
+  const chatTabs = new ChatTabs(context.extensionUri, panel);
+  tabs = chatTabs;
 
   context.subscriptions.push(
     log,
@@ -566,6 +567,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     ),
     vscode.commands.registerCommand('icode.newChat', () => newChat(panel)),
     vscode.commands.registerCommand('icode.chatHistory', () => showChatHistory(panel)),
+    vscode.commands.registerCommand('icode.newChatInTab', () => {
+      chatTabs.open();
+    }),
   );
 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {

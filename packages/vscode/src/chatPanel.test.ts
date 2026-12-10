@@ -3403,7 +3403,7 @@ describe('chats in tabs', () => {
     }
     inA.piece('first');
     const tab = page(controller);
-    controller.attach(tab, a);
+    controller.attach(tab, { chat: a });
     await settle();
     return { ...context, a, inA, tab };
   }
@@ -3466,9 +3466,9 @@ describe('chats in tabs', () => {
   it('show a new chat for a chat that is not known or that another tab shows', async () => {
     const { controller, tab, a } = await tabOnRunning();
     const unknown = page(controller);
-    controller.attach(unknown, 999);
+    controller.attach(unknown, { chat: 999 });
     const again = page(controller);
-    controller.attach(again, a);
+    controller.attach(again, { chat: a });
     await settle();
     expect(unknown.shows.at(-1)?.entries).toEqual([]);
     expect(again.shows.at(-1)?.entries).toEqual([]);
@@ -3480,13 +3480,13 @@ describe('chats in tabs', () => {
     port.send(1, 'topic A');
     const a = port.key ?? 0;
     const tab = page(controller);
-    controller.attach(tab, a);
+    controller.attach(tab, { chat: a });
     controller.detach(tab);
     await settle();
     expect(port.key).toBe(a);
 
     const empty = page(controller);
-    controller.attach(empty, 999);
+    controller.attach(empty, { chat: 999 });
     await settle();
     const key = empty.key;
     controller.detach(empty);
@@ -3518,7 +3518,7 @@ describe('chats in tabs', () => {
     const old = controller.chats()[0]?.key ?? -1;
 
     const tab = page(controller);
-    controller.attach(tab, old);
+    controller.attach(tab, { chat: old });
     await settle();
     expect(tab.key).toBe(old);
     expect(tab.shows.map((show) => show.entries)).toEqual([
@@ -3546,7 +3546,7 @@ describe('chats in tabs', () => {
     await controller.newChat();
 
     const tab = page(controller);
-    controller.attach(tab, key);
+    controller.attach(tab, { chat: key });
     await settle();
     expect(tab.shows.map((show) => show.key)).toEqual([key]);
     expect(tab.shows.at(-1)?.entries).toMatchObject([
@@ -3555,5 +3555,29 @@ describe('chats in tabs', () => {
     ]);
     tab.send(3, 'and now?');
     expect(sends.at(-1)?.conversation).toBe('c2');
+  });
+
+  it('start a new chat in a tab, or open a tab with one, and show the list in the tab that asks', async () => {
+    const { controller, port, tab, a } = await tabOnRunning();
+    const side = port.key;
+    // Only a tab is told to show its own buttons.
+    expect(tab.posted).toContainEqual({ type: 'inTab' });
+    expect(port.posted).not.toContainEqual({ type: 'inTab' });
+    controller.handle(tab, { type: 'newChat' });
+    await settle();
+    expect(tab.key).not.toBe(a);
+    expect(port.key).toBe(side);
+    expect(await controller.newChat(page(controller))).toBe('empty');
+
+    const fresh = page(controller);
+    controller.attach(fresh, {});
+    await settle();
+    expect(fresh.shows.at(-1)?.entries).toEqual([]);
+    expect(new Set([fresh.key, tab.key, port.key]).size).toBe(3);
+
+    controller.handle(tab, { type: 'historyWanted' });
+    await settle();
+    expect(tab.posted.some((message) => message.type === 'history')).toBe(true);
+    expect(port.posted.some((message) => message.type === 'history')).toBe(false);
   });
 });

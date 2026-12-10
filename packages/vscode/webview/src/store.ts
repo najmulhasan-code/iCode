@@ -86,6 +86,8 @@ export interface ChatState {
   readonly keyForm: boolean;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
+  /** The page is a chat tab, which shows its own buttons for a new chat and the chat list. */
+  readonly inTab: boolean;
   /**
    * Grows each time a request ends with its message kept in the chat. The
    * composer then takes the cursor only if the person has not put it
@@ -126,6 +128,7 @@ const INITIAL: ChatState = {
   keysOpen: false,
   keyForm: false,
   focusComposer: 0,
+  inTab: false,
   replyEnded: 0,
   toReport: [],
 };
@@ -299,6 +302,9 @@ export class ChatStore {
         return;
       case 'chatState':
         this.#noteChatState(data.key, data.state);
+        return;
+      case 'inTab':
+        this.#set({ inTab: true });
         return;
       case 'focus':
         if (this.#state.history === null) {
@@ -947,6 +953,16 @@ export class ChatStore {
   pick(key: number): void {
     this.closeHistory();
     this.#post({ type: 'open', key });
+  }
+
+  /** Starts a new chat in this tab. */
+  newChat(): void {
+    this.#post({ type: 'newChat' });
+  }
+
+  /** Asks for the chat list of this tab. */
+  askHistory(): void {
+    this.#post({ type: 'historyWanted' });
   }
 
   /** Opens a chat of the list in an editor tab, or brings forward the tab that shows it. */
