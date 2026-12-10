@@ -5,7 +5,6 @@ import {
   type ChatUndoResult,
   type ChatsListResult,
   type ChatsOpenResult,
-  type PastEntry,
   MAX_CHAT_TITLE,
   type RulesInUse,
   type SavedChatItem,
@@ -440,12 +439,12 @@ function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;
 }
 
-/** The unsent text of a chat, with the text of messages not yet given back to the page. */
-/** Whether a past entry says a reply had not ended when the chat was last saved. */
-function isOpenNotice(entry: PastEntry | undefined): boolean {
-  return entry?.kind === 'notice' && entry.notice === 'open';
+/** Whether a saved row had a reply that has not ended and was written to lately. */
+function isWorkingElsewhere(item: SavedChatItem | undefined, now: number): boolean {
+  return item?.open === true && now - item.lastAt < OTHER_WINDOW_MS;
 }
 
+/** The unsent text of a chat, with the text of messages not yet given back to the page. */
 function fullDraft(record: ChatRecord): string {
   let draft = record.draft;
   for (const text of record.returns.values()) {
@@ -1498,6 +1497,10 @@ export class ChatPanelController {
     if (this.#chat.openSaved === undefined) {
       return 'gone';
     }
+    // Only a row of the list that another window works in now: not one of
+    // this window's own chats, as after the engine restarted, nor an old
+    // one a window left open when it ended.
+    const theirs = isWorkingElsewhere(this.#saved.get(key), this.#now());
     // Opened before anything is set aside: a chat that cannot be opened changes nothing.
     let found: Awaited<ReturnType<NonNullable<ChatBackend['openSaved']>>>;
     try {
@@ -1525,7 +1528,7 @@ export class ChatPanelController {
       asked: new Map(),
       savedId: chatId,
       ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
-      ...(isOpenNotice(opened.entries.at(-1)) ? { theirs: true } : {}),
+      ...(theirs ? { theirs: true } : {}),
     };
     this.#records.set(key, record);
     this.#saved.delete(key);
@@ -1677,9 +1680,7 @@ export class ChatPanelController {
       current: false,
       notSent: false,
       lost: false,
-      ...(item.open === true && now - item.lastAt < OTHER_WINDOW_MS
-        ? { elsewhere: 'working' as const }
-        : {}),
+      ...(isWorkingElsewhere(item, now) ? { elsewhere: 'working' as const } : {}),
       deletable: true,
     }));
     return (
