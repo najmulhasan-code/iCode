@@ -9,6 +9,7 @@ import {
   isChatCommandApprovalParams,
   wholeCommand,
   isChatApproveParams,
+  isChatCloseParams,
   isChatUndoFilesParams,
   isChatUndoFilesResult,
   isChatUndoParams,
@@ -389,6 +390,15 @@ describe('a request to take a turn back', () => {
     ],
   ])('is not whole with %s', (_, params) => {
     expect(isChatUndoParams(params)).toBe(false);
+  });
+});
+
+describe('closing a conversation', () => {
+  it('takes a conversation to close, and nothing else', () => {
+    expect(isChatCloseParams({ conversationId: 'c1' })).toBe(true);
+    expect(isChatCloseParams({ conversationId: '' })).toBe(false);
+    expect(isChatCloseParams({})).toBe(false);
+    expect(isChatCloseParams(undefined)).toBe(false);
   });
 });
 
