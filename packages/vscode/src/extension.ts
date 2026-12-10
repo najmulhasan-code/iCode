@@ -3,13 +3,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
-import { ChatSession } from './chatSession';
+import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
 import {
   ChatPanelController,
   type ChatSummary,
   type NewChatResult,
   type OpenResult,
   type SubmitResult,
+  type WorkingCount,
 } from './chatPanel';
 import { ChatViewProvider } from './chatView';
 import { latestOnly, saveKey } from './apiKeyFlow';
@@ -203,6 +204,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // command out of them takes it back.
   const allowedHere = new Map<string, (readonly string[])[]>();
   let commandWrites = Promise.resolve();
+  // The side view is made after the panel, and shows the count from then on.
+  let showWorking: (count: WorkingCount) => void = () => undefined;
   const panel = new ChatPanelController(session, {
     changes: {
       mode: readChangeMode,
@@ -262,6 +265,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
+      working: (count) => {
+        showWorking(count);
+      },
       keys: {
         save: (key, place, address, name) => {
           saveTyped(key, place, address, name);
@@ -496,6 +502,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }
   });
   const chatView = new ChatViewProvider(context.extensionUri, panel);
+  showWorking = (count) => {
+    chatView.setWorking(count);
+  };
 
   context.subscriptions.push(
     log,
@@ -548,6 +557,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {
     return undefined;
   }
+  // The chat that messages sent without the panel go to, one after another.
+  let direct = session.chat();
   return {
     useModel: async ({ provider, apiKey, baseUrl, model }) => {
       const added = await keys.add(provider, baseUrl ?? ownAddress(provider), apiKey, model);
@@ -560,10 +571,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
     sendMessage: async (text) => {
       let reply = '';
-      const { stopReason } = await session.send(text, (piece) => {
+      const onText = (piece: string): void => {
         reply += piece;
-      });
-      return { text: reply, stopReason };
+      };
+      let ended: ReplyEnd;
+      try {
+        ended = await direct.send(text, onText);
+      } catch (error) {
+        // A chat the engine lost when it restarted is begun again: nothing was sent.
+        if (!(error instanceof ConversationLostError)) {
+          throw error;
+        }
+        direct = session.chat();
+        ended = await direct.send(text, onText);
+      }
+      return { text: reply, stopReason: ended.stopReason };
     },
     submitInChatView: (text) => panel.submit(text),
     newChat: () => panel.newChat(),

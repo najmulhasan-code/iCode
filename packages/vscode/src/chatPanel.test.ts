@@ -11,20 +11,37 @@ import type {
   StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { type ChatBackend, ChatPanelController, type PanelMessage, questionOf } from './chatPanel';
+import {
+  type ChatBackend,
+  ChatPanelController,
+  type PanelMessage,
+  questionOf,
+  type WorkingCount,
+} from './chatPanel';
 import {
   ChatError,
+  type ChatLine,
   ConversationLostError,
   SavedChatInUseError,
   type ConversationRef,
+  type ReplyEnd,
   type ThinkingStep,
   type TurnRef,
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
 import type { CommandQuestion } from './commandDecisions';
-import { ASKED_PATHS, ASKED_UNSURE_PATHS, type ChangeMode, type ToolStep } from './panelProtocol';
+import {
+  ASKED_PATHS,
+  ASKED_UNSURE_PATHS,
+  type ChangeMode,
+  type ToolStep,
+  withText,
+} from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
+
+/** What a chat's `send` takes after the text. */
+type SendRest = Parameters<ChatLine['send']> extends [string, ...infer Rest] ? Rest : never;
 
 /**
  * A chat backend the test drives: each send waits until the test ends it.
@@ -42,6 +59,8 @@ function fakeChat() {
     change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
     /** Asks about a command, as the engine does. */
     command: (question: CommandQuestion) => Promise<ApprovalAnswer>;
+    /** Tells the saved chat of the turn, as the engine does when the turn begins. */
+    saved: (chatId: string) => void;
     end: (
       stopReason: StopReason,
       context?: ContextSize,
@@ -67,12 +86,11 @@ function fakeChat() {
       answer: () => Promise.resolve({ files: [], again: false }),
     };
   const state: {
-    current: ConversationRef | undefined;
     /** Conversations the engine has lost. */
     lost: Set<string>;
-    /** While set, resuming waits for it. */
-    hold?: Promise<void> | undefined;
-  } = { current: undefined, lost: new Set() };
+    /** While set, a message waits for it before it leaves. */
+    late?: Promise<void> | undefined;
+  } = { lost: new Set() };
   /** What the engine has saved: the list, each chat's past turns, and each conversation's chat. */
   const saved = {
     list: undefined as
@@ -88,65 +106,84 @@ function fakeChat() {
     /** The project rules the engine tells with the end of each reply, by conversation. */
     rules: new Map<string, RulesInUse>(),
   };
-  const backend: ChatBackend = {
-    send: (text, onText, onThinking, onTool, onChange, onCommand) => {
-      if (state.current !== undefined && state.lost.has(state.current.id)) {
-        return Promise.reject(new ConversationLostError());
-      }
-      return new Promise((resolve, reject) => {
-        if (state.current === undefined) {
-          created += 1;
-          state.current = { generation: 1, id: `c${String(created)}` };
-        }
-        const conversation = state.current.id;
-        const number = sends.length + 1;
-        sends.push({
-          text,
-          conversation,
-          piece: onText,
-          think: (step) => onThinking?.(step),
-          tool: (step) => onTool?.(step),
-          change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
-          command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
-          end: (stopReason, context, timing, changes) => {
-            const chatId = saved.chatOf.get(conversation);
-            const notSaved = saved.notSaved.get(conversation);
-            const rules = saved.rules.get(conversation);
-            resolve({
-              ...(rules === undefined ? {} : { rules }),
-              stopReason,
-              ...(chatId === undefined ? {} : { chatId }),
-              ...(notSaved === undefined ? {} : { notSaved }),
-              ...timing,
-              ...(changes === undefined ? {} : { changes }),
-              ...(context === undefined ? {} : { context }),
-              turn: { generation: 1, conversationId: conversation, requestId: number },
-            });
-          },
-          fail: (message, timing) => {
-            // As the session fails: always with its own kind of error, which
-            // carries what the core measured, or nothing.
-            reject(new ChatError(message, timing));
-          },
-        });
+  /** Sends a message in a chat, as the session does: a chat begins its conversation with its first message. */
+  const sendIn = (
+    line: { conversation: ConversationRef | undefined; sending: boolean },
+    text: string,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
+  ): Promise<ReplyEnd> => {
+    if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
+      return Promise.reject(new ConversationLostError());
+    }
+    if (line.conversation === undefined) {
+      created += 1;
+      line.conversation = { generation: 1, id: `c${String(created)}` };
+    }
+    line.sending = true;
+    const conversation = line.conversation.id;
+    const number = sends.length + 1;
+    const savedAs = saved.chatOf.get(conversation);
+    if (savedAs !== undefined) {
+      onSaved?.(savedAs);
+    }
+    return new Promise<ReplyEnd>((resolve, reject) => {
+      sends.push({
+        text,
+        conversation,
+        piece: onText,
+        think: (step) => onThinking?.(step),
+        tool: (step) => onTool?.(step),
+        change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
+        command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
+        saved: (chatId) => onSaved?.(chatId),
+        end: (stopReason, context, timing, changes) => {
+          const chatId = saved.chatOf.get(conversation);
+          const notSaved = saved.notSaved.get(conversation);
+          const rules = saved.rules.get(conversation);
+          resolve({
+            ...(rules === undefined ? {} : { rules }),
+            stopReason,
+            ...(chatId === undefined ? {} : { chatId }),
+            ...(notSaved === undefined ? {} : { notSaved }),
+            ...timing,
+            ...(changes === undefined ? {} : { changes }),
+            ...(context === undefined ? {} : { context }),
+            turn: { generation: 1, conversationId: conversation, requestId: number },
+          });
+        },
+        fail: (message, timing) => {
+          // As the session fails: always with its own kind of error, which
+          // carries what the core measured, or nothing.
+          reject(new ChatError(message, timing));
+        },
       });
-    },
-    cancel: () => {
-      cancels += 1;
+    }).finally(() => {
+      line.sending = false;
+    });
+  };
+  const backend: ChatBackend = {
+    chat: (conversation) => {
+      const line = { conversation, sending: false };
+      return {
+        get conversation() {
+          return line.conversation;
+        },
+        get sending() {
+          return line.sending;
+        },
+        send: (text, ...rest) =>
+          state.late === undefined
+            ? sendIn(line, text, rest)
+            : state.late.then(() => sendIn(line, text, rest)),
+        cancel: () => {
+          cancels += 1;
+        },
+      };
     },
     discardFiles: () => undo.kept(),
     discard: (turn, kept, unsaved, uncertain) => {
       discards.push({ turn, kept, unsaved, uncertain });
       return undo.answer();
-    },
-    setAside: () => {
-      const current = state.current;
-      state.current = undefined;
-      return Promise.resolve(current);
-    },
-    resume: async (conversation) => {
-      await state.hold;
-      state.current = conversation;
     },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
     deleteSaved: (chatId) => {
@@ -209,10 +246,13 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
   };
   /** The modes the page was told, in order. */
   const modes: ChangeMode[] = [];
+  /** What the page was told each chat is doing, in order. */
+  const states: Extract<PanelMessage, { type: 'chatState' }>[] = [];
   const port = {
     posted,
     shows,
     modes,
+    states,
     get key() {
       return state.key;
     },
@@ -230,6 +270,10 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       }
       if (message.type === 'mode') {
         modes.push(message.mode);
+        return;
+      }
+      if (message.type === 'chatState') {
+        states.push(message);
         return;
       }
       posted.push(message);
@@ -263,6 +307,10 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
     },
   };
   function confirm(message: ShowMessage): void {
+    if (state.waiting !== undefined && state.waiting.id === message.leftRunning) {
+      // The reply goes on in the chat the page leaves.
+      state.waiting = undefined;
+    }
     takeBack();
     const left =
       state.key === undefined
@@ -282,6 +330,8 @@ async function setup(mode: ChangeMode = 'ask') {
   const chat = fakeChat();
   /** What the panel told the person beside the chat. */
   const said: string[] = [];
+  /** What the editor was told of the chats that work, in order. */
+  const working: WorkingCount[] = [];
   /** The files the panel opened in the editor, as root and path. */
   const opened: string[] = [];
   const clock = { now: 1_000_000, elapsed: 5_000 };
@@ -303,6 +353,9 @@ async function setup(mode: ChangeMode = 'ask') {
       say: (message) => {
         said.push(message);
       },
+      working: (count) => {
+        working.push(count);
+      },
     },
     changes: {
       mode: () => mode,
@@ -321,7 +374,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened };
+  return { ...chat, clock, controller, port, editor, said, opened, working };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -757,11 +810,11 @@ describe('a message from the page', () => {
 
   it('can stop the reply, and only while one is being written', async () => {
     const { controller, port, sends, cancels } = await setup();
-    controller.handle(port, { type: 'cancel' });
+    controller.handle(port, { type: 'cancel', chat: port.key });
     expect(cancels()).toBe(0);
 
     port.send(1, 'hello');
-    controller.handle(port, { type: 'cancel' });
+    controller.handle(port, { type: 'cancel', chat: port.key });
     expect(cancels()).toBe(1);
     sends[0]?.end('cancelled');
     await settle();
@@ -801,26 +854,33 @@ describe('a page that opens', () => {
     expect(context.sends.at(-1)?.conversation).toBe('c1');
   });
 
-  it('while a reply is being written, stops it and is shown the chat once the reply is recorded', async () => {
-    const { controller, port: first, sends, cancels } = await setup();
+  it('while a reply is being written, is shown the reply as far as it has come, and the rest', async () => {
+    const { controller, port: first, sends, cancels, clock } = await setup();
     first.send(1, 'old question');
     sends[0]?.piece('old ');
     controller.detach(first);
-    expect(cancels()).toBe(1);
+    clock.elapsed += 1500;
 
     const second = page(controller);
     controller.attach(second);
     await settle();
-    expect(second.shows).toEqual([]);
-    // The stopped reply winds down after the first page is gone.
+    expect(cancels()).toBe(0);
+    // The message is drawn with its reply, once.
+    expect(second.shows[0]?.entries).toEqual([]);
+    expect(second.shows[0]?.running).toEqual({
+      id: 1,
+      text: 'old question',
+      parts: withText([], 'old '),
+      thinking: [],
+      elapsedMs: 1500,
+    });
     sends[0]?.piece('reply');
-    sends[0]?.end('cancelled');
+    sends[0]?.end('end');
     await settle();
     expect(first.posted).toEqual([{ type: 'text', id: 1, text: 'old ' }]);
-    expect(second.posted).toEqual([]);
-    expect(second.shows[0]?.entries).toEqual([
-      { kind: 'user', text: 'old question' },
-      { kind: 'reply', text: 'old reply', stopReason: 'cancelled', elapsedMs: 0 },
+    expect(second.posted).toEqual([
+      { type: 'text', id: 1, text: 'reply' },
+      expect.objectContaining({ type: 'end', id: 1, stopReason: 'end' }),
     ]);
   });
 
@@ -998,18 +1058,29 @@ describe('a new chat', () => {
     expect(sends.at(-1)?.conversation).toBe('c2');
   });
 
-  it('stops a reply that is being written, and switches only after its end reached the page', async () => {
+  it('leaves a reply that is being written going on in its own chat, which shows it once opened again', async () => {
     const { controller, port, sends, cancels } = await setup();
     port.send(1, 'hello');
-    const started = controller.newChat();
-    await settle();
-    expect(cancels()).toBe(1);
-    expect(port.shows).toHaveLength(1);
+    const first = port.key ?? 0;
+    await expect(controller.newChat()).resolves.toBe('started');
+    expect(cancels()).toBe(0);
+    expect(port.shows.at(-1)).toMatchObject({ leftRunning: 1 });
+    expect(port.shows.at(-1)?.running).toBeUndefined();
 
-    sends[0]?.end('cancelled');
-    await expect(started).resolves.toBe('started');
-    expect(port.posted.at(-1)).toMatchObject({ type: 'end', id: 1, stopReason: 'cancelled' });
-    expect(port.shows).toHaveLength(2);
+    sends[0]?.piece('later');
+    sends[0]?.end('end');
+    await settle();
+    // The page shows the new chat, so it is told only that the first one is done.
+    expect(port.posted).toEqual([]);
+    expect(port.states).toEqual([
+      { type: 'chatState', key: first, state: 'working' },
+      { type: 'chatState', key: first },
+    ]);
+    await controller.open(first);
+    expect(port.shows.at(-1)?.entries).toEqual([
+      { kind: 'user', text: 'hello' },
+      { kind: 'reply', text: 'later', stopReason: 'end', elapsedMs: 0 },
+    ]);
   });
 
   it('refuses a message sent while the chat is being switched, and accepts one right after', async () => {
@@ -1244,27 +1315,20 @@ describe('switches while the page is behind', () => {
 
   it('end when the page closes while a chat is being opened, and the next page shows that chat', async () => {
     const context = await setup();
-    const { controller, port, state, sends } = context;
+    const { controller, port, sends } = context;
     await exchange(context, 1, 'topic A');
     const a = port.key ?? 0;
     await controller.newChat();
     await exchange(context, 2, 'topic B');
 
-    let release!: () => void;
-    state.hold = new Promise((resolve) => {
-      release = resolve;
-    });
     const opening = controller.open(a);
-    await settle();
     controller.detach(port);
     const second = page(controller);
     controller.attach(second);
-    release();
     await expect(opening).resolves.toBe('opened');
     await settle();
 
-    expect(second.shows).toHaveLength(1);
-    expect(second.shows[0]).toMatchObject({
+    expect(second.shows.at(-1)).toMatchObject({
       key: a,
       entries: [{ text: 'topic A' }, { text: 'ok' }],
     });
@@ -1332,14 +1396,9 @@ describe("a chat that iCode's engine has lost", () => {
     const { controller, port, state } = context;
     await exchange(context, 1, 'topic A');
     let release!: () => void;
-    const late = new Promise<void>((resolve) => {
+    state.late = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const send = context.backend.send.bind(context.backend);
-    context.backend.send = async (text, onText) => {
-      await late;
-      return send(text, onText);
-    };
     state.lost.add('c1');
     port.send(2, 'and then?');
     controller.detach(port);
@@ -2418,7 +2477,7 @@ describe('a change to a file', () => {
     const answered = begin(context).change(question());
     await settle();
 
-    context.controller.handle(context.port, { type: 'cancel' });
+    context.controller.handle(context.port, { type: 'cancel', chat: context.port.key });
 
     expect(await answered).toBe('refuse');
     expect(waits(context)).toEqual([true, false]);
@@ -2447,7 +2506,7 @@ describe('a change to a file', () => {
   it('is refused when it comes after the reply was stopped', async () => {
     const context = await setup('auto');
     const send = begin(context);
-    context.controller.handle(context.port, { type: 'cancel' });
+    context.controller.handle(context.port, { type: 'cancel', chat: context.port.key });
 
     expect(await send.change(question())).toBe('refuse');
   });
@@ -3117,7 +3176,7 @@ describe('a command the model wants to run', () => {
     const answered = send.command(question());
     await settle();
 
-    context.controller.handle(context.port, { type: 'cancel' });
+    context.controller.handle(context.port, { type: 'cancel', chat: context.port.key });
     send.end('cancelled');
 
     expect(await answered).toBe('refuse');
@@ -3156,5 +3215,166 @@ describe('a command the model wants to run', () => {
         },
       ],
     });
+  });
+});
+
+describe('several chats at once', () => {
+  const change = (call: number): ChangeQuestion => ({
+    call,
+    name: 'edit_file',
+    change: {
+      kind: 'edit',
+      root: '/work',
+      path: 'src/a.ts',
+      line: 1,
+      before: [],
+      removed: ['one'],
+      added: ['two'],
+      after: [],
+      undoable: true,
+      guarded: false,
+    },
+    mustAsk: false,
+  });
+
+  /** Chat A writes a reply while the page shows chat B, which writes one too. */
+  async function twoRunning() {
+    const context = await setup();
+    const { controller, port, sends } = context;
+    port.send(1, 'topic A');
+    const a = port.key ?? 0;
+    await controller.newChat();
+    port.send(2, 'topic B');
+    const b = port.key ?? 0;
+    const [inA, inB] = sends;
+    if (inA === undefined || inB === undefined) {
+      throw new Error('a chat sent nothing');
+    }
+    return { ...context, a, b, inA, inB };
+  }
+
+  it('write their replies side by side, each in its own conversation, each shown in its own chat', async () => {
+    const { controller, port, a, inA, inB } = await twoRunning();
+    expect([inA.conversation, inB.conversation]).toEqual(['c1', 'c2']);
+
+    inA.piece('for A');
+    inB.piece('for B');
+    expect(port.posted).toEqual([{ type: 'text', id: 2, text: 'for B' }]);
+    inA.end('end');
+    await settle();
+    await controller.open(a);
+    expect(port.shows.at(-1)?.entries).toEqual([
+      { kind: 'user', text: 'topic A' },
+      { kind: 'reply', text: 'for A', stopReason: 'end', elapsedMs: 0 },
+    ]);
+    // Chat B goes on while chat A is shown, and is shown running when opened again.
+    expect(port.shows.at(-1)).toMatchObject({ leftRunning: 2 });
+  });
+
+  it('show their state in their rows and in the count for the editor, and stop from a row', async () => {
+    const { controller, port, a, b, inA, inB, working, cancels } = await twoRunning();
+    expect(controller.chats()).toEqual([
+      expect.objectContaining({ key: b, state: 'working' }),
+      expect.objectContaining({ key: a, state: 'working' }),
+    ]);
+    expect(working.at(-1)).toEqual({ working: 2, waiting: 0 });
+
+    controller.handle(port, { type: 'stopChat', key: a });
+    expect(cancels()).toBe(1);
+    inA.end('cancelled');
+    await settle();
+    expect(controller.chats().find((chat) => chat.key === a)?.state).toBeUndefined();
+    expect(working.at(-1)).toEqual({ working: 1, waiting: 0 });
+    expect(inB.text).toBe('topic B');
+  });
+
+  it('hold a question of a chat that is not shown until the person answers it there', async () => {
+    const { controller, port, a, inA, working } = await twoRunning();
+    const answered = inA.change(change(4));
+    await settle();
+    // Asked, and never answered for the person while chat A is not shown.
+    expect(controller.chats().find((chat) => chat.key === a)?.state).toBe('waiting');
+    expect(working.at(-1)).toEqual({ working: 2, waiting: 1 });
+    expect(port.posted.filter((message) => message.type === 'tool')).toEqual([]);
+
+    await controller.open(a);
+    const [part] = port.shows.at(-1)?.running?.parts ?? [];
+    expect(part?.kind === 'tool' ? [part.call, part.change?.waiting] : []).toEqual([4, true]);
+    controller.handle(port, { type: 'decide', id: 1, call: 4, answer: 'accept' });
+    await expect(answered).resolves.toBe('accept');
+    expect(working.at(-1)).toEqual({ working: 2, waiting: 0 });
+  });
+
+  it('share one mode, and a switch to Auto lets through only what waits in the chat it was made in', async () => {
+    const { controller, port, inA, inB } = await twoRunning();
+    let aAnswer: ApprovalAnswer | undefined;
+    void inA.change(change(1)).then((answer) => (aAnswer = answer));
+    const bAnswer = inB.change(change(2));
+    await settle();
+
+    controller.handle(port, { type: 'mode', mode: 'auto' });
+    await expect(bAnswer).resolves.toBe('accept');
+    await settle();
+    expect(aAnswer).toBeUndefined();
+    // From now on the mode counts in chat A too.
+    await expect(inA.change(change(3))).resolves.toBe('accept');
+  });
+
+  it('list a chat once from the start of its first turn, by the saved chat the engine names', async () => {
+    const context = await setup();
+    const { controller, port, saved, sends } = context;
+    port.send(1, 'topic A');
+    sends[0]?.saved('chat-a');
+    saved.list = [{ chatId: 'chat-a', title: 'topic A', turns: 1, lastAt: 5 }];
+    await controller.refreshSaved();
+    expect(controller.chats()).toEqual([
+      expect.objectContaining({ text: 'topic A', state: 'working' }),
+    ]);
+  });
+
+  it('stop a reply before its chat is deleted', async () => {
+    const { controller, saved, a, inA, cancels } = await twoRunning();
+    inA.saved('chat-a');
+    const deleting = controller.deleteChat(a);
+    await settle();
+    expect(cancels()).toBe(1);
+    expect(saved.deleted).toEqual([]);
+    inA.end('cancelled');
+    await expect(deleting).resolves.toBe(true);
+    expect(saved.deleted).toEqual(['chat-a']);
+  });
+
+  it('keep a message whose chat was lost while the page was leaving that chat', async () => {
+    const chat = fakeChat();
+    const controller = new ChatPanelController(chat.backend);
+    const port = page(controller, { held: true });
+    controller.attach(port);
+    await settle();
+    port.deliver();
+    await settle();
+    port.send(1, 'topic A');
+    chat.sends[0]?.end('end');
+    await settle();
+    const a = port.key ?? 0;
+
+    let release!: () => void;
+    chat.state.late = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.state.lost.add('c1');
+    port.send(2, 'and then?');
+    const started = controller.newChat();
+    await settle();
+    // The page has not confirmed the switch yet when the chat turns out lost.
+    release();
+    await settle();
+    port.deliver();
+    await started;
+    const opening = controller.open(a);
+    await settle();
+    port.deliver();
+    await opening;
+    expect(chat.sends).toHaveLength(1);
+    expect(port.draft).toBe('and then?');
   });
 });

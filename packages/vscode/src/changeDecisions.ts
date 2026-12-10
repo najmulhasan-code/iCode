@@ -170,6 +170,15 @@ export class TurnChangeDecisions {
     }
   }
 
+  /**
+   * Says that the mode was switched for another chat or by the settings:
+   * an acceptance of the rest of the turn ends, and nothing that waits is
+   * let through.
+   */
+  restEnded(): void {
+    this.#rest = false;
+  }
+
   /** Says that the turn has ended or was stopped: nothing more is accepted for it. */
   end(): void {
     this.#ended = true;

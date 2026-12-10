@@ -4,10 +4,12 @@ import { PageLoads } from './pageLoads';
 
 /** A backend whose sends never end, which is all these tests need. */
 const backend: ChatBackend = {
-  send: () => new Promise(() => undefined),
-  cancel: () => undefined,
-  setAside: () => Promise.resolve(undefined),
-  resume: () => Promise.resolve(),
+  chat: (conversation) => ({
+    conversation,
+    sending: false,
+    send: () => new Promise(() => undefined),
+    cancel: () => undefined,
+  }),
 };
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
