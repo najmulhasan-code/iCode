@@ -140,8 +140,8 @@ export interface WorkingCount {
 /** What starting a new chat did. `empty`: the current chat was empty, so nothing changed. */
 export type NewChatResult = 'started' | 'empty';
 
-/** What opening a chat from the list did. */
-export type OpenResult = 'opened' | 'current' | 'gone';
+/** What opening a chat from the list did. `elsewhere`: it is shown in another place, which was brought forward. */
+export type OpenResult = 'opened' | 'current' | 'gone' | 'elsewhere';
 
 /** The most text a page may ask to copy at once. */
 const MAX_COPY_LENGTH = 1_000_000;
@@ -156,6 +156,8 @@ export interface PanelActions {
   openFile?(root: string, path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
+  /** Brings forward the place of a page, or the side view when no page is named. */
+  reveal?(port: PanelPort | undefined): void;
   /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
   working?(count: WorkingCount): void;
   /**
@@ -366,6 +368,8 @@ export function leftAfter(before: LeftFiles | undefined, undone: ChatUndoResult)
  */
 interface PageState {
   readonly port: PanelPort;
+  /** The place the page is open in. */
+  readonly place: Place;
   /** The chat the page has confirmed it shows. */
   key: number | undefined;
   /** The `show` the page has not confirmed yet. */
@@ -378,6 +382,19 @@ interface PageState {
   readonly displayTimers: Map<number, ReturnType<typeof setTimeout>>;
   /** The submissions of a test that wait for their outcome, by token. */
   readonly waiting: Map<number, (result: SubmitResult) => void>;
+}
+
+/**
+ * Where a chat is shown: the side view, which is always there, or a tab,
+ * which is there while its page is open. A place shows one chat, and a chat
+ * is shown in one place at most.
+ */
+interface Place {
+  /** The chat the place shows, or shows once a page is open there. */
+  current: ChatRecord;
+  /** The page open there, if any. */
+  page: PageState | undefined;
+  readonly side: boolean;
 }
 
 /** A `show` message that the page has not confirmed yet. */
@@ -476,8 +493,12 @@ export class ChatPanelController {
   readonly #elapsed: () => number;
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
-  /** The page that is open, with what belongs to it alone. */
-  #page: PageState | undefined;
+  /** The pages that are open, by the way to them. */
+  readonly #pages = new Map<PanelPort, PageState>();
+  /** The side view. */
+  readonly #side: Place;
+  /** The tabs whose page is open. */
+  readonly #tabs = new Set<Place>();
   readonly #changes: ChangeSettings | undefined;
   #mode: ChangeMode;
   readonly #displayTimeout: number;
@@ -493,11 +514,11 @@ export class ChatPanelController {
   #keysWanted = false;
   /** The list of models that is open, as it was shown last. */
   #models: ModelsNote | undefined;
+  /** The page the list of models is shown in. */
+  #modelsPage: PageState | undefined;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
-  /** The chat the window shows, or shows once a page is open. */
-  #current: ChatRecord;
   #nextSeq = 1;
   /** Switches run one after another. While one runs, no message is sent. */
   #switches: Promise<unknown> = Promise.resolve();
@@ -529,7 +550,7 @@ export class ChatPanelController {
     this.#actions = options.actions;
     this.#changes = options.changes;
     this.#mode = options.changes?.mode() ?? 'ask';
-    this.#current = this.#create();
+    this.#side = { current: this.#create(), page: undefined, side: true };
   }
 
   /**
@@ -540,19 +561,53 @@ export class ChatPanelController {
     this.#destination = host;
   }
 
-  /** Whether a page of the panel is open. */
+  /** Whether the page of the side view is open. */
   get isOpen(): boolean {
-    return this.#page?.port !== undefined;
+    return this.#side.page !== undefined;
+  }
+
+  /** Every place, the side view first. */
+  #places(): Place[] {
+    return [this.#side, ...this.#tabs];
+  }
+
+  /** The place that shows a chat, if any. */
+  #placeOf(record: ChatRecord): Place | undefined {
+    return this.#places().find((place) => place.current === record);
+  }
+
+  /** Posts a message to every open page. */
+  #broadcast(message: PanelMessage): void {
+    for (const page of this.#pages.values()) {
+      page.port.post(message);
+    }
   }
 
   /**
-   * A page has opened. It is shown the current chat, with the reply that
-   * chat is writing, if any.
+   * A page has opened. Without `chat`, it is the page of the side view, and
+   * a page that was open there before is let go. With `chat`, it is a tab of
+   * that chat: a chat the side view shows moves to the tab, and the side view
+   * shows a new chat. A chat shown in another tab, or one that is not known,
+   * gives a new chat in the tab. Each page is shown its chat with the reply
+   * that chat is writing, if any.
    */
-  attach(port: PanelPort): void {
-    this.detach();
-    this.#page = {
+  attach(port: PanelPort, chat?: number): void {
+    let place: Place;
+    if (chat === undefined) {
+      if (this.#side.page !== undefined) {
+        this.detach(this.#side.page.port);
+      }
+      place = this.#side;
+    } else {
+      this.detach(port);
+      const record = this.#records.get(chat);
+      const free = record !== undefined && this.#tabsShowing(record) === undefined;
+      place = { current: free ? record : this.#create(), page: undefined, side: false };
+      this.#tabs.add(place);
+    }
+    const page: PageState = {
       port,
+      place,
       key: undefined,
       pending: undefined,
       outcomes: new Map(),
@@ -560,80 +615,131 @@ export class ChatPanelController {
       displayTimers: new Map(),
       waiting: new Map(),
     };
+    place.page = page;
+    this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
     if (this.#keys !== undefined) {
-      port.post({
-        type: 'keys',
-        keys: this.#keys,
-        ...(this.#keysWanted ? { open: true as const } : {}),
-      });
-      this.#keysWanted = false;
+      const open = place.side && this.#keysWanted;
+      port.post({ type: 'keys', keys: this.#keys, ...(open ? { open: true as const } : {}) });
+      if (open) {
+        this.#keysWanted = false;
+      }
     }
-    if (this.#models !== undefined) {
+    if (this.#models !== undefined && place.side && this.#modelsPage === undefined) {
       // A page opens the list on the note that it is asked for, and takes
       // what came of it only while the list is open.
+      this.#modelsPage = page;
       port.post({ type: 'models', models: { state: 'loading' } });
       if (this.#models.state !== 'loading') {
         port.post({ type: 'models', models: this.#models });
       }
     }
     void this.#serialize(async () => {
-      if (this.#page?.port === port) {
-        await this.#show(port, this.#current, false);
+      // The side view lets go of a chat that moves to the tab, while the tab is open.
+      const side = this.#side;
+      if (!place.side && this.#pages.get(port) === page && side.current === place.current) {
+        side.current = this.#create();
+        if (side.page !== undefined) {
+          await this.#show(side.page, side.current, false);
+        }
       }
-      if (this.#page?.port === port && this.#historyWanted) {
+      if (this.#pages.get(port) === page) {
+        await this.#show(page, place.current, false);
+      }
+      if (this.#pages.get(port) === page && place.side && this.#historyWanted) {
         this.#historyWanted = false;
-        void this.#postHistory(port);
+        void this.#postHistory(page);
       }
     }).catch(() => undefined);
   }
 
-  /** The page is gone. Nothing more is sent to it. The replies being written go on. */
+  /** The tab that shows a chat, if any. */
+  #tabsShowing(record: ChatRecord): Place | undefined {
+    return [...this.#tabs].find((tab) => tab.current === record);
+  }
+
+  /**
+   * A page is gone: the one named, or without a name, the page of the side
+   * view. Nothing more is sent to it. The replies being written go on. A tab
+   * whose page is gone is no place any more; its chat stays in the list.
+   */
   detach(port?: PanelPort): void {
-    const page = this.#page;
-    if (port !== undefined && port !== page?.port) {
+    const page = port === undefined ? this.#side.page : this.#pages.get(port);
+    if (page === undefined) {
+      if (port === undefined) {
+        for (const record of this.#unshown()) {
+          foldReturns(record);
+        }
+      }
       return;
     }
-    if (page !== undefined) {
+    if (this.#modelsPage === page) {
       // The page that showed a list, or had asked for one, is gone, and
       // nobody can pick from it.
       this.#models = undefined;
+      this.#modelsPage = undefined;
       this.#actions?.models?.close();
-      this.#page = undefined;
-      // A switch waiting for this page goes on without it.
-      if (page.pending !== undefined) {
-        clearTimeout(page.pending.timer);
-        page.pending.resolve();
-        page.pending = undefined;
+    }
+    this.#pages.delete(page.port);
+    page.place.page = undefined;
+    if (!page.place.side) {
+      this.#tabs.delete(page.place);
+      // A chat left with nothing in it is not kept.
+      const left = page.place.current;
+      if (
+        this.#placeOf(left) === undefined &&
+        left.running === undefined &&
+        left.entries.length === 0 &&
+        fullDraft(left) === ''
+      ) {
+        this.#records.delete(left.key);
       }
     }
-    // No page can give back any text now, so the records keep it.
-    for (const record of this.#records.values()) {
+    // A switch waiting for this page goes on without it.
+    if (page.pending !== undefined) {
+      clearTimeout(page.pending.timer);
+      page.pending.resolve();
+      page.pending = undefined;
+    }
+    // No page can give back the text of a chat no page shows, so its record keeps it.
+    for (const record of this.#unshown()) {
       foldReturns(record);
     }
-    if (page !== undefined) {
-      for (const timer of page.displayTimers.values()) {
-        clearTimeout(timer);
-      }
-      for (const resolve of page.waiting.values()) {
-        resolve({ error: 'The chat panel was closed.' });
+    for (const timer of page.displayTimers.values()) {
+      clearTimeout(timer);
+    }
+    for (const resolve of page.waiting.values()) {
+      resolve({ error: 'The chat panel was closed.' });
+    }
+  }
+
+  /** The chats that no open page shows, or is about to show. */
+  #unshown(): ChatRecord[] {
+    const shown = new Set<number>();
+    for (const page of this.#pages.values()) {
+      for (const key of [page.key, page.pending?.record.key]) {
+        if (key !== undefined) {
+          shown.add(key);
+        }
       }
     }
+    return [...this.#records.values()].filter((record) => !shown.has(record.key));
   }
 
   /** Handles a message that a page sent. */
   handle(port: PanelPort, message: unknown): void {
-    const page = this.#page;
-    if (page?.port !== port || !isRecord(message)) {
+    const page = this.#pages.get(port);
+    if (page === undefined || !isRecord(message)) {
       return;
     }
+    const { place } = page;
     if (message.type === 'cancel') {
       // Only the reply of the chat the page shows.
       const record =
-        typeof message.chat === 'number' && message.chat === this.#page?.key
+        typeof message.chat === 'number' && message.chat === page.key
           ? this.#records.get(message.chat)
           : undefined;
       if (record !== undefined) {
@@ -649,8 +755,7 @@ export class ChatPanelController {
       // The answer to a change counts only for the reply that is running in
       // the chat the page shows. Any other is too late or not the person's.
       const { id, call, answer } = message;
-      const running =
-        this.#page?.key === undefined ? undefined : this.#records.get(this.#page.key)?.running;
+      const running = page.key === undefined ? undefined : this.#records.get(page.key)?.running;
       const known = [...CHANGE_ANSWERS, ...COMMAND_ANSWERS].find((one) => one === answer);
       if (
         running !== undefined &&
@@ -664,10 +769,7 @@ export class ChatPanelController {
       const mode = CHANGE_MODES.find((one) => one === message.mode);
       if (mode !== undefined) {
         this.#changes?.keepMode(mode);
-        this.#switchMode(
-          mode,
-          this.#page?.key === undefined ? undefined : this.#records.get(this.#page.key),
-        );
+        this.#switchMode(mode, page.key === undefined ? undefined : this.#records.get(page.key));
       }
     } else if (message.type === 'saveKey') {
       const { key, address, name } = message;
@@ -734,6 +836,7 @@ export class ChatPanelController {
         }
       }
     } else if (message.type === 'models') {
+      this.#modelsPage = page;
       this.#actions?.models?.open();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
       const { key } = message;
@@ -741,6 +844,7 @@ export class ChatPanelController {
       const known =
         typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
       this.#models = undefined;
+      this.#modelsPage = undefined;
       if (key === undefined || known) {
         this.#actions?.models?.pick(message.id, known ? key : undefined);
       } else {
@@ -749,17 +853,18 @@ export class ChatPanelController {
       }
     } else if (message.type === 'modelsClosed') {
       this.#models = undefined;
+      this.#modelsPage = undefined;
       this.#actions?.models?.close();
     } else if (message.type === 'discard' && typeof message.key === 'number') {
-      void this.#askDiscard(message.chat, message.key);
+      void this.#askDiscard(page, message.chat, message.key);
     } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
-      void this.#confirmDiscard(message.chat, message.key, message.uncertain === true);
+      void this.#confirmDiscard(page, message.chat, message.key, message.uncertain === true);
     } else if (message.type === 'discardCancel' && typeof message.key === 'number') {
-      this.#cancelDiscard(message.chat, message.key);
+      this.#cancelDiscard(place, message.chat, message.key);
     } else if (message.type === 'send') {
-      this.#handleSend(port, message);
+      this.#handleSend(page, message);
     } else if (message.type === 'draft') {
-      this.#handleDraft(message);
+      this.#handleDraft(page, message);
     } else if (message.type === 'switched') {
       this.#handleSwitched(page, message);
     } else if (
@@ -778,7 +883,7 @@ export class ChatPanelController {
     } else if (message.type === 'openRules' && typeof message.index === 'number') {
       // A file of the rules line, by its place in the line. The page names no
       // path, so it can open only a rules file the engine named.
-      const rules = this.#current.rules;
+      const rules = place.current.rules;
       const file =
         rules === undefined ? undefined : [...rules.files, ...(rules.nested ?? [])][message.index];
       if (file !== undefined) {
@@ -794,57 +899,60 @@ export class ChatPanelController {
     } else if (message.type === 'open' && typeof message.key === 'number') {
       // A chat picked from the list. An unknown chat changes nothing; one
       // that cannot be opened says why.
-      void this.open(message.key).catch((error: unknown) => {
+      const { key } = message;
+      void this.#serialize(() => this.#open(place, key)).catch((error: unknown) => {
         if (error instanceof ChatError) {
           this.#actions?.say?.(error.message);
         }
       });
     } else if (message.type === 'shown' || message.type === 'notShown') {
-      this.#handleShown(message);
+      this.#handleShown(page, message);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
-      this.#settle(message.token, { error: 'The chat panel did not accept the message.' });
+      this.#settle(page, message.token, { error: 'The chat panel did not accept the message.' });
     }
   }
 
   /** The saved keys have changed, or are known for the first time. */
   setKeys(keys: KeysNote): void {
     this.#keys = keys;
-    if (this.#page?.port !== undefined) {
-      this.#page.port.post({
-        type: 'keys',
-        keys,
-        ...(this.#keysWanted ? { open: true as const } : {}),
-      });
+    for (const page of this.#pages.values()) {
+      const open = page.place.side && this.#keysWanted;
+      page.port.post({ type: 'keys', keys, ...(open ? { open: true as const } : {}) });
+    }
+    if (this.#side.page !== undefined) {
       this.#keysWanted = false;
     }
   }
 
   /**
-   * Shows the list of saved keys above the message box. A page that is not
-   * open yet is shown it once it is.
+   * Shows the list of saved keys above the message box of the side view. A
+   * page that is not open yet is shown it once it is.
    */
   showKeys(): void {
-    if (this.#page?.port === undefined || this.#keys === undefined) {
+    const page = this.#side.page;
+    if (page === undefined || this.#keys === undefined) {
       this.#keysWanted = true;
     } else {
-      this.#page.port.post({ type: 'keys', keys: this.#keys, open: true });
+      page.port.post({ type: 'keys', keys: this.#keys, open: true });
     }
   }
 
   /**
    * Shows the list of models above the message box. It is kept until the
-   * person picks from it or leaves it, so a page that opens meanwhile, as
-   * when the list was asked for by a command, is shown it too.
+   * person picks from it or leaves it, in the page that asked for it, or in
+   * the side view when a command asked; a page of the side view that opens
+   * meanwhile is shown it too.
    */
   showModels(models: ModelsNote): void {
     this.#models = models;
-    this.#page?.port.post({ type: 'models', models });
+    this.#modelsPage ??= this.#side.page;
+    this.#modelsPage?.port.post({ type: 'models', models });
   }
 
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
     this.#access = access;
-    this.#page?.port.post({ type: 'access', access });
+    this.#broadcast({ type: 'access', access });
   }
 
   /**
@@ -871,19 +979,23 @@ export class ChatPanelController {
         record.running?.restEnded();
       }
     }
-    this.#page?.port.post({ type: 'mode', mode });
+    this.#broadcast({ type: 'mode', mode });
   }
 
   /**
    * The turn of a reply of the current chat whose changes can be discarded
    * now: only while nothing else runs, no reply, no switch, no other discard.
    */
-  #discardable(chat: unknown, key: number): { record: ChatRecord; turn: TurnRef } | undefined {
-    const record = this.#current;
+  #discardable(
+    page: PageState,
+    chat: unknown,
+    key: number,
+  ): { record: ChatRecord; turn: TurnRef } | undefined {
+    const record = page.place.current;
     const turn = record.turns.get(key);
     const note = this.#noteOf(record, key);
     return chat !== record.key ||
-      chat !== this.#page?.key ||
+      chat !== page.key ||
       turn === undefined ||
       note === undefined ||
       note.state === 'discarded' ||
@@ -931,8 +1043,8 @@ export class ChatPanelController {
    * page shows them with the question. When the engine names no file,
    * nothing more is asked of it, and the note says that nothing is kept.
    */
-  async #askDiscard(chat: unknown, key: number): Promise<void> {
-    const found = this.#discardable(chat, key);
+  async #askDiscard(page: PageState, chat: unknown, key: number): Promise<void> {
+    const found = this.#discardable(page, chat, key);
     if (found === undefined || this.#chat.discardFiles === undefined) {
       return;
     }
@@ -972,8 +1084,13 @@ export class ChatPanelController {
   }
 
   /** The person saw the files and said to put them back, with or without the uncertain ones. */
-  async #confirmDiscard(chat: unknown, key: number, uncertain: boolean): Promise<void> {
-    const found = this.#discardable(chat, key);
+  async #confirmDiscard(
+    page: PageState,
+    chat: unknown,
+    key: number,
+    uncertain: boolean,
+  ): Promise<void> {
+    const found = this.#discardable(page, chat, key);
     const asked = found?.record.asked.get(key);
     if (found === undefined || asked === undefined) {
       return;
@@ -985,8 +1102,8 @@ export class ChatPanelController {
   }
 
   /** The person saw the files and said to leave them. */
-  #cancelDiscard(chat: unknown, key: number): void {
-    const record = this.#current;
+  #cancelDiscard(place: Place, chat: unknown, key: number): void {
+    const record = place.current;
     if (chat === record.key && record.asked.delete(key)) {
       this.#renote(record, key, settled);
     }
@@ -1047,9 +1164,14 @@ export class ChatPanelController {
    * will show it once it reads the message: the page reads them in order.
    */
   #postFor(record: ChatRecord, message: PanelMessage): void {
-    if ((this.#page?.pending?.record.key ?? this.#page?.key) === record.key) {
-      this.#page?.port.post(message);
-    }
+    this.#pageShowing(record)?.port.post(message);
+  }
+
+  /** The page that shows a chat, or will show it once it reads what it was sent. */
+  #pageShowing(record: ChatRecord): PageState | undefined {
+    return [...this.#pages.values()].find(
+      (page) => (page.pending?.record.key ?? page.key) === record.key,
+    );
   }
 
   /** What a chat is doing now. */
@@ -1065,7 +1187,7 @@ export class ChatPanelController {
       return;
     }
     record.told = state;
-    this.#page?.port.post({
+    this.#broadcast({
       type: 'chatState',
       key: record.key,
       ...(state === undefined ? {} : { state }),
@@ -1115,7 +1237,7 @@ export class ChatPanelController {
   /** Copies text for the page and tells it whether the copy succeeded. */
   #copy(port: PanelPort, id: number, text: string): void {
     const answer = (ok: boolean): void => {
-      if (this.#page?.port === port) {
+      if (this.#pages.has(port)) {
         port.post({ type: 'copied', id, ok });
       }
     };
@@ -1140,19 +1262,20 @@ export class ChatPanelController {
    * its unsent text moves to the new chat.
    */
   newChat(): Promise<NewChatResult> {
+    const place = this.#side;
     return this.#serialize(async (): Promise<NewChatResult> => {
-      const port = this.#page?.port;
-      if (this.#current.entries.length === 0) {
-        port?.post({ type: 'focus' });
+      const { page } = place;
+      if (place.current.entries.length === 0) {
+        page?.port.post({ type: 'focus' });
         return 'empty';
       }
-      const previous = this.#current;
-      this.#current = this.#create();
-      if (port !== undefined && this.#page?.port === port) {
-        await this.#show(port, this.#current, previous.lost);
+      const previous = place.current;
+      place.current = this.#create();
+      if (page !== undefined && place.page === page) {
+        await this.#show(page, place.current, previous.lost);
       } else if (previous.lost) {
         // No page carries the text over, so the records do.
-        this.#current.draft = fullDraft(previous);
+        place.current.draft = fullDraft(previous);
         previous.draft = '';
         previous.returns.clear();
       }
@@ -1166,39 +1289,55 @@ export class ChatPanelController {
    * from the engine and becomes one.
    */
   open(key: number): Promise<OpenResult> {
-    return this.#serialize(async (): Promise<OpenResult> => {
-      const port = this.#page?.port;
-      const saved = this.#saved.get(key);
-      if (saved !== undefined && !this.#records.has(key)) {
-        return this.#openSaved(port, key, saved.chatId);
-      }
-      const target = this.#records.get(key);
-      if (target === undefined) {
-        return 'gone';
-      }
-      // A chat the engine lost when it restarted goes on from what it saved.
-      if (target.lost && target.savedId !== undefined) {
-        return this.#openSaved(port, key, target.savedId);
-      }
-      if (target === this.#current) {
-        port?.post({ type: 'focus' });
-        return 'current';
-      }
-      target.lastUsed = this.#now();
-      this.#current = target;
-      // Without the page that asked, the next page shows this chat.
-      if (port !== undefined && this.#page?.port === port) {
-        await this.#show(port, target, false);
-      }
-      return 'opened';
-    });
+    return this.#serialize(() => this.#open(this.#side, key));
+  }
+
+  /** Opens a chat from the list in a place. One that another place shows is brought forward there. */
+  async #open(place: Place, key: number): Promise<OpenResult> {
+    const saved = this.#saved.get(key);
+    if (saved !== undefined && !this.#records.has(key)) {
+      return this.#openSaved(place, key, saved.chatId);
+    }
+    const target = this.#records.get(key);
+    if (target === undefined) {
+      return 'gone';
+    }
+    // A chat the engine lost when it restarted goes on from what it saved,
+    // unless another place shows it.
+    if (target.lost && target.savedId !== undefined && (this.#placeOf(target) ?? place) === place) {
+      return this.#openSaved(place, key, target.savedId);
+    }
+    return this.#showIn(place, target);
+  }
+
+  /**
+   * Shows a chat of this window in a place, unless another place shows it:
+   * that place is brought forward. Without a page, the next page there shows it.
+   */
+  async #showIn(place: Place, target: ChatRecord): Promise<OpenResult> {
+    const { page } = place;
+    if (target === place.current) {
+      page?.port.post({ type: 'focus' });
+      return 'current';
+    }
+    const other = this.#placeOf(target);
+    if (other !== undefined) {
+      this.#actions?.reveal?.(other.page?.port);
+      return 'elsewhere';
+    }
+    target.lastUsed = this.#now();
+    place.current = target;
+    if (page !== undefined && place.page === page) {
+      await this.#show(page, target, false);
+    }
+    return 'opened';
   }
 
   /**
    * Opens a saved chat from the engine as a chat of this window, under the
    * key of its row, and shows it. The chat that was shown stays in the list.
    */
-  async #openSaved(port: PanelPort | undefined, key: number, chatId: string): Promise<OpenResult> {
+  async #openSaved(place: Place, key: number, chatId: string): Promise<OpenResult> {
     if (this.#chat.openSaved === undefined) {
       return 'gone';
     }
@@ -1208,7 +1347,7 @@ export class ChatPanelController {
       found = await this.#chat.openSaved(chatId);
     } catch (error) {
       if (error instanceof SavedChatInUseError) {
-        return this.#openInWindow(port, key, chatId, error.conversationId);
+        return this.#openInWindow(place, key, chatId, error.conversationId);
       }
       throw error;
     }
@@ -1232,16 +1371,17 @@ export class ChatPanelController {
     };
     this.#records.set(key, record);
     this.#saved.delete(key);
-    this.#current = record;
-    if (port !== undefined && this.#page?.port === port) {
-      await this.#show(port, record, false);
+    place.current = record;
+    const { page } = place;
+    if (page !== undefined) {
+      await this.#show(page, record, false);
     }
     return 'opened';
   }
 
   /**
    * Deletes the saved chat of a row of the list: a saved chat, or a chat of
-   * this window that is saved and is not the current one. Its row goes. A
+   * this window that is saved and that no place shows. Its row goes. A
    * reply it is writing is stopped first. Gives whether there was such a chat.
    *
    * @throws ChatError when the engine could not delete it.
@@ -1252,7 +1392,7 @@ export class ChatPanelController {
       const chatId =
         record === undefined
           ? this.#saved.get(key)?.chatId
-          : record === this.#current
+          : this.#placeOf(record) !== undefined
             ? undefined
             : record.savedId;
       if (chatId === undefined || this.#chat.deleteSaved === undefined) {
@@ -1261,7 +1401,7 @@ export class ChatPanelController {
       // A saved row may be a chat of this window whose id the list did not
       // know yet: that chat decides, and the shown chat is never deleted.
       const holder = [...this.#records.values()].find((one) => one.savedId === chatId);
-      if (holder === this.#current) {
+      if (holder !== undefined && this.#placeOf(holder) !== undefined) {
         throw new ChatError('The chat that is shown cannot be deleted. Open another chat first.');
       }
       for (const one of new Set([record, holder])) {
@@ -1288,7 +1428,7 @@ export class ChatPanelController {
    * found by its conversation.
    */
   async #openInWindow(
-    port: PanelPort | undefined,
+    place: Place,
     row: number,
     chatId: string,
     conversationId: string,
@@ -1297,18 +1437,9 @@ export class ChatPanelController {
     const holder =
       [...this.#records.values()].find(
         (record) => record.line.conversation?.id === conversationId,
-      ) ?? this.#current;
+      ) ?? place.current;
     holder.savedId = chatId;
-    if (holder === this.#current) {
-      port?.post({ type: 'focus' });
-      return 'current';
-    }
-    holder.lastUsed = this.#now();
-    this.#current = holder;
-    if (port !== undefined && this.#page?.port === port) {
-      await this.#show(port, holder, false);
-    }
-    return 'opened';
+    return this.#showIn(place, holder);
   }
 
   /**
@@ -1316,10 +1447,11 @@ export class ChatPanelController {
    * it once it has shown the current chat.
    */
   showHistory(): void {
-    if (this.#page?.port === undefined) {
+    const page = this.#side.page;
+    if (page === undefined) {
       this.#historyWanted = true;
     } else {
-      void this.#postHistory(this.#page.port);
+      void this.#postHistory(page);
     }
   }
 
@@ -1327,15 +1459,18 @@ export class ChatPanelController {
    * Posts the chat list, with the saved chats when the engine gives them in
    * time. Without them it shows the chats of this window, as before.
    */
-  async #postHistory(port: PanelPort): Promise<void> {
+  async #postHistory(page: PageState): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, SAVED_LIST_WAIT_MS);
     });
     await Promise.race([this.refreshSaved(), late]);
     clearTimeout(timer);
-    if (this.#page?.port === port) {
-      port.post({ type: 'history', items: chatListItems(this.chats(), this.#now()) });
+    if (this.#pages.get(page.port) === page) {
+      page.port.post({
+        type: 'history',
+        items: chatListItems(this.chats(page.place.side ? undefined : page.port), this.#now()),
+      });
     }
   }
 
@@ -1370,9 +1505,11 @@ export class ChatPanelController {
 
   /**
    * The chats of this window that hold anything, and the saved chats of the
-   * last list that are not among them, the most recently used first.
+   * last list that are not among them, the most recently used first, as the
+   * list of a place shows them: that of the side view, or of the tab of a page.
    */
-  chats(): ChatSummary[] {
+  chats(port?: PanelPort): ChatSummary[] {
+    const place = (port === undefined ? undefined : this.#pages.get(port)?.place) ?? this.#side;
     const saved: ChatSummary[] = [...this.#saved].map(([key, item]) => ({
       key,
       text: item.title,
@@ -1392,10 +1529,10 @@ export class ChatPanelController {
             key: record.key,
             text: first?.text ?? fullDraft(record),
             lastUsed: record.lastUsed,
-            current: record === this.#current,
+            current: record === place.current,
             notSent: record.entries.length === 0,
             lost: record.lost,
-            ...(record !== this.#current && record.savedId !== undefined
+            ...(this.#placeOf(record) === undefined && record.savedId !== undefined
               ? { deletable: true }
               : {}),
             ...(state === undefined ? {} : { state }),
@@ -1414,7 +1551,7 @@ export class ChatPanelController {
   async submit(text: string): Promise<SubmitResult> {
     // A page that has just opened is first shown its chat.
     await this.#switches;
-    const page = this.#page;
+    const page = this.#side.page;
     if (page === undefined) {
       return { error: 'The chat panel is not open.' };
     }
@@ -1463,24 +1600,24 @@ export class ChatPanelController {
    * A page that does not confirm in time is loaded again, and the switch goes
    * on without it.
    */
-  #show(port: PanelPort, record: ChatRecord, carry: boolean): Promise<void> {
+  #show(page: PageState, record: ChatRecord, carry: boolean): Promise<void> {
+    const { port } = page;
     const seq = this.#nextSeq;
     this.#nextSeq += 1;
     // The page is given the whole text, so from now on the page holds it.
     foldReturns(record);
     // A reply of the chat the page leaves goes on: the message the page waits for there was taken.
-    const page = this.#page;
-    const left = page?.key === undefined ? undefined : this.#records.get(page.key);
+    const left = page.key === undefined ? undefined : this.#records.get(page.key);
     const leftRunning = left?.running?.id;
     const running = record.running === undefined ? undefined : this.#runningNote(record.running);
     return new Promise((resolve) => {
-      if (page?.port !== port) {
-        // Only the page that is open is shown a chat.
+      if (this.#pages.get(port) !== page) {
+        // Only a page that is open is shown a chat.
         resolve();
         return;
       }
       const timer = setTimeout(() => {
-        if (this.#page === page && page.pending?.seq === seq) {
+        if (this.#pages.get(port) === page && page.pending?.seq === seq) {
           this.detach(port);
           port.reload?.();
         }
@@ -1543,7 +1680,7 @@ export class ChatPanelController {
       }
       // A chat left with nothing in it is not kept.
       if (
-        leftRecord !== this.#current &&
+        this.#placeOf(leftRecord) === undefined &&
         leftRecord.entries.length === 0 &&
         fullDraft(leftRecord) === ''
       ) {
@@ -1555,9 +1692,9 @@ export class ChatPanelController {
   }
 
   /** The page reports the unsent text of the chat it shows. */
-  #handleDraft(message: Record<string, unknown>): void {
+  #handleDraft(page: PageState, message: Record<string, unknown>): void {
     const { chat, text, returned } = message;
-    if (typeof chat === 'number' && chat === this.#page?.key && typeof text === 'string') {
+    if (typeof chat === 'number' && chat === page.key && typeof text === 'string') {
       const record = this.#records.get(chat);
       if (record !== undefined) {
         applyDraft(record, text, returned);
@@ -1582,18 +1719,19 @@ export class ChatPanelController {
     return result;
   }
 
-  #handleSend(port: PanelPort, message: Record<string, unknown>): void {
+  #handleSend(page: PageState, message: Record<string, unknown>): void {
+    const { port, place } = page;
     const { id, text, token, chat, draft } = message;
     if (typeof id !== 'number' || typeof text !== 'string') {
       return;
     }
     if (typeof token === 'number') {
-      this.#page?.tokenByRequest.set(id, token);
+      page.tokenByRequest.set(id, token);
     }
     const trimmed = text.trim();
     // A send also says what the composer holds after it.
     const shown =
-      typeof chat === 'number' && chat === this.#page?.key ? this.#records.get(chat) : undefined;
+      typeof chat === 'number' && chat === page.key ? this.#records.get(chat) : undefined;
     if (shown !== undefined && typeof draft === 'string') {
       shown.draft = draft;
     }
@@ -1604,7 +1742,7 @@ export class ChatPanelController {
       if (shown !== undefined && trimmed !== '') {
         shown.returns.set(id, trimmed);
       }
-      this.#recordOutcome(id, { error: reason });
+      this.#recordOutcome(page, id, { error: reason });
       const refused: PanelMessage = { type: 'error', id, message: reason, withdraw: true };
       // Not after a show of another chat: that show took the message back, and
       // a reply of that chat may run with the same number.
@@ -1622,12 +1760,12 @@ export class ChatPanelController {
       refuse('The chat is being switched. Send the message again in a moment.');
     } else if (this.#discarding) {
       refuse('Changes are being put back. Send the message again in a moment.');
-    } else if (chat !== this.#current.key || chat !== this.#page?.key) {
+    } else if (chat !== place.current.key || chat !== page.key) {
       refuse('The chat was switched before this message arrived. Send it again.');
-    } else if (this.#current.lost) {
+    } else if (place.current.lost) {
       refuse(new ConversationLostError().message);
     } else {
-      const record = this.#current;
+      const record = place.current;
       // A question about a discard is not left open over a new reply.
       this.#withdrawQuestions(record);
       // A chat is sent whole with its next message. When that goes to
@@ -1958,14 +2096,14 @@ export class ChatPanelController {
     record.lastUsed = this.#now();
     this.#tellActivity(record);
     // The page shows the chat, or will once it reads this: it is told how the reply ended.
-    const page = this.#page;
-    const told = page !== undefined && (page.pending?.record.key ?? page.key) === record.key;
+    const page = this.#pageShowing(record);
+    const told = page !== undefined;
     if (lost) {
       // The page puts the message back into its composer and says so. A page
       // that is leaving the chat reports its composer text without it, so the
       // record keeps it apart until the chat is shown again. Without the page,
       // the record holds it as unsent text.
-      if (told || page?.key === record.key) {
+      if (told || [...this.#pages.values()].some((one) => one.key === record.key)) {
         record.returns.set(id, text);
       } else {
         record.draft = joinDraft(text, record.draft);
@@ -1974,7 +2112,7 @@ export class ChatPanelController {
     if (!told) {
       return;
     }
-    this.#recordOutcome(id, outcome);
+    this.#recordOutcome(page, id, outcome);
     const known = {
       ...(record.context === undefined ? {} : { context: record.context }),
       ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
@@ -2015,40 +2153,33 @@ export class ChatPanelController {
    * it. A submission waits for that report only for a while: after that it is
    * settled with the outcome and no display text.
    */
-  #recordOutcome(id: number, outcome: ChatOutcome): void {
-    const page = this.#page;
-    if (page === undefined) {
-      return;
-    }
+  #recordOutcome(page: PageState, id: number, outcome: ChatOutcome): void {
     page.outcomes.set(id, outcome);
     if (page.tokenByRequest.has(id)) {
       page.displayTimers.set(
         id,
         setTimeout(() => {
-          this.#finishDisplay(id, undefined);
+          this.#finishDisplay(page, id, undefined);
         }, this.#displayTimeout),
       );
     }
   }
 
   /** The page reports what it displayed for a request, or that it displayed nothing. */
-  #handleShown(message: Record<string, unknown>): void {
+  #handleShown(page: PageState, message: Record<string, unknown>): void {
     const { id, text } = message;
     if (typeof id !== 'number') {
       return;
     }
     this.#finishDisplay(
+      page,
       id,
       message.type === 'shown' && typeof text === 'string' ? text : undefined,
     );
   }
 
   /** Settles a submission with its outcome, and what the page displayed when it said. */
-  #finishDisplay(id: number, shown: string | undefined): void {
-    const page = this.#page;
-    if (page === undefined) {
-      return;
-    }
+  #finishDisplay(page: PageState, id: number, shown: string | undefined): void {
     const outcome = page.outcomes.get(id);
     const token = page.tokenByRequest.get(id);
     page.outcomes.delete(id);
@@ -2059,13 +2190,13 @@ export class ChatPanelController {
       page.displayTimers.delete(id);
     }
     if (outcome !== undefined && token !== undefined) {
-      this.#settle(token, shown === undefined ? outcome : { ...outcome, shown });
+      this.#settle(page, token, shown === undefined ? outcome : { ...outcome, shown });
     }
   }
 
-  #settle(token: number, result: SubmitResult): void {
-    const resolve = this.#page?.waiting.get(token);
-    this.#page?.waiting.delete(token);
+  #settle(page: PageState, token: number, result: SubmitResult): void {
+    const resolve = page.waiting.get(token);
+    page.waiting.delete(token);
     resolve?.(result);
   }
 }
