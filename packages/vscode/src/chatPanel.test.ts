@@ -3683,8 +3683,10 @@ describe('a chat another window is in', () => {
 
   it('asks once before a message stops a reply another window may still write', async () => {
     const context = await setup();
-    const { controller, port, saved, sends } = context;
-    saved.list = [{ chatId: 'b'.repeat(32), title: 'theirs', turns: 0, lastAt: 1, open: true }];
+    const { controller, port, saved, sends, clock } = context;
+    saved.list = [
+      { chatId: 'b'.repeat(32), title: 'theirs', turns: 0, lastAt: clock.now - 60_000, open: true },
+    ];
     saved.entries.set('b'.repeat(32), [
       { kind: 'user', text: 'theirs' },
       { kind: 'notice', notice: 'open' },
@@ -3701,6 +3703,39 @@ describe('a chat another window is in', () => {
     expect(port.draft).toBe('go on');
     port.send(2, 'go on');
     expect(sends).toHaveLength(1);
+  });
+
+  it("is not asked about for an old chat a window left open, nor for this window's own", async () => {
+    const context = await setup();
+    const { controller, port, saved, sends, state, clock } = context;
+    saved.list = [
+      { chatId: 'b'.repeat(32), title: 'old', turns: 0, lastAt: clock.now - 3_600_000, open: true },
+    ];
+    saved.entries.set('b'.repeat(32), [
+      { kind: 'user', text: 'old' },
+      { kind: 'notice', notice: 'open' },
+    ]);
+    await controller.refreshSaved();
+    expect(await controller.open(controller.chats()[0]?.key ?? -1)).toBe('opened');
+    port.send(1, 'go on');
+    expect(sends).toHaveLength(1);
+    sends[0]?.end('end');
+    await settle();
+
+    // This window's own chat, reopened after the engine lost it, ends open too.
+    await controller.newChat();
+    saved.chatOf.set('c2', 'a'.repeat(32));
+    saved.entries.set('a'.repeat(32), [
+      { kind: 'user', text: 'mine' },
+      { kind: 'notice', notice: 'open' },
+    ]);
+    await exchange(context, 2, 'mine');
+    state.lost.add('c2');
+    port.send(3, 'again');
+    await settle();
+    expect(await controller.open(port.key ?? -1)).toBe('opened');
+    port.send(4, 'and now');
+    expect(sends.at(-1)?.text).toBe('and now');
   });
 
   it('is said to have taken over a chat of this window', async () => {
