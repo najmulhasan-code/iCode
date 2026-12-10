@@ -6,6 +6,9 @@ import type { ChatPanelController, PanelMessage, PanelPort } from './chatPanel';
  * message it sends. Only the document loaded last is listened to, so a
  * document that was replaced can neither change a chat nor take the panel
  * back, however late its messages arrive.
+ *
+ * The documents of a tab are attached with the chat the tab shows: the one
+ * it was opened for, and after a reload, the one it showed last.
  */
 export class PageLoads {
   readonly #controller: ChatPanelController;
@@ -13,19 +16,34 @@ export class PageLoads {
   readonly #render: (load: number) => void;
   #load = 0;
   #port: PanelPort | undefined;
+  /** For a tab, the chat it shows. */
+  readonly #tab: { chat: number } | undefined;
 
   /**
    * @param post Sends a message to the document shown now.
    * @param render Replaces the document with a new one that carries this number.
+   * @param tab For the documents of a tab, the chat it opens with.
    */
   constructor(
     controller: ChatPanelController,
     post: (message: PanelMessage) => void,
     render: (load: number) => void,
+    tab?: { chat: number },
   ) {
     this.#controller = controller;
     this.#post = post;
     this.#render = render;
+    this.#tab = tab === undefined ? undefined : { ...tab };
+  }
+
+  /** Whether this is the way to the document shown now. */
+  owns(port: PanelPort): boolean {
+    return this.#port === port;
+  }
+
+  /** The chat the document shows, if it was shown one. */
+  get chat(): number | undefined {
+    return this.#port === undefined ? this.#tab?.chat : this.#controller.shownBy(this.#port);
   }
 
   /** Loads a new document. From now on, messages from earlier documents are ignored. */
@@ -35,6 +53,11 @@ export class PageLoads {
     const port: PanelPort = {
       post: (message) => {
         if (this.#load === load) {
+          // A tab is loaded again with the chat it was shown last, also when
+          // the controller let go of the page before asking for a new one.
+          if (this.#tab !== undefined && message.type === 'show') {
+            this.#tab.chat = message.key;
+          }
           this.#post(message);
         }
       },
@@ -64,7 +87,7 @@ export class PageLoads {
       return;
     }
     if ((message as { type?: unknown }).type === 'ready') {
-      this.#controller.attach(port);
+      this.#controller.attach(port, this.#tab?.chat);
     } else {
       this.#controller.handle(port, message);
     }
