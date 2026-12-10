@@ -7,7 +7,9 @@ import {
   CHAT_DELTA_METHOD,
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
+  CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
+  isChatSavedParams,
   CHAT_UNDO_FILES_METHOD,
   CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
@@ -216,6 +218,7 @@ interface ReplyListener {
   readonly onTool: ((step: ToolStep) => void) | undefined;
   readonly onChange: ((question: ChangeQuestion) => Promise<ApprovalAnswer>) | undefined;
   readonly onCommand: ((question: CommandQuestion) => Promise<ApprovalAnswer>) | undefined;
+  readonly onSaved: ((chatId: string) => void) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -316,6 +319,8 @@ type SendRest = [
   onTool?: (step: ToolStep) => void,
   onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
   onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
+  /** Told the saved chat the reply is kept in, once its saving began. */
+  onSaved?: (chatId: string) => void,
 ];
 
 /**
@@ -393,6 +398,13 @@ export class ChatSession {
               ? { block: step.block, step: 'end', elapsedMs: step.elapsedMs }
               : { block: step.block, step: 'start' },
         );
+      }
+      return;
+    }
+    if (notification.method === CHAT_SAVED_METHOD) {
+      const told = notification.params;
+      if (isChatSavedParams(told)) {
+        this.#listenerOf(told.requestId)?.onSaved?.(told.chatId);
       }
       return;
     }
@@ -479,7 +491,7 @@ export class ChatSession {
   async #sendOn(
     line: LineState,
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
   ): Promise<ReplyEnd> {
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
@@ -568,6 +580,7 @@ export class ChatSession {
         onTool,
         onChange,
         onCommand,
+        onSaved,
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.
