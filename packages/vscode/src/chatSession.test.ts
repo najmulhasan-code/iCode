@@ -370,6 +370,29 @@ describe('ChatSession.cancel', () => {
     ]);
   });
 
+  it('passes the saved chat on to the request it belongs to, and ignores malformed ones', async () => {
+    const context = setup();
+    const saved: string[] = [];
+    const reply = context.chat.send(
+      'hi',
+      () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (chatId) => saved.push(chatId),
+    );
+    const id = await prepare(context);
+    const chatId = 'b'.repeat(32);
+    context.fromCore({ method: 'chat/saved', params: { requestId: 999, chatId: 'c'.repeat(32) } });
+    context.fromCore({ method: 'chat/saved', params: { requestId: id, chatId: 'not an id' } });
+    context.fromCore({ method: 'chat/saved', params: { requestId: id, chatId } });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+
+    expect(saved).toEqual([chatId]);
+  });
+
   it('passes the steps of tools on to the request they belong to, and ignores malformed ones', async () => {
     const context = setup();
     const steps: unknown[] = [];

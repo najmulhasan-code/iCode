@@ -2446,8 +2446,28 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                     <span className="truncate">{item.title}</span>
                     <span className="history-description text-[0.9em] text-[var(--vscode-descriptionForeground)]">
                       {item.description}
+                      {item.state === undefined
+                        ? null
+                        : item.state === 'waiting'
+                          ? ', waiting for you'
+                          : ', working'}
                     </span>
                   </span>
+                  {item.state !== undefined && (
+                    <span
+                      onClick={(event) => {
+                        event.stopPropagation();
+                      }}
+                    >
+                      <IconButton
+                        label="Stop this chat"
+                        icon="primitive-square"
+                        onClick={() => {
+                          store.stopChat(item.key);
+                        }}
+                      />
+                    </span>
+                  )}
                   {item.deletable === true && (
                     <span
                       onClick={(event) => {

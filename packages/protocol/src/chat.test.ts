@@ -14,6 +14,7 @@ import {
   isChatUndoParams,
   isChatUndoResult,
   isChatThinkingParams,
+  isChatSavedParams,
   isChatToolParams,
   isProposedChange,
   isRulesInUse,
@@ -22,6 +23,17 @@ import {
   readRequestTiming,
   readWaitedMs,
 } from './chat.js';
+
+describe('isChatSavedParams', () => {
+  it('takes a request id and the id of a saved chat, and nothing else', () => {
+    const chatId = 'a'.repeat(32);
+    expect(isChatSavedParams({ requestId: 3, chatId })).toBe(true);
+    expect(isChatSavedParams({ requestId: 'r', chatId })).toBe(true);
+    expect(isChatSavedParams({ requestId: 3, chatId: 'A'.repeat(32) })).toBe(false);
+    expect(isChatSavedParams({ chatId })).toBe(false);
+    expect(isChatSavedParams(null)).toBe(false);
+  });
+});
 
 describe('isChatToolParams', () => {
   const start = { requestId: 3, call: 0, step: 'start', name: 'read_file' };

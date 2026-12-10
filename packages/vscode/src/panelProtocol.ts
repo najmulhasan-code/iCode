@@ -11,6 +11,32 @@ export interface ChatListItem {
   readonly description: string;
   /** Set for a saved chat that may be deleted from the list. */
   readonly deletable?: true;
+  /** Set while a reply of the chat is being written, or waits for the person. */
+  readonly state?: ChatActivity;
+}
+
+/** What a chat is doing: writing a reply, or waiting for the person to answer it. */
+export const CHAT_ACTIVITIES = ['working', 'waiting'] as const;
+export type ChatActivity = (typeof CHAT_ACTIVITIES)[number];
+
+/** One stretch of thinking of a reply that is still being written. It has no time until it has ended. */
+export interface RunningThinking {
+  readonly block: number;
+  readonly summary: string;
+  readonly elapsedMs?: number;
+}
+
+/** A reply that is being written, as far as it has come, for a page that shows its chat. */
+export interface RunningNote {
+  /** The number of the request, which the pieces still to come carry. */
+  readonly id: number;
+  /** The message it answers. */
+  readonly text: string;
+  /** What was written and done so far, in order. */
+  readonly parts: readonly ReplyPart[];
+  readonly thinking: readonly RunningThinking[];
+  /** How long it has run. */
+  readonly elapsedMs: number;
 }
 
 /**
@@ -697,7 +723,17 @@ export type PanelMessage =
       readonly notSaved?: string;
       /** The project rules the model follows in the chat, when there are any. */
       readonly rules?: RulesLine;
+      /** The reply of this chat that is being written. The page goes on showing it. */
+      readonly running?: RunningNote;
+      /**
+       * The number of the reply of the chat the page leaves that goes on
+       * being written. A message the page still waits for with another
+       * number was refused.
+       */
+      readonly leftRunning?: number;
     }
+  /** What chat `key` is doing now: nothing, when `state` is left out. */
+  | { readonly type: 'chatState'; readonly key: number; readonly state?: ChatActivity }
   /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
   | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
   /** Show the chat list in the panel, in place of the chat. */
