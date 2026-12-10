@@ -291,31 +291,94 @@ function toChatError(error: unknown): ChatError {
   return new ChatError(error instanceof Error ? error.message : 'The request failed.');
 }
 
+/** What one chat holds while it sends: one reply at a time in each chat. */
+interface LineState {
+  conversation: ConversationRef | undefined;
+  active: { readonly session: CoreSession; readonly id: RequestId } | undefined;
+  sending: boolean;
+  /** Settles when the send that is running has ended. */
+  sendDone: Promise<void>;
+  cancelRequested: boolean;
+}
+
+const newLine = (conversation?: ConversationRef): LineState => ({
+  conversation,
+  active: undefined,
+  sending: false,
+  sendDone: Promise.resolve(),
+  cancelRequested: false,
+});
+
+/** The parameters of `send` after the text: how the pieces of the reply are passed on. */
+type SendRest = [
+  onText: (text: string) => void,
+  onThinking?: (step: ThinkingStep) => void,
+  onTool?: (step: ToolStep) => void,
+  onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
+  onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
+];
+
+/**
+ * One chat of the window: its conversation in the core, and the reply it
+ * writes. Chats send at the same time, each one reply at a time.
+ */
+export interface ChatLine {
+  /** The conversation in the core, once the first message began one. */
+  readonly conversation: ConversationRef | undefined;
+  /** Whether a reply of this chat is being written. */
+  readonly sending: boolean;
+  /** As `ChatSession.send`, in this chat. */
+  send(text: string, ...rest: SendRest): Promise<ReplyEnd>;
+  /** Stops the reply of this chat, also before the message has left. */
+  cancel(): void;
+}
+
 /**
  * Sends chat messages to the core and passes the pieces of each reply on. It
  * tells the core which model to use whenever the settings, the key or the
- * core process have changed. One reply is written at a time.
+ * core process have changed, one chat at a time: the model a message is
+ * sent with is the one set just before it.
  *
- * All messages belong to one conversation, which the core keeps. This class
- * holds only its id. A core that had to be started again has lost the
- * conversation, so a message to it is refused. Only a new conversation can be
- * begun there.
+ * Each chat is a `ChatLine`, which holds the id of its conversation in the
+ * core. A core that had to be started again has lost the conversation, so
+ * a message to it is refused. Only a new conversation can be begun there.
+ * `send`, `cancel`, `setAside` and `resume` act on the chat the window shows.
  */
 export class ChatSession {
   readonly #dependencies: ChatSessionDependencies;
   readonly #listeners = new Map<RequestId, ReplyListener>();
   #applied: { readonly generation: number; readonly fingerprint: string } | undefined;
-  #conversation: ConversationRef | undefined;
-  #active: { readonly session: CoreSession; readonly id: RequestId } | undefined;
-  #sending = false;
-  /** Settles when the send that is running has ended. */
-  #sendDone: Promise<void> = Promise.resolve();
-  #cancelRequested = false;
+  /** The model is set and the message sent in one go, one chat after another. */
+  #handing: Promise<unknown> = Promise.resolve();
+  /** The chat the window shows. */
+  #current: LineState = newLine();
+  /** The chats whose reply is being written. */
+  readonly #sendingLines = new Set<LineState>();
   /** The saved chats the engine's lists gave, and the engine run that gave them. */
   #listed: { readonly generation: number; readonly chats: Set<string> } | undefined;
 
   constructor(dependencies: ChatSessionDependencies) {
     this.#dependencies = dependencies;
+  }
+
+  /** A chat of its own, beside the one the window shows: in a conversation, or one to begin. */
+  chat(conversation?: ConversationRef): ChatLine {
+    return this.#lineOf(newLine(conversation));
+  }
+
+  #lineOf(state: LineState): ChatLine {
+    return {
+      get conversation() {
+        return state.conversation;
+      },
+      get sending() {
+        return state.sending;
+      },
+      send: (text, ...rest) => this.#sendOn(state, text, rest),
+      cancel: () => {
+        this.#cancelLine(state);
+      },
+    };
   }
 
   /** Routes a notification from the core to the request it belongs to. */
@@ -409,27 +472,31 @@ export class ChatSession {
    *   run. Without it every command is refused.
    * @throws ChatError with a message for the person using the editor.
    */
-  async send(
+  send(text: string, ...rest: SendRest): Promise<ReplyEnd> {
+    return this.#sendOn(this.#current, text, rest);
+  }
+
+  async #sendOn(
+    line: LineState,
     text: string,
-    onText: (text: string) => void,
-    onThinking?: (step: ThinkingStep) => void,
-    onTool?: (step: ToolStep) => void,
-    onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
-    onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
+    [onText, onThinking, onTool, onChange, onCommand]: SendRest,
   ): Promise<ReplyEnd> {
-    // One reply at a time: the settings sent to the core and the reply that
-    // follows must belong to the same request.
-    if (this.#sending) {
+    // One reply at a time in a chat: its conversation takes one turn at a time.
+    if (line.sending) {
       throw new ChatError('A reply is still being written. Wait for it or stop it first.');
     }
-    this.#sending = true;
-    this.#cancelRequested = false;
+    line.sending = true;
+    line.cancelRequested = false;
+    this.#sendingLines.add(line);
+    // Read through a function: the flag changes while this waits, which the
+    // type checker cannot see.
+    const cancelled = (): boolean => line.cancelRequested;
     // The person waits from here on, also while the core starts and the
     // model is chosen. The core is told how long, and adds it to its own time.
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
     let ended!: () => void;
-    this.#sendDone = new Promise((resolve) => {
+    line.sendDone = new Promise((resolve) => {
       ended = resolve;
     });
     let turn: TurnRef | undefined;
@@ -441,47 +508,60 @@ export class ChatSession {
           'No API key is in use. Add one, or choose one, with the key button at the top of the panel.',
         );
       }
-      if (this.#wasCancelled()) {
+      if (cancelled()) {
         return { stopReason: 'cancelled' };
       }
       const session = await core.session();
-      if (this.#wasCancelled()) {
+      if (cancelled()) {
         return { stopReason: 'cancelled' };
       }
-      const fingerprint = JSON.stringify(params);
-      if (
-        this.#applied?.generation !== session.generation ||
-        this.#applied.fingerprint !== fingerprint
-      ) {
-        await session.connection.request(SET_MODEL_METHOD, params);
-        this.#applied = { generation: session.generation, fingerprint };
-      }
-      if (this.#wasCancelled()) {
-        return { stopReason: 'cancelled' };
-      }
-      if (
-        this.#conversation !== undefined &&
-        this.#conversation.generation !== session.generation
-      ) {
-        throw new ConversationLostError();
-      }
-      if (this.#conversation === undefined) {
-        const created = await session.connection.request(CONVERSATION_CREATE_METHOD);
-        if (!isConversationCreateResult(created)) {
-          throw new ChatError('The core did not start a conversation.');
+      // The model is set and the message sent in one go: another chat sets
+      // its model only after this message has left with this one.
+      const handed = this.#handing.then(async () => {
+        if (cancelled()) {
+          return undefined;
         }
-        this.#conversation = { generation: session.generation, id: created.conversationId };
-      }
-      if (this.#wasCancelled()) {
+        const fingerprint = JSON.stringify(params);
+        if (
+          this.#applied?.generation !== session.generation ||
+          this.#applied.fingerprint !== fingerprint
+        ) {
+          await session.connection.request(SET_MODEL_METHOD, params);
+          this.#applied = { generation: session.generation, fingerprint };
+        }
+        if (cancelled()) {
+          return undefined;
+        }
+        if (
+          line.conversation !== undefined &&
+          line.conversation.generation !== session.generation
+        ) {
+          throw new ConversationLostError();
+        }
+        if (line.conversation === undefined) {
+          const created = await session.connection.request(CONVERSATION_CREATE_METHOD);
+          if (!isConversationCreateResult(created)) {
+            throw new ChatError('The core did not start a conversation.');
+          }
+          line.conversation = { generation: session.generation, id: created.conversationId };
+        }
+        if (cancelled()) {
+          return undefined;
+        }
+        const conversation = line.conversation;
+        const chat: ChatSendParams = {
+          conversationId: conversation.id,
+          text,
+          waitedMs: Math.max(0, Math.floor(clock() - accepted)),
+        };
+        return { conversation, sent: session.connection.send(CHAT_SEND_METHOD, chat) };
+      });
+      this.#handing = handed.catch(() => undefined);
+      const handedOver = await handed;
+      if (handedOver === undefined) {
         return { stopReason: 'cancelled' };
       }
-
-      const chat: ChatSendParams = {
-        conversationId: this.#conversation.id,
-        text,
-        waitedMs: Math.max(0, Math.floor(clock() - accepted)),
-      };
-      const sent = session.connection.send(CHAT_SEND_METHOD, chat);
+      const { conversation, sent } = handedOver;
       this.#listeners.set(sent.id, {
         onText,
         onThinking,
@@ -495,13 +575,17 @@ export class ChatSession {
         },
         waiting: () => session.connection.isWaiting(sent.id),
       });
-      this.#active = { session, id: sent.id };
+      line.active = { session, id: sent.id };
+      // A stop asked for while the message was handed over reaches it now.
+      if (cancelled()) {
+        this.#cancelLine(line);
+      }
       const made: TurnRef | undefined =
         sent.id === null
           ? undefined
           : {
               generation: session.generation,
-              conversationId: this.#conversation.id,
+              conversationId: conversation.id,
               requestId: sent.id,
             };
       turn = made;
@@ -524,14 +608,15 @@ export class ChatSession {
         };
       } finally {
         this.#listeners.delete(sent.id);
-        this.#active = undefined;
+        line.active = undefined;
       }
     } catch (error) {
       const failure = toChatError(error);
       failure.turn = turn;
       throw failure;
     } finally {
-      this.#sending = false;
+      line.sending = false;
+      this.#sendingLines.delete(line);
       ended();
     }
   }
@@ -687,10 +772,12 @@ export class ChatSession {
     }
   }
 
-  /** The running core, when it is still the one that knew the turn and no reply is being written. */
+  /** The running core, when it is still the one that knew the turn and its chat writes no reply. */
   async #sessionOf(turn: TurnRef): Promise<CoreSession> {
-    if (this.#sending) {
-      throw new ChatError('A reply is still being written. Wait for it or stop it first.');
+    for (const line of this.#sendingLines) {
+      if (line.conversation?.id === turn.conversationId) {
+        throw new ChatError('A reply is still being written. Wait for it or stop it first.');
+      }
     }
     const session = await this.#dependencies.core.session();
     if (session.generation !== turn.generation) {
@@ -709,8 +796,8 @@ export class ChatSession {
    */
   async setAside(): Promise<ConversationRef | undefined> {
     await this.#settle();
-    const current = this.#conversation;
-    this.#conversation = undefined;
+    const current = this.#current.conversation;
+    this.#current = newLine();
     return current;
   }
 
@@ -722,14 +809,15 @@ export class ChatSession {
    */
   async resume(conversation: ConversationRef | undefined): Promise<void> {
     await this.#settle();
-    this.#conversation = conversation;
+    this.#current = newLine(conversation);
   }
 
-  /** Stops the running send, if any, and waits until it has ended. */
+  /** Stops the running send of the chat the window shows, if any, and waits until it has ended. */
   async #settle(): Promise<void> {
-    this.cancel();
-    await this.#sendDone;
-    if (this.#sending) {
+    const line = this.#current;
+    this.#cancelLine(line);
+    await line.sendDone;
+    if (line.sending) {
       throw new ChatError('A reply is still being written. Wait for it or stop it first.');
     }
   }
@@ -766,25 +854,22 @@ export class ChatSession {
   }
 
   /**
-   * Whether a stop was asked for. It is read through a method because the
-   * flag changes while `send` is waiting, which the type checker cannot see.
-   */
-  #wasCancelled(): boolean {
-    return this.#cancelRequested;
-  }
-
-  /**
-   * Stops the reply that is being written. It also works before the message
-   * has left, while the key is read or the core is starting.
+   * Stops the reply that is being written in the chat the window shows. It
+   * also works before the message has left, while the key is read or the
+   * core is starting.
    */
   cancel(): void {
-    if (!this.#sending) {
+    this.#cancelLine(this.#current);
+  }
+
+  #cancelLine(line: LineState): void {
+    if (!line.sending) {
       return;
     }
-    this.#cancelRequested = true;
-    if (this.#active !== undefined) {
-      const params: CancelParams = { id: this.#active.id };
-      this.#active.session.connection.notify(CANCEL_METHOD, params);
+    line.cancelRequested = true;
+    if (line.active !== undefined) {
+      const params: CancelParams = { id: line.active.id };
+      line.active.session.connection.notify(CANCEL_METHOD, params);
     }
   }
 }

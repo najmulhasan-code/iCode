@@ -1,4 +1,4 @@
-import { ClientConnection, type Message, parseMessage } from '@icode/protocol';
+﻿import { ClientConnection, type Message, parseMessage } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { ChatError, ChatSession, ConversationLostError } from './chatSession';
 import type { CoreSession } from './coreProcess';
@@ -962,6 +962,106 @@ describe('the files a reply changed', () => {
       error: { code: -32009, message: 'Nothing is kept of this turn.' },
     });
     await expect(discarding).rejects.toThrow('Nothing is kept of this turn.');
+  });
+});
+
+describe('several chats of one window', () => {
+  /** Plays the core until `count` messages were sent: each new conversation gets its own id. */
+  async function sendsOf(context: ReturnType<typeof setup>, count: number) {
+    const answered = new Set<unknown>();
+    let made = 0;
+    for (let round = 0; round < 50; round += 1) {
+      await settle();
+      const sends = context.sent.filter(
+        (message): message is { id: number; method: string; params: unknown } & Message =>
+          'method' in message && message.method === 'chat/send',
+      );
+      if (sends.length === count) {
+        return sends;
+      }
+      for (const message of context.sent) {
+        if ('method' in message && 'id' in message && !answered.has(message.id)) {
+          if (message.method === 'chat/send') {
+            continue;
+          }
+          answered.add(message.id);
+          made += message.method === 'conversation/create' ? 1 : 0;
+          context.fromCore({
+            id: message.id,
+            result:
+              message.method === 'conversation/create'
+                ? { conversationId: `c${String(made)}` }
+                : {},
+          });
+        }
+      }
+    }
+    throw new Error('the messages were not sent');
+  }
+
+  it('write their replies at the same time, apart, with the model chosen once', async () => {
+    const context = setup();
+    const a = context.chat.chat();
+    const b = context.chat.chat();
+    const pieces = { a: [] as string[], b: [] as string[] };
+    const first = a.send('one', (piece) => pieces.a.push(piece));
+    const second = b.send('two', (piece) => pieces.b.push(piece));
+    const [toA, toB] = await sendsOf(context, 2);
+    if (toA === undefined || toB === undefined) {
+      throw new Error('two messages were expected');
+    }
+
+    expect(a.sending && b.sending).toBe(true);
+    expect(toA.params).toMatchObject({ conversationId: 'c1', text: 'one' });
+    expect(toB.params).toMatchObject({ conversationId: 'c2', text: 'two' });
+    expect(context.methods().filter((method) => method === 'model/set')).toHaveLength(1);
+    context.fromCore({ method: 'chat/delta', params: { requestId: toB.id, text: 'B' } });
+    context.fromCore({ method: 'chat/delta', params: { requestId: toA.id, text: 'A' } });
+    context.fromCore({ id: toB.id, result: { stopReason: 'end' } });
+    context.fromCore({ id: toA.id, result: { stopReason: 'end' } });
+
+    await expect(first).resolves.toMatchObject({ stopReason: 'end' });
+    await expect(second).resolves.toMatchObject({ stopReason: 'end' });
+    expect(pieces).toEqual({ a: ['A'], b: ['B'] });
+    expect(a.conversation).toEqual({ generation: 1, id: 'c1' });
+  });
+
+  it('are stopped one by one, and the files of one are put back while another writes', async () => {
+    const context = setup();
+    const a = context.chat.chat();
+    const firstReply = a.send('one', () => undefined);
+    const [toA] = await sendsOf(context, 1);
+    context.fromCore({ id: toA?.id, result: { stopReason: 'end' } });
+    const { turn } = await firstReply;
+    if (turn === undefined) {
+      throw new Error('the reply names no turn');
+    }
+    const b = context.chat.chat();
+    const writing = b.send('two', () => undefined);
+    const again = a.send('three', () => undefined);
+    const sends = await sendsOf(context, 3);
+
+    // Stopping one chat asks the core to stop its request only.
+    b.cancel();
+    const cancels = context.sent.filter(
+      (message) => 'method' in message && message.method === '$/cancel',
+    );
+    expect(cancels).toEqual([expect.objectContaining({ params: { id: sends[1]?.id } })]);
+    // While chat A writes, its files wait; once it ended, they are asked
+    // about though chat B still writes.
+    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
+    context.fromCore({ id: sends[2]?.id, result: { stopReason: 'end' } });
+    await again;
+    const asking = context.chat.discardFiles(turn);
+    await settle();
+    expect(context.sent.at(-1)).toMatchObject({ method: 'chat/undoFiles' });
+    context.fromCore({
+      id: (context.sent.at(-1) as { id: number }).id,
+      result: { checkpoint: 'a'.repeat(24), files: [] },
+    });
+    await asking;
+    context.fromCore({ id: sends[1]?.id, result: { stopReason: 'cancelled' } });
+    await writing;
   });
 });
 
