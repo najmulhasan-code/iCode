@@ -337,6 +337,8 @@ async function setup(mode: ChangeMode = 'ask') {
   const opened: string[] = [];
   /** The places brought forward: the page of a tab, or undefined for the side view. */
   const revealed: (PanelPort | undefined)[] = [];
+  /** The chats new tabs were opened for. */
+  const tabsOpened: number[] = [];
   const clock = { now: 1_000_000, elapsed: 5_000 };
   /** What the person's settings and editor hold. */
   const editor = {
@@ -362,6 +364,9 @@ async function setup(mode: ChangeMode = 'ask') {
       reveal: (shown) => {
         revealed.push(shown);
       },
+      openTab: (chat) => {
+        tabsOpened.push(chat);
+      },
     },
     changes: {
       mode: () => mode,
@@ -380,7 +385,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working, revealed };
+  return { ...chat, clock, controller, port, editor, said, opened, working, revealed, tabsOpened };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -3486,5 +3491,42 @@ describe('chats in tabs', () => {
     const key = empty.key;
     controller.detach(empty);
     expect(await controller.open(key ?? -1)).toBe('gone');
+  });
+
+  it('open from a row in a new tab, or bring forward the tab that shows the chat', async () => {
+    const { controller, port, tab, a, revealed, tabsOpened, sends } = await tabOnRunning();
+    controller.handle(port, { type: 'openInTab', key: a });
+    controller.handle(port, { type: 'openInTab', key: 999 });
+    expect(revealed).toEqual([tab]);
+    expect(tabsOpened).toEqual([]);
+
+    port.send(2, 'topic B');
+    sends[1]?.end('end');
+    await settle();
+    controller.handle(tab, { type: 'openInTab', key: port.key });
+    expect(tabsOpened).toEqual([port.key]);
+  });
+
+  it('open a saved chat in a tab', async () => {
+    const { controller, saved } = await setup();
+    saved.list = [{ chatId: 'b'.repeat(32), title: 'an older chat', turns: 1, lastAt: 1 }];
+    saved.entries.set('b'.repeat(32), [
+      { kind: 'user', text: 'an older chat' },
+      { kind: 'reply', parts: [{ kind: 'text', text: 'Old answer.' }], stopReason: 'end' },
+    ]);
+    await controller.refreshSaved();
+    const old = controller.chats()[0]?.key ?? -1;
+
+    const tab = page(controller);
+    controller.attach(tab, old);
+    await settle();
+    expect(tab.key).toBe(old);
+    expect(tab.shows.map((show) => show.entries)).toEqual([
+      [
+        { kind: 'user', text: 'an older chat' },
+        { kind: 'reply', text: 'Old answer.', stopReason: 'end' },
+      ],
+    ]);
+    expect(controller.shownBy(tab)).toBe(old);
   });
 });

@@ -158,6 +158,8 @@ export interface PanelActions {
   say?(message: string): void;
   /** Brings forward the place of a page, or the side view when no page is named. */
   reveal?(port: PanelPort | undefined): void;
+  /** Opens a new tab for a chat of the list, whose page is attached with that chat. */
+  openTab?(chat: number): void;
   /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
   working?(count: WorkingCount): void;
   /**
@@ -587,12 +589,13 @@ export class ChatPanelController {
    * A page has opened. Without `chat`, it is the page of the side view, and
    * a page that was open there before is let go. With `chat`, it is a tab of
    * that chat: a chat the side view shows moves to the tab, and the side view
-   * shows a new chat. A chat shown in another tab, or one that is not known,
-   * gives a new chat in the tab. Each page is shown its chat with the reply
+   * shows a new chat. A saved chat is opened in the tab. A chat shown in
+   * another tab, or one that is not known, gives a new chat in the tab. Each page is shown its chat with the reply
    * that chat is writing, if any.
    */
   attach(port: PanelPort, chat?: number): void {
     let place: Place;
+    let saved: SavedChatItem | undefined;
     if (chat === undefined) {
       if (this.#side.page !== undefined) {
         this.detach(this.#side.page.port);
@@ -604,6 +607,7 @@ export class ChatPanelController {
       const free = record !== undefined && this.#tabsShowing(record) === undefined;
       place = { current: free ? record : this.#create(), page: undefined, side: false };
       this.#tabs.add(place);
+      saved = record === undefined ? this.#saved.get(chat) : undefined;
     }
     const page: PageState = {
       port,
@@ -646,7 +650,21 @@ export class ChatPanelController {
           await this.#show(side.page, side.current, false);
         }
       }
-      if (this.#pages.get(port) === page) {
+      if (chat !== undefined && saved !== undefined && this.#pages.get(port) === page) {
+        // Opened in the tab, which shows the new chat when it cannot be opened.
+        const empty = place.current;
+        try {
+          await this.#openSaved(place, chat, saved.chatId);
+        } catch (error) {
+          if (error instanceof ChatError) {
+            this.#actions?.say?.(error.message);
+          }
+        }
+        if (place.current !== empty) {
+          this.#records.delete(empty.key);
+        }
+      }
+      if (this.#pages.get(port) === page && page.key === undefined && page.pending === undefined) {
         await this.#show(page, place.current, false);
       }
       if (this.#pages.get(port) === page && place.side && this.#historyWanted) {
@@ -654,6 +672,25 @@ export class ChatPanelController {
         void this.#postHistory(page);
       }
     }).catch(() => undefined);
+  }
+
+  /**
+   * Opens a chat of the list in a new tab, or brings forward the tab that
+   * shows it already. A chat that is not known changes nothing.
+   */
+  openInTab(key: number): void {
+    const record = this.#records.get(key);
+    const tab = record === undefined ? undefined : this.#tabsShowing(record);
+    if (tab !== undefined) {
+      this.#actions?.reveal?.(tab.page?.port);
+    } else if (record !== undefined || this.#saved.has(key)) {
+      this.#actions?.openTab?.(key);
+    }
+  }
+
+  /** The chat a page shows, or shows once it is shown its chat. */
+  shownBy(port: PanelPort): number | undefined {
+    return this.#pages.get(port)?.place.current.key;
   }
 
   /** The tab that shows a chat, if any. */
@@ -745,6 +782,9 @@ export class ChatPanelController {
       if (record !== undefined) {
         this.#stop(record);
       }
+    } else if (message.type === 'openInTab' && typeof message.key === 'number') {
+      // From the chat's row in the list.
+      this.openInTab(message.key);
     } else if (message.type === 'stopChat' && typeof message.key === 'number') {
       // From the chat's row in the list.
       const record = this.#records.get(message.key);

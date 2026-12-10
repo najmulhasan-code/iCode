@@ -949,6 +949,12 @@ export class ChatStore {
     this.#post({ type: 'open', key });
   }
 
+  /** Opens a chat of the list in an editor tab, or brings forward the tab that shows it. */
+  openInTab(key: number): void {
+    this.closeHistory();
+    this.#post({ type: 'openInTab', key });
+  }
+
   /**
    * Deletes a saved chat from the list, once the person confirmed it in its
    * row. The row goes at once; the extension says so when it could not.
