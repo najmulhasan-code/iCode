@@ -162,6 +162,8 @@ function fakeChat() {
       line.sending = false;
     });
   };
+  /** The conversations the engine was told to let go of. */
+  const closed: string[] = [];
   const backend: ChatBackend = {
     chat: (conversation) => {
       const line = { conversation, sending: false };
@@ -187,6 +189,10 @@ function fakeChat() {
       return undo.answer();
     },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
+    close: (conversation) => {
+      closed.push(conversation.id);
+      return Promise.resolve();
+    },
     deleteSaved: (chatId) => {
       saved.deleted.push(chatId);
       return Promise.resolve();
@@ -209,7 +215,7 @@ function fakeChat() {
       });
     },
   };
-  return { backend, sends, state, saved, cancels: () => cancels, discards, undo };
+  return { backend, sends, state, saved, cancels: () => cancels, discards, undo, closed };
 }
 
 /** Lets everything that is ready to run, run. */
@@ -3579,5 +3585,52 @@ describe('chats in tabs', () => {
     await settle();
     expect(tab.posted.some((message) => message.type === 'history')).toBe(true);
     expect(port.posted.some((message) => message.type === 'history')).toBe(false);
+  });
+
+  it('let a finished saved chat go when its tab closes, which opens again from what was saved', async () => {
+    const context = await setup();
+    const { controller, port, saved, closed } = context;
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    saved.entries.set('a'.repeat(32), [
+      { kind: 'user', text: 'topic A' },
+      { kind: 'reply', parts: [{ kind: 'text', text: 'ok' }], stopReason: 'end' },
+    ]);
+    await exchange(context, 1, 'topic A');
+    const a = port.key ?? -1;
+    const tab = page(controller);
+    controller.attach(tab, { chat: a });
+    await settle();
+
+    controller.closeTab(tab);
+    await settle();
+    expect(closed).toEqual(['c1']);
+    expect(controller.chats()).toEqual([
+      expect.objectContaining({ key: a, text: 'topic A', deletable: true }),
+    ]);
+    expect(await controller.open(a)).toBe('opened');
+    expect(port.shows.at(-1)).toMatchObject({
+      key: a,
+      entries: [{ kind: 'user' }, { kind: 'reply' }],
+    });
+    port.send(2, 'and now?');
+    expect(context.sends.at(-1)?.conversation).toBe('c2');
+  });
+
+  it('keep a chat when its tab closes while it works, holds unsent text, or is not saved', async () => {
+    const { controller, tab, a, inA, closed } = await tabOnRunning();
+    controller.closeTab(tab);
+    inA.end('end');
+    await settle();
+    expect(closed).toEqual([]);
+    expect(controller.chats().find((chat) => chat.key === a)?.deletable).toBeFalsy();
+
+    // Not saved: the engine has no copy to open again.
+    const again = page(controller);
+    controller.attach(again, { chat: a });
+    await settle();
+    controller.closeTab(again);
+    await settle();
+    expect(closed).toEqual([]);
+    expect(await controller.open(a)).toBe('opened');
   });
 });

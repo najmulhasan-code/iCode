@@ -955,6 +955,24 @@ describe('the files a reply changed', () => {
     await discarding;
   });
 
+  it('let the core go of their conversation when closed, unless the core started again since', async () => {
+    const context = setup();
+    const { turn } = await replied(context);
+    const conversation = { generation: turn.generation, id: turn.conversationId };
+
+    const closing = context.chat.close(conversation);
+    await settle();
+    const asked = last(context);
+    expect(asked).toMatchObject({ method: 'chat/close', params: { conversationId: 'c1' } });
+    context.fromCore({ id: asked.id, result: {} });
+    await closing;
+
+    const before = context.sent.length;
+    context.state.generation = 2;
+    await context.chat.close(conversation);
+    expect(context.sent).toHaveLength(before);
+  });
+
   it('are not asked about once the core was started again', async () => {
     const context = setup();
     const { turn } = await replied(context);

@@ -2,10 +2,12 @@ import {
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
+  CHAT_CLOSE_METHOD,
   CHAT_UNDO_FILES_METHOD,
   CHAT_UNDO_METHOD,
   type ChatUndoFilesResult,
   type ChatUndoResult,
+  isChatCloseParams,
   isChatUndoFilesParams,
   isChatUndoParams,
   CHAT_DELTA_METHOD,
@@ -1545,6 +1547,33 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
   };
 
+  /**
+   * Lets go of a conversation the client no longer needs: its messages, and
+   * what its tools keep, go with it. Its saved chat stays, and opens again
+   * as a new conversation. Refused while anything still works in it.
+   */
+  const close = async (request: RequestMessage): Promise<void> => {
+    if (!isChatCloseParams(request.params)) {
+      await fail(request.id, ErrorCode.InvalidParams, 'chat/close needs a conversation');
+      return;
+    }
+    const { conversationId } = request.params;
+    const conversation = conversations.get(conversationId);
+    if (
+      conversation !== undefined &&
+      (conversation.busy ||
+        preparing.has(conversation) ||
+        undoing.has(conversation) ||
+        deleting.has(conversation) ||
+        conversation.unsettled.size > 0)
+    ) {
+      await fail(request.id, CoreErrorCode.ConversationBusy, 'the conversation is still working');
+      return;
+    }
+    conversations.delete(conversationId);
+    await reply(request.id, {});
+  };
+
   /** Answers which files are kept of a turn. Nothing is changed. */
   const undoFiles = async (request: RequestMessage): Promise<void> => {
     if (!isChatUndoFilesParams(request.params)) {
@@ -1840,6 +1869,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CHAT_APPROVE_METHOD) {
       answerApproval(request);
+      return;
+    }
+    if (request.method === CHAT_CLOSE_METHOD) {
+      const task = close(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
       return;
     }
     if (request.method === CHAT_UNDO_FILES_METHOD) {

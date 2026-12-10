@@ -1,13 +1,14 @@
-import type {
-  ApprovalAnswer,
-  ChangedByTurn,
-  ChatUndoFilesResult,
-  ChatUndoResult,
-  ChatsListResult,
-  ChatsOpenResult,
-  RulesInUse,
-  SavedChatItem,
-  StopReason,
+import {
+  type ApprovalAnswer,
+  type ChangedByTurn,
+  type ChatUndoFilesResult,
+  type ChatUndoResult,
+  type ChatsListResult,
+  type ChatsOpenResult,
+  MAX_CHAT_TITLE,
+  type RulesInUse,
+  type SavedChatItem,
+  type StopReason,
 } from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
@@ -99,6 +100,8 @@ export interface ChatBackend {
   openSaved?(
     chatId: string,
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
+  /** Lets the engine go of a conversation; its saved chat stays. */
+  close?(conversation: ConversationRef): Promise<void>;
   /** Says which files are kept of a turn. Changes nothing. */
   discardFiles?(turn: TurnRef): Promise<ChatUndoFilesResult>;
   /**
@@ -767,6 +770,51 @@ export class ChatPanelController {
     for (const resolve of page.waiting.values()) {
       resolve({ error: 'The chat panel was closed.' });
     }
+  }
+
+  /**
+   * A tab is closed: its page goes, as in `detach`. A finished chat it
+   * showed that is saved, and holds nothing that only this window keeps, is
+   * let go: the engine forgets its conversation, and the chat stays in the
+   * list as a saved chat that opens again from what was saved.
+   */
+  closeTab(port: PanelPort): void {
+    const place = this.#pages.get(port)?.place;
+    this.detach(port);
+    if (place === undefined || place.side) {
+      return;
+    }
+    const record = place.current;
+    const conversation = record.line.conversation;
+    const { savedId } = record;
+    if (
+      this.#records.get(record.key) !== record ||
+      this.#placeOf(record) !== undefined ||
+      record.running !== undefined ||
+      conversation === undefined ||
+      savedId === undefined ||
+      record.notSaved !== undefined ||
+      record.lost ||
+      // Changes that can still be put back live only in the engine.
+      record.turns.size > 0 ||
+      record.asked.size > 0 ||
+      fullDraft(record) !== ''
+    ) {
+      return;
+    }
+    this.#records.delete(record.key);
+    this.#savedKeys.set(savedId, record.key);
+    const first = record.entries.find((entry) => entry.kind === 'user');
+    this.#saved.set(record.key, {
+      chatId: savedId,
+      title: first?.kind === 'user' ? first.text.slice(0, MAX_CHAT_TITLE) : '',
+      turns: record.entries.filter((entry) => entry.kind === 'user').length,
+      lastAt: record.lastUsed,
+    });
+    // Before the chat can be opened again, which waits for this.
+    void this.#serialize(async () => {
+      await this.#chat.close?.(conversation);
+    }).catch(() => undefined);
   }
 
   /** The chats that no open page shows, or is about to show. */

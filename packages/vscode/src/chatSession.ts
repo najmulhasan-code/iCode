@@ -10,6 +10,7 @@ import {
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
   isChatSavedParams,
+  CHAT_CLOSE_METHOD,
   CHAT_UNDO_FILES_METHOD,
   CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
@@ -19,6 +20,7 @@ import {
   type ChatDeltaParams,
   type ChatSendParams,
   type ChatSendResult,
+  type ChatCloseParams,
   type ChatUndoFilesParams,
   type ChatUndoFilesResult,
   type ChatUndoParams,
@@ -721,6 +723,26 @@ export class ChatSession {
       ) {
         throw new SavedChatInUseError(named.conversationId);
       }
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Asks the core to let go of a conversation that is no longer needed: its
+   * saved chat stays and opens again. A core that restarted since has
+   * already let go of it.
+   *
+   * @throws ChatError when a reply is being written in it, or the core refused.
+   */
+  async close(conversation: ConversationRef): Promise<void> {
+    try {
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== conversation.generation) {
+        return;
+      }
+      const params: ChatCloseParams = { conversationId: conversation.id };
+      await session.connection.request(CHAT_CLOSE_METHOD, params);
+    } catch (error) {
       throw toChatError(error);
     }
   }
