@@ -3,11 +3,16 @@ import type { ChatIdentity } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 
 describe('saved chats as a client shows them', () => {
-  it('groups the replies and tools of each turn into one reply, in the order they came', () => {
+  it('groups the replies and tools of each turn into one reply, in the order they came, each thinking after the tools before it', () => {
     expect(
       pastEntries([
         { kind: 'user', turn: 0, text: 'Fix a.ts' },
-        { kind: 'reply', turn: 0, text: 'I will look.' },
+        {
+          kind: 'reply',
+          turn: 0,
+          text: 'I will look.',
+          thinking: [{ summary: 'Where to start', elapsedMs: 50 }],
+        },
         { kind: 'tool', turn: 0, key: 'k1', name: 'read_file', target: 'a.ts', state: 'succeeded' },
         { kind: 'tool', turn: 0, key: 'k2', name: 'edit_file', target: 'a.ts', state: 'succeeded' },
         {
@@ -35,7 +40,10 @@ describe('saved chats as a client shows them', () => {
         ],
         stopReason: 'end',
         elapsedMs: 900,
-        thinking: [{ summary: 'Planning', elapsedMs: 100 }],
+        thinking: [
+          { summary: 'Where to start', elapsedMs: 50, afterCall: 0 },
+          { summary: 'Planning', elapsedMs: 100, afterCall: 2 },
+        ],
       },
       { kind: 'user', text: 'Again' },
       { kind: 'error', failure: 'rate-limited', elapsedMs: 50 },

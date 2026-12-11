@@ -86,7 +86,12 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
           gathering.elapsedMs = entry.elapsedMs;
         }
         if (entry.thinking !== undefined) {
-          gathering.thinking = [...(gathering.thinking ?? []), ...entry.thinking];
+          // A reply's thinking comes before its tools: it follows those the turn asked for so far.
+          const afterCall = call;
+          gathering.thinking = [
+            ...(gathering.thinking ?? []),
+            ...entry.thinking.map((note) => ({ ...note, afterCall })),
+          ];
         }
         break;
       }
