@@ -128,6 +128,21 @@ describe('the folded line of a stretch', () => {
   });
 });
 
+describe('a finished stretch with steps that name no file or never ended', () => {
+  it('counts each such step, and never comes out blank', () => {
+    expect(stretchWords(items([tool(0, 'edit_file')]))).toBe('Changed 1 file');
+    expect(
+      stretchWords(items([tool(0, 'create_file', { target: 'a.ts' }), tool(1, 'edit_file')])),
+    ).toBe('Created a.ts, changed 1 file');
+    expect(stretchWords(items([running(0, 'run_command')]), { stopped: true })).toBe(
+      '1 step stopped',
+    );
+    expect(
+      stretchWords(items([tool(0, 'read_file', { target: 'a.ts' }), running(1, 'run_command')])),
+    ).toBe('Read a.ts, 1 step stopped');
+  });
+});
+
 describe('the live line of a stretch at work', () => {
   it('names the request that started last, how many run beside it, and the steps done', () => {
     const parts = [

@@ -161,11 +161,15 @@ export function stretchWords(
   const files = new Map<Kind, string[]>();
   const counts = new Map<Kind, number>();
   const others = new Set<string>();
+  // Steps on files that name none: each is counted as a file of its own.
+  const unnamed = new Map<Kind, number>();
   let failed = 0;
   let skipped = 0;
   let stopped = 0;
   for (const step of steps) {
+    // A step whose end never came, in a stretch that is over, was stopped.
     if (step.state === undefined) {
+      stopped += 1;
       continue;
     }
     if (step.state === 'failed' || step.state === 'interrupted') {
@@ -185,23 +189,23 @@ export function stretchWords(
     if (kind === 'other') {
       others.add(step.name);
     }
-    if (
-      step.target !== undefined &&
-      (kind === 'read' || kind === 'created' || kind === 'changed')
-    ) {
-      const named = files.get(kind) ?? [];
-      if (!named.includes(step.target)) {
-        files.set(kind, [...named, step.target]);
+    if (kind === 'read' || kind === 'created' || kind === 'changed') {
+      if (step.target === undefined) {
+        unnamed.set(kind, (unnamed.get(kind) ?? 0) + 1);
+      } else {
+        const named = files.get(kind) ?? [];
+        if (!named.includes(step.target)) {
+          files.set(kind, [...named, step.target]);
+        }
       }
     }
   }
   // A file made and then changed in the same stretch is told once, as made.
   const created = files.get('created') ?? [];
-  const changed = (files.get('changed') ?? []).filter((path) => !created.includes(path));
-  files.set('changed', changed);
-  if (changed.length === 0 && created.length > 0 && files.has('changed')) {
-    counts.delete('changed');
-  }
+  files.set(
+    'changed',
+    (files.get('changed') ?? []).filter((path) => !created.includes(path)),
+  );
 
   const words: string[] = [];
   for (const kind of KINDS) {
@@ -214,7 +218,10 @@ export function stretchWords(
       case 'read':
       case 'created':
       case 'changed': {
-        const distinct = named?.length ?? count;
+        const distinct = (named?.length ?? 0) + (unnamed.get(kind) ?? 0);
+        if (distinct === 0) {
+          break;
+        }
         words.push(
           distinct === 1 && named?.[0] !== undefined
             ? `${kind} ${fileName(named[0])}`
