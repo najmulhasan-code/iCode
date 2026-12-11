@@ -305,24 +305,25 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
-            // The button in the title bar of the editor shows iCode in a tab of
-            // its own, and a second press brings the same tab forward.
-            const chatTabs = (): number =>
+            // The button in the title bar of the editor opens iCode in a tab of
+            // its own, and each press opens one more, for another chat.
+            const tabsOfChats = (): vscode.Tab[] =>
               vscode.window.tabGroups.all
                 .flatMap((group) => group.tabs)
                 .filter(
                   (tab) =>
                     tab.input instanceof vscode.TabInputWebview &&
                     tab.input.viewType.endsWith('icode.chatTab'),
-                ).length;
+                );
+            const chatTabs = (): number => tabsOfChats().length;
             const before = chatTabs();
             // The window tells the extension of its tabs a moment later.
             await vscode.commands.executeCommand('icode.open');
             await waitFor(() => chatTabs() === before + 1);
             await vscode.commands.executeCommand('icode.open');
-            await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-            // With one tab closed none is left: the second press opened no other.
-            await waitFor(() => chatTabs() === before);
+            await waitFor(() => chatTabs() === before + 2);
+            await vscode.window.tabGroups.close(tabsOfChats());
+            await waitFor(() => chatTabs() === 0);
             await vscode.commands.executeCommand('icode.chat.focus');
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
