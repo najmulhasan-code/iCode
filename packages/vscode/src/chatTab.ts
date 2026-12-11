@@ -30,8 +30,8 @@ export class ChatTabs {
     const mark = (file: string): vscode.Uri =>
       vscode.Uri.joinPath(extensionUri, 'media', 'brand', 'mark', file);
     this.#iconUri = {
-      light: mark('icode-mark-one-colour-black.svg'),
-      dark: mark('icode-mark-one-colour-white.svg'),
+      light: mark('icode-mark-for-light.svg'),
+      dark: mark('icode-mark-for-dark.svg'),
     };
     this.#controller = controller;
   }
