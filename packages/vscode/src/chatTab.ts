@@ -37,17 +37,18 @@ export class ChatTabs {
   }
 
   /**
-   * Shows iCode in a tab of its own: the tab opened last, or else a new
-   * chat in a group beside the editor in front, so a file and the chat are
-   * seen side by side.
+   * Opens a new chat in a tab of its own: in the group of the iCode tab
+   * opened last, or else beside the editor in front, so a file and the
+   * chats are seen side by side. Each press is one more chat.
    */
   show(): void {
-    const last = [...this.#tabs].at(-1);
-    if (last === undefined) {
-      this.open(undefined, vscode.ViewColumn.Beside);
-    } else {
-      last.panel.reveal();
-    }
+    // A tab's group is known only once the window has told it: until then
+    // the column is the one it was asked for, which names no group.
+    const column = [...this.#tabs].at(-1)?.panel.viewColumn;
+    this.open(
+      undefined,
+      column !== undefined && column >= vscode.ViewColumn.One ? column : vscode.ViewColumn.Beside,
+    );
   }
 
   /** Opens a new tab for a chat, or for a new chat, in the editor group in front unless another is named. */
