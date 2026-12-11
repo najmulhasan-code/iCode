@@ -43,11 +43,7 @@ export class ChatTabs {
    */
   show(): void {
     const last = [...this.#tabs].at(-1);
-    if (last === undefined) {
-      this.open(undefined, vscode.ViewColumn.Beside);
-    } else {
-      last.panel.reveal();
-    }
+    this.open(undefined, last?.panel.viewColumn ?? vscode.ViewColumn.Beside);
   }
 
   /** Opens a new tab for a chat, or for a new chat, in the editor group in front unless another is named. */
