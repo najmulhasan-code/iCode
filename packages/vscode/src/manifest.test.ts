@@ -72,12 +72,12 @@ describe('the extension manifest', () => {
 
   it('offers one way to the chat from the title bar of the editor', () => {
     const command = manifest.contributes.commands.find((entry) => entry.command === 'icode.open');
-    // The mark in one colour, dark on light themes and light on dark ones,
-    // as the editor asks of such an icon. High contrast themes take the
-    // file of their kind.
+    // The mark in the brand's colours, as the logo in the chat shows it:
+    // the green of light themes on light ones, that of dark themes on dark
+    // ones. High contrast themes take the file of their kind.
     expect(command?.icon).toEqual({
-      light: 'media/brand/mark/icode-mark-one-colour-black.svg',
-      dark: 'media/brand/mark/icode-mark-one-colour-white.svg',
+      light: 'media/brand/mark/icode-mark-for-light.svg',
+      dark: 'media/brand/mark/icode-mark-for-dark.svg',
     });
     expect(manifest.contributes.menus['editor/title']).toEqual([
       { command: 'icode.open', group: 'navigation' },
