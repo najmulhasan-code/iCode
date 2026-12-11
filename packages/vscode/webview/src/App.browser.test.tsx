@@ -202,6 +202,14 @@ describe('the Escape key', () => {
 });
 
 describe('the Stop button', () => {
+  it('has a Send button that shows the chevron of the iCode mark pointing up', async () => {
+    await open();
+    const send = page.getByRole('button', { name: 'Send' }).element();
+    expect(send.querySelector('svg.send-chevron polyline')?.getAttribute('points')).toBe(
+      '176,296 256,216 336,296',
+    );
+  });
+
   it('has a green line running along the message box only while iCode works', async () => {
     const { ask, store } = await open();
     expect(document.querySelector('.work-line')).toBeNull();

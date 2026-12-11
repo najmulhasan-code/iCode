@@ -2318,7 +2318,23 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               disabled={!canSend}
               className="send-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
             >
-              <Icon name="arrow-up" />
+              {/* The ">" of the iCode mark turned to point up, in the same weight. */}
+              <svg
+                className="send-chevron"
+                width="14"
+                height="14"
+                viewBox="128 128 256 256"
+                aria-hidden="true"
+              >
+                <polyline
+                  points="176,296 256,216 336,296"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="48"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
           )}
         </div>
