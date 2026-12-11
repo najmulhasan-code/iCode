@@ -306,8 +306,7 @@ export const engineTests: readonly TestCase[] = [
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
             // The button in the title bar of the editor shows iCode in a tab of
-            // its own, in one place: the side view closes, and a second press
-            // brings the same tab forward.
+            // its own, and a second press brings the same tab forward.
             const chatTabs = (): number =>
               vscode.window.tabGroups.all
                 .flatMap((group) => group.tabs)
