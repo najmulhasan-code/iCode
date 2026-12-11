@@ -3,6 +3,7 @@ import {
   type StopReason,
   TOOL_STATES,
   type ThinkingNote,
+  isThinkingNote,
   type ToolState,
 } from './chat.js';
 
@@ -206,7 +207,12 @@ function isPastEntry(value: unknown): value is PastEntry {
     case 'user':
       return typeof value.text === 'string';
     case 'reply':
-      return Array.isArray(value.parts) && value.parts.every(isPastPart);
+      return (
+        Array.isArray(value.parts) &&
+        value.parts.every(isPastPart) &&
+        (value.thinking === undefined ||
+          (Array.isArray(value.thinking) && value.thinking.every(isThinkingNote)))
+      );
     case 'error':
       return typeof value.failure === 'string';
     case 'notice':

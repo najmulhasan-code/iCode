@@ -106,6 +106,22 @@ export interface ChatSendParams {
 export interface ThinkingNote {
   readonly summary: string;
   readonly elapsedMs: number;
+  /**
+   * How many tool requests the turn had asked for when this thinking began,
+   * so that a page can show it after the last of them. Left out where it is
+   * not known.
+   */
+  readonly afterCall?: number;
+}
+
+/** Whether a value is one stretch of thinking of the shape above. */
+export function isThinkingNote(value: unknown): value is ThinkingNote {
+  return (
+    isRecord(value) &&
+    typeof value.summary === 'string' &&
+    isDuration(value.elapsedMs) &&
+    (value.afterCall === undefined || isCount(value.afterCall))
+  );
 }
 
 /**
@@ -965,14 +981,16 @@ export function readRequestTiming(value: unknown): Partial<RequestTiming> {
   if (!isRecord(value)) {
     return {};
   }
-  const isNote = (note: unknown): note is ThinkingNote =>
-    isRecord(note) && typeof note.summary === 'string' && isDuration(note.elapsedMs);
   // The list is taken whole or not at all: with one bad entry the order and
   // the number of stretches can no longer be trusted.
   const listed: unknown = value.thinking;
   const thinking =
-    Array.isArray(listed) && listed.length > 0 && listed.every(isNote)
-      ? listed.map(({ summary, elapsedMs }) => ({ summary, elapsedMs }))
+    Array.isArray(listed) && listed.length > 0 && listed.every(isThinkingNote)
+      ? listed.map(({ summary, elapsedMs, afterCall }) => ({
+          summary,
+          elapsedMs,
+          ...(afterCall === undefined ? {} : { afterCall }),
+        }))
       : undefined;
   return {
     ...(isDuration(value.elapsedMs) ? { elapsedMs: value.elapsedMs } : {}),

@@ -24,6 +24,8 @@ export interface RunningThinking {
   readonly block: number;
   readonly summary: string;
   readonly elapsedMs?: number;
+  /** How many tool requests the reply had asked for when this thinking began. */
+  readonly afterCall?: number;
 }
 
 /** A reply that is being written, as far as it has come, for a page that shows its chat. */
@@ -47,6 +49,8 @@ export interface RunningNote {
 export interface ThinkingNote {
   readonly summary: string;
   readonly elapsedMs: number;
+  /** How many tool requests the reply had asked for when this thinking began. */
+  readonly afterCall?: number;
 }
 
 /** How the person wants changes to their files made: at once, or each one shown first. */
@@ -633,6 +637,8 @@ export type PanelMessage =
       readonly id: number;
       readonly block: number;
       readonly step: 'start';
+      /** How many tool requests the reply had asked for when this thinking began. */
+      readonly afterCall?: number;
     }
   | {
       readonly type: 'thinking';

@@ -254,7 +254,10 @@ interface RunningReply {
    * The model's thinking, block by block in the order it started. Each
    * block starts once and ends once.
    */
-  readonly blocks: Map<number, { summary: string; from: number; elapsedMs?: number }>;
+  readonly blocks: Map<
+    number,
+    { summary: string; from: number; elapsedMs?: number; afterCall: number }
+  >;
   /** Whether a change or a command of the reply waits for the person. */
   readonly waiting: () => boolean;
   /** The person's answer to the change or the command of one tool request. */
@@ -1819,6 +1822,7 @@ export class ChatPanelController {
         block,
         summary: one.summary,
         ...(one.elapsedMs === undefined ? {} : { elapsedMs: one.elapsedMs }),
+        afterCall: one.afterCall,
       })),
       elapsedMs: Math.max(0, Math.floor(this.#elapsed() - running.started)),
     };
@@ -2139,8 +2143,10 @@ export class ChatPanelController {
       const block = blocks.get(step.block);
       if (step.step === 'start') {
         if (block === undefined) {
-          blocks.set(step.block, { summary: '', from: this.#elapsed() });
-          post({ type: 'thinking', id, block: step.block, step: 'start' });
+          // The thinking follows the tool requests asked for so far.
+          const afterCall = running.parts.filter((part) => part.kind === 'tool').length;
+          blocks.set(step.block, { summary: '', from: this.#elapsed(), afterCall });
+          post({ type: 'thinking', id, block: step.block, step: 'start', afterCall });
         }
       } else if (block === undefined || block.elapsedMs !== undefined) {
         return;
@@ -2164,6 +2170,7 @@ export class ChatPanelController {
       const notes = [...blocks.values()].map((block) => ({
         summary: block.summary,
         elapsedMs: block.elapsedMs ?? since(block.from),
+        afterCall: block.afterCall,
       }));
       return notes.length === 0 ? {} : { thinking: notes };
     };
@@ -2172,7 +2179,18 @@ export class ChatPanelController {
     const useTiming = (told: { elapsedMs?: number; thinking?: readonly ThinkingNote[] }): void => {
       if (told.elapsedMs !== undefined) {
         elapsedMs = told.elapsedMs;
-        notes = told.thinking === undefined ? {} : { thinking: [...told.thinking] };
+        // The core's list is in the order the blocks started, as is the one
+        // here: each of its notes keeps the place its block had in the reply.
+        const placed = [...blocks.values()];
+        notes =
+          told.thinking === undefined
+            ? {}
+            : {
+                thinking: told.thinking.map((note, at) => {
+                  const afterCall = note.afterCall ?? placed[at]?.afterCall;
+                  return afterCall === undefined ? note : { ...note, afterCall };
+                }),
+              };
       }
     };
     try {

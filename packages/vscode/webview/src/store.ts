@@ -46,6 +46,8 @@ export interface PendingThinking {
   readonly block: number;
   readonly summary: string;
   readonly elapsedMs?: number;
+  /** How many tool requests the reply had asked for when this thinking began. */
+  readonly afterCall?: number;
 }
 
 /** The chat list, while it is shown in place of the chat. */
@@ -144,6 +146,7 @@ function isThinkingStep(data: {
   readonly step?: unknown;
   readonly text?: unknown;
   readonly elapsedMs?: unknown;
+  readonly afterCall?: unknown;
 }): boolean {
   if (typeof data.id !== 'number' || !isCount(data.block)) {
     return false;
@@ -156,7 +159,7 @@ function isThinkingStep(data: {
       typeof data.elapsedMs === 'number' && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0
     );
   }
-  return data.step === 'start';
+  return data.step === 'start' && (data.afterCall === undefined || isCount(data.afterCall));
 }
 
 const TOOL_STATES: readonly unknown[] = [
@@ -707,7 +710,14 @@ export class ChatStore {
       if (known !== undefined) {
         return;
       }
-      thinking = [...pending.thinking, { block: data.block, summary: '' }];
+      thinking = [
+        ...pending.thinking,
+        {
+          block: data.block,
+          summary: '',
+          ...(data.afterCall === undefined ? {} : { afterCall: data.afterCall }),
+        },
+      ];
     } else if (known === undefined || known.elapsedMs !== undefined) {
       return;
     } else {
