@@ -305,7 +305,9 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
-            // The button in the title bar of the editor opens a chat there, as a tab.
+            // The button in the title bar of the editor shows iCode in a tab of
+            // its own, in one place: the side view closes, and a second press
+            // brings the same tab forward.
             const chatTabs = (): number =>
               vscode.window.tabGroups.all
                 .flatMap((group) => group.tabs)
@@ -317,7 +319,10 @@ export const engineTests: readonly TestCase[] = [
             const before = chatTabs();
             await vscode.commands.executeCommand('icode.open');
             assert.equal(chatTabs(), before + 1);
+            await vscode.commands.executeCommand('icode.open');
+            assert.equal(chatTabs(), before + 1);
             await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+            await vscode.commands.executeCommand('icode.chat.focus');
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 
