@@ -2472,19 +2472,6 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                           : ', working'}
                     </span>
                   </span>
-                  <span
-                    onClick={(event) => {
-                      event.stopPropagation();
-                    }}
-                  >
-                    <IconButton
-                      label="Open in a tab"
-                      icon="link-external"
-                      onClick={() => {
-                        store.openInTab(item.key);
-                      }}
-                    />
-                  </span>
                   {item.state !== undefined && (
                     <span
                       onClick={(event) => {

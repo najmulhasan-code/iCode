@@ -173,8 +173,6 @@ export interface PanelActions {
   say?(message: string): void;
   /** Brings forward the place of a page, or the side view when no page is named. */
   reveal?(port: PanelPort | undefined): void;
-  /** Opens a new tab for a chat of the list, whose page is attached with that chat. */
-  openTab?(chat: number): void;
   /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
   working?(count: WorkingCount): void;
   /**
@@ -720,20 +718,6 @@ export class ChatPanelController {
     }).catch(() => undefined);
   }
 
-  /**
-   * Opens a chat of the list in a new tab, or brings forward the tab that
-   * shows it already. A chat that is not known changes nothing.
-   */
-  openInTab(key: number): void {
-    const record = this.#records.get(key);
-    const tab = record === undefined ? undefined : this.#tabsShowing(record);
-    if (tab !== undefined) {
-      this.#actions?.reveal?.(tab.page?.port);
-    } else if (record !== undefined || this.#saved.has(key)) {
-      this.#actions?.openTab?.(key);
-    }
-  }
-
   /** The chat a page shows, or shows once it is shown its chat. */
   shownBy(port: PanelPort): number | undefined {
     return this.#pages.get(port)?.place.current.key;
@@ -897,9 +881,6 @@ export class ChatPanelController {
       void this.newChat(port);
     } else if (message.type === 'historyWanted') {
       this.showHistory(port);
-    } else if (message.type === 'openInTab' && typeof message.key === 'number') {
-      // From the chat's row in the list.
-      this.openInTab(message.key);
     } else if (message.type === 'stopChat' && typeof message.key === 'number') {
       // From the chat's row in the list.
       const record = this.#records.get(message.key);
