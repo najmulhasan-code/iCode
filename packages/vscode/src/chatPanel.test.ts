@@ -420,7 +420,7 @@ describe('the thinking of the model', () => {
     sends[0]?.think({ block: 0, step: 'end', elapsedMs: 9_400 });
 
     expect(port.posted).toEqual([
-      { type: 'thinking', id: 1, block: 0, step: 'start' },
+      { type: 'thinking', id: 1, block: 0, step: 'start', afterCall: 0 },
       { type: 'thinking', id: 1, block: 0, step: 'text', text: 'Reading ' },
       { type: 'thinking', id: 1, block: 0, step: 'text', text: 'the parser.' },
       { type: 'thinking', id: 1, block: 0, step: 'end', elapsedMs: 9_400 },
@@ -447,6 +447,39 @@ describe('the thinking of the model', () => {
       kind: 'reply',
       text: 'Done.',
       thinking,
+    });
+  });
+
+  it('keeps each block after the tools asked for before it, also when the core says no place', async () => {
+    const { port, sends } = await setup();
+    port.send(1, 'hello');
+    sends[0]?.think({ block: 0, step: 'start' });
+    sends[0]?.think({ block: 0, step: 'end', elapsedMs: 1_000 });
+    sends[0]?.tool({ call: 0, step: 'start', name: 'read_file', target: 'a.ts' });
+    sends[0]?.tool({ call: 0, step: 'end', name: 'read_file', state: 'succeeded' });
+    sends[0]?.think({ block: 1, step: 'start' });
+    sends[0]?.think({ block: 1, step: 'end', elapsedMs: 2_000 });
+    sends[0]?.end('end', undefined, {
+      elapsedMs: 5_000,
+      thinking: [
+        { summary: 'First', elapsedMs: 1_000 },
+        { summary: 'Then', elapsedMs: 2_000 },
+      ],
+    });
+    await settle();
+
+    expect(port.posted.filter((message) => message.type === 'thinking')).toMatchObject([
+      { block: 0, afterCall: 0 },
+      { block: 0, step: 'end' },
+      { block: 1, afterCall: 1 },
+      { block: 1, step: 'end' },
+    ]);
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      thinking: [
+        { summary: 'First', elapsedMs: 1_000, afterCall: 0 },
+        { summary: 'Then', elapsedMs: 2_000, afterCall: 1 },
+      ],
     });
   });
 
