@@ -562,9 +562,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
     // One step to the chat from the title bar of an open editor, also while
     // the side bar that holds it is closed.
-    // From the title bar of the editor: the chat opens where it was asked for, as a tab.
-    vscode.commands.registerCommand('icode.open', () => {
-      chatTabs.open();
+    // From the title bar of the editor: iCode in a tab of its own, beside
+    // the file. It is shown in one place, so the side bar closes when it
+    // shows iCode.
+    vscode.commands.registerCommand('icode.open', async () => {
+      if (chatView.visible) {
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+      }
+      chatTabs.show();
     }),
     vscode.commands.registerCommand('icode.newChat', () => newChat(panel)),
     vscode.commands.registerCommand('icode.chatHistory', () => showChatHistory(panel)),

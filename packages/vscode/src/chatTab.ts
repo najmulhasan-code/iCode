@@ -36,12 +36,26 @@ export class ChatTabs {
     this.#controller = controller;
   }
 
-  /** Opens a new tab for a chat, or for a new chat, in the editor group in front. */
-  open(chat?: number): void {
+  /**
+   * Shows iCode in a tab of its own: the tab opened last, or else a new
+   * chat in a group beside the editor in front, so a file and the chat are
+   * seen side by side.
+   */
+  show(): void {
+    const last = [...this.#tabs].at(-1);
+    if (last === undefined) {
+      this.open(undefined, vscode.ViewColumn.Beside);
+    } else {
+      last.panel.reveal();
+    }
+  }
+
+  /** Opens a new tab for a chat, or for a new chat, in the editor group in front unless another is named. */
+  open(chat?: number, column: vscode.ViewColumn = vscode.ViewColumn.Active): void {
     const panel = vscode.window.createWebviewPanel(
       ChatTabs.viewType,
       chat === undefined ? 'New chat' : this.#titleOf(chat),
-      vscode.ViewColumn.Active,
+      column,
       {
         enableScripts: true,
         // Only the built page, never the workspace.
