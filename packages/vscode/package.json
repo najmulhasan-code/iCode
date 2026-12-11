@@ -58,8 +58,8 @@
         "title": "Open iCode",
         "category": "iCode",
         "icon": {
-          "light": "media/brand/mark/icode-mark-one-colour-black.svg",
-          "dark": "media/brand/mark/icode-mark-one-colour-white.svg"
+          "light": "media/brand/mark/icode-mark-for-light.svg",
+          "dark": "media/brand/mark/icode-mark-for-dark.svg"
         }
       },
       {
