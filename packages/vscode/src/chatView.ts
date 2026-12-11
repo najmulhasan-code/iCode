@@ -54,11 +54,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           };
   }
 
-  /** Whether the view is on screen now. */
-  get visible(): boolean {
-    return this.#view?.visible === true;
-  }
-
   resolveWebviewView(view: vscode.WebviewView): void {
     this.#view = view;
     this.#showWorking();
