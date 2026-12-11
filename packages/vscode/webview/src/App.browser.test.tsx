@@ -443,15 +443,21 @@ describe('deleting a saved chat from the list', () => {
 });
 
 describe('a chat tab', () => {
-  it('shows its own buttons for a new chat and the chat list, which the side view does not', async () => {
+  it('shows its own buttons for a new chat, the chat list and the keys, which the side view does not', async () => {
     const { store, posted } = await open();
     const newChat = page.getByRole('button', { name: 'New chat' });
     await expect.element(newChat).not.toBeInTheDocument();
 
     store.receive({ type: 'inTab' });
+    store.receive({ type: 'keys', keys: { items: [], old: [] } });
     await newChat.click();
     await page.getByRole('button', { name: 'Chat history' }).click();
-    expect(posted.slice(-2)).toEqual([{ type: 'newChat' }, { type: 'historyWanted' }]);
+    await page.getByRole('button', { name: 'API keys' }).click();
+    expect(posted.slice(-3)).toEqual([
+      { type: 'newChat' },
+      { type: 'historyWanted' },
+      { type: 'keysOpened' },
+    ]);
   });
 });
 

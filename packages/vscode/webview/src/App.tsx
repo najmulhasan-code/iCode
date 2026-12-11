@@ -194,6 +194,13 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
               store.askHistory();
             }}
           />
+          <IconButton
+            label="API keys"
+            icon="key"
+            onClick={() => {
+              store.openKeys();
+            }}
+          />
         </div>
       )}
       {empty ? <Welcome store={store} state={state} /> : <Thread store={store} state={state} />}
