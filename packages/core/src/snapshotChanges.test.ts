@@ -748,6 +748,36 @@ describe('what another conversation wrote while a command ran', SLOW, () => {
   });
 });
 
+describe('two places of one set of tools', SLOW, () => {
+  it('keep apart who wrote when: a command in one never marks what a command in the other changed', async () => {
+    const work = await project();
+    made += 1;
+    const elsewhere = join(base, `place${String(made)}`);
+    mkdirSync(elsewhere);
+    const set = await openBuiltinTools({ folders: [work.root] }, undefined, {
+      changes: true,
+      commands: true,
+      snapshots: join(base, `snapshots${String(made)}`),
+    });
+    const place = await set.openPlace([elsewhere]);
+    const there = conversationIn(set.forConversation(place), elsewhere, (path, content) => {
+      writeFileSync(join(elsewhere, path), content);
+    });
+    const here = conversationIn(set.forConversation(), work.root, work.write);
+    here.changes.begin('a1');
+    there.changes.begin('b1');
+    await there.changes.aroundCommand(async () => {
+      there.write('y.txt', 'written\n');
+      await here.run('node append.js x.txt');
+    });
+    here.changes.end('a1');
+    there.changes.end('b1');
+
+    expect(await there.back('b1')).toEqual([{ path: 'y.txt', state: 'removed' }]);
+    expect(there.has('y.txt')).toBe(false);
+  });
+});
+
 describe('folders of the workspace that lie in one another', SLOW, () => {
   it('answer for a file once, by the innermost folder', async () => {
     made += 1;
