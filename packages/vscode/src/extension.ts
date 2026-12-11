@@ -58,8 +58,6 @@ export interface TestApi {
   chats(): ChatSummary[];
   /** Opens a chat in the panel, as picking it from the chat list does. */
   openChat(key: number): Promise<OpenResult>;
-  /** Opens a chat of the list in a tab, as its row does. */
-  openInTab(key: number): void;
   /** Deletes the saved chat of a row of the chat list, as confirming its delete does. */
   deleteChat(key: number): Promise<boolean>;
   /** Stops iCode's engine, as when it crashes. The next message starts a new one. */
@@ -274,9 +272,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         if (port === undefined || tabs?.reveal(port) !== true) {
           void vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`);
         }
-      },
-      openTab: (chat) => {
-        tabs?.open(chat);
       },
       working: (count) => {
         showWorking(count);
@@ -611,9 +606,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
-    openInTab: (key) => {
-      panel.openInTab(key);
-    },
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),
     refreshChats: async () => {

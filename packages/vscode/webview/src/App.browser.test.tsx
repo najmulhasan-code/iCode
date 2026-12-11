@@ -469,6 +469,10 @@ describe('deleting a saved chat with the keyboard', () => {
       items: [{ key: 7, title: 'old chat', description: '1 hour ago', deletable: true }],
     });
     const trash = page.getByRole('button', { name: 'Delete chat' });
+    // The row itself opens the chat: no button beside it does the same.
+    await expect
+      .element(page.getByRole('button', { name: 'Open in a tab' }))
+      .not.toBeInTheDocument();
     await trash.click();
 
     await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
