@@ -562,9 +562,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
     // One step to the chat from the title bar of an open editor, also while
     // the side bar that holds it is closed.
-    vscode.commands.registerCommand('icode.open', () =>
-      vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`),
-    ),
+    // From the title bar of the editor: the chat opens where it was asked for, as a tab.
+    vscode.commands.registerCommand('icode.open', () => {
+      chatTabs.open();
+    }),
     vscode.commands.registerCommand('icode.newChat', () => newChat(panel)),
     vscode.commands.registerCommand('icode.chatHistory', () => showChatHistory(panel)),
     vscode.commands.registerCommand('icode.newChatInTab', () => {
