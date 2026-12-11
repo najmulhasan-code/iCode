@@ -202,6 +202,24 @@ describe('the Escape key', () => {
 });
 
 describe('the Stop button', () => {
+  it('has a Send button that shows the chevron of the iCode mark pointing up', async () => {
+    await open();
+    const send = page.getByRole('button', { name: 'Send' }).element();
+    expect(send.querySelector('svg.send-chevron polyline')?.getAttribute('points')).toBe(
+      '176,296 256,216 336,296',
+    );
+  });
+
+  it('has a green line running along the message box only while iCode works', async () => {
+    const { ask, store } = await open();
+    expect(document.querySelector('.work-line')).toBeNull();
+    const id = await ask('hello');
+    await expect.poll(() => document.querySelector('.work-line')).not.toBeNull();
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => document.querySelector('.work-line')).toBeNull();
+  });
+
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {
     const { ask, box, store, sends, cancels } = await open();
     const id = await ask('hello');
