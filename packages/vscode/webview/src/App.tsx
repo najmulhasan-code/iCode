@@ -2219,7 +2219,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           />
         </Sheet>
       )}
-      <div className="composer flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">
+      <div className="composer relative flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">
+        {/* While iCode works, a green line runs along the bottom edge of the box. */}
+        {working && <span className="work-line" aria-hidden="true" />}
         <textarea
           ref={input}
           rows={1}
@@ -2303,7 +2305,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 // The button goes away, so the cursor returns to the text.
                 input.current?.focus();
               }}
-              className="send-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
+              className="send-button stop-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
             >
               <Icon name="primitive-square" />
             </button>

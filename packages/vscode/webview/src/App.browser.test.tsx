@@ -202,6 +202,16 @@ describe('the Escape key', () => {
 });
 
 describe('the Stop button', () => {
+  it('has a green line running along the message box only while iCode works', async () => {
+    const { ask, store } = await open();
+    expect(document.querySelector('.work-line')).toBeNull();
+    const id = await ask('hello');
+    await expect.poll(() => document.querySelector('.work-line')).not.toBeNull();
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => document.querySelector('.work-line')).toBeNull();
+  });
+
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {
     const { ask, box, store, sends, cancels } = await open();
     const id = await ask('hello');
