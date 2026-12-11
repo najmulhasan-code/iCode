@@ -305,7 +305,19 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
+            // The button in the title bar of the editor opens a chat there, as a tab.
+            const chatTabs = (): number =>
+              vscode.window.tabGroups.all
+                .flatMap((group) => group.tabs)
+                .filter(
+                  (tab) =>
+                    tab.input instanceof vscode.TabInputWebview &&
+                    tab.input.viewType.endsWith('icode.chatTab'),
+                ).length;
+            const before = chatTabs();
             await vscode.commands.executeCommand('icode.open');
+            assert.equal(chatTabs(), before + 1);
+            await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 
