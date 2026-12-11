@@ -136,6 +136,29 @@ async function openSnapshots(
 }
 
 /**
+ * Folders a conversation works in: the person's own, or later a copy of
+ * them. Each place keeps its own snapshots and its own record of who wrote
+ * when, so that a command in one place never counts as a write in another.
+ */
+export interface Place {
+  readonly workspace: Workspace;
+  readonly snapshots: readonly SnapshotFolder[] | undefined;
+  readonly writes: WriteRecord;
+}
+
+/** The tools the core brings, for the person's folders or for another place. */
+export interface BuiltinToolSet extends ToolSet {
+  /** The tools for one conversation, in the person's folders unless a place is given. */
+  forConversation(place?: Place): ConversationTools;
+  /**
+   * Opens a place by its folders, with snapshots as the tools were offered.
+   *
+   * @throws Error when the folders cannot be opened. The message names no path.
+   */
+  openPlace(folders: WorkspaceConfig['folders']): Promise<Place>;
+}
+
+/**
  * Opens the workspace and makes its tools. The tools that search need the
  * search program of the client; without one that is a file at a whole
  * path, they are left out and the rest is offered.
@@ -147,8 +170,17 @@ export async function openBuiltinTools(
   log: (text: string) => void = () => undefined,
   offer: ToolOffer = { changes: false },
   platform: string = process.platform,
-): Promise<ToolSet> {
-  const workspace = await Workspace.open(config.folders);
+): Promise<BuiltinToolSet> {
+  const openPlace = async (folders: WorkspaceConfig['folders']): Promise<Place> => {
+    const workspace = await Workspace.open(folders);
+    const snapshots =
+      offer.changes && offer.snapshots !== undefined
+        ? await openSnapshots(workspace, offer.snapshots, log)
+        : undefined;
+    return { workspace, snapshots, writes: new WriteRecord() };
+  };
+  const home = await openPlace(config.folders);
+  const { workspace } = home;
   let program: string | undefined;
   if (config.searchProgram !== undefined) {
     try {
@@ -162,13 +194,7 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
-  const snapshots =
-    offer.changes && offer.snapshots !== undefined
-      ? await openSnapshots(workspace, offer.snapshots, log)
-      : undefined;
-  // When each conversation wrote, so that one never takes back what another wrote.
-  const writes = new WriteRecord();
-  const forConversation = (): ConversationTools => {
+  const forConversation = ({ workspace, snapshots, writes }: Place = home): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
@@ -215,5 +241,6 @@ export async function openBuiltinTools(
       readProjectRules(workspace, program === undefined ? undefined : rulesFilesFinder(program)),
     nested: (rules, conversation) => new NestedRules(workspace, rules, conversation),
     forConversation,
+    openPlace,
   };
 }
