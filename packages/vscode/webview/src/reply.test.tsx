@@ -182,6 +182,54 @@ describe('a reply in which tools were asked for', () => {
   });
 });
 
+describe('the failures of a reply that has ended', () => {
+  it('open only the last stretch and its failed command with what it wrote', () => {
+    const html = draw({
+      text: 'Looking. Testing. Tests fail.',
+      parts: [
+        { kind: 'text', text: 'Looking.' },
+        {
+          kind: 'tool',
+          call: 0,
+          name: 'search_text',
+          target: 'TODO',
+          state: 'failed',
+          summary: 'bad pattern',
+        },
+        {
+          kind: 'tool',
+          call: 1,
+          name: 'search_text',
+          target: 'TODO',
+          state: 'succeeded',
+          summary: '4 lines',
+        },
+        { kind: 'text', text: 'Testing.' },
+        {
+          kind: 'tool',
+          call: 2,
+          name: 'run_command',
+          target: 'npm test',
+          state: 'failed',
+          summary: 'exit code 1',
+          command: { command: 'npm test', waiting: false, always: false },
+          output: 'FAIL shapes.test.js',
+        },
+        { kind: 'text', text: 'Tests fail.' },
+      ],
+      thinking: [],
+    });
+
+    // The routine failure, made good by a later search, stays folded.
+    expect(html).toContain('Searched once, 1 step failed');
+    expect(html).not.toContain('bad pattern');
+    // The last stretch is open, and so is its command, with what it wrote.
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
+    expect(html).toContain('exit code 1');
+    expect(html).toContain('FAIL shapes.test.js');
+  });
+});
+
 describe('a reply with a request for a tool that does not exist', () => {
   it.each(['constructor', '__proto__'])('is drawn, whatever the name is: %s', (name) => {
     const html = draw({

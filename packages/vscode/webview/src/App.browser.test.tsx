@@ -234,6 +234,41 @@ describe('a stretch of work', () => {
   });
 });
 
+describe('a failed step at the end of a reply', () => {
+  it('opens by itself once, and stays closed after the person closed it and folded its stretch', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Test');
+    store.receive({
+      type: 'end',
+      id,
+      stopReason: 'end',
+      parts: [
+        {
+          kind: 'tool',
+          call: 0,
+          name: 'run_command',
+          target: 'npm test',
+          state: 'failed',
+          summary: 'exit code 1',
+          command: { command: 'npm test', waiting: false, always: false },
+          output: 'FAIL shapes.test.js',
+        },
+        { kind: 'text', text: 'The tests fail.' },
+      ],
+    });
+    const row = page.getByRole('button', { name: '1 step failed' });
+    const step = page.getByRole('button', { name: /^Ran npm test/ });
+    await expect.element(page.getByText('FAIL shapes.test.js')).toBeVisible();
+
+    await step.click();
+    await row.click();
+    await row.click();
+
+    await expect.element(step).toHaveAttribute('aria-expanded', 'false');
+    expect(page.getByText('FAIL shapes.test.js').elements()).toHaveLength(0);
+  });
+});
+
 describe('the Stop button', () => {
   it('has a Send button that shows the chevron of the iCode mark pointing up', async () => {
     await open();
