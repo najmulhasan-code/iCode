@@ -128,8 +128,72 @@ const PASSING_FAILURES: ReadonlySet<ModelErrorKind> = new Set([
  * leaves it out, or says it in an unexpected shape, is not a no.
  */
 type Described =
-  | { readonly limits: ModelLimits; readonly adaptiveThinking: boolean | undefined }
+  | {
+      readonly limits: ModelLimits;
+      readonly adaptiveThinking: boolean | undefined;
+      readonly effort: EffortPlan;
+    }
   | { readonly error: ModelError };
+
+/**
+ * What a person's choice of effort becomes for one model: named levels,
+ * a budget of thinking tokens for High on a model that has no levels, or
+ * nothing at all.
+ */
+export type EffortPlan =
+  | { readonly kind: 'levels' }
+  | { readonly kind: 'budget'; readonly budget: number }
+  | { readonly kind: 'none' };
+
+/** Asks the API to let thinking go on between tool calls, on a model with a thinking budget. */
+const INTERLEAVED_BETA = 'interleaved-thinking-2025-05-14';
+
+/** The most thinking a budget asks for, and the least the API accepts. */
+const MOST_BUDGET = 16_000;
+const LEAST_BUDGET = 1_024;
+
+/** Reads one value along a path from an answer whose shape is not trusted. */
+function readPath(info: unknown, keys: readonly string[]): unknown {
+  let value: unknown = info;
+  for (const key of keys) {
+    if (typeof value !== 'object' || value === null) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[key];
+  }
+  return value;
+}
+
+/**
+ * The effort plan of a model, from what the provider says about it. Levels
+ * when it says the model takes both `medium` and `high`. Else a budget for
+ * High when it says the model takes thinking with a budget, and its output
+ * ceiling leaves room for one: half of what a reply may hold, at most
+ * 16,000 and at least the 1,024 the API asks for. Else nothing.
+ */
+export function effortPlan(info: unknown, maxTokens: number): EffortPlan {
+  const says = (...keys: string[]): boolean => readPath(info, ['capabilities', ...keys]) === true;
+  if (
+    says('effort', 'supported') &&
+    says('effort', 'medium', 'supported') &&
+    says('effort', 'high', 'supported')
+  ) {
+    return { kind: 'levels' };
+  }
+  const ceiling = readPath(info, ['max_tokens']);
+  if (
+    says('thinking', 'types', 'enabled', 'supported') &&
+    typeof ceiling === 'number' &&
+    Number.isSafeInteger(ceiling) &&
+    ceiling > 0
+  ) {
+    const budget = Math.min(MOST_BUDGET, Math.floor(Math.min(maxTokens, ceiling) / 2));
+    if (budget >= LEAST_BUDGET) {
+      return { kind: 'budget', budget };
+    }
+  }
+  return { kind: 'none' };
+}
 
 /**
  * Models that accept adaptive thinking but have thinking off unless a request
@@ -146,13 +210,7 @@ const THINKING_OFF_BY_DEFAULT = [
 
 /** Reads one yes or no from an answer whose shape is not trusted. */
 function adaptiveSupport(info: unknown): boolean | undefined {
-  let value: unknown = info;
-  for (const key of ['capabilities', 'thinking', 'types', 'adaptive', 'supported']) {
-    if (typeof value !== 'object' || value === null) {
-      return undefined;
-    }
-    value = (value as Record<string, unknown>)[key];
-  }
+  const value = readPath(info, ['capabilities', 'thinking', 'types', 'adaptive', 'supported']);
   return typeof value === 'boolean' ? value : undefined;
 }
 
@@ -166,6 +224,11 @@ function adaptiveSupport(info: unknown): boolean | undefined {
  */
 export function anthropicEndpoint(baseURL: string | undefined): string {
   return requestAddress(baseURL, ANTHROPIC_ADDRESS);
+}
+
+/** Whether the provider said the model takes adaptive thinking. */
+function answerAdaptive(answer: Described | undefined): boolean {
+  return answer !== undefined && 'limits' in answer && answer.adaptiveThinking === true;
 }
 
 /** Creates a model that talks to the Anthropic Messages API. */
@@ -224,6 +287,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
             contextTokens: (info as { max_input_tokens?: unknown } | null)?.max_input_tokens,
           }),
           adaptiveThinking: adaptiveSupport(info),
+          effort: effortPlan(info, maxTokens),
         }),
         (failure: unknown): Described => {
           const error = toModelError(failure);
@@ -252,18 +316,24 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
    * while for it, and goes by the list when the provider is slow, cannot be
    * asked, or does not say.
    */
-  const thinksAdaptively = async (signal: AbortSignal): Promise<boolean> => {
+  const thinksAdaptively = (answer: Described | undefined): boolean => {
     if (offByDefault) {
       return false;
     }
-    const decide = (answer: Described | undefined): boolean =>
-      answer !== undefined && 'limits' in answer && answer.adaptiveThinking !== undefined
-        ? answer.adaptiveThinking
-        : checked;
+    return answer !== undefined && 'limits' in answer && answer.adaptiveThinking !== undefined
+      ? answer.adaptiveThinking
+      : checked;
+  };
+
+  /**
+   * The provider's answer about the model, waited for a short while: none
+   * when the provider is slow, cannot be asked, or the request is off.
+   */
+  const answerFor = async (signal: AbortSignal): Promise<Described | undefined> => {
     // Nothing to wait for: the answer is here, or the request is already off.
     const asking = describe();
     if (settled !== undefined || signal.aborted) {
-      return decide(settled);
+      return settled;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
@@ -275,7 +345,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
         timer = setTimeout(onAbort, describeWaitMs);
         signal.addEventListener('abort', onAbort);
       });
-      return decide(await Promise.race([asking, waited]));
+      return await Promise.race([asking, waited]);
     } finally {
       clearTimeout(timer);
       if (onAbort !== undefined) {
@@ -300,7 +370,13 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       if (unpaired !== undefined) {
         throw new Error(`the conversation cannot be sent: ${unpaired}`);
       }
-      const adaptive = await thinksAdaptively(request.signal);
+      const answer = await answerFor(request.signal);
+      const adaptive = thinksAdaptively(answer);
+      const plan: EffortPlan =
+        answer !== undefined && 'limits' in answer ? answer.effort : { kind: 'none' };
+      // The person's choice, as this model takes it: a level, or for High a budget.
+      const level = plan.kind === 'levels' ? request.effort : undefined;
+      const budget = plan.kind === 'budget' && request.effort === 'high' ? plan.budget : undefined;
       // Read through a function: the signal can change at any time, and a
       // plain check here would tell the compiler that it never does.
       const stopped = (): boolean => request.signal.aborted;
@@ -340,7 +416,11 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               // With the binding beta the API reports every thinking block it
               // dropped or let through despite a mismatch, also when it does
               // not answer with an error.
-              betas: checked ? [FALLBACK_BETA, BINDING_BETA] : [FALLBACK_BETA],
+              betas: [
+                FALLBACK_BETA,
+                ...(checked ? [BINDING_BETA] : []),
+                ...(budget !== undefined && !recover ? [INTERLEAVED_BETA] : []),
+              ],
               fallbacks: 'default',
               // The API places the cache mark on the last block that can carry
               // one. A request only ever grows, so each one reads what the one
@@ -349,17 +429,20 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               ...(request.system === undefined || request.system === ''
                 ? {}
                 : { system: request.system }),
-              ...(adaptive || recover
-                ? {
-                    thinking: {
-                      type: 'adaptive',
-                      display: 'summarized',
-                      ...(recover
-                        ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } }
-                        : {}),
-                    },
-                  }
-                : {}),
+              ...(level === undefined ? {} : { output_config: { effort: level } }),
+              ...(budget !== undefined && !recover
+                ? { thinking: { type: 'enabled', budget_tokens: budget } }
+                : adaptive || recover || (level === 'high' && answerAdaptive(answer))
+                  ? {
+                      thinking: {
+                        type: 'adaptive',
+                        display: 'summarized',
+                        ...(recover
+                          ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } }
+                          : {}),
+                      },
+                    }
+                  : {}),
               // In the order given, which stays the same from request to
               // request: a changed list would undo the provider's cache.
               ...(offered.length === 0

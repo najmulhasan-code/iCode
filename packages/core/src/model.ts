@@ -68,6 +68,9 @@ export function messageText(message: ChatMessage): string {
   return message.parts.map((part) => (part.kind === 'text' ? part.text : '')).join('');
 }
 
+/** The levels of work a person can choose: the default, and more. */
+export type Effort = 'medium' | 'high';
+
 export interface ModelRequest {
   /**
    * Standing instructions for the model, apart from the conversation. They
@@ -84,6 +87,12 @@ export interface ModelRequest {
   readonly tools?: readonly ToolDefinition[];
   /** Aborted when the reply is no longer wanted. */
   readonly signal: AbortSignal;
+  /**
+   * How much work the person asked for, where the model offers a choice.
+   * Left out, the request is the one sent when no choice was made. An
+   * adapter sends a level only where the provider says the model has it.
+   */
+  readonly effort?: Effort;
   /**
    * Notes an adapter keeps about this conversation, such as a recovery it
    * must continue on later requests. They live with the conversation, so
