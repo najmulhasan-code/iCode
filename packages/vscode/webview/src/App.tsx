@@ -631,6 +631,9 @@ function Stretch({
       setOpen(true);
     }
   }, [opensAtEnd]);
+  // The steps the person opened or closed; the others follow `failedAtEnd`.
+  const [chosen, setChosen] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const stepOpen = (call: number): boolean => chosen.get(call) ?? failedAtEnd.has(call);
   const row = useRef<HTMLButtonElement>(null);
   const list = useId();
   const atWork = startedAt !== undefined;
@@ -717,7 +720,10 @@ function Stretch({
                     key={`call ${String(item.call)}`}
                     note={item}
                     live={atWork}
-                    openAtEnd={failedAtEnd.has(item.call)}
+                    open={stepOpen(item.call)}
+                    onToggle={() => {
+                      setChosen(new Map(chosen).set(item.call, !stepOpen(item.call)));
+                    }}
                     onDecide={() => undefined}
                   />
                 ),
@@ -746,18 +752,20 @@ function Stretch({
  * One tool request of a reply: a quiet line with what was done and how it
  * went. A change or a command opens from the line itself onto the diff, or
  * the command and what it wrote. While the person is asked about it, it is
- * open with its answers. `openAtEnd` opens it once, unless the person has
- * already opened or closed it.
+ * open with its answers. Its stretch keeps whether it is open, so folding
+ * the stretch forgets nothing.
  */
 function ToolStepLine({
   note,
   live,
-  openAtEnd = false,
+  open = false,
+  onToggle,
   onDecide,
 }: {
   note: ToolNote;
   live: boolean;
-  openAtEnd?: boolean;
+  open?: boolean;
+  onToggle?: () => void;
   onDecide: (answer: ChangeAnswer | CommandAnswer) => void;
 }): ReactNode {
   const line = toolLine(note, live);
@@ -768,13 +776,6 @@ function ToolStepLine({
   const opens =
     !asking &&
     (note.command !== undefined || note.output !== undefined || note.change !== undefined);
-  const [open, setOpen] = useState(openAtEnd);
-  const touched = useRef(false);
-  useEffect(() => {
-    if (openAtEnd && !touched.current) {
-      setOpen(true);
-    }
-  }, [openAtEnd]);
   const body = useId();
   const words = (
     <>
@@ -799,10 +800,7 @@ function ToolStepLine({
           aria-expanded={open}
           aria-controls={body}
           className={`tool-step thought-toggle self-start rounded text-left ${quiet}`}
-          onClick={() => {
-            touched.current = true;
-            setOpen(!open);
-          }}
+          onClick={onToggle}
         >
           <Icon
             name={open ? 'chevron-down' : 'chevron-right'}
