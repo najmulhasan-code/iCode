@@ -60,6 +60,7 @@ import {
   thoughtNote,
 } from './timing';
 import {
+  type ReplyBlock,
   type StretchItem,
   type ThinkingBlock,
   liveWords,
@@ -500,6 +501,7 @@ export function Reply({
       (block.items.some(stillGoing) ||
         (index === blocks.length - 1 && block.items.some((item) => item.kind === 'tool'))),
   );
+  const failedAtEnd = live ? new Set<number>() : failuresThatMatter(blocks, stopped);
   let before = 'start';
   return (
     <div className="group flex flex-col gap-1">
@@ -520,6 +522,7 @@ export function Reply({
               items={block.items}
               startedAt={atWork[index] === true ? startedAt : undefined}
               stopped={stopped}
+              failedAtEnd={failedAtEnd}
               onDecide={(call, answer) => {
                 store.decide(call, answer);
               }}
@@ -549,6 +552,33 @@ export function Reply({
       {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
   );
+}
+
+/**
+ * The requests whose failure the person should see at the end of a reply:
+ * a failed one in the reply's last stretch, or one that no later request
+ * of the same tool made good. A request the person stopped is not one.
+ */
+function failuresThatMatter(blocks: readonly ReplyBlock[], stopped: boolean): Set<number> {
+  const stretches = blocks.filter((block) => block.kind === 'stretch');
+  const last = stretches.at(-1);
+  const steps = stretches.flatMap((stretch) =>
+    stretch.items.flatMap((item) => (item.kind === 'tool' ? [{ item, stretch }] : [])),
+  );
+  const matter = new Set<number>();
+  steps.forEach(({ item, stretch }, at) => {
+    const failed = item.state === 'failed' || (item.state === 'interrupted' && !stopped);
+    if (!failed) {
+      return;
+    }
+    const madeGood = steps
+      .slice(at + 1)
+      .some((later) => later.item.name === item.name && later.item.state === 'succeeded');
+    if (stretch === last || !madeGood) {
+      matter.add(item.call);
+    }
+  });
+  return matter;
 }
 
 /** A request still running or waiting, or thinking not yet ended. */
@@ -582,14 +612,25 @@ function Stretch({
   items,
   startedAt,
   stopped,
+  failedAtEnd,
   onDecide,
 }: {
   items: readonly StretchItem[];
   startedAt?: number | undefined;
   stopped: boolean;
+  /** Requests whose failure opens them, and this stretch, once the reply has ended. */
+  failedAtEnd: ReadonlySet<number>;
   onDecide: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
+  const opensAtEnd = items.some((item) => item.kind === 'tool' && failedAtEnd.has(item.call));
+  const [open, setOpen] = useState(opensAtEnd);
+  // Once the person has opened or closed it, it stays as they left it.
+  const touched = useRef(false);
+  useEffect(() => {
+    if (opensAtEnd && !touched.current) {
+      setOpen(true);
+    }
+  }, [opensAtEnd]);
   const row = useRef<HTMLButtonElement>(null);
   const list = useId();
   const atWork = startedAt !== undefined;
@@ -631,6 +672,7 @@ function Stretch({
           aria-controls={list}
           className={`thought-toggle flex max-w-full min-w-0 items-center gap-1.5 self-start rounded text-[var(--vscode-descriptionForeground)] ${atWork ? '' : 'text-[12px]'}`}
           onClick={() => {
+            touched.current = true;
             setOpen(!open);
           }}
         >
@@ -675,6 +717,7 @@ function Stretch({
                     key={`call ${String(item.call)}`}
                     note={item}
                     live={atWork}
+                    openAtEnd={failedAtEnd.has(item.call)}
                     onDecide={() => undefined}
                   />
                 ),
@@ -699,44 +742,87 @@ function Stretch({
   );
 }
 
-/** One tool request of a reply: a quiet line with what was done and how it went. */
+/**
+ * One tool request of a reply: a quiet line with what was done and how it
+ * went. A change or a command opens from the line itself onto the diff, or
+ * the command and what it wrote. While the person is asked about it, it is
+ * open with its answers. `openAtEnd` opens it once, unless the person has
+ * already opened or closed it.
+ */
 function ToolStepLine({
   note,
   live,
+  openAtEnd = false,
   onDecide,
 }: {
   note: ToolNote;
   live: boolean;
+  openAtEnd?: boolean;
   onDecide: (answer: ChangeAnswer | CommandAnswer) => void;
 }): ReactNode {
   const line = toolLine(note, live);
+  const asking =
+    live &&
+    note.state === undefined &&
+    (note.command?.waiting === true || note.change?.waiting === true);
+  const opens =
+    !asking &&
+    (note.command !== undefined || note.output !== undefined || note.change !== undefined);
+  const [open, setOpen] = useState(openAtEnd);
+  const touched = useRef(false);
+  useEffect(() => {
+    if (openAtEnd && !touched.current) {
+      setOpen(true);
+    }
+  }, [openAtEnd]);
+  const body = useId();
   const words = (
-    <p className="tool-step flex items-baseline gap-1.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
+    <>
       <Icon name={line.icon} className="flex-none translate-y-[2px] text-[12px]" />
       <span className="min-w-0 break-words">
         <span className={line.running ? 'shimmer' : undefined}>{line.label}</span>
         {line.detail !== undefined && <span className="opacity-80">{`, ${line.detail}`}</span>}
       </span>
-    </p>
+    </>
   );
-  if (note.command !== undefined || note.output !== undefined) {
-    return (
-      <div className="flex flex-col gap-1">
-        {words}
-        {note.command !== undefined && (
-          <Command note={note.command} asking={live && note.command.waiting} onDecide={onDecide} />
-        )}
-        {note.output !== undefined && <Output text={note.output} />}
-      </div>
-    );
+  const quiet =
+    'flex items-baseline gap-1.5 text-[12px] text-[var(--vscode-descriptionForeground)]';
+  if (!opens && !asking) {
+    return <p className={`tool-step ${quiet}`}>{words}</p>;
   }
-  if (note.change === undefined) {
-    return words;
-  }
+  const shown = asking || open;
   return (
     <div className="flex flex-col gap-1">
-      {words}
-      <Change note={note.change} asking={live && note.change.waiting} onDecide={onDecide} />
+      {opens ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={body}
+          className={`tool-step thought-toggle self-start rounded text-left ${quiet}`}
+          onClick={() => {
+            touched.current = true;
+            setOpen(!open);
+          }}
+        >
+          <Icon
+            name={open ? 'chevron-down' : 'chevron-right'}
+            className="flex-none translate-y-[2px] text-[12px]"
+          />
+          {words}
+        </button>
+      ) : (
+        <p className={`tool-step ${quiet}`}>{words}</p>
+      )}
+      {/* Always in the page, so the line names a part that exists. */}
+      <div id={body} className="flex flex-col gap-1">
+        {shown && note.command !== undefined && (
+          <Command note={note.command} asking={asking} onDecide={onDecide} />
+        )}
+        {shown && note.change !== undefined && (
+          <Change note={note.change} asking={asking} onDecide={onDecide} />
+        )}
+        {open && note.output !== undefined && <Output text={note.output} />}
+      </div>
     </div>
   );
 }
@@ -877,29 +963,13 @@ function DiscardAsk({
   );
 }
 
-/** What a command wrote, folded until the person opens it. Plain text, never drawn as anything else. */
+/** What a command wrote. Plain text, never drawn as anything else. */
 function Output({ text }: { text: string }): ReactNode {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="flex flex-col gap-1 text-[12px]">
-      <button
-        type="button"
-        aria-expanded={open}
-        className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
-        onClick={() => {
-          setOpen(!open);
-        }}
-      >
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
-        Output
-      </button>
-      {open && (
-        <div className="diff" role="group" aria-label="Output of the command">
-          <pre className="command-text" dir="ltr" tabIndex={0}>
-            {plainOutput(text)}
-          </pre>
-        </div>
-      )}
+    <div className="diff text-[12px]" role="group" aria-label="Output of the command">
+      <pre className="command-text" dir="ltr" tabIndex={0}>
+        {plainOutput(text)}
+      </pre>
     </div>
   );
 }
@@ -907,7 +977,7 @@ function Output({ text }: { text: string }): ReactNode {
 /**
  * The command a tool request would run, whole, with every character that
  * would not be seen named by its number. While the person is asked about
- * it, it is open and has its answers under it. Afterwards it folds.
+ * it, its answers are under it. Its step's line opens and closes it.
  */
 function Command({
   note,
@@ -918,30 +988,13 @@ function Command({
   asking: boolean;
   onDecide: (answer: CommandAnswer) => void;
 }): ReactNode {
-  const [opened, setOpened] = useState(false);
-  const open = asking || opened;
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
-      {!asking && (
-        <button
-          type="button"
-          aria-expanded={open}
-          className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
-          onClick={() => {
-            setOpened(!opened);
-          }}
-        >
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
-          Command
-        </button>
-      )}
-      {open && (
-        <div className="diff" role="group" aria-label="Command">
-          <div className="command-text" dir="ltr" tabIndex={0}>
-            <Pieces pieces={linePieces(note.command)} />
-          </div>
+      <div className="diff" role="group" aria-label="Command">
+        <div className="command-text" dir="ltr" tabIndex={0}>
+          <Pieces pieces={linePieces(note.command)} />
         </div>
-      )}
+      </div>
       {asking && (
         <div className="flex flex-wrap items-center gap-1.5">
           <AnswerButton
@@ -1011,8 +1064,7 @@ function mustWords(note: ChangeNote): string | undefined {
 /**
  * The change a tool request makes to a file: the lines it takes away and
  * puts in, with the lines around them. While the person is asked about it,
- * it is open and has its answers under it. Afterwards it folds, and opens
- * on a click or a key.
+ * its answers are under it. Its step's line opens and closes it.
  */
 function Change({
   note,
@@ -1023,47 +1075,30 @@ function Change({
   asking: boolean;
   onDecide: (answer: ChangeAnswer) => void;
 }): ReactNode {
-  const [opened, setOpened] = useState(false);
-  const open = asking || opened;
   const { change } = note;
   const must = mustWords(note);
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
-      {!asking && (
-        <button
-          type="button"
-          aria-expanded={open}
-          className="thought-toggle flex items-center gap-1 self-start rounded text-[var(--vscode-descriptionForeground)]"
-          onClick={() => {
-            setOpened(!opened);
-          }}
-        >
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="text-[12px]" />
-          {change.kind === 'create' ? 'New file' : 'Change'}
-        </button>
-      )}
-      {open && (
-        <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
-          <div className="diff-path" dir="ltr">
-            <Pieces pieces={linePieces(change.path)} />
-          </div>
-          <div className="diff-lines">
-            {diffRows(change).map((row, index) => (
-              <div key={index} className={`diff-row ${row.kind}`}>
-                <span className="diff-number" aria-hidden="true">
-                  {row.number}
-                </span>
-                <span className="diff-sign">
-                  {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
-                </span>
-                <span className="diff-text" dir="ltr">
-                  <Pieces pieces={row.pieces} />
-                </span>
-              </div>
-            ))}
-          </div>
+      <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
+        <div className="diff-path" dir="ltr">
+          <Pieces pieces={linePieces(change.path)} />
         </div>
-      )}
+        <div className="diff-lines">
+          {diffRows(change).map((row, index) => (
+            <div key={index} className={`diff-row ${row.kind}`}>
+              <span className="diff-number" aria-hidden="true">
+                {row.number}
+              </span>
+              <span className="diff-sign">
+                {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
+              </span>
+              <span className="diff-text" dir="ltr">
+                <Pieces pieces={row.pieces} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
       {asking && (
         <div className="flex flex-wrap items-center gap-1.5">
           <AnswerButton
