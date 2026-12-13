@@ -1675,10 +1675,12 @@ export async function serve(options: ServerOptions): Promise<void> {
   };
 
   /** Whether what a conversation keeps of its turns may be changing now. */
-  const unsteady = (conversation: Conversation): boolean =>
+  const unsteady = (conversation: Conversation, id: string): boolean =>
+    conversations.get(id) !== conversation ||
     conversation.busy ||
     preparing.has(conversation) ||
     undoing.has(conversation) ||
+    deleting.has(conversation) ||
     conversation.unsettled.size > 0;
 
   /** Answers what each file kept of a turn was before it and is now. */
@@ -1703,14 +1705,42 @@ export async function serve(options: ServerOptions): Promise<void> {
         'the last reply in this conversation has not ended',
       );
     };
-    if (unsteady(conversation)) {
+    const id = request.params.conversationId;
+    if (unsteady(conversation, id)) {
       await busy();
       return;
     }
-    const kept = await toolsOf
-      .get(conversation)
-      ?.changes?.review?.(turnKey(request.params.requestId));
-    if (kept === 'running' || unsteady(conversation)) {
+    let kept:
+      | Awaited<ReturnType<NonNullable<NonNullable<ConversationTools['changes']>['review']>>>
+      | undefined;
+    let files: ChatTurnReviewResult['files'];
+    try {
+      kept = await toolsOf.get(conversation)?.changes?.review?.(turnKey(request.params.requestId));
+      if (kept === undefined || typeof kept === 'string') {
+        files = [];
+      } else {
+        files = await Promise.all(
+          kept.files.map(async ({ folder, path, uncertain, before }) => ({
+            root: folder,
+            path,
+            ...(uncertain === true ? { uncertain } : {}),
+            before,
+            now: await nowAt(folder, path),
+          })),
+        );
+      }
+    } catch {
+      // Nothing of the failure is told: it could hold a path.
+      log('the changes of a turn could not be looked at');
+      await fail(
+        request.id,
+        ErrorCode.InternalError,
+        'the changes of the turn could not be looked at',
+      );
+      return;
+    }
+    // Looked at again: what is now may be from part way through another turn.
+    if (kept === 'running' || unsteady(conversation, id)) {
       await busy();
       return;
     }
@@ -1718,15 +1748,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
       return;
     }
-    const files = await Promise.all(
-      kept.files.map(async ({ folder, path, uncertain, before }) => ({
-        root: folder,
-        path,
-        ...(uncertain === true ? { uncertain } : {}),
-        before,
-        now: await nowAt(folder, path),
-      })),
-    );
     const result: ChatTurnReviewResult = { checkpoint: kept.stamp, files, more: kept.more };
     await reply(request.id, result);
   };
@@ -1754,15 +1775,25 @@ export async function serve(options: ServerOptions): Promise<void> {
         'the last reply in this conversation has not ended',
       );
     };
-    if (unsteady(conversation)) {
+    const id = request.params.conversationId;
+    if (unsteady(conversation, id)) {
       await busy();
       return;
     }
-    const bytes = await toolsOf
-      .get(conversation)
-      ?.changes?.beforeOf?.(turnKey(requestId), checkpoint, root, path);
-    // Looked at again: a reply that began meanwhile may change what is kept.
-    if (bytes === 'running' || unsteady(conversation)) {
+    let bytes: BeforeBytes | undefined;
+    try {
+      bytes = await toolsOf
+        .get(conversation)
+        ?.changes?.beforeOf?.(turnKey(requestId), checkpoint, root, path);
+    } catch {
+      // Nothing of the failure is told: it could hold a path.
+      log('a file of a turn could not be read');
+      await fail(request.id, ErrorCode.InternalError, 'the file could not be read');
+      return;
+    }
+    // Looked at again: a reply that began meanwhile, or the chat being
+    // deleted, may change what is kept.
+    if (bytes === 'running' || unsteady(conversation, id)) {
       await busy();
       return;
     }

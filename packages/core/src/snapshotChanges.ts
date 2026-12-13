@@ -19,6 +19,7 @@ import {
   NOT_A_FILE,
   NOT_KEPT_BEFORE,
   NOT_OF_TURN,
+  PAST_WHAT_IS_SHOWN,
   TOO_LARGE_TO_SHOW,
   beforeOfBytes,
 } from './turnReview.js';
@@ -658,7 +659,8 @@ export class SnapshotChanges implements ChangeRecorder {
     if (this.#memory.keeps(turn)) {
       return this.#running === undefined ? this.#memory.review(turn) : 'running';
     }
-    return alone(async () => {
+    // Only reads: no change of any conversation waits for it.
+    {
       const kept = await this.#keptOf(turn);
       if (typeof kept === 'string') {
         return kept;
@@ -677,11 +679,22 @@ export class SnapshotChanges implements ChangeRecorder {
           continue;
         }
         const seen = before === undefined ? undefined : await store.entriesAt(before, paths);
-        // Read once here to say whether each reads as text, within the
-        // bytes one review shows.
-        const wanted = [...(seen?.values() ?? [])].flatMap((entry) =>
-          entry.kind === 'file' && entry.size <= MAX_REVIEW_FILE_BYTES ? [entry.id] : [],
-        );
+        // Read once here to say whether each reads as text, and only what
+        // fits in the bytes one review shows, by the sizes the store gave.
+        let space = budget.left;
+        const wanted = paths.flatMap((path) => {
+          const entry = seen?.get(path);
+          if (
+            entry?.kind !== 'file' ||
+            entry.size > MAX_REVIEW_FILE_BYTES ||
+            entry.size > space ||
+            (before !== undefined && isLeftOut(path, before.leftOut))
+          ) {
+            return [];
+          }
+          space -= entry.size;
+          return [entry.id];
+        });
         const contents = await store.contentsOf(wanted);
         for (const path of paths) {
           const entry = seen?.get(path);
@@ -697,9 +710,11 @@ export class SnapshotChanges implements ChangeRecorder {
                     ? { state: 'unavailable', why: NOT_A_FILE }
                     : entry.size > MAX_REVIEW_FILE_BYTES
                       ? { state: 'unavailable', why: TOO_LARGE_TO_SHOW }
-                      : bytes === undefined
-                        ? { state: 'unavailable', why: NOT_KEPT_BEFORE }
-                        : beforeOfBytes(bytes, budget);
+                      : entry.size > budget.left
+                        ? { state: 'unavailable', why: PAST_WHAT_IS_SHOWN }
+                        : bytes === undefined
+                          ? { state: 'unavailable', why: NOT_KEPT_BEFORE }
+                          : beforeOfBytes(bytes, budget);
           files.push({
             folder,
             path,
@@ -709,7 +724,7 @@ export class SnapshotChanges implements ChangeRecorder {
         }
       }
       return { stamp, files, more };
-    });
+    }
   }
 
   /**
@@ -724,8 +739,9 @@ export class SnapshotChanges implements ChangeRecorder {
         ? this.#memory.beforeOf(turn, stamp, folder, path)
         : 'running';
     }
-    // One at a time with taking a turn back: the list cannot change meanwhile.
-    return alone(async () => {
+    // Only reads, and looks again afterwards: taking the turn back meanwhile
+    // gives it a new stamp, and no bytes are given.
+    {
       const kept = await this.#keptOf(turn);
       if (typeof kept === 'string') {
         return kept;
@@ -763,7 +779,7 @@ export class SnapshotChanges implements ChangeRecorder {
         return 'out-of-date';
       }
       return bytes ?? { why: NOT_KEPT_BEFORE };
-    });
+    }
   }
 
   /**

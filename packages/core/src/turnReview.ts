@@ -1,5 +1,5 @@
 import { lstat, open, realpath } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { MAX_REVIEW_FILE_BYTES, type ReviewBefore, type ReviewNow } from '@icode/protocol';
 
 // What a review of a turn's changes needs beside what the keepers hold:
@@ -58,7 +58,8 @@ export async function nowAt(folder: string, path: string): Promise<ReviewNow> {
       return { state: 'unsafe', why: NOT_A_FILE };
     }
     const inside = relative(await realpath(folder), await realpath(file));
-    if (inside === '' || inside.startsWith(`..${sep}`) || inside === '..') {
+    // On another drive the way between them is a whole path.
+    if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
       return { state: 'unsafe', why: OUTSIDE };
     }
     const handle = await open(file, 'r');
