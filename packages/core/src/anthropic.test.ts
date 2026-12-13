@@ -593,7 +593,7 @@ describe('the effort the person chose', () => {
     expect(memory.size).toBe(0);
   });
 
-  it('offers Medium and High where the model has levels or a budget, and nothing otherwise', async () => {
+  it('offers Medium and High where the model has levels, its default and High where it has a budget, and nothing otherwise', async () => {
     const choicesFor = async (info: object | undefined): Promise<unknown> => {
       const api = await standIn(reply, (response) => {
         if (info === undefined) {
@@ -606,7 +606,7 @@ describe('the effort the person chose', () => {
     };
 
     expect(await choicesFor(levels)).toBe('medium-high');
-    expect(await choicesFor(budgetOnly(64_000))).toBe('medium-high');
+    expect(await choicesFor(budgetOnly(64_000))).toBe('default-high');
     expect(await choicesFor({})).toBe('none');
     expect(await choicesFor(undefined)).toBe('none');
   });

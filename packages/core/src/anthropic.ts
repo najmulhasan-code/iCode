@@ -413,11 +413,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   return {
     async effortChoices(): Promise<EffortChoices> {
       const answer = await describe().catch(() => undefined);
-      // Medium and High both mean something only where the provider says
-      // the model has levels, or a budget for High.
-      return answer !== undefined && 'limits' in answer && answer.effort.kind !== 'none'
-        ? 'medium-high'
-        : 'none';
+      const plan = answer !== undefined && 'limits' in answer ? answer.effort.kind : 'none';
+      // Levels send Medium and High alike. A budget is sent for High only:
+      // the other choice sends nothing, which is the model's own default.
+      return plan === 'levels' ? 'medium-high' : plan === 'budget' ? 'default-high' : 'none';
     },
     async limits(): Promise<ModelLimits> {
       const answer = await describe();
