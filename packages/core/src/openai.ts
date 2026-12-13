@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import {
   type EffortChoices,
+  type MessagePart,
   type Model,
   ModelError,
   type ModelErrorKind,
@@ -18,7 +19,7 @@ import {
   requestAddress,
 } from './endpoint.js';
 import { kindForStatus, redact } from './modelErrors.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   MAX_TOOL_INPUT_BYTES,
   MAX_TOOL_REQUESTS,
@@ -77,6 +78,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
    * answered. It is not sent again from then on.
    */
   let refusesHigh = false;
+  const account = accountOf(options.apiKey);
 
   return {
     effortChoices(): Promise<EffortChoices> {
@@ -97,6 +99,27 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       let usage: ModelUsage | undefined;
       let finishReason: string | undefined;
       let refused = false;
+      /** What the reply carries to send back, and its size so far. */
+      let reasoningContent = '';
+      let reasoningText = '';
+      const details: unknown[] = [];
+      const extras = new Map<number, unknown>();
+      let replayBytes = 0;
+      const count = (bytes: number): void => {
+        replayBytes += bytes;
+        if (replayBytes > MAX_REPLAY_BYTES) {
+          throw new ReplayError(
+            'unexpected',
+            "the model's reasoning is larger than iCode keeps (1 MiB), so nothing of the reply was run",
+          );
+        }
+      };
+      const history = toChatMessages(request.messages, {
+        endpoint: baseURL,
+        model: options.model,
+        account,
+      });
+      const sendsReplay = history.some(carriesReplay);
       try {
         const send = (high: boolean) =>
           client.chat.completions.create(
@@ -109,7 +132,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
                 ...(request.system === undefined || request.system === ''
                   ? []
                   : [{ role: 'system' as const, content: request.system }]),
-                ...toChatMessages(request.messages),
+                ...history,
               ],
               // In the order given, which stays the same from request to request.
               ...(offered.length === 0
@@ -176,6 +199,22 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             written += text;
             yield { type: 'text', text };
           }
+          // Kept as it came, to go back to this server with this key.
+          const said = choice.delta;
+          if (typeof said?.reasoning_content === 'string' && said.reasoning_content !== '') {
+            count(Buffer.byteLength(said.reasoning_content));
+            reasoningContent += said.reasoning_content;
+          }
+          if (typeof said?.reasoning === 'string' && said.reasoning !== '') {
+            count(Buffer.byteLength(said.reasoning));
+            reasoningText += said.reasoning;
+          }
+          if (Array.isArray(said?.reasoning_details)) {
+            for (const item of said.reasoning_details as unknown[]) {
+              count(Buffer.byteLength(JSON.stringify(item)));
+              details.push(item);
+            }
+          }
           // The pieces of several tool requests can arrive mixed, each
           // naming its request by an index.
           for (const piece of pieces(choice.delta?.tool_calls)) {
@@ -198,6 +237,10 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               // One character more than a name may have is kept, so that a
               // name that is too long is seen as one that was not offered.
               call.name = (call.name + piece.name).slice(0, MAX_NAME_LENGTH + 1);
+            }
+            if (piece.extra !== undefined) {
+              count(Buffer.byteLength(JSON.stringify(piece.extra)));
+              extras.set(piece.index, joinExtra(extras.get(piece.index), piece.extra));
             }
             if (piece.arguments !== undefined) {
               call.bytes += Buffer.byteLength(piece.arguments);
@@ -227,7 +270,16 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         if (request.signal.aborted) {
           return;
         }
-        throw toModelError(error, options.apiKey);
+        const failure = toModelError(error, options.apiKey);
+        // A server may quote what it refused, and that would show the
+        // reasoning; only its status is kept.
+        throw sendsReplay && failure.status !== undefined && !(error instanceof ModelError)
+          ? new ModelError(
+              failure.kind,
+              `the server refused the request (status ${String(failure.status)}); its words are left out, as they may quote the model's reasoning sent back with it`,
+              failure.status,
+            )
+          : failure;
       }
       // A cancelled stream can also end without an error.
       if (request.signal.aborted) {
@@ -236,11 +288,44 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       const reason = refused ? 'refusal' : toStopReason(finishReason, offered.length > 0);
       // Only a reply that ended to wait for tools has written its requests
       // whole. After any other end they were cut off.
-      const ordered = [...calls.entries()]
-        .sort(([one], [other]) => one - other)
-        .map(([, call]) => call);
-      const requests = ordered.map((call) => writtenRequest(call, reason === 'tool_use', offered));
-      for (const [place, call] of ordered.entries()) {
+      const ordered = [...calls.entries()].sort(([one], [other]) => one - other);
+      const callExtras = Object.fromEntries(
+        ordered.flatMap(([index, call]) => {
+          const extra = extras.get(index);
+          return extra === undefined ? [] : [[call.key, extra]];
+        }),
+      );
+      const replay: Replay | undefined =
+        reasoningContent === '' &&
+        reasoningText === '' &&
+        details.length === 0 &&
+        Object.keys(callExtras).length === 0
+          ? undefined
+          : {
+              account,
+              ...(reasoningContent === '' ? {} : { reasoning_content: reasoningContent }),
+              ...(reasoningText === '' ? {} : { reasoning: reasoningText }),
+              ...(details.length === 0 ? {} : { reasoning_details: details }),
+              ...(Object.keys(callExtras).length === 0 ? {} : { callExtras }),
+            };
+      const kept: MessagePart[] =
+        replay === undefined
+          ? []
+          : [
+              {
+                kind: 'provider',
+                source: {
+                  adapter: ADAPTER,
+                  endpoint: baseURL,
+                  model: options.model,
+                  block: replay,
+                },
+              },
+            ];
+      const requests = ordered.map(([, call]) =>
+        writtenRequest(call, reason === 'tool_use', offered),
+      );
+      for (const [place, [, call]] of ordered.entries()) {
         // A request whose name never came is told now, with no name.
         if (!call.started) {
           yield { type: 'tool', key: call.key, step: 'start', name: call.name };
@@ -257,11 +342,13 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         reason,
         ...(usage === undefined ? {} : { usage }),
         ...(servedBy === undefined ? {} : { model: servedBy }),
-        // Without a tool request the reply is kept as the text it streamed.
-        ...(requests.length === 0
+        // Without a tool request or reasoning to send back, the reply is
+        // kept as the text it streamed.
+        ...(requests.length === 0 && kept.length === 0
           ? {}
           : {
               parts: [
+                ...kept,
                 ...(written === '' ? [] : [{ kind: 'text' as const, text: written }]),
                 ...requests.map((made) => ({ kind: 'tool-request' as const, request: made })),
               ],
@@ -269,6 +356,81 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       };
     },
   };
+}
+
+/** The name this adapter gives the blocks it keeps. */
+const ADAPTER = 'openai-compatible';
+
+/**
+ * The most bytes of a reply's reasoning that are kept to send back. Real
+ * replies stay far below it. Past it the reply fails before any tool runs:
+ * a server that needs the reasoning back would refuse the next request.
+ */
+export const MAX_REPLAY_BYTES = 1024 * 1024;
+
+/**
+ * Made new each time iCode starts and never saved, so a saved chat holds
+ * nothing that could check a guessed key. Servers want reasoning back only
+ * within the turn that made it, and no turn outlives a restart.
+ */
+const ACCOUNT_SECRET = randomBytes(32);
+
+/**
+ * Names the account a key belongs to without revealing the key: reasoning
+ * kept with one key is never sent with another, even to the same server.
+ */
+function accountOf(apiKey: string): string {
+  return createHmac('sha256', ACCOUNT_SECRET).update(apiKey).digest('hex').slice(0, 16);
+}
+
+/** Whether a message sent carries a model's earlier reasoning back. */
+function carriesReplay(message: OpenAI.Chat.Completions.ChatCompletionMessageParam): boolean {
+  return (
+    'reasoning_content' in message ||
+    'reasoning' in message ||
+    'reasoning_details' in message ||
+    ('tool_calls' in message && (message.tool_calls ?? []).some((call) => 'extra_content' in call))
+  );
+}
+
+/**
+ * What a reply carried beside its text and tool calls that the server
+ * documents taking back in requests, each under its own name.
+ */
+interface Replay {
+  readonly account: string;
+  readonly reasoning_content?: string;
+  readonly reasoning?: string;
+  readonly reasoning_details?: readonly unknown[];
+  /** The `extra_content` of each tool call, by the call's key. */
+  readonly callExtras?: Readonly<Record<string, unknown>>;
+}
+
+/** A reply's own data that is too large, or does not fit together. */
+class ReplayError extends ModelError {}
+
+/**
+ * Adds what a later piece of a call's extra content says to what came
+ * before. Objects are joined name by name. A value that is set stays as it
+ * is: the same value again is fine, another one is refused.
+ */
+function joinExtra(before: unknown, piece: unknown): unknown {
+  if (before === undefined) {
+    return piece;
+  }
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (isObject(before) && isObject(piece)) {
+    const joined: Record<string, unknown> = { ...before };
+    for (const [name, value] of Object.entries(piece)) {
+      joined[name] = joinExtra(before[name], value);
+    }
+    return joined;
+  }
+  if (JSON.stringify(before) === JSON.stringify(piece)) {
+    return before;
+  }
+  throw new ReplayError('unexpected', 'the server sent two different values for a tool call');
 }
 
 /** A stream chunk as a compatible server may really send it. */
@@ -288,6 +450,9 @@ interface LooseChunk {
           readonly content?: unknown;
           readonly refusal?: unknown;
           readonly tool_calls?: unknown;
+          readonly reasoning_content?: unknown;
+          readonly reasoning?: unknown;
+          readonly reasoning_details?: unknown;
         } | null;
         readonly finish_reason?: unknown;
       }
@@ -313,6 +478,8 @@ interface CallPiece {
   readonly id?: string;
   readonly name?: string;
   readonly arguments?: string;
+  /** Data the server adds to the call, such as a signature of the model's thinking. */
+  readonly extra?: Readonly<Record<string, unknown>>;
 }
 
 /** The pieces of tool requests in one chunk. Anything of another shape is passed over. */
@@ -325,7 +492,15 @@ function pieces(value: unknown): CallPiece[] {
     if (typeof entry !== 'object' || entry === null) {
       continue;
     }
-    const { index, id } = entry as { index?: unknown; id?: unknown };
+    const {
+      index,
+      id,
+      extra_content: extra,
+    } = entry as {
+      index?: unknown;
+      id?: unknown;
+      extra_content?: unknown;
+    };
     const call = (entry as { function?: unknown }).function;
     const { name, arguments: input } = (typeof call === 'object' && call !== null ? call : {}) as {
       name?: unknown;
@@ -339,6 +514,9 @@ function pieces(value: unknown): CallPiece[] {
       ...(typeof id === 'string' && id !== '' ? { id } : {}),
       ...(typeof name === 'string' && name !== '' ? { name } : {}),
       ...(typeof input === 'string' ? { arguments: input } : {}),
+      ...(typeof extra === 'object' && extra !== null && !Array.isArray(extra)
+        ? { extra: extra as Record<string, unknown> }
+        : {}),
     });
   }
   return found;
@@ -420,8 +598,33 @@ function isRefusal(error: unknown): boolean {
  * carries them as tool calls. Each result is a message of its own with the
  * role `tool`, naming its request, and what the person wrote comes after.
  */
+/**
+ * The data a reply kept to send back, when it was kept by this adapter from
+ * the same address and model with the same key. Anything else stays here.
+ */
+function replayOf(
+  message: ModelRequest['messages'][number],
+  to: { readonly endpoint: string; readonly model: string; readonly account: string },
+): Replay | undefined {
+  for (const part of message.parts) {
+    if (
+      part.kind === 'provider' &&
+      part.source.adapter === ADAPTER &&
+      part.source.endpoint === to.endpoint &&
+      part.source.model === to.model
+    ) {
+      const block = part.source.block as Partial<Replay> | null;
+      if (typeof block === 'object' && block !== null && block.account === to.account) {
+        return block as Replay;
+      }
+    }
+  }
+  return undefined;
+}
+
 function toChatMessages(
   messages: ModelRequest['messages'],
+  to: { readonly endpoint: string; readonly model: string; readonly account: string },
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
   const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
@@ -431,22 +634,42 @@ function toChatMessages(
       const requests = message.parts.flatMap((part) =>
         part.kind === 'tool-request' ? [part.request] : [],
       );
+      const replay = replayOf(message, to);
+      // Each under the name it came with: a server is sent back only what it sent.
+      const reasoning = {
+        ...(typeof replay?.reasoning_content === 'string'
+          ? { reasoning_content: replay.reasoning_content }
+          : {}),
+        ...(typeof replay?.reasoning === 'string' ? { reasoning: replay.reasoning } : {}),
+        ...(Array.isArray(replay?.reasoning_details)
+          ? { reasoning_details: replay.reasoning_details }
+          : {}),
+      };
+      const extraOf = (key: string): unknown => {
+        const extras = replay?.callExtras;
+        return typeof extras === 'object' && Object.hasOwn(extras, key) ? extras[key] : undefined;
+      };
       sent.push(
         requests.length === 0
-          ? { role: 'assistant', content: text }
+          ? { role: 'assistant', content: text, ...reasoning }
           : {
               role: 'assistant',
               content: text === '' ? null : text,
-              tool_calls: requests.map((request) => ({
-                id: idOf(request),
-                type: 'function' as const,
-                function: {
-                  name: request.name,
-                  // What was written badly is no JSON a server would take.
-                  // Its result says what was wrong.
-                  arguments: request.state === 'valid' ? JSON.stringify(request.input) : '{}',
-                },
-              })),
+              ...reasoning,
+              tool_calls: requests.map((request) => {
+                const extra = extraOf(request.key);
+                return {
+                  id: idOf(request),
+                  type: 'function' as const,
+                  function: {
+                    name: request.name,
+                    // What was written badly is no JSON a server would take.
+                    // Its result says what was wrong.
+                    arguments: request.state === 'valid' ? JSON.stringify(request.input) : '{}',
+                  },
+                  ...(extra === undefined ? {} : { extra_content: extra }),
+                };
+              }),
             },
       );
       continue;
