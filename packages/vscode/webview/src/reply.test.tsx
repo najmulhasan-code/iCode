@@ -47,9 +47,31 @@ describe('a reply while it is written', () => {
       ],
       startedAt: 0,
     });
-    expect(html).toContain('Thought for 3s');
+    // One stretch, at the place the thinking keeps when it ends: it is at work.
+    expect(html).not.toContain('Thought for');
     expect(html).toContain('Part one.');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
+  });
+
+  it('draws thinking that is still going in the place it keeps once it has ended', () => {
+    const parts = [
+      { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
+      { kind: 'text', text: 'Text B.' },
+    ] as const;
+    const live = draw({
+      text: 'Text B.',
+      parts,
+      thinking: [{ summary: 'More. ', afterCall: 1 }],
+      startedAt: 0,
+    });
+    const ended = draw({
+      text: 'Text B.',
+      parts,
+      thinking: [{ summary: 'More.', elapsedMs: 1_000, afterCall: 1 }],
+    });
+
+    expect(live.indexOf('Thinking')).toBeLessThan(live.indexOf('Text B.'));
+    expect(ended.indexOf('Read a.ts')).toBeLessThan(ended.indexOf('Text B.'));
   });
 });
 
@@ -196,7 +218,7 @@ describe('the thinking of a reply, folded', () => {
     expect(html).toContain('aria-expanded="false"');
   });
 
-  it('shows the stretches that ended as one line while another is still going', () => {
+  it('keeps the blocks that ended in the stretch of the one still going', () => {
     const html = draw({
       text: 'Part one.',
       thinking: [
@@ -206,8 +228,8 @@ describe('the thinking of a reply, folded', () => {
       ],
       startedAt: 0,
     });
-    expect(html.match(/Thought for/g)).toHaveLength(1);
-    expect(html).toContain('Thought for 5s');
+    // The blocks are one stretch, which says what goes on now.
+    expect(html).not.toContain('Thought for');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
   });
 });

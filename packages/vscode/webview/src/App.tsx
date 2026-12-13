@@ -60,7 +60,6 @@ import {
   thoughtNote,
 } from './timing';
 import {
-  type ReplyBlock,
   type StretchItem,
   type ThinkingBlock,
   liveWords,
@@ -186,7 +185,10 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       <div role="status" className="sr-only">
         {working
           ? (questionWords(state.pending.parts) ??
-            (state.pending.reply === '' ? 'iCode is working' : ''))
+            // Said once, at the start: not again after a question is answered.
+            (state.pending.reply === '' && !usedTools(state.pending.parts)
+              ? 'iCode is working'
+              : ''))
           : ''}
       </div>
       {state.inTab && (
@@ -478,7 +480,7 @@ export function Reply({
   const live = startedAt !== undefined;
   const ordered: readonly ReplyPart[] =
     parts !== undefined && usedTools(parts) ? parts : text === '' ? [] : [{ kind: 'text', text }];
-  const blocks = replyBlocks(ordered, thinking, live);
+  const blocks = stretchesOf(ordered, thinking);
   const write = (written: string, streaming: boolean): ReactNode => (
     <Markdown
       text={written}
@@ -561,32 +563,6 @@ function waitsForAnswer(item: StretchItem): boolean {
     item.state === undefined &&
     (item.command?.waiting === true || item.change?.waiting === true)
   );
-}
-
-/**
- * The blocks of a reply. Thinking that is still going is what happens now,
- * so it comes last: it joins a stretch that ends the reply, or starts one
- * after the text.
- */
-function replyBlocks(
-  parts: readonly ReplyPart[],
-  thinking: readonly ThinkingBlock[],
-  live: boolean,
-): ReplyBlock[] {
-  const at = live ? thinking.findIndex((block) => block.elapsedMs === undefined) : -1;
-  const active = thinking[at];
-  if (active === undefined || at !== thinking.length - 1) {
-    return stretchesOf(parts, thinking);
-  }
-  const blocks = stretchesOf(parts, thinking.slice(0, at));
-  const item: StretchItem = { kind: 'thinking', index: at, ...active };
-  const last = blocks.at(-1);
-  if (last?.kind === 'stretch') {
-    blocks[blocks.length - 1] = { ...last, items: [...last.items, item] };
-  } else {
-    blocks.push({ kind: 'stretch', key: `thought ${String(at)}`, items: [item] });
-  }
-  return blocks;
 }
 
 /** What the status line says while a request waits for the person, if one does. */
