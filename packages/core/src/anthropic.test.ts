@@ -6,10 +6,12 @@ import {
   anthropicEndpoint,
   createAnthropicModel,
   echoAfterFallback,
+  effortPlan,
 } from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
 import {
   type ChatMessage,
+  type Effort,
   type MessagePart,
   type Model,
   ModelConfigError,
@@ -448,6 +450,120 @@ describe('a reply', () => {
     }
 
     expect(events).toEqual([{ type: 'text', text: 'partial' }]);
+  });
+});
+
+describe('the effort the person chose', () => {
+  const answer = (response: ServerResponse, info: object): void => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ id: 'model-a', type: 'model', ...info }));
+  };
+  const reply: Handler = (response) => {
+    sendReply(response, ['ok'], 'end_turn');
+  };
+  const send = async (model: Model, effort: Effort): Promise<void> => {
+    const request = {
+      messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }] as const,
+      signal: new AbortController().signal,
+      effort,
+    };
+    const events: ModelEvent[] = [];
+    for await (const event of model.stream(request)) {
+      events.push(event);
+    }
+    expect(events.at(-1)).toMatchObject({ type: 'end' });
+  };
+  const levels = {
+    capabilities: {
+      effort: { supported: true, medium: { supported: true }, high: { supported: true } },
+      thinking: { supported: true, types: { adaptive: { supported: true } } },
+    },
+  };
+  const budgetOnly = (ceiling: unknown) => ({
+    max_tokens: ceiling,
+    capabilities: {
+      effort: { supported: false },
+      thinking: {
+        supported: true,
+        types: { enabled: { supported: true }, adaptive: { supported: false } },
+      },
+    },
+  });
+
+  it('is sent as a level, and High asks for adaptive thinking, on a model with both levels whose thinking is off by default', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, levels);
+    });
+    const model = modelFor(api.url, { model: 'claude-opus-4-8' });
+    await send(model, 'medium');
+    await send(model, 'high');
+
+    // Medium keeps the request's thinking as it was: off on this model.
+    expect(api.requests[0]?.body.output_config).toEqual({ effort: 'medium' });
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+    expect(api.requests[1]?.body.output_config).toEqual({ effort: 'high' });
+    expect(api.requests[1]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+  });
+
+  it('is a budget of thinking for High on a model that has no levels, with thinking between tool calls', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, budgetOnly(64_000));
+    });
+    const model = modelFor(api.url, { model: 'an-older-model' });
+    await send(model, 'medium');
+    await send(model, 'high');
+
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+    expect(api.requests[0]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[1]?.body.thinking).toEqual({ type: 'enabled', budget_tokens: 16_000 });
+    expect(api.requests[1]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[1]?.headers['anthropic-beta']).toContain('interleaved-thinking-2025-05-14');
+  });
+
+  it('sends nothing on a model the provider says nothing about', async () => {
+    const api = await standIn(reply, (response) => {
+      answer(response, {});
+    });
+    await send(modelFor(api.url, { model: 'an-older-model' }), 'high');
+
+    expect(api.requests[0]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+  });
+});
+
+describe('the effort plan of a model', () => {
+  const budgetOnly = (ceiling: unknown) => ({
+    max_tokens: ceiling,
+    capabilities: { thinking: { types: { enabled: { supported: true } } } },
+  });
+
+  it.each<[string, unknown, number, object]>([
+    ['half of the smaller limit', 20_000, 64_000, { kind: 'budget', budget: 10_000 }],
+    ['at most 16,000', 128_000, 64_000, { kind: 'budget', budget: 16_000 }],
+    ['the request limit when it is smaller', 128_000, 4_000, { kind: 'budget', budget: 2_000 }],
+    ['the least the API takes', 2_048, 64_000, { kind: 'budget', budget: 1_024 }],
+    ['none below the least', 2_047, 64_000, { kind: 'none' }],
+    ['none with no ceiling', null, 64_000, { kind: 'none' }],
+    ['none with a ceiling that is not a whole number', 3_000.5, 64_000, { kind: 'none' }],
+  ])('gives a budget of %s', (_name, ceiling, maxTokens, plan) => {
+    expect(effortPlan(budgetOnly(ceiling), maxTokens)).toEqual(plan);
+  });
+
+  it('needs both levels for levels, and prefers them to a budget', () => {
+    const both = { supported: true, medium: { supported: true }, high: { supported: true } };
+    const highOnly = { supported: true, medium: { supported: false }, high: { supported: true } };
+    const thinking = { types: { enabled: { supported: true } } };
+    expect(
+      effortPlan({ max_tokens: 64_000, capabilities: { effort: both, thinking } }, 64_000),
+    ).toEqual({
+      kind: 'levels',
+    });
+    expect(effortPlan({ capabilities: { effort: highOnly } }, 64_000)).toEqual({ kind: 'none' });
+    expect(effortPlan({ capabilities: { effort: { ...both, supported: false } } }, 64_000)).toEqual(
+      {
+        kind: 'none',
+      },
+    );
   });
 });
 
