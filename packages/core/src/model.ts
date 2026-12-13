@@ -1,3 +1,4 @@
+import type { EffortChoices } from '@icode/protocol';
 import type { ToolDefinition, ToolRequest, ToolResult } from './tools.js';
 
 /**
@@ -253,7 +254,19 @@ export interface Model {
    * provider cannot be asked.
    */
   limits?(): Promise<ModelLimits>;
+  /**
+   * The effort choices this model has. Left out by an adapter that offers
+   * none. Never rejects: when the provider cannot be asked, it has none.
+   */
+  effortChoices?(): Promise<EffortChoices>;
 }
+
+/**
+ * The effort choices of a model: none; Medium and High, both sent as the
+ * model takes them; or the model's own default, which sends nothing, and
+ * High.
+ */
+export type { EffortChoices };
 
 /** What went wrong with a model request, in terms a client can act on. */
 export type ModelErrorKind =

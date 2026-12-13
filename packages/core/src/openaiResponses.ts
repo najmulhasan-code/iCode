@@ -7,6 +7,7 @@ import {
   requestAddress,
 } from './endpoint.js';
 import {
+  type EffortChoices,
   type MessagePart,
   type Model,
   ModelError,
@@ -91,6 +92,9 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
   const noReplay = `${ADAPTER}|${baseURL}|no-replay`;
 
   return {
+    effortChoices(): Promise<EffortChoices> {
+      return Promise.resolve(refuses.effort ? 'none' : 'default-high');
+    },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
       // Refused before anything is sent: the server would reject it, and

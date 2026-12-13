@@ -5,6 +5,7 @@ import {
   isListModelsParams,
   isListModelsResult,
   isSetModelParams,
+  isEffortChoicesResult,
 } from './modelConfig.js';
 
 describe('isSetModelParams', () => {
@@ -83,5 +84,16 @@ describe('isListModelsResult', () => {
     ['more that is not true', { models: [], more: false }],
   ])('rejects %s', (_name, value) => {
     expect(isListModelsResult(value)).toBe(false);
+  });
+});
+
+describe('isEffortChoicesResult', () => {
+  it('takes the three kinds of choice, and nothing else', () => {
+    for (const choices of ['none', 'medium-high', 'default-high']) {
+      expect(isEffortChoicesResult({ choices })).toBe(true);
+    }
+    for (const value of [{ choices: 'high' }, { choices: 1 }, {}, null, [], 'none']) {
+      expect(isEffortChoicesResult(value)).toBe(false);
+    }
   });
 });
