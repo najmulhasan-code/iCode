@@ -201,6 +201,39 @@ describe('the Escape key', () => {
   });
 });
 
+describe('a stretch of work', () => {
+  it('is one folded row that fits the width of the conversation, however much it did', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Look around');
+    const names = ['read_file', 'run_command', 'search_text', 'list_files', 'fetch_page'];
+    names.forEach((name, call) => {
+      store.receive({
+        type: 'tool',
+        id,
+        call,
+        step: 'start',
+        name,
+        target: `a-very-long-name-${String(call)}.ts`,
+      });
+      store.receive({
+        type: 'tool',
+        id,
+        call,
+        step: 'end',
+        name,
+        state: call === 4 ? 'failed' : 'succeeded',
+      });
+    });
+    // Text after the work folds its stretch into one row.
+    store.receive({ type: 'text', id, text: 'Done looking.' });
+
+    const row = page.getByRole('button', { name: /^Read a-very-long-name-0\.ts, searched once/ });
+    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
+    const log = page.getByRole('log').element();
+    expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+  });
+});
+
 describe('the Stop button', () => {
   it('has a Send button that shows the chevron of the iCode mark pointing up', async () => {
     await open();
@@ -1391,6 +1424,39 @@ describe('a question about a command', () => {
     await page.getByRole('button', { name: word, exact: true }).click();
 
     expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer }]);
+  });
+
+  it('is reached with Tab under its folded stretch, and gives the focus to that stretch once answered', async () => {
+    const { ask, store, posted } = await open();
+    const id = await ask('Run the tests');
+    const since = posted.length;
+    store.receive({ type: 'tool', id, ...allowable });
+    const row = page.getByRole('button', { name: 'Wants to run a command' });
+    const run = page.getByRole('button', { name: 'Run', exact: true });
+    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
+    await focus(row);
+    // Past the command's text, which can be scrolled with the keyboard.
+    for (let press = 0; press < 3 && document.activeElement !== run.element(); press += 1) {
+      await userEvent.tab();
+    }
+    await expect.element(run).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+
+    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer: 'accept' }]);
+    await expect.element(row).toHaveFocus();
+  });
+
+  it('is said once by the status line, which does not say that iCode works again once it is answered', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const status = page.getByRole('status').first();
+    await expect.element(status).toHaveTextContent('iCode is working');
+    store.receive({ type: 'tool', id, ...allowable });
+    await expect.element(status).toHaveTextContent('Wants to run a command');
+
+    // The command was answered and now runs.
+    store.receive({ type: 'tool', id, ...allowable, waiting: false });
+    await expect.poll(() => status.element().textContent).toBe('');
   });
 
   it('offers no way to allow for good a command that is asked about every time', async () => {
