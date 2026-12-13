@@ -12,6 +12,8 @@ import {
 } from 'react';
 import {
   CHANGE_MODES,
+  EFFORTS,
+  type Effort,
   type ChangeAnswer,
   type ChangeMode,
   type ChangeNote,
@@ -1383,27 +1385,89 @@ function ModeMenu({
   mode: ChangeMode;
   onPick: (mode: ChangeMode) => void;
 }): ReactNode {
+  return (
+    <ChoiceMenu
+      label="How changes are made"
+      options={CHANGE_MODES}
+      chosen={mode}
+      words={MODES}
+      onPick={onPick}
+    />
+  );
+}
+
+/** The words for each effort, by the choices the model has. */
+const EFFORT_WORDS: Readonly<
+  Record<
+    'medium-high' | 'default-high',
+    Record<Effort, { name: string; icon: string; says: string }>
+  >
+> = {
+  'medium-high': {
+    medium: {
+      name: 'Medium',
+      icon: 'dashboard',
+      says: 'Thinks as much as most tasks need.',
+    },
+    high: {
+      name: 'High',
+      icon: 'flame',
+      says: 'Thinks more before it answers. Slower, and it can cost more.',
+    },
+  },
+  'default-high': {
+    medium: {
+      name: 'Default',
+      icon: 'dashboard',
+      says: "The model's own setting.",
+    },
+    high: {
+      name: 'High',
+      icon: 'flame',
+      says: 'Thinks more before it answers. Slower, and it can cost more.',
+    },
+  },
+};
+
+/**
+ * A menu of a few choices, one of them chosen, each with its name and a
+ * line on what it does. The arrow keys move between them; the cursor starts
+ * on the chosen one.
+ */
+function ChoiceMenu<T extends string>({
+  label,
+  options,
+  chosen,
+  words,
+  onPick,
+}: {
+  label: string;
+  options: readonly T[];
+  chosen: T;
+  words: Readonly<Record<T, { name: string; icon: string; says: string }>>;
+  onPick: (choice: T) => void;
+}): ReactNode {
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   useEffect(() => {
-    items.current[CHANGE_MODES.indexOf(mode)]?.focus();
+    items.current[options.indexOf(chosen)]?.focus();
     // Only when the menu opens: the cursor is not moved under the person later.
   }, []);
   return (
     <div
       role="menu"
-      aria-label="How changes are made"
+      aria-label={label}
       className="flex flex-col p-1"
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
           const at = items.current.indexOf(document.activeElement as HTMLButtonElement);
           const next =
-            (at + (event.key === 'ArrowDown' ? 1 : -1) + CHANGE_MODES.length) % CHANGE_MODES.length;
+            (at + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
           items.current[next]?.focus();
         }
       }}
     >
-      {CHANGE_MODES.map((one, index) => (
+      {options.map((one, index) => (
         <button
           key={one}
           ref={(element) => {
@@ -1413,20 +1477,20 @@ function ModeMenu({
           role="menuitemradio"
           // Reached with the arrow keys. The Tab key leaves the menu, which closes it.
           tabIndex={-1}
-          aria-checked={one === mode}
+          aria-checked={one === chosen}
           onClick={() => {
             onPick(one);
           }}
           className="sheet-item flex items-start gap-2 rounded px-2 py-1.5 text-left"
         >
-          <Icon name={MODES[one].icon} className="mt-0.5" />
+          <Icon name={words[one].icon} className="mt-0.5" />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span>{MODES[one].name}</span>
+            <span>{words[one].name}</span>
             <span className="text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-              {MODES[one].says}
+              {words[one].says}
             </span>
           </span>
-          {one === mode && <Icon name="check" className="mt-0.5" />}
+          {one === chosen && <Icon name="check" className="mt-0.5" />}
         </button>
       ))}
     </div>
@@ -2314,8 +2378,14 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
     }
   }, [state.replyEnded]);
   const placeholder = state.entries.length === 0 ? 'What should iCode do?' : 'Reply to iCode';
-  const [sheet, setSheet] = useState<'mode' | null>(null);
+  const [sheet, setSheet] = useState<'mode' | 'effort' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
+  const effortButton = useRef<HTMLButtonElement>(null);
+  // Shown only for a model that has a choice.
+  const effortWords =
+    state.effort === null || state.effort.choices === 'none'
+      ? undefined
+      : EFFORT_WORDS[state.effort.choices];
   const modelButton = useRef<HTMLButtonElement>(null);
   // The list of keys is asked for by the key button at the top of the panel, outside this page.
   const noOpener = useRef<HTMLElement>(null);
@@ -2351,6 +2421,28 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               }
               setSheet(null);
               modeButton.current?.focus();
+            }}
+          />
+        </Sheet>
+      )}
+      {sheet === 'effort' && state.effort !== null && effortWords !== undefined && (
+        <Sheet
+          opener={effortButton}
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          <ChoiceMenu
+            label="How much the model thinks"
+            options={EFFORTS}
+            chosen={state.effort.effort}
+            words={effortWords}
+            onPick={(effort) => {
+              if (effort !== state.effort?.effort) {
+                store.setEffort(effort);
+              }
+              setSheet(null);
+              effortButton.current?.focus();
             }}
           />
         </Sheet>
@@ -2439,6 +2531,25 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             >
               <Icon name={MODES[state.mode].icon} />
               {MODES[state.mode].name}
+            </button>
+          )}
+          {state.effort !== null && effortWords !== undefined && (
+            <button
+              ref={effortButton}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={sheet === 'effort'}
+              title="How much the model thinks. Click to choose."
+              aria-label={`Effort: ${effortWords[state.effort.effort].name}. Choose another.`}
+              onClick={() => {
+                store.closeModels();
+                store.closeKeys();
+                setSheet(sheet === 'effort' ? null : 'effort');
+              }}
+              className="text-button shrink-0 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+            >
+              {/* In words only: the icons are in the menu, and the meter beside it is a circle too. */}
+              {effortWords[state.effort.effort].name}
             </button>
           )}
           {state.access?.hasKey === true && state.access.model !== undefined && (

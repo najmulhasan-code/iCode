@@ -595,6 +595,43 @@ describe('a saved chat shown again', () => {
   });
 });
 
+describe('the effort, chosen above the message box', () => {
+  const effort = (name: string) =>
+    page.getByRole('button', { name: `Effort: ${name}. Choose another.` });
+  const choice = (name: RegExp) => page.getByRole('menuitemradio', { name });
+
+  it('is not shown for a model without a choice, and names the effort in words for one with a choice', async () => {
+    const { store } = await open();
+    store.receive({ type: 'effort', effort: 'high', choices: 'none' });
+    await expect.element(page.getByRole('button', { name: /^Effort/ })).not.toBeInTheDocument();
+
+    store.receive({ type: 'effort', effort: 'medium', choices: 'medium-high' });
+    await expect.element(effort('Medium')).toBeVisible();
+
+    // Where Medium sends nothing, it is called by what it is: the model's default.
+    store.receive({ type: 'effort', effort: 'medium', choices: 'default-high' });
+    await expect.element(effort('Default')).toBeVisible();
+  });
+
+  it('offers both with what each does, and tells the extension the one that is picked', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'effort', effort: 'medium', choices: 'medium-high' });
+
+    await effort('Medium').click();
+    await expect.element(choice(/Medium/)).toHaveFocus();
+    await expect.element(choice(/Medium/)).toHaveAttribute('aria-checked', 'true');
+    await expect
+      .element(page.getByText('Thinks more before it answers. Slower, and it can cost more.'))
+      .toBeVisible();
+
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+
+    expect(posted.at(-1)).toEqual({ type: 'effort', effort: 'high' });
+    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+    await expect.element(effort('Medium')).toHaveFocus();
+  });
+});
+
 describe('how changes are made, chosen above the message box', () => {
   const mode = (name: string) => page.getByRole('button', { name, exact: true });
   const choice = (name: RegExp) => page.getByRole('menuitemradio', { name });

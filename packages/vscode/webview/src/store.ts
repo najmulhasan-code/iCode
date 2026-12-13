@@ -1,6 +1,9 @@
 import {
   CHAT_ACTIVITIES,
   CHANGE_MODES,
+  EFFORTS,
+  type Effort,
+  type EffortChoices,
   type ChangeAnswer,
   type CommandAnswer,
   type ChangeMode,
@@ -26,6 +29,9 @@ import {
   withTool,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
+
+/** The effort choices the extension can name. */
+const EFFORT_CHOICES: readonly EffortChoices[] = ['none', 'medium-high', 'default-high'];
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -76,6 +82,11 @@ export interface ChatState {
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
+  /**
+   * The effort the person chose and the choices of the model in use, as
+   * the extension last said. Null until then.
+   */
+  readonly effort: { readonly effort: Effort; readonly choices: EffortChoices } | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
@@ -124,6 +135,7 @@ const INITIAL: ChatState = {
   rules: null,
   history: null,
   mode: null,
+  effort: null,
   access: null,
   models: null,
   keys: null,
@@ -334,6 +346,11 @@ export class ChatStore {
       case 'mode':
         if (CHANGE_MODES.includes(data.mode)) {
           this.#set({ mode: data.mode });
+        }
+        return;
+      case 'effort':
+        if (EFFORTS.includes(data.effort) && EFFORT_CHOICES.includes(data.choices)) {
+          this.#set({ effort: { effort: data.effort, choices: data.choices } });
         }
         return;
       case 'access':
@@ -587,6 +604,11 @@ export class ChatStore {
   /** The person took the models of a saved key into the list of models, or left them out. */
   showKey(id: string, shown: boolean): void {
     this.#post({ type: 'showKey', id, shown });
+  }
+
+  /** The person chose an effort. The extension says back what holds. */
+  setEffort(effort: Effort): void {
+    this.#post({ type: 'effort', effort });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

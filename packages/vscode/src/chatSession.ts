@@ -48,6 +48,9 @@ import {
   isChatApprovalParams,
   isChatCommandApprovalParams,
   SET_MODEL_METHOD,
+  EFFORT_CHOICES_METHOD,
+  type EffortChoices,
+  isEffortChoicesResult,
   type SetModelParams,
   type StopReason,
   isChatThinkingParams,
@@ -140,6 +143,12 @@ export interface ChatSessionDependencies {
   readonly readModel: () => PromiseLike<SetModelParams | undefined>;
   /** Milliseconds on a clock that only moves forward. By default the system's. */
   readonly elapsed?: () => number;
+  /**
+   * The effort the person has chosen, read when a message is accepted, so
+   * that a choice made while it waits goes with the next message. Left
+   * out, no effort is sent.
+   */
+  readonly effort?: () => 'medium' | 'high';
 }
 
 /** The words for a failure of the model, by the kind the core names it with. */
@@ -474,6 +483,39 @@ export class ChatSession {
   }
 
   /**
+   * The effort choices of the model in use: none when no key is in use, the
+   * core cannot be reached, or the core gives no answer it can read. The
+   * model is set the same way a message sets it, in turn with the messages
+   * of every chat, so the answer is about the model the next message uses.
+   */
+  async effortChoices(): Promise<EffortChoices> {
+    try {
+      const { core, readModel } = this.#dependencies;
+      const params = await readModel();
+      if (params === undefined) {
+        return 'none';
+      }
+      const session = await core.session();
+      const asked = this.#handing.then(async () => {
+        const fingerprint = JSON.stringify(params);
+        if (
+          this.#applied?.generation !== session.generation ||
+          this.#applied.fingerprint !== fingerprint
+        ) {
+          await session.connection.request(SET_MODEL_METHOD, params);
+          this.#applied = { generation: session.generation, fingerprint };
+        }
+        return session.connection.request(EFFORT_CHOICES_METHOD);
+      });
+      this.#handing = asked.catch(() => undefined);
+      const answer = await asked;
+      return isEffortChoicesResult(answer) ? answer.choices : 'none';
+    } catch {
+      return 'none';
+    }
+  }
+
+  /**
    * Sends one message and resolves when the reply has ended. A send that is
    * cancelled before the message has left resolves with `cancelled`, and
    * nothing is sent.
@@ -509,6 +551,7 @@ export class ChatSession {
     // model is chosen. The core is told how long, and adds it to its own time.
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
+    const effort = this.#dependencies.effort?.();
     let ended!: () => void;
     line.sendDone = new Promise((resolve) => {
       ended = resolve;
@@ -567,6 +610,7 @@ export class ChatSession {
           conversationId: conversation.id,
           text,
           waitedMs: Math.max(0, Math.floor(clock() - accepted)),
+          ...(effort === undefined ? {} : { effort }),
         };
         return { conversation, sent: session.connection.send(CHAT_SEND_METHOD, chat) };
       });
