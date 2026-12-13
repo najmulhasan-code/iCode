@@ -78,6 +78,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
    * answered. It is not sent again from then on.
    */
   let refusesHigh = false;
+  /** Set once the server refused reasoning sent back, and answered without. */
+  let refusesReplay = false;
   const account = accountOf(options.apiKey);
 
   return {
@@ -114,14 +116,14 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           );
         }
       };
-      const history = toChatMessages(request.messages, {
-        endpoint: baseURL,
-        model: options.model,
-        account,
-      });
-      const sendsReplay = history.some(carriesReplay);
+      const history = toChatMessages(
+        request.messages,
+        refusesReplay ? undefined : { endpoint: baseURL, model: options.model, account },
+      );
+      // Whether the request being sent carries reasoning back.
+      let sendsReplay = history.some(carriesReplay);
       try {
-        const send = (high: boolean) =>
+        const send = (high: boolean, messages: typeof history) =>
           client.chat.completions.create(
             {
               model: options.model,
@@ -132,7 +134,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
                 ...(request.system === undefined || request.system === ''
                   ? []
                   : [{ role: 'system' as const, content: request.system }]),
-                ...history,
+                ...messages,
               ],
               // In the order given, which stays the same from request to request.
               ...(offered.length === 0
@@ -156,21 +158,42 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             },
             { signal: request.signal },
           );
-        const high = request.effort === 'high' && !refusesHigh;
-        let chunks: Awaited<ReturnType<typeof send>>;
-        try {
-          chunks = await send(high);
-        } catch (error) {
-          // Servers say in their own ways that they do not take the field,
-          // so a refusal of a request that carried it is sent once more
-          // without. Only when that one is answered was the field the cause.
-          if (!high || !isRefusal(error) || request.signal.aborted) {
-            throw error;
+        let high = request.effort === 'high' && !refusesHigh;
+        let messages = history;
+        let droppedHigh = false;
+        let droppedReplay = false;
+        let chunks: Awaited<ReturnType<typeof send>> | undefined;
+        while (chunks === undefined) {
+          try {
+            chunks = await send(high, messages);
+          } catch (error) {
+            // Servers say in their own ways that they do not take a field, so
+            // a refused request is sent once more without High, then without
+            // the reasoning. Only when one is answered was that the cause.
+            if (!isRefusal(error) || request.signal.aborted || (!high && !sendsReplay)) {
+              throw error;
+            }
+            if (high) {
+              high = false;
+              droppedHigh = true;
+            } else {
+              messages = toChatMessages(request.messages, undefined);
+              sendsReplay = false;
+              droppedReplay = true;
+            }
           }
-          chunks = await send(false);
+        }
+        // With both left out, High is not known to have been the cause.
+        if (droppedHigh && !droppedReplay) {
           refusesHigh = true;
           options.log?.(
             'the server refused the effort High for this model; it is sent from now on without',
+          );
+        }
+        if (droppedReplay) {
+          refusesReplay = true;
+          options.log?.(
+            "the server refused the model's reasoning sent back; it is sent from now on without",
           );
         }
         for await (const chunk of chunks) {
@@ -270,16 +293,9 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         if (request.signal.aborted) {
           return;
         }
-        const failure = toModelError(error, options.apiKey);
-        // A server may quote what it refused, and that would show the
-        // reasoning; only its status is kept.
-        throw sendsReplay && failure.status !== undefined && !(error instanceof ModelError)
-          ? new ModelError(
-              failure.kind,
-              `the server refused the request (status ${String(failure.status)}); its words are left out, as they may quote the model's reasoning sent back with it`,
-              failure.status,
-            )
-          : failure;
+        // A refusal of reasoning sent back was tried again without it, so
+        // what a server said here quotes none of it.
+        throw toModelError(error, options.apiKey);
       }
       // A cancelled stream can also end without an error.
       if (request.signal.aborted) {
@@ -421,11 +437,14 @@ function joinExtra(before: unknown, piece: unknown): unknown {
   const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   if (isObject(before) && isObject(piece)) {
-    const joined: Record<string, unknown> = { ...before };
-    for (const [name, value] of Object.entries(piece)) {
-      joined[name] = joinExtra(before[name], value);
-    }
-    return joined;
+    // Built from entries, so every name, `__proto__` too, stays a field.
+    return Object.fromEntries([
+      ...Object.entries(before).filter(([name]) => !Object.hasOwn(piece, name)),
+      ...Object.entries(piece).map(([name, value]) => [
+        name,
+        joinExtra(Object.hasOwn(before, name) ? before[name] : undefined, value),
+      ]),
+    ]);
   }
   if (JSON.stringify(before) === JSON.stringify(piece)) {
     return before;
@@ -594,11 +613,6 @@ function isRefusal(error: unknown): boolean {
 }
 
 /**
- * The history as Chat Completions takes it. A reply with tool requests
- * carries them as tool calls. Each result is a message of its own with the
- * role `tool`, naming its request, and what the person wrote comes after.
- */
-/**
  * The data a reply kept to send back, when it was kept by this adapter from
  * the same address and model with the same key. Anything else stays here.
  */
@@ -622,9 +636,15 @@ function replayOf(
   return undefined;
 }
 
+/**
+ * The history as Chat Completions takes it. A reply with tool requests
+ * carries them as tool calls. Each result is a message of its own with the
+ * role `tool`, naming its request, and what the person wrote comes after.
+ * Without `to`, no reasoning is sent back.
+ */
 function toChatMessages(
   messages: ModelRequest['messages'],
-  to: { readonly endpoint: string; readonly model: string; readonly account: string },
+  to: { readonly endpoint: string; readonly model: string; readonly account: string } | undefined,
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
   const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
@@ -634,7 +654,7 @@ function toChatMessages(
       const requests = message.parts.flatMap((part) =>
         part.kind === 'tool-request' ? [part.request] : [],
       );
-      const replay = replayOf(message, to);
+      const replay = to === undefined ? undefined : replayOf(message, to);
       // Each under the name it came with: a server is sent back only what it sent.
       const reasoning = {
         ...(typeof replay?.reasoning_content === 'string'

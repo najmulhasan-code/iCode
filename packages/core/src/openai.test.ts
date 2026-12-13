@@ -732,12 +732,39 @@ describe('the reasoning a reply carries back', () => {
     }
   });
 
-  it('reports a server that refuses what it sent without its words, and sends once', async () => {
+  it('sends without the reasoning, from then on, once a server refuses it', async () => {
     const api = await standIn((response, request) => {
       const sent = request.body.messages as Message[] | undefined;
-      const back = sent?.find((message) => 'reasoning' in message);
-      if (back !== undefined) {
-        sendError(response, 400, { message: `unknown field reasoning: ${String(back.reasoning)}` });
+      if (sent?.some((message) => 'reasoning' in message) === true) {
+        sendError(response, 400, { message: 'unknown field reasoning' });
+        return;
+      }
+      startStream(response);
+      writeChunks(response, [delta({ reasoning: 'Think.' }), textChunk('ok'), finishChunk('stop')]);
+      finishStream(response);
+    });
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    const second = await ask(model, [question('Go'), first.kept, question('Again')]);
+    await ask(model, [
+      question('Go'),
+      first.kept,
+      question('Again'),
+      second.kept,
+      question('More'),
+    ]);
+
+    const carried = api.requests.map((request) =>
+      (request.body.messages as Message[]).some((message) => 'reasoning' in message),
+    );
+    expect(carried).toEqual([false, true, false, false]);
+  });
+
+  it('reports a refusal that remains without quoting the reasoning', async () => {
+    const api = await standIn((response, request) => {
+      const sent = request.body.messages as Message[];
+      if (sent.length > 1) {
+        sendError(response, 400, { message: `bad request: ${JSON.stringify(sent)}` });
         return;
       }
       startStream(response);
@@ -754,9 +781,34 @@ describe('the reasoning a reply carries back', () => {
     const failed = await ask(model, [question('Go'), first.kept, question('Again')]).catch(
       (error: unknown) => error,
     );
-    expect(failed).toMatchObject({ kind: 'invalid_request', status: 400, said: undefined });
-    expect((failed as Error).message).not.toContain('Secret plan.');
-    expect(api.requests).toHaveLength(2);
+    expect(failed).toMatchObject({ kind: 'invalid_request', status: 400 });
+    expect(
+      JSON.stringify({ ...(failed as object), message: (failed as Error).message }),
+    ).not.toContain('Secret plan.');
+    expect(api.requests).toHaveLength(3);
+  });
+
+  it("keeps a field named __proto__ in a tool call's extra content", async () => {
+    const api = await serve([
+      [
+        callChunk(0, {
+          id: 'call_1',
+          function: { name: 'read_file', arguments: '{}' },
+          extra_content: { google: { a: 1 } },
+        }),
+        // Parsed, as a server's reply is, so the name stays a field.
+        JSON.parse(
+          '{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"__proto__":{"b":2}}}}]},"finish_reason":null}]}',
+        ) as Chunk,
+        finishChunk('tool_calls'),
+      ],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    await ask(model, [question('Go'), first.kept, resultsFor(first.kept)]);
+
+    const raw = JSON.stringify((api.requests[1]?.body.messages as Message[])[1]);
+    expect(raw).toContain('"__proto__":{"b":2}');
   });
 
   it('sends back no field the server did not document taking', async () => {
