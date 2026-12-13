@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type ChatMessage,
+  type Effort,
   type MessagePart,
   type Model,
   ModelError,
@@ -226,6 +227,16 @@ export function anthropicEndpoint(baseURL: string | undefined): string {
   return requestAddress(baseURL, ANTHROPIC_ADDRESS);
 }
 
+/** How many replies' decisions an adapter holds at once. */
+const KEPT_DECISIONS = 64;
+
+/** How one reply thinks, decided at its first request. */
+interface Thinking {
+  readonly adaptive: boolean;
+  readonly level?: Effort;
+  readonly budget?: number;
+}
+
 /** Whether the provider said the model takes adaptive thinking. */
 function answerAdaptive(answer: Described | undefined): boolean {
   return answer !== undefined && 'limits' in answer && answer.adaptiveThinking === true;
@@ -264,6 +275,12 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   /** When the provider may be asked again: never, or from a time on. */
   let askAgain = 0;
   const offByDefault = THINKING_OFF_BY_DEFAULT.some((name) => isSameModel(name, model));
+  /**
+   * How the latest replies think, by the name of the reply. Held only while
+   * a reply runs, so it is not written with the conversation: a reply does
+   * not outlive the core, and a few are enough for several chats at once.
+   */
+  const decisions = new Map<string, Thinking>();
 
   /**
    * Asks the provider about the model: its limits and whether it accepts
@@ -354,6 +371,44 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
     }
   };
 
+  /**
+   * How a request thinks: adaptively or not, at which level, with which
+   * budget. A reply keeps one way from its first request to its last:
+   * every later request of the same reply takes what
+   * the first took, even when the provider's answer about the model came in
+   * between. Another reply decides anew, whatever its messages look like.
+   */
+  const decideThinking = async (request: ModelRequest): Promise<Thinking> => {
+    const { reply } = request;
+    const kept = reply === undefined ? undefined : decisions.get(reply);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const answer = await answerFor(request.signal);
+    const plan: EffortPlan =
+      answer !== undefined && 'limits' in answer ? answer.effort : { kind: 'none' };
+    // The person's choice, as this model takes it: a level, or for High a budget.
+    const level = plan.kind === 'levels' ? request.effort : undefined;
+    const budget = plan.kind === 'budget' && request.effort === 'high' ? plan.budget : undefined;
+    const decided: Thinking = {
+      // High asks for adaptive thinking wherever the model takes it.
+      adaptive: thinksAdaptively(answer) || (level === 'high' && answerAdaptive(answer)),
+      ...(level === undefined ? {} : { level }),
+      ...(budget === undefined ? {} : { budget }),
+    };
+    if (reply !== undefined) {
+      decisions.set(reply, decided);
+      // The oldest goes first: a Map keeps the order things were added in.
+      for (const name of decisions.keys()) {
+        if (decisions.size <= KEPT_DECISIONS) {
+          break;
+        }
+        decisions.delete(name);
+      }
+    }
+    return decided;
+  };
+
   return {
     async limits(): Promise<ModelLimits> {
       const answer = await describe();
@@ -370,13 +425,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       if (unpaired !== undefined) {
         throw new Error(`the conversation cannot be sent: ${unpaired}`);
       }
-      const answer = await answerFor(request.signal);
-      const adaptive = thinksAdaptively(answer);
-      const plan: EffortPlan =
-        answer !== undefined && 'limits' in answer ? answer.effort : { kind: 'none' };
-      // The person's choice, as this model takes it: a level, or for High a budget.
-      const level = plan.kind === 'levels' ? request.effort : undefined;
-      const budget = plan.kind === 'budget' && request.effort === 'high' ? plan.budget : undefined;
+      const { adaptive, level, budget } = await decideThinking(request);
       // Read through a function: the signal can change at any time, and a
       // plain check here would tell the compiler that it never does.
       const stopped = (): boolean => request.signal.aborted;
@@ -432,7 +481,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               ...(level === undefined ? {} : { output_config: { effort: level } }),
               ...(budget !== undefined && !recover
                 ? { thinking: { type: 'enabled', budget_tokens: budget } }
-                : adaptive || recover || (level === 'high' && answerAdaptive(answer))
+                : adaptive || recover
                   ? {
                       thinking: {
                         type: 'adaptive',

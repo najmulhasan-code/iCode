@@ -520,6 +520,79 @@ describe('the effort the person chose', () => {
     expect(api.requests[1]?.headers['anthropic-beta']).toContain('interleaved-thinking-2025-05-14');
   });
 
+  it('is decided once for a reply: its later steps keep it, another reply decides anew', async () => {
+    // The provider answers about the model only after the first request has gone.
+    const api = await standIn(reply, (response) => {
+      setTimeout(() => {
+        answer(response, levels);
+      }, 150);
+    });
+    const model = createAnthropicModel({
+      apiKey: 'test-key',
+      baseURL: api.url,
+      maxRetries: 0,
+      model: 'claude-opus-4-8',
+      describeWaitMs: 20,
+    });
+    const memory = new Map<string, string>();
+    const question: ChatMessage = { role: 'user', parts: [{ kind: 'text', text: 'hi' }] };
+    const step: ChatMessage = {
+      role: 'assistant',
+      parts: [
+        {
+          kind: 'tool-request',
+          request: {
+            key: 'k1',
+            providerId: 'toolu_1',
+            name: 'read_file',
+            rawInput: '{"path":"a.ts"}',
+            state: 'valid',
+            input: { path: 'a.ts' },
+          },
+        },
+      ],
+    };
+    const results: ChatMessage = {
+      role: 'user',
+      parts: [
+        { kind: 'tool-result', result: { requestKey: 'k1', content: '1: x', failed: false } },
+      ],
+    };
+    const run = async (reply: string, messages: readonly ChatMessage[]): Promise<void> => {
+      const events: ModelEvent[] = [];
+      for await (const event of model.stream({
+        messages,
+        signal: new AbortController().signal,
+        effort: 'high',
+        memory,
+        reply,
+      })) {
+        events.push(event);
+      }
+      expect(events.at(-1)).toMatchObject({ type: 'end' });
+    };
+
+    await run('first', [question]);
+    // Wait until the answer has come.
+    await model.limits?.();
+    await run('first', [question, step, results]);
+    // Another reply, as after a stop once the tool results were in, whose
+    // messages look like the step of one that goes on.
+    await run('second', [question, step, results]);
+
+    // The first request went before the answer: no level, no thinking.
+    expect(api.requests[0]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
+    // The step after the tool results keeps that, though the answer has come.
+    expect(api.requests[1]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[1]?.body).not.toHaveProperty('thinking');
+    // Another reply takes the answer.
+    expect(api.requests[2]?.body.output_config).toEqual({ effort: 'high' });
+    expect(api.requests[2]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    // Nothing of it is written with the conversation.
+    expect(memory.size).toBe(0);
+  });
+
   it('sends nothing on a model the provider says nothing about', async () => {
     const api = await standIn(reply, (response) => {
       answer(response, {});

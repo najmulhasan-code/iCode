@@ -1,4 +1,5 @@
 import type {
+  Effort,
   MessagePart,
   Model,
   ModelEvent,
@@ -41,6 +42,8 @@ export interface ScriptedAsk {
   readonly messages: ModelRequest['messages'];
   readonly tools: readonly ToolDefinition[];
   readonly system?: string;
+  readonly effort?: Effort;
+  readonly reply?: string;
 }
 
 /**
@@ -63,6 +66,8 @@ export function createScriptedModel(
           messages: request.messages,
           tools,
           ...(request.system === undefined ? {} : { system: request.system }),
+          ...(request.effort === undefined ? {} : { effort: request.effort }),
+          ...(request.reply === undefined ? {} : { reply: request.reply }),
         }),
       );
       const reply = replies[number];
