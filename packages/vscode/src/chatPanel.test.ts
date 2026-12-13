@@ -35,6 +35,8 @@ import {
   ASKED_PATHS,
   ASKED_UNSURE_PATHS,
   type ChangeMode,
+  type Effort,
+  type EffortChoices,
   type ToolStep,
   withText,
 } from './panelProtocol';
@@ -259,10 +261,13 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
   const modes: ChangeMode[] = [];
   /** What the page was told each chat is doing, in order. */
   const states: Extract<PanelMessage, { type: 'chatState' }>[] = [];
+  /** The efforts and choices the page was told, in order. */
+  const efforts: Omit<Extract<PanelMessage, { type: 'effort' }>, 'type'>[] = [];
   const port = {
     posted,
     shows,
     modes,
+    efforts,
     states,
     get key() {
       return state.key;
@@ -281,6 +286,10 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       }
       if (message.type === 'mode') {
         modes.push(message.mode);
+        return;
+      }
+      if (message.type === 'effort') {
+        efforts.push({ effort: message.effort, choices: message.choices });
         return;
       }
       if (message.type === 'chatState') {
@@ -2579,6 +2588,94 @@ describe('a change to a file', () => {
     expect(context.port.posted.at(-1)).toMatchObject({ id: 2, step: 'change', waiting: true });
     context.sends.at(-1)?.end('end');
     expect(await next).toBe('refuse');
+  });
+
+  describe('and the effort', () => {
+    /** A controller whose backend answers each question about the choices when told to. */
+    async function withChoices() {
+      const chat = fakeChat();
+      const asked: ((choices: EffortChoices) => void)[] = [];
+      const kept: Effort[] = [];
+      const controller = new ChatPanelController(
+        {
+          ...chat.backend,
+          effortChoices: () =>
+            new Promise<EffortChoices>((resolve) => {
+              asked.push(resolve);
+            }),
+        },
+        {
+          effort: {
+            read: () => 'medium',
+            keep: (effort) => {
+              kept.push(effort);
+            },
+          },
+        },
+      );
+      const port = page(controller);
+      controller.attach(port);
+      await settle();
+      return { ...chat, controller, port, asked, kept };
+    }
+
+    it('is told when a page opens, with the choices once they are known, and only the latest answer counts', async () => {
+      const context = await withChoices();
+      expect(context.port.efforts).toEqual([{ effort: 'medium', choices: 'none' }]);
+
+      // Two changes of the key: the first answer comes last and is dropped.
+      context.controller.setAccess({ provider: 'anthropic', hasKey: true });
+      context.controller.setAccess({ provider: 'anthropic', hasKey: true, model: 'other' });
+      context.asked[1]?.('medium-high');
+      context.asked[0]?.('default-high');
+      await settle();
+
+      expect(context.port.efforts).toEqual([
+        { effort: 'medium', choices: 'none' },
+        { effort: 'medium', choices: 'medium-high' },
+      ]);
+    });
+
+    it('from the page is kept and told back, and an effort it does not know changes nothing', async () => {
+      const context = await withChoices();
+
+      context.controller.handle(context.port, { type: 'effort', effort: 'high' });
+      context.controller.handle(context.port, { type: 'effort', effort: 'highest' });
+      context.controller.handle(context.port, { type: 'effort', effort: 'high' });
+
+      expect(context.kept).toEqual(['high']);
+      expect(context.port.efforts.map((told) => told.effort)).toEqual(['medium', 'high']);
+    });
+
+    it('is not asked while no page is open, since asking starts the engine, and is asked when one opens', async () => {
+      const chat = fakeChat();
+      let asked = 0;
+      const controller = new ChatPanelController({
+        ...chat.backend,
+        effortChoices: () => {
+          asked += 1;
+          return Promise.resolve('medium-high');
+        },
+      });
+      controller.setAccess({ provider: 'anthropic', hasKey: true });
+      expect(asked).toBe(0);
+
+      const port = page(controller);
+      controller.attach(port);
+      await settle();
+
+      expect(asked).toBe(1);
+      expect(port.efforts.at(-1)).toEqual({ effort: 'medium', choices: 'medium-high' });
+    });
+
+    it('has its choices asked again after a reply, when the model may have refused High', async () => {
+      const context = await withChoices();
+      context.port.send(1, 'hi');
+      context.sends[0]?.end('end');
+      await settle();
+
+      expect(context.asked).toHaveLength(1);
+    });
   });
 
   describe('and a switch of the mode', () => {

@@ -28,6 +28,7 @@ function setup(
     holdCore?: boolean;
     key?: string | undefined;
     elapsed?: () => number;
+    effort?: () => 'medium' | 'high';
   } = {},
 ) {
   const sent: Message[] = [];
@@ -62,6 +63,7 @@ function setup(
       return apiKey === undefined || apiKey === '' ? undefined : { ...state.settings, apiKey };
     },
     ...(options.elapsed === undefined ? {} : { elapsed: options.elapsed }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
   });
   holder.chat = chat;
   const fromCore = (message: object): void => {
@@ -249,6 +251,62 @@ describe('ChatSession', () => {
 
     await expect(reply).rejects.toThrow('did not start a conversation');
     expect(methods()).toEqual(['model/set', 'conversation/create']);
+  });
+});
+
+describe('ChatSession.effortChoices', () => {
+  it('sets the model in use as a message would, then asks the core for its choices', async () => {
+    const context = setup();
+    const choices = context.chat.effortChoices();
+    await settle();
+    expect(context.sent[0]).toMatchObject({ method: 'model/set', params: { apiKey: KEY } });
+    context.fromCore({ id: 1, result: {} });
+    await settle();
+    expect(context.sent[1]).toMatchObject({ id: 2, method: 'model/effort' });
+    context.fromCore({ id: 2, result: { choices: 'default-high' } });
+
+    expect(await choices).toBe('default-high');
+
+    // The model is set already: the next question goes straight to the choices.
+    const again = context.chat.effortChoices();
+    await settle();
+    expect(context.sent[2]).toMatchObject({ id: 3, method: 'model/effort' });
+    context.fromCore({ id: 3, result: { choices: 'nonsense' } });
+    expect(await again).toBe('none');
+  });
+
+  it('lets a message leave before the core has answered about the choices', async () => {
+    const context = setup();
+    const choices = context.chat.effortChoices();
+    await settle();
+    context.fromCore({ id: 1, result: {} });
+    await settle();
+    const reply = context.chat.send('hi', () => undefined);
+    await settle();
+    // The question is out; the message goes on without waiting for its answer.
+    expect(context.methods()).toEqual(['model/set', 'model/effort', 'conversation/create']);
+    context.fromCore({ id: 3, result: { conversationId: 'c1' } });
+    await settle();
+    expect(context.methods().at(-1)).toBe('chat/send');
+    context.fromCore({ id: 2, result: { choices: 'medium-high' } });
+    context.fromCore({ id: 4, result: { stopReason: 'end' } });
+
+    expect(await choices).toBe('medium-high');
+    await reply;
+  });
+
+  it('has none without a key, and none when the core refuses the question', async () => {
+    const noKey = setup({ key: undefined });
+    expect(await noKey.chat.effortChoices()).toBe('none');
+    expect(noKey.sent).toEqual([]);
+
+    const context = setup();
+    const choices = context.chat.effortChoices();
+    await settle();
+    context.fromCore({ id: 1, result: {} });
+    await settle();
+    context.fromCore({ id: 2, error: { code: -32601, message: 'unknown method model/effort' } });
+    expect(await choices).toBe('none');
   });
 });
 
@@ -650,6 +708,20 @@ describe('ChatSession.cancel', () => {
       method: 'chat/send',
       params: { conversationId: 'c1', text: 'hi', waitedMs: 3_200 },
     });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+  });
+
+  it('sends the effort chosen when the message was accepted, not one chosen while it waited', async () => {
+    const chosen = { effort: 'high' as 'medium' | 'high' };
+    const context = setup({ holdCore: true, effort: () => chosen.effort });
+    const reply = context.chat.send('hi', () => undefined);
+    await settle();
+    chosen.effort = 'medium';
+    context.core.resolve(undefined);
+    const id = await prepare(context);
+
+    expect(context.sent.at(-1)).toMatchObject({ method: 'chat/send', params: { effort: 'high' } });
     context.fromCore({ id, result: { stopReason: 'end' } });
     await reply;
   });

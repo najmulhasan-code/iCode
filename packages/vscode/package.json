@@ -163,6 +163,20 @@
           "default": "auto",
           "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. The changes of a reply can be discarded under it."
         },
+        "icode.effort": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "medium",
+            "high"
+          ],
+          "enumDescriptions": [
+            "The model works at Medium, or at its own default where it has no Medium.",
+            "The model thinks more before it answers, where it can. Slower, and it can cost more."
+          ],
+          "default": "medium",
+          "description": "How much work iCode asks of the model. The effort button in the chat panel sets the same, and shows only for a model that has a choice."
+        },
         "icode.allowedCommands": {
           "type": "object",
           "scope": "application",

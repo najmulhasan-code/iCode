@@ -1,4 +1,4 @@
-import type { ProposedChange, StopReason, ToolState } from '@icode/protocol';
+import type { EffortChoices, ProposedChange, StopReason, ToolState } from '@icode/protocol';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which
@@ -52,6 +52,16 @@ export interface ThinkingNote {
   /** How many tool requests the reply had asked for when this thinking began. */
   readonly afterCall?: number;
 }
+
+/** How much work the person asks of the model: Medium, the default, or High. */
+export const EFFORTS = ['medium', 'high'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/**
+ * The effort choices of the model in use: none, so no choice is shown;
+ * Medium and High; or the model's own default and High.
+ */
+export type { EffortChoices };
 
 /** How the person wants changes to their files made: at once, or each one shown first. */
 export const CHANGE_MODES = ['auto', 'ask'] as const;
@@ -658,6 +668,11 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
+  /**
+   * The effort the person chose, and the choices of the model in use. Sent
+   * when a page opens and when either changes.
+   */
+  | { readonly type: 'effort'; readonly effort: Effort; readonly choices: EffortChoices }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */

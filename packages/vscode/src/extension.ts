@@ -29,8 +29,10 @@ import {
 import {
   keepAllowedCommands,
   keepChangeMode,
+  keepEffort,
   readAllowedCommands,
   readChangeMode,
+  readEffort,
   readModelSettings,
 } from './settings';
 import { isOpenUnsaved } from './unsavedFiles';
@@ -180,8 +182,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }))
       .sort((one, other) => Number(other.inUse === true) - Number(one.inUse === true));
   };
+  // The effort the person chose, as the panel and the settings last said.
+  let effort = readEffort();
+  const effortWrites = { last: Promise.resolve(), pending: 0 };
   const session = new ChatSession({
     core,
+    effort: () => effort,
     readModel: async () => {
       const now = await source();
       return now === undefined
@@ -210,6 +216,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // The tabs are made after the panel too.
   let tabs: ChatTabs | undefined = undefined;
   const panel = new ChatPanelController(session, {
+    effort: {
+      read: () => effort,
+      keep: (chosen) => {
+        effort = chosen;
+        effortWrites.pending += 1;
+        effortWrites.last = effortWrites.last
+          .then(() => keepEffort(chosen))
+          .catch(() => {
+            // The choice still counts in this window.
+            void vscode.window.showWarningMessage(
+              'iCode could not save the effort to your settings. The choice holds until this window closes.',
+            );
+          })
+          .finally(() => {
+            effortWrites.pending -= 1;
+          });
+      },
+    },
     changes: {
       mode: readChangeMode,
       keepMode: (mode) => {
@@ -542,6 +566,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
+      }
+      if (changed.affectsConfiguration('icode.effort') && effortWrites.pending === 0) {
+        effort = readEffort();
+        panel.setEffort(effort);
       }
     }),
     // The saved keys are listed in the panel, above the message box.

@@ -24,6 +24,9 @@ import {
   CHANGE_MODES,
   type ChangeAnswer,
   type ChangeMode,
+  EFFORTS,
+  type Effort,
+  type EffortChoices,
   ASKED_PATHS,
   ASKED_UNSURE_PATHS,
   type ChangesNote,
@@ -94,6 +97,8 @@ export interface ChatBackend {
   chat(conversation?: ConversationRef): ChatLine;
   /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
   listSaved?(): Promise<ChatsListResult | undefined>;
+  /** The effort choices of the model in use. Never rejects. */
+  effortChoices?(): Promise<EffortChoices>;
   /** Deletes a saved chat. */
   deleteSaved?(chatId: string): Promise<void>;
   /** Opens a saved chat as a conversation of the engine, without making it the current one. */
@@ -215,6 +220,14 @@ export interface PanelActions {
     /** The person left the list. */
     close(): void;
   };
+}
+
+/** The effort the person chose, kept in their settings. */
+export interface EffortSetting {
+  /** The effort chosen, read once when the controller is made. */
+  readonly read: () => Effort;
+  /** Keeps an effort the person chose in the panel. */
+  readonly keep: (effort: Effort) => void;
 }
 
 /** What the controller needs to decide about changes to the person's files. */
@@ -537,6 +550,15 @@ export class ChatPanelController {
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
   #access: ModelAccess | undefined;
+  readonly #effortSetting: EffortSetting | undefined;
+  /** The effort the person chose, sent with each message. */
+  #effort: Effort;
+  /** The effort choices of the model in use, as last told. */
+  #choices: EffortChoices = 'none';
+  /** Counts the questions about the choices: only the latest answer is kept. */
+  #choicesAsked = 0;
+  /** The choices were to be asked while no page was open: they are asked when one opens. */
+  #choicesWanted = false;
   #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
@@ -570,6 +592,7 @@ export class ChatPanelController {
       readonly displayTimeout?: number;
       readonly actions?: PanelActions;
       readonly changes?: ChangeSettings;
+      readonly effort?: EffortSetting;
     } = {},
   ) {
     this.#chat = chat;
@@ -580,6 +603,8 @@ export class ChatPanelController {
     this.#actions = options.actions;
     this.#changes = options.changes;
     this.#mode = options.changes?.mode() ?? 'ask';
+    this.#effortSetting = options.effort;
+    this.#effort = options.effort?.read() ?? 'medium';
     this.#side = { current: this.#create(), page: undefined, side: true };
   }
 
@@ -663,6 +688,10 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
+    port.post({ type: 'effort', effort: this.#effort, choices: this.#choices });
+    if (this.#choicesWanted) {
+      this.refreshEffortChoices();
+    }
     if (!place.side) {
       port.post({ type: 'inTab' });
     }
@@ -901,6 +930,13 @@ export class ChatPanelController {
       ) {
         running.answer(call, known);
       }
+    } else if (message.type === 'effort') {
+      const effort = EFFORTS.find((one) => one === message.effort);
+      if (effort !== undefined && effort !== this.#effort) {
+        this.#effort = effort;
+        this.#effortSetting?.keep(effort);
+        this.#broadcast({ type: 'effort', effort, choices: this.#choices });
+      }
     } else if (message.type === 'mode') {
       const mode = CHANGE_MODES.find((one) => one === message.mode);
       if (mode !== undefined) {
@@ -1089,6 +1125,41 @@ export class ChatPanelController {
   setAccess(access: ModelAccess): void {
     this.#access = access;
     this.#broadcast({ type: 'access', access });
+    // Another key or model may have other choices.
+    this.refreshEffortChoices();
+  }
+
+  /** The person's settings name another effort. */
+  setEffort(effort: Effort): void {
+    if (effort !== this.#effort) {
+      this.#effort = effort;
+      this.#broadcast({ type: 'effort', effort, choices: this.#choices });
+    }
+  }
+
+  /**
+   * Asks again which effort choices the model in use has: when the key or
+   * the model changes, and after a reply, during which a model can refuse
+   * High. An answer that a later question overtook is dropped.
+   */
+  refreshEffortChoices(): void {
+    if (this.#chat.effortChoices === undefined) {
+      return;
+    }
+    // Asking starts the engine: never while nobody looks at a chat.
+    if (this.#pages.size === 0) {
+      this.#choicesWanted = true;
+      return;
+    }
+    this.#choicesWanted = false;
+    this.#choicesAsked += 1;
+    const asked = this.#choicesAsked;
+    void this.#chat.effortChoices().then((choices) => {
+      if (asked === this.#choicesAsked && choices !== this.#choices) {
+        this.#choices = choices;
+        this.#broadcast({ type: 'effort', effort: this.#effort, choices });
+      }
+    });
   }
 
   /**
@@ -1942,7 +2013,9 @@ export class ChatPanelController {
       }
       record.entries.push({ kind: 'user', text: trimmed });
       record.lastUsed = this.#now();
-      record.done = this.#run(id, trimmed, record, this.#elapsed());
+      record.done = this.#run(id, trimmed, record, this.#elapsed()).finally(() => {
+        this.refreshEffortChoices();
+      });
     }
   }
 

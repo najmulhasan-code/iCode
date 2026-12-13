@@ -1,7 +1,7 @@
 import { MODEL_PROVIDERS, type ModelProvider } from '@icode/protocol';
 import * as vscode from 'vscode';
 import { allowedCommandsOf, withAllowedCommands } from './commandDecisions';
-import { CHANGE_MODES, type ChangeMode } from './panelProtocol';
+import { CHANGE_MODES, type ChangeMode, EFFORTS, type Effort } from './panelProtocol';
 
 /** The model the user has chosen in the settings. The key is not a setting. */
 export interface ModelSettings {
@@ -46,6 +46,19 @@ export function readModelSettings(): ModelSettings {
 export function readChangeMode(): ChangeMode {
   const chosen = vscode.workspace.getConfiguration('icode').inspect<unknown>('edits')?.globalValue;
   return CHANGE_MODES.find((mode) => mode === chosen) ?? 'auto';
+}
+
+/** The effort the person chose, from their own settings only. Medium unless they chose High. */
+export function readEffort(): Effort {
+  const chosen = vscode.workspace.getConfiguration('icode').inspect<unknown>('effort')?.globalValue;
+  return EFFORTS.find((effort) => effort === chosen) ?? 'medium';
+}
+
+/** Keeps the effort the person chose in the panel, in their own settings. */
+export async function keepEffort(effort: Effort): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('icode')
+    .update('effort', effort, vscode.ConfigurationTarget.Global);
 }
 
 /** Keeps the mode the person chose in the panel, in their own settings. */
