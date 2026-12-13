@@ -80,12 +80,13 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
   );
   const log = options.log ?? (() => undefined);
   /**
-   * How much of the thinking requests ask for: its readable summary and
-   * its encrypted item, the item alone, or nothing. An account may be
-   * refused the summary, and a model that does not think refuses both; it
-   * is then asked for less from there on.
+   * The fields this model refused, each left out from then on: the readable
+   * summary of the thinking, the effort, and the encrypted item. An account
+   * may be refused the summary, a model may not take High, and a model that
+   * does not think refuses the summary and the item. Each is its own: a
+   * refusal of one keeps the others.
    */
-  let asks: Asks = 'all';
+  const refuses = { summary: false, effort: false, include: false };
   /** Noted with a conversation whose kept thinking the API no longer takes. */
   const noReplay = `${ADAPTER}|${baseURL}|no-replay`;
 
@@ -116,7 +117,17 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         texts.set(place, (texts.get(place) ?? '') + text);
       };
       try {
-        const send = (asked: Asks, input: OpenAI.Responses.ResponseInputItem[]) =>
+        /** What the next request carries, by what the model has not refused. */
+        const carries = () => ({
+          summary: !refuses.summary,
+          // Only High is sent: what the model does with nothing is its own default.
+          effort: request.effort === 'high' && !refuses.effort,
+          include: !refuses.include,
+        });
+        const send = (
+          carried: ReturnType<typeof carries>,
+          input: OpenAI.Responses.ResponseInputItem[],
+        ) =>
           client.responses.create(
             {
               model: options.model,
@@ -139,8 +150,15 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
               stream: true,
               // The conversation lives here, and no copy of it at the provider.
               store: false,
-              ...(asked === 'all' ? { reasoning: { summary: 'auto' as const } } : {}),
-              ...(asked === 'none' ? {} : { include: ['reasoning.encrypted_content' as const] }),
+              ...(carried.summary || carried.effort
+                ? {
+                    reasoning: {
+                      ...(carried.summary ? { summary: 'auto' as const } : {}),
+                      ...(carried.effort ? { effort: 'high' as const } : {}),
+                    },
+                  }
+                : {}),
+              ...(carried.include ? { include: ['reasoning.encrypted_content' as const] } : {}),
             },
             { signal: request.signal },
           );
@@ -148,18 +166,32 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         let replays = request.memory?.get(noReplay) === undefined;
         for (;;) {
           const { input, replayed } = toInput(request.messages, baseURL, options.model, replays);
+          const carried = carries();
           try {
-            events = await send(asks, input);
+            events = await send(carried, input);
             if (!replays) {
               request.memory?.set(noReplay, 'yes');
             }
             break;
           } catch (error) {
             const refusedField = refusedThinkingField(error);
-            if (refusedField !== undefined && asks !== 'none') {
-              // The summary goes first: the item is what the model goes on from.
-              asks = refusedField === 'reasoning' && asks === 'all' ? 'sealed' : 'none';
-              log(`the API refused a thinking field; from now on it is asked for: ${asks}`);
+            if (refusedField === 'effort' && carried.effort) {
+              refuses.effort = true;
+              log('the API refused the effort High for this model; it is sent from now on without');
+            } else if (refusedField === 'summary' && carried.summary) {
+              // Only the summary: the item is what the model goes on from.
+              refuses.summary = true;
+              log(
+                'the API refused the summary of the thinking; it is asked for from now on without',
+              );
+            } else if (refusedField === 'reasoning' && (carried.summary || carried.effort)) {
+              // The whole of reasoning, or a part of it this code does not send.
+              refuses.summary = true;
+              refuses.effort = true;
+              log('the API refused the reasoning field; it is sent from now on without');
+            } else if (refusedField === 'include' && carried.include) {
+              refuses.include = true;
+              log('the API refused the encrypted thinking; it is asked for from now on without');
             } else if (replayed && isRefusal(error)) {
               // Kept thinking is sealed for the account that received it. With
               // another key it is refused, and the conversation goes on without it.
@@ -472,21 +504,30 @@ function keptReasoning(
   return { type: 'reasoning', id, summary: lines, encrypted_content: content };
 }
 
-/** How much of the thinking a request asks for. */
-type Asks = 'all' | 'sealed' | 'none';
-
 /** Whether the API refused a request as it was written. */
 function isRefusal(error: unknown): error is InstanceType<typeof OpenAI.APIError> {
   return error instanceof OpenAI.APIError && (error.status as unknown) === 400;
 }
 
-/** The thinking field a request was refused for, if it was refused for one. */
-function refusedThinkingField(error: unknown): 'reasoning' | 'include' | undefined {
+/**
+ * The thinking field a request was refused for, by the field the refusal
+ * names, if it names one: the effort and the summary only by their exact
+ * names, any other part of reasoning as the whole of it.
+ */
+function refusedThinkingField(
+  error: unknown,
+): 'effort' | 'summary' | 'reasoning' | 'include' | undefined {
   const param: unknown = isRefusal(error) ? error.param : undefined;
   if (typeof param !== 'string') {
     return undefined;
   }
-  return param.startsWith('reasoning')
+  if (param === 'reasoning.effort') {
+    return 'effort';
+  }
+  if (param === 'reasoning.summary') {
+    return 'summary';
+  }
+  return param === 'reasoning' || param.startsWith('reasoning.')
     ? 'reasoning'
     : param.startsWith('include')
       ? 'include'

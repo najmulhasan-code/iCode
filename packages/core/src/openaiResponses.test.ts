@@ -379,6 +379,101 @@ describe('the OpenAI Responses adapter', () => {
     expect(lines).toHaveLength(1);
   });
 
+  describe('the effort the person chose', () => {
+    const refuse = (response: ServerResponse, param?: string): void => {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          error: { message: 'Unsupported value.', ...(param === undefined ? {} : { param }) },
+        }),
+      );
+    };
+    const choose = async (
+      model: ReturnType<typeof modelFor>,
+      effort: 'medium' | 'high',
+    ): Promise<ModelEvent[]> => {
+      const events: ModelEvent[] = [];
+      for await (const event of model.stream({
+        messages: [QUESTION],
+        signal: new AbortController().signal,
+        effort,
+      })) {
+        events.push(event);
+      }
+      return events;
+    };
+    const reasoningOf = (body: Body) => (body as { reasoning?: unknown }).reasoning;
+
+    it('sends High as asked, and nothing for the default, on a model that takes only High', async () => {
+      const api = await standIn((response, request) => {
+        const reasoning = reasoningOf(request.body) as { effort?: unknown } | undefined;
+        if (reasoning?.effort !== undefined && reasoning.effort !== 'high') {
+          refuse(response, 'reasoning.effort');
+        } else {
+          send(response, [words('ok'), completed]);
+        }
+      });
+      const model = modelFor(api.url);
+
+      await choose(model, 'high');
+      await choose(model, 'medium');
+
+      expect(reasoningOf(api.requests[0]?.body ?? {})).toEqual({ summary: 'auto', effort: 'high' });
+      expect(reasoningOf(api.requests[1]?.body ?? {})).toEqual({ summary: 'auto' });
+    });
+
+    it('is sent again once without High when High is refused, keeping the other fields, and from there on', async () => {
+      const api = await standIn((response, request) => {
+        const reasoning = reasoningOf(request.body) as { effort?: unknown } | undefined;
+        if (reasoning?.effort === undefined) {
+          send(response, [words('ok'), completed]);
+        } else {
+          refuse(response, 'reasoning.effort');
+        }
+      });
+      const model = modelFor(api.url);
+
+      expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
+      await choose(model, 'high');
+
+      expect(api.requests).toHaveLength(3);
+      for (const request of api.requests.slice(1)) {
+        expect(reasoningOf(request.body)).toEqual({ summary: 'auto' });
+        expect(request.body.include).toEqual(['reasoning.encrypted_content']);
+      }
+    });
+
+    it('is left out with the summary when the whole of reasoning is refused, keeping the item', async () => {
+      const api = await standIn((response, request) => {
+        if ('reasoning' in request.body) {
+          refuse(response, 'reasoning');
+        } else {
+          send(response, [words('ok'), completed]);
+        }
+      });
+
+      await choose(modelFor(api.url), 'high');
+
+      expect(api.requests).toHaveLength(2);
+      expect(api.requests[1]?.body).not.toHaveProperty('reasoning');
+      expect(api.requests[1]?.body.include).toEqual(['reasoning.encrypted_content']);
+    });
+
+    it.each([
+      ['names no field', undefined],
+      ['names another field', 'tools'],
+    ])('is not sent again after a refusal that %s', async (_name, param) => {
+      const api = await standIn((response) => {
+        refuse(response, param);
+      });
+
+      const failed = await choose(modelFor(api.url), 'high').catch((error: unknown) => error);
+
+      expect(api.requests).toHaveLength(1);
+      expect(failed).toBeInstanceOf(ModelError);
+    });
+  });
+
   it('sends a conversation again without its kept thinking when that is refused, and from there on', async () => {
     const api = await standIn((response, request) => {
       if (JSON.stringify(request.body.input).includes('sealed')) {
