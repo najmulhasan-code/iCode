@@ -111,3 +111,30 @@ export function isListModelsResult(value: unknown): value is ListModelsResult {
     (result.more === undefined || result.more === true)
   );
 }
+
+/**
+ * Request: the effort choices of the model in use. It changes nothing, and
+ * its answer is about the model set when it was asked. Asked again after a
+ * reply, since a model can refuse High during one.
+ */
+export const EFFORT_CHOICES_METHOD = 'model/effort';
+
+/**
+ * None; Medium and High; or the model's own default and High. A client
+ * shows the choice only when there is one.
+ */
+export const EFFORT_CHOICES = ['none', 'medium-high', 'default-high'] as const;
+
+export type EffortChoices = (typeof EFFORT_CHOICES)[number];
+
+export interface EffortChoicesResult {
+  readonly choices: EffortChoices;
+}
+
+export function isEffortChoicesResult(value: unknown): value is EffortChoicesResult {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const { choices } = value as Record<string, unknown>;
+  return typeof choices === 'string' && (EFFORT_CHOICES as readonly string[]).includes(choices);
+}

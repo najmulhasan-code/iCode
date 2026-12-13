@@ -311,6 +311,39 @@ describe('model/set', () => {
   });
 });
 
+describe('model/effort', () => {
+  const ask = (id: number) => ({ jsonrpc: '2.0', id, method: 'model/effort' });
+
+  it('tells the choices of the model in use, and none before a model is set or for one that has none', async () => {
+    const withChoices: Model = {
+      ...createFixedModel(['ok']),
+      effortChoices: () => Promise.resolve('medium-high'),
+    };
+    const failing: Model = {
+      ...createFixedModel(['ok']),
+      effortChoices: () => Promise.reject(new Error('the provider could not be asked')),
+    };
+    const made = [withChoices, createFixedModel(['ok']), failing];
+    const run = await exchange({ createModel: () => made.shift() ?? createFixedModel([]) }, [
+      INITIALIZE,
+      ask(2),
+      setModel(3, { provider: 'anthropic', apiKey: KEY }),
+      ask(4),
+      setModel(5, { provider: 'anthropic', apiKey: KEY }),
+      ask(6),
+      setModel(7, { provider: 'anthropic', apiKey: KEY }),
+      ask(8),
+    ]);
+
+    expect([2, 4, 6, 8].map((id) => run.response(id))).toEqual([
+      { jsonrpc: '2.0', id: 2, result: { choices: 'none' } },
+      { jsonrpc: '2.0', id: 4, result: { choices: 'medium-high' } },
+      { jsonrpc: '2.0', id: 6, result: { choices: 'none' } },
+      { jsonrpc: '2.0', id: 8, result: { choices: 'none' } },
+    ]);
+  });
+});
+
 describe('chat/send', () => {
   it('is refused until a model has been chosen', async () => {
     const run = await exchange(recordingFactory(), [INITIALIZE, CREATE, chat(2)]);

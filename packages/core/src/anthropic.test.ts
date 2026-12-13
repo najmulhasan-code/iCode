@@ -593,6 +593,24 @@ describe('the effort the person chose', () => {
     expect(memory.size).toBe(0);
   });
 
+  it('offers Medium and High where the model has levels, its default and High where it has a budget, and nothing otherwise', async () => {
+    const choicesFor = async (info: object | undefined): Promise<unknown> => {
+      const api = await standIn(reply, (response) => {
+        if (info === undefined) {
+          sendError(response, 404, 'not_found_error');
+        } else {
+          answer(response, info);
+        }
+      });
+      return modelFor(api.url, { model: 'model-a' }).effortChoices?.();
+    };
+
+    expect(await choicesFor(levels)).toBe('medium-high');
+    expect(await choicesFor(budgetOnly(64_000))).toBe('default-high');
+    expect(await choicesFor({})).toBe('none');
+    expect(await choicesFor(undefined)).toBe('none');
+  });
+
   it('sends nothing on a model the provider says nothing about', async () => {
     const api = await standIn(reply, (response) => {
       answer(response, {});

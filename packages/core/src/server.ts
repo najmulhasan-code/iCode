@@ -53,6 +53,8 @@ import {
   type RequestTiming,
   SET_MODEL_METHOD,
   LIST_MODELS_METHOD,
+  EFFORT_CHOICES_METHOD,
+  type EffortChoicesResult,
   type ListModelsParams,
   type ListModelsResult,
   isListModelsParams,
@@ -682,6 +684,18 @@ export async function serve(options: ServerOptions): Promise<void> {
       return;
     }
     void reply(request.id, {});
+  };
+
+  /**
+   * The effort choices of the model in use, as it was when asked: a model
+   * set meanwhile does not change the answer, and the client knows which
+   * model it asked about. Without a model there is no choice.
+   */
+  const effortChoices = async (request: RequestMessage): Promise<void> => {
+    const asked = model;
+    const choices = (await asked?.effortChoices?.().catch(() => 'none' as const)) ?? 'none';
+    const result: EffortChoicesResult = { choices };
+    await reply(request.id, result);
   };
 
   /** The list of models that is being asked for, when one is. */
@@ -1849,6 +1863,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === SET_MODEL_METHOD) {
       setModel(request);
+      return;
+    }
+    if (request.method === EFFORT_CHOICES_METHOD) {
+      const task: Promise<void> = effortChoices(request)
+        .catch((error: unknown) => {
+          closeConnection(error);
+        })
+        .finally(() => tasks.delete(task));
+      tasks.add(task);
       return;
     }
     if (request.method === LIST_MODELS_METHOD) {

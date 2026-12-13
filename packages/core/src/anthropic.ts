@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   type ChatMessage,
   type Effort,
+  type EffortChoices,
   type MessagePart,
   type Model,
   ModelError,
@@ -410,6 +411,13 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   };
 
   return {
+    async effortChoices(): Promise<EffortChoices> {
+      const answer = await describe().catch(() => undefined);
+      const plan = answer !== undefined && 'limits' in answer ? answer.effort.kind : 'none';
+      // Levels send Medium and High alike. A budget is sent for High only:
+      // the other choice sends nothing, which is the model's own default.
+      return plan === 'levels' ? 'medium-high' : plan === 'budget' ? 'default-high' : 'none';
+    },
     async limits(): Promise<ModelLimits> {
       const answer = await describe();
       if ('error' in answer) {

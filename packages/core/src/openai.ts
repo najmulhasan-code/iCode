@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import {
+  type EffortChoices,
   type Model,
   ModelError,
   type ModelErrorKind,
@@ -78,6 +79,9 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
   let refusesHigh = false;
 
   return {
+    effortChoices(): Promise<EffortChoices> {
+      return Promise.resolve(refusesHigh ? 'none' : 'default-high');
+    },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
       // Refused before anything is sent: the server would reject it, and

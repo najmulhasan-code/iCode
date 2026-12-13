@@ -432,9 +432,13 @@ describe('the OpenAI Responses adapter', () => {
         }
       });
       const model = modelFor(api.url);
+      expect(await model.effortChoices?.()).toBe('default-high');
 
       expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
       await choose(model, 'high');
+
+      // A model that refused High offers no choice.
+      expect(await model.effortChoices?.()).toBe('none');
 
       expect(api.requests).toHaveLength(3);
       for (const request of api.requests.slice(1)) {
