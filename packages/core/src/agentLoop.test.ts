@@ -107,7 +107,7 @@ describe('the standing instructions of a turn', () => {
 });
 
 describe('the effort of a turn', () => {
-  it('goes with every request to the model, and is left out when none was chosen', async () => {
+  it('goes with every request of the turn under one reply name, and is left out when none was chosen', async () => {
     const read = tool('read_file');
     const model = createScriptedModel([
       { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
@@ -121,6 +121,11 @@ describe('the effort of a turn', () => {
 
     expect(model.asked.map((asked) => asked.effort)).toEqual(['high', 'high', undefined]);
     expect(model.asked[2]).not.toHaveProperty('effort');
+    // The requests of one turn are one reply; another turn is another.
+    const [first, second, third] = model.asked.map((asked) => asked.reply);
+    expect(first).toEqual(expect.any(String));
+    expect(second).toBe(first);
+    expect(third).not.toBe(first);
   });
 });
 

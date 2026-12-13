@@ -94,6 +94,12 @@ export interface ModelRequest {
    */
   readonly effort?: Effort;
   /**
+   * Names the reply this request belongs to: every request of one reply,
+   * from the first to the last after tool results, carries the same name,
+   * and no other reply carries it. Left out, each request stands alone.
+   */
+  readonly reply?: string;
+  /**
    * Notes an adapter keeps about this conversation, such as a recovery it
    * must continue on later requests. They live with the conversation, so
    * they outlast the adapter and never affect another conversation.
