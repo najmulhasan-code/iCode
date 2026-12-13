@@ -184,7 +184,7 @@ export function stretchWords(
       skipped += 1;
       continue;
     }
-    const kind = KIND_OF[step.name] ?? 'other';
+    const kind = Object.hasOwn(KIND_OF, step.name) ? (KIND_OF[step.name] ?? 'other') : 'other';
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
     if (kind === 'other') {
       others.add(step.name);
