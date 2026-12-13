@@ -1,5 +1,6 @@
 import {
   type ChatMessage,
+  type Effort,
   type MessagePart,
   type Model,
   ModelError,
@@ -279,6 +280,8 @@ export interface TurnOptions {
   /** Aborted when the person stops the turn. */
   readonly signal: AbortSignal;
   readonly memory?: Map<string, string>;
+  /** The effort the person chose for the turn, the same in every request of it. */
+  readonly effort?: Effort;
   readonly bounds?: Partial<LoopBounds>;
   /** The most input tokens the model takes, when that is known. */
   readonly contextTokens?: number;
@@ -496,6 +499,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           signal: request.signal,
           ...(definitions.length === 0 ? {} : { tools: definitions }),
           ...(options.memory === undefined ? {} : { memory: options.memory }),
+          ...(options.effort === undefined ? {} : { effort: options.effort }),
         });
         events = stream[Symbol.asyncIterator]();
         // Once the turn is stopped the provider is not asked for anything more.

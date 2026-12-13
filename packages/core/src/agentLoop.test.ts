@@ -106,6 +106,24 @@ describe('the standing instructions of a turn', () => {
   });
 });
 
+describe('the effort of a turn', () => {
+  it('goes with every request to the model, and is left out when none was chosen', async () => {
+    const read = tool('read_file');
+    const model = createScriptedModel([
+      { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+      { steps: [{ text: 'Done.' }] },
+      { steps: [{ text: 'Hello.' }] },
+    ]);
+    const signal = new AbortController().signal;
+
+    await runTurn({ model, tools: [read], effort: 'high', messages: [QUESTION], signal });
+    await runTurn({ model, tools: [], messages: [QUESTION], signal });
+
+    expect(model.asked.map((asked) => asked.effort)).toEqual(['high', 'high', undefined]);
+    expect(model.asked[2]).not.toHaveProperty('effort');
+  });
+});
+
 describe('a turn with tools', () => {
   it('runs what the model asks for, sends the result back, and goes on until the model is done', async () => {
     const read = tool('read_file', { run: () => Promise.resolve({ content: '1: x' }) });

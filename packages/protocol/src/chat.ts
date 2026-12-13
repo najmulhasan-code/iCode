@@ -95,6 +95,12 @@ export interface ChatSendParams {
    * reports is the time the person waited. Left out, it counts as nothing.
    */
   readonly waitedMs?: number;
+  /**
+   * How much work the person chose for this message: `medium`, the default,
+   * or `high`. The core sends it only to a model that says it takes it.
+   * Left out, or any other value, the request is made as without a choice.
+   */
+  readonly effort?: 'medium' | 'high';
 }
 
 /**
@@ -974,6 +980,12 @@ export const MAX_WAITED_MS = 600_000;
 export function readWaitedMs(params: unknown): number {
   const waited = isRecord(params) ? params.waitedMs : undefined;
   return isCount(waited) ? Math.min(waited, MAX_WAITED_MS) : 0;
+}
+
+/** The effort a send asks for, when it names one the core knows. */
+export function readEffort(params: unknown): 'medium' | 'high' | undefined {
+  const effort = isRecord(params) ? params.effort : undefined;
+  return effort === 'medium' || effort === 'high' ? effort : undefined;
 }
 
 /** Reads what the core measured about a request from an answer or from the data of a failure. */

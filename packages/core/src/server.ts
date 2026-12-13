@@ -71,6 +71,7 @@ import {
   isChatsListParams,
   isChatsOpenParams,
   readWaitedMs,
+  readEffort,
   wholeChange,
   wholeCommand,
   isInitializeParams,
@@ -107,6 +108,7 @@ import { shownReason } from './modelErrors.js';
 import type { TurnChanges } from './turnChanges.js';
 import {
   type ChatMessage,
+  type Effort,
   type Model,
   ModelConfigError,
   ModelError,
@@ -1031,6 +1033,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     model: Model,
     conversation: Conversation,
     waitedMs: number,
+    effort: Effort | undefined,
   ): Promise<void> => {
     const started = elapsed();
     // Rounded down, like a timer: a time is never told longer than it was.
@@ -1385,6 +1388,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         signal: controller.signal,
         memory: conversation.memory,
         unsettled: conversation.unsettled,
+        ...(effort === undefined ? {} : { effort }),
         ...(contextTokens === undefined ? {} : { contextTokens }),
         ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
         onEvent,
@@ -1954,6 +1958,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       model,
       conversation,
       readWaitedMs(request.params),
+      readEffort(request.params),
     )
       .catch((error: unknown) => {
         closeConnection(error);
