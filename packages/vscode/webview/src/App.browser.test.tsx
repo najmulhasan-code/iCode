@@ -1446,6 +1446,19 @@ describe('a question about a command', () => {
     await expect.element(row).toHaveFocus();
   });
 
+  it('is said once by the status line, which does not say that iCode works again once it is answered', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const status = page.getByRole('status').first();
+    await expect.element(status).toHaveTextContent('iCode is working');
+    store.receive({ type: 'tool', id, ...allowable });
+    await expect.element(status).toHaveTextContent('Wants to run a command');
+
+    // The command was answered and now runs.
+    store.receive({ type: 'tool', id, ...allowable, waiting: false });
+    await expect.poll(() => status.element().textContent).toBe('');
+  });
+
   it('offers no way to allow for good a command that is asked about every time', async () => {
     const { ask, store } = await open();
     const id = await ask('Push');
