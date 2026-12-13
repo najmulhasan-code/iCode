@@ -466,3 +466,77 @@ describe('OpenAI-compatible adapter', () => {
     });
   });
 });
+
+describe('the effort the person chose', () => {
+  const choose = async (model: Model, effort: 'medium' | 'high'): Promise<ModelEvent[]> => {
+    const events: ModelEvent[] = [];
+    for await (const event of model.stream({
+      messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
+      signal: new AbortController().signal,
+      effort,
+    })) {
+      events.push(event);
+    }
+    return events;
+  };
+
+  it('sends High in the standard field, and nothing for the default', async () => {
+    const api = await standIn((response) => {
+      sendReply(response, ['ok'], 'stop');
+    });
+    const model = modelFor(api.url);
+
+    await choose(model, 'high');
+    await choose(model, 'medium');
+
+    expect(api.requests[0]?.body.reasoning_effort).toBe('high');
+    expect(api.requests[1]?.body).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('is sent once more without High when a request with it is refused, and High is not sent again', async () => {
+    const api = await standIn((response, request) => {
+      if ('reasoning_effort' in request.body) {
+        sendError(response, 400, { message: 'unknown field' });
+      } else {
+        sendReply(response, ['ok'], 'stop');
+      }
+    });
+    const model = modelFor(api.url);
+
+    expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
+    await choose(model, 'high');
+
+    expect(api.requests.map((request) => 'reasoning_effort' in request.body)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('keeps High when the request without it is refused too, and reports that refusal', async () => {
+    const api = await standIn((response) => {
+      sendError(response, 400, { message: 'bad request' });
+    });
+    const model = modelFor(api.url);
+
+    await expect(choose(model, 'high')).rejects.toMatchObject({ kind: 'invalid_request' });
+    await choose(model, 'high').catch(() => undefined);
+
+    expect(api.requests.map((request) => 'reasoning_effort' in request.body)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  it('is not sent again for a failure that is not a refusal', async () => {
+    const api = await standIn((response) => {
+      sendError(response, 401, { message: 'bad key' });
+    });
+
+    await expect(choose(modelFor(api.url), 'high')).rejects.toBeDefined();
+
+    expect(api.requests).toHaveLength(1);
+  });
+});
