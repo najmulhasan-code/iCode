@@ -653,3 +653,45 @@ describe('taking the changes of a turn back', () => {
     expect(states(await back(changes, 't1'))).toEqual(['restored', 'removed']);
   });
 });
+
+describe('what a turn kept in memory, for a review', () => {
+  it('gives each file as it was before the turn, and refuses any other', async () => {
+    const { root, changes, read, edit, create } = await project({ 'src/a.ts': 'one\n' });
+    await read('src/a.ts');
+    changes.begin('t1');
+    await edit('src/a.ts', 'one', 'ONE');
+    await create('src/new.ts', 'new\n');
+    changes.end();
+
+    const review = changes.review('t1');
+    if (typeof review === 'string') {
+      throw new Error(review);
+    }
+    expect(review.files).toStrictEqual([
+      { folder: root, path: 'src/a.ts', before: { state: 'file', size: 4, text: true } },
+      { folder: root, path: 'src/new.ts', before: { state: 'absent' } },
+    ]);
+    expect(review.more).toBe(0);
+    const before = changes.beforeOf('t1', review.stamp, root, 'src/a.ts');
+    expect(Buffer.from(before as Uint8Array).toString()).toBe('one\n');
+    expect(changes.beforeOf('t1', review.stamp, root, 'src/other.ts')).toStrictEqual({
+      why: 'it is not a file this message changed',
+    });
+    expect(changes.beforeOf('t1', 'another', root, 'src/a.ts')).toBe('out-of-date');
+    expect(changes.beforeOf('t2', review.stamp, root, 'src/a.ts')).toBe('nothing-kept');
+  });
+
+  it('says what it held before was not kept, and never that it was not there', async () => {
+    const { changes, read, edit } = await project({ 'src/a.ts': 'one\n' }, 2);
+    await read('src/a.ts');
+    changes.begin('t1');
+    await edit('src/a.ts', 'one', 'ONE');
+    changes.end();
+
+    const review = changes.review('t1');
+    expect(typeof review === 'string' ? review : review.files[0]?.before).toStrictEqual({
+      state: 'unavailable',
+      why: 'what it held before was too large to keep',
+    });
+  });
+});

@@ -1,10 +1,27 @@
-import { MAX_UNDONE_FILES } from '@icode/protocol';
+import {
+  MAX_REVIEW_FILES,
+  MAX_REVIEW_FILE_BYTES,
+  MAX_UNDONE_FILES,
+  type ReviewBefore,
+} from '@icode/protocol';
 import { randomBytes } from 'node:crypto';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
-import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore } from './snapshotStore.js';
+import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore, isLeftOut } from './snapshotStore.js';
 import { TurnChanges, type UndoneFile } from './turnChanges.js';
+import {
+  type BeforeBytes,
+  type KeptReview,
+  LEFT_OUT_BEFORE,
+  MAX_REVIEW_BYTES,
+  NAME_NOT_READ,
+  NOT_A_FILE,
+  NOT_KEPT_BEFORE,
+  NOT_OF_TURN,
+  TOO_LARGE_TO_SHOW,
+  beforeOfBytes,
+} from './turnReview.js';
 import { type WriteRecord, writeKey } from './writeRecord.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
@@ -41,7 +58,10 @@ export interface SnapshotFolder {
   readonly root: string;
   /** The folder as the client gave it. */
   readonly folder: string;
-  readonly store: Pick<SnapshotStore, 'take' | 'changed' | 'restore' | 'covers' | 'holds' | 'idOf'>;
+  readonly store: Pick<
+    SnapshotStore,
+    'take' | 'changed' | 'restore' | 'covers' | 'holds' | 'idOf' | 'entriesAt' | 'contentsOf'
+  >;
 }
 
 /** How many turns of a conversation are kept. */
@@ -625,6 +645,125 @@ export class SnapshotChanges implements ChangeRecorder {
         })),
       ),
     };
+  }
+
+  /**
+   * What each path kept of a turn held before it, for a review: by folder,
+   * and by path in each, up to the most one review names. A path is
+   * looked up by its exact name in the snapshot from before; what that
+   * snapshot left out, or holds as no plain file, is unavailable, and never
+   * taken for absent. Nothing is changed.
+   */
+  async review(turn: string): Promise<KeptReview | 'running' | 'nothing-kept'> {
+    if (this.#memory.keeps(turn)) {
+      return this.#running === undefined ? this.#memory.review(turn) : 'running';
+    }
+    return alone(async () => {
+      const kept = await this.#keptOf(turn);
+      if (typeof kept === 'string') {
+        return kept;
+      }
+      const stamp = kept.stamp;
+      const files: KeptReview['files'][number][] = [];
+      const budget = { left: MAX_REVIEW_BYTES };
+      let more = 0;
+      for (const [at, { folder, store }] of this.#folders.entries()) {
+        const all = [...(kept.paths[at] ?? [])].sort();
+        const room = Math.max(0, MAX_REVIEW_FILES - files.length);
+        more += Math.max(0, all.length - room);
+        const paths = all.slice(0, room);
+        const before = kept.before[at];
+        if (paths.length === 0) {
+          continue;
+        }
+        const seen = before === undefined ? undefined : await store.entriesAt(before, paths);
+        // Read once here to say whether each reads as text, within the
+        // bytes one review shows.
+        const wanted = [...(seen?.values() ?? [])].flatMap((entry) =>
+          entry.kind === 'file' && entry.size <= MAX_REVIEW_FILE_BYTES ? [entry.id] : [],
+        );
+        const contents = await store.contentsOf(wanted);
+        for (const path of paths) {
+          const entry = seen?.get(path);
+          const bytes = entry?.kind === 'file' ? contents.get(entry.id) : undefined;
+          const side: ReviewBefore =
+            before === undefined || path.includes('\ufffd')
+              ? { state: 'unavailable', why: NAME_NOT_READ }
+              : isLeftOut(path, before.leftOut)
+                ? { state: 'unavailable', why: LEFT_OUT_BEFORE }
+                : entry === undefined || entry.kind === 'absent'
+                  ? { state: 'absent' }
+                  : entry.kind === 'other'
+                    ? { state: 'unavailable', why: NOT_A_FILE }
+                    : entry.size > MAX_REVIEW_FILE_BYTES
+                      ? { state: 'unavailable', why: TOO_LARGE_TO_SHOW }
+                      : bytes === undefined
+                        ? { state: 'unavailable', why: NOT_KEPT_BEFORE }
+                        : beforeOfBytes(bytes, budget);
+          files.push({
+            folder,
+            path,
+            ...(kept.uncertain[at]?.has(path) === true ? { uncertain: true as const } : {}),
+            before: side,
+          });
+        }
+      }
+      return { stamp, files, more };
+    });
+  }
+
+  /**
+   * The bytes one path kept of a turn held before it, by the same rules as
+   * `review`. Only a path of the turn's list under that stamp is read, and
+   * only the content the snapshot from before holds at its exact name.
+   * Nothing is changed.
+   */
+  async beforeOf(turn: string, stamp: string, folder: string, path: string): Promise<BeforeBytes> {
+    if (this.#memory.keeps(turn)) {
+      return this.#running === undefined
+        ? this.#memory.beforeOf(turn, stamp, folder, path)
+        : 'running';
+    }
+    // One at a time with taking a turn back: the list cannot change meanwhile.
+    return alone(async () => {
+      const kept = await this.#keptOf(turn);
+      if (typeof kept === 'string') {
+        return kept;
+      }
+      if (kept.stamp !== stamp) {
+        return 'out-of-date';
+      }
+      const at = this.#folders.findIndex(
+        (one, index) => one.folder === folder && kept.paths[index]?.has(path) === true,
+      );
+      const store = this.#folders[at]?.store;
+      const before = kept.before[at];
+      if (at < 0 || store === undefined) {
+        return { why: NOT_OF_TURN };
+      }
+      if (before === undefined || path.includes('\ufffd')) {
+        return { why: NAME_NOT_READ };
+      }
+      if (isLeftOut(path, before.leftOut)) {
+        return { why: LEFT_OUT_BEFORE };
+      }
+      const entry = (await store.entriesAt(before, [path])).get(path);
+      if (entry?.kind !== 'file') {
+        return { why: entry?.kind === 'other' ? NOT_A_FILE : NOT_KEPT_BEFORE };
+      }
+      if (entry.size > MAX_REVIEW_FILE_BYTES) {
+        return { why: TOO_LARGE_TO_SHOW };
+      }
+      const bytes = (await store.contentsOf([entry.id])).get(entry.id);
+      // Looked at again: a turn that began or let this one go meanwhile wins.
+      if (this.#running !== undefined) {
+        return 'running';
+      }
+      if (this.#kept.get(turn) !== kept || kept.stamp !== stamp) {
+        return 'out-of-date';
+      }
+      return bytes ?? { why: NOT_KEPT_BEFORE };
+    });
   }
 
   /**

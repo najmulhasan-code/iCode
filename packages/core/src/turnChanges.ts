@@ -1,3 +1,4 @@
+import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES } from '@icode/protocol';
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, unlink } from 'node:fs/promises';
@@ -11,6 +12,15 @@ import {
   readForChange,
 } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
+import {
+  type BeforeBytes,
+  type KeptReview,
+  MAX_REVIEW_BYTES,
+  NOT_KEPT_BEFORE,
+  NOT_OF_TURN,
+  TOO_LARGE_TO_SHOW,
+  beforeOfBytes,
+} from './turnReview.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back: for each file the turn changed, what it held before the turn, and
@@ -230,6 +240,62 @@ export class TurnChanges implements ChangeRecorder {
       stamp: kept.stamp,
       files: [...kept.files.values()].map(({ folder, path }) => ({ folder, path })),
     };
+  }
+
+  /**
+   * What each file kept of a turn held before it, for a review, up to the
+   * most one review names. Nothing is changed.
+   */
+  review(turn: string): KeptReview | 'running' | 'nothing-kept' {
+    if (this.#running !== undefined) {
+      return 'running';
+    }
+    const kept = this.#kept;
+    if (kept?.turn !== turn) {
+      return 'nothing-kept';
+    }
+    // By folder, and by path in each, as the snapshots give them.
+    const order = (one: string, other: string): number => (one < other ? -1 : one > other ? 1 : 0);
+    const all = [...kept.files.values()].sort(
+      (one, other) => order(one.folder, other.folder) || order(one.path, other.path),
+    );
+    const budget = { left: MAX_REVIEW_BYTES };
+    return {
+      stamp: kept.stamp,
+      files: all.slice(0, MAX_REVIEW_FILES).map(({ folder, path, existed, before, broken }) => ({
+        folder,
+        path,
+        before: !existed
+          ? { state: 'absent' as const }
+          : before === undefined
+            ? { state: 'unavailable' as const, why: broken ?? NOT_KEPT_BEFORE }
+            : beforeOfBytes(before, budget),
+      })),
+      more: Math.max(0, all.length - MAX_REVIEW_FILES),
+    };
+  }
+
+  /** The bytes one file kept of a turn held before it. Nothing is changed. */
+  beforeOf(turn: string, stamp: string, folder: string, path: string): BeforeBytes {
+    if (this.#running !== undefined) {
+      return 'running';
+    }
+    const kept = this.#kept;
+    if (kept?.turn !== turn) {
+      return 'nothing-kept';
+    }
+    if (kept.stamp !== stamp) {
+      return 'out-of-date';
+    }
+    // Kept by the real path: found by the folder and path the client names.
+    const file = [...kept.files.values()].find((one) => one.folder === folder && one.path === path);
+    if (file === undefined) {
+      return { why: NOT_OF_TURN };
+    }
+    if (!file.existed || file.before === undefined) {
+      return { why: file.broken ?? NOT_KEPT_BEFORE };
+    }
+    return file.before.length > MAX_REVIEW_FILE_BYTES ? { why: TOO_LARGE_TO_SHOW } : file.before;
   }
 
   /**
