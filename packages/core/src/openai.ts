@@ -43,6 +43,8 @@ export interface OpenAICompatibleModelOptions {
    * Turn it off for a server that rejects the `stream_options` field.
    */
   readonly reportUsage?: boolean;
+  /** Writes a line to the core's log. Never given content from a reply. */
+  readonly log?: (text: string) => void;
 }
 
 /**
@@ -68,6 +70,13 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       }),
   );
 
+  /**
+   * Whether the server refused the effort High for this model: a request
+   * that carried it was refused, and the same request without it was
+   * answered. It is not sent again from then on.
+   */
+  let refusesHigh = false;
+
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
@@ -85,37 +94,58 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       let finishReason: string | undefined;
       let refused = false;
       try {
-        const chunks = await client.chat.completions.create(
-          {
-            model: options.model,
-            // This API takes text and tool calls; provider blocks from another
-            // adapter are left out.
-            messages: [
-              // The standing instructions come first, as this API takes them.
-              ...(request.system === undefined || request.system === ''
-                ? []
-                : [{ role: 'system' as const, content: request.system }]),
-              ...toChatMessages(request.messages),
-            ],
-            // In the order given, which stays the same from request to request.
-            ...(offered.length === 0
-              ? {}
-              : {
-                  tools: offered.map((tool) => ({
-                    type: 'function' as const,
-                    function: {
-                      name: tool.name,
-                      description: tool.description,
-                      parameters: tool.inputSchema,
-                    },
-                  })),
-                }),
-            stream: true,
-            // Without this the token counts are left out of a streamed reply.
-            ...(options.reportUsage === false ? {} : { stream_options: { include_usage: true } }),
-          },
-          { signal: request.signal },
-        );
+        const send = (high: boolean) =>
+          client.chat.completions.create(
+            {
+              model: options.model,
+              // This API takes text and tool calls; provider blocks from another
+              // adapter are left out.
+              messages: [
+                // The standing instructions come first, as this API takes them.
+                ...(request.system === undefined || request.system === ''
+                  ? []
+                  : [{ role: 'system' as const, content: request.system }]),
+                ...toChatMessages(request.messages),
+              ],
+              // In the order given, which stays the same from request to request.
+              ...(offered.length === 0
+                ? {}
+                : {
+                    tools: offered.map((tool) => ({
+                      type: 'function' as const,
+                      function: {
+                        name: tool.name,
+                        description: tool.description,
+                        parameters: tool.inputSchema,
+                      },
+                    })),
+                  }),
+              stream: true,
+              // Without this the token counts are left out of a streamed reply.
+              ...(options.reportUsage === false ? {} : { stream_options: { include_usage: true } }),
+              // Only High is sent, in the standard field: what a model does
+              // with nothing is its own default.
+              ...(high ? { reasoning_effort: 'high' as const } : {}),
+            },
+            { signal: request.signal },
+          );
+        const high = request.effort === 'high' && !refusesHigh;
+        let chunks: Awaited<ReturnType<typeof send>>;
+        try {
+          chunks = await send(high);
+        } catch (error) {
+          // Servers say in their own ways that they do not take the field,
+          // so a refusal of a request that carried it is sent once more
+          // without. Only when that one is answered was the field the cause.
+          if (!high || !isRefusal(error) || request.signal.aborted) {
+            throw error;
+          }
+          chunks = await send(false);
+          refusesHigh = true;
+          options.log?.(
+            'the server refused the effort High for this model; it is sent from now on without',
+          );
+        }
         for await (const chunk of chunks) {
           // Servers differ in what they leave out, so every field is read defensively.
           const loose = chunk as LooseChunk;
@@ -370,6 +400,15 @@ export function toolCallIds(): {
     return id;
   };
   return { ids, idOf };
+}
+
+/**
+ * A request the server refused as it was asked: 400, or 422, which servers
+ * that check every field use for one they do not know.
+ */
+function isRefusal(error: unknown): boolean {
+  const status: unknown = error instanceof OpenAI.APIError ? error.status : undefined;
+  return status === 400 || status === 422;
 }
 
 /**

@@ -50,7 +50,7 @@ function createModel(params: SetModelParams): Model {
   if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
     return createOpenAIResponsesModel({ ...shared, model: params.model, log: writeLog });
   }
-  return createOpenAICompatibleModel({ ...shared, model: params.model });
+  return createOpenAICompatibleModel({ ...shared, model: params.model, log: writeLog });
 }
 
 /**
