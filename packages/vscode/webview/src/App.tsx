@@ -481,6 +481,8 @@ export function Reply({
   shownRef: (element: HTMLElement | null) => void;
 }): ReactNode {
   const live = startedAt !== undefined;
+  // While a reply is written, the changes of earlier replies are not reviewed.
+  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
   const ordered: readonly ReplyPart[] =
     parts !== undefined && usedTools(parts) ? parts : text === '' ? [] : [{ kind: 'text', text }];
   const blocks = stretchesOf(ordered, thinking);
@@ -539,6 +541,10 @@ export function Reply({
       {changes !== undefined && (
         <ChangesLine
           changes={changes}
+          busy={busy}
+          onReview={() => {
+            store.review(changes.key);
+          }}
           onDiscard={() => {
             store.discard(changes.key);
           }}
@@ -834,11 +840,16 @@ function ToolStepLine({
  */
 function ChangesLine({
   changes,
+  busy,
+  onReview,
   onDiscard,
   onConfirm,
   onCancel,
 }: {
   changes: ChangesNote;
+  /** A reply is being written in the chat. */
+  busy: boolean;
+  onReview: () => void;
   onDiscard: () => void;
   onConfirm: (uncertain: boolean) => void;
   onCancel: () => void;
@@ -855,6 +866,21 @@ function ChangesLine({
       <div className="flex items-center gap-1.5">
         <Icon name="diff" className="text-[12px]" />
         <span>{words}</span>
+        {changes.state !== 'discarded' &&
+          changes.final !== true &&
+          changes.asking === undefined &&
+          !busy && (
+            // An icon with the word: an icon alone does not say this.
+            <button
+              type="button"
+              title="Review: each file before this message beside what it is now"
+              onClick={onReview}
+              className="text-button flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+            >
+              <Icon name="diff-multiple" className="text-[12px]" />
+              Review
+            </button>
+          )}
         {changes.state !== 'discarded' &&
           changes.final !== true &&
           changes.asking === undefined && (

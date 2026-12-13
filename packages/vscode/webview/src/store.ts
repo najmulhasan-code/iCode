@@ -435,6 +435,14 @@ export class ChatStore {
     }
   }
 
+  /** The person asked to see what a reply changed, each file before beside now, in the editor. */
+  review(key: number): void {
+    const { chatKey, pending } = this.#state;
+    if (chatKey !== null && pending === null) {
+      this.#post({ type: 'review', chat: chatKey, key });
+    }
+  }
+
   /** The person asked to discard what a reply changed in the files. They are shown the files first. */
   discard(key: number): void {
     const { chatKey, pending } = this.#state;

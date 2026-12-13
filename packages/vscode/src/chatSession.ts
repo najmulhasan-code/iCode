@@ -11,7 +11,13 @@ import {
   CHAT_TOOL_METHOD,
   isChatSavedParams,
   CHAT_CLOSE_METHOD,
+  CHAT_TURN_FILE_METHOD,
+  CHAT_TURN_REVIEW_METHOD,
   CHAT_UNDO_FILES_METHOD,
+  type ChatTurnFileParams,
+  type ChatTurnReviewResult,
+  isChatTurnFileResult,
+  isChatTurnReviewResult,
   CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
@@ -80,6 +86,8 @@ export class ChatError extends Error {
   notSaved: NotSavedReason | undefined;
   /** The project rules the model was given, when the core said so. */
   rules: RulesInUse | undefined;
+  /** The code of the core's error answer, when the failure was one. */
+  code: number | undefined;
 
   constructor(message: string, timing: Partial<RequestTiming> = {}) {
     super(message);
@@ -300,7 +308,12 @@ function toChatError(error: unknown): ChatError {
     }
     // Other error answers carry messages written in the core, which are safe to
     // show, and what the core measured when the request had reached a model.
-    return withChanges(new ChatError(error.message, readRequestTiming(error.data)), error.data);
+    const failed = withChanges(
+      new ChatError(error.message, readRequestTiming(error.data)),
+      error.data,
+    );
+    failed.code = error.code;
+    return failed;
   }
   return new ChatError(error instanceof Error ? error.message : 'The request failed.');
 }
@@ -849,6 +862,61 @@ export class ChatSession {
         throw new ChatError('The core did not say what became of the files.');
       }
       return undone;
+    } catch (error) {
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Asks the core what each file kept of a turn was before it and is now,
+   * to show the changes side by side. Nothing is changed by asking.
+   *
+   * @throws ChatError when a reply is being written, the core that knew the
+   *   turn has stopped since, or the core keeps nothing of the turn.
+   */
+  async review(turn: TurnRef): Promise<ChatTurnReviewResult> {
+    try {
+      const session = await this.#sessionOf(turn);
+      const about: ChatUndoFilesParams = {
+        conversationId: turn.conversationId,
+        requestId: turn.requestId,
+      };
+      const review = await session.connection.request(CHAT_TURN_REVIEW_METHOD, about);
+      if (!isChatTurnReviewResult(review)) {
+        throw new ChatError('The core did not say what the reply changed.');
+      }
+      return review;
+    } catch (error) {
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Asks the core what one file of a turn held before it, as `review`
+   * named it under `checkpoint`.
+   *
+   * @throws ChatError as `review` does, and when the file is not given.
+   */
+  async turnFile(
+    turn: TurnRef,
+    checkpoint: string,
+    root: string,
+    path: string,
+  ): Promise<Uint8Array> {
+    try {
+      const session = await this.#sessionOf(turn);
+      const params: ChatTurnFileParams = {
+        conversationId: turn.conversationId,
+        requestId: turn.requestId,
+        checkpoint,
+        root,
+        path,
+      };
+      const file = await session.connection.request(CHAT_TURN_FILE_METHOD, params);
+      if (!isChatTurnFileResult(file)) {
+        throw new ChatError('The core did not give what the file held before.');
+      }
+      return Buffer.from(file.content, 'base64');
     } catch (error) {
       throw toChatError(error);
     }

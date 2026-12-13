@@ -1,7 +1,9 @@
 import {
   type ApprovalAnswer,
   type ChangedByTurn,
+  type ChatTurnReviewResult,
   type ChatUndoFilesResult,
+  CoreErrorCode,
   type ChatUndoResult,
   type ChatsListResult,
   type ChatsOpenResult,
@@ -69,6 +71,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
+import { planReview } from './reviewPlan';
 import { rulesLine } from './rulesLine';
 import { chatEntriesOf, notSavedWords } from './savedChats';
 
@@ -109,6 +112,10 @@ export interface ChatBackend {
   close?(conversation: ConversationRef): Promise<void>;
   /** Says which files are kept of a turn. Changes nothing. */
   discardFiles?(turn: TurnRef): Promise<ChatUndoFilesResult>;
+  /** Says what each file kept of a turn was before it and is now. Changes nothing. */
+  review?(turn: TurnRef): Promise<ChatTurnReviewResult>;
+  /** What one file of a turn held before it, as `review` named it under `checkpoint`. */
+  turnFile?(turn: TurnRef, checkpoint: string, root: string, path: string): Promise<Uint8Array>;
   /**
    * Puts back the files of a turn that `kept` lists, and says what became
    * of each. Those that changed while a command ran only with `uncertain`.
@@ -176,6 +183,10 @@ export interface PanelActions {
   openFile?(root: string, path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
+  /** Shows files as they were before a reply beside what they are now, in the editor. */
+  showChanges?(review: ShownReview): Promise<void>;
+  /** Lets go of the earlier files of a conversation's reviews: none is read from then on. */
+  endReviews?(owner: string): void;
   /** Brings forward the place of a page, or the side view when no page is named. */
   reveal?(port: PanelPort | undefined): void;
   /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
@@ -220,6 +231,25 @@ export interface PanelActions {
     /** The person left the list. */
     close(): void;
   };
+}
+
+/** What a review of a reply's changes shows in the editor. */
+export interface ShownReview {
+  readonly title: string;
+  /** The conversation of the reply. */
+  readonly owner: string;
+  readonly files: readonly {
+    readonly root: string;
+    readonly path: string;
+    readonly name: string;
+    /** What it held before the reply, when it was there. */
+    readonly before:
+      { readonly size: number; readonly read: () => Promise<Uint8Array> } | undefined;
+    /** Whether it is there now. */
+    readonly now: boolean;
+  }[];
+  /** Told when a file could not be shown after all, with a line for the person. */
+  readonly failed: (line: string) => void;
 }
 
 /** The effort the person chose, kept in their settings. */
@@ -1029,6 +1059,8 @@ export class ChatPanelController {
       this.#actions?.models?.close();
     } else if (message.type === 'discard' && typeof message.key === 'number') {
       void this.#askDiscard(page, message.chat, message.key);
+    } else if (message.type === 'review' && typeof message.key === 'number') {
+      void this.#review(page, message.chat, message.key);
     } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
       void this.#confirmDiscard(page, message.chat, message.key, message.uncertain === true);
     } else if (message.type === 'discardCancel' && typeof message.key === 'number') {
@@ -1282,6 +1314,113 @@ export class ChatPanelController {
     this.#renote(record, key, (now) => ({ ...now, asking: question }));
   }
 
+  /**
+   * Reviews the changes of the latest reply of the side view's chat that
+   * still has them, as its Review button does. For the extension's own tests.
+   */
+  async reviewLatest(): Promise<void> {
+    const page = this.#side.page;
+    const record = this.#side.current;
+    const key = Math.max(...record.turns.keys());
+    if (page !== undefined && Number.isFinite(key)) {
+      await this.#review(page, record.key, key);
+    }
+  }
+
+  /** Adds a line to the note of a reply's changes, unless the note ends with it already. */
+  #addNote(record: ChatRecord, key: number, line: string): void {
+    this.#renote(record, key, (now) => {
+      const said = now.note;
+      const note = said === undefined || said.endsWith(line) ? (said ?? line) : `${said}\n${line}`;
+      return { ...now, note };
+    });
+  }
+
+  /**
+   * The person asked to see what a reply changed, each file before the
+   * reply beside what it is now, in the editor. The engine is asked what
+   * each file was and is; what cannot be shown is named in the note. When
+   * the engine keeps nothing of the reply any more, nothing can be
+   * reviewed or discarded, and the note says so for good.
+   */
+  async #review(page: PageState, chat: unknown, key: number): Promise<void> {
+    const found = this.#discardable(page, chat, key);
+    const backend = this.#chat;
+    const actions = this.#actions;
+    if (
+      found === undefined ||
+      backend.review === undefined ||
+      backend.turnFile === undefined ||
+      actions?.showChanges === undefined ||
+      found.record.asked.has(key)
+    ) {
+      return;
+    }
+    const { record, turn } = found;
+    let result: ChatTurnReviewResult;
+    try {
+      result = await backend.review(turn);
+    } catch (error) {
+      if (error instanceof ChatError && error.code === CoreErrorCode.NothingToUndo) {
+        record.turns.delete(key);
+        record.left.delete(key);
+        this.#renote(record, key, (now) => ({
+          ...settled(now),
+          note: 'iCode no longer keeps what this reply changed, so it cannot be shown or put back.',
+          final: true,
+        }));
+      } else {
+        this.#addNote(
+          record,
+          key,
+          error instanceof Error ? error.message : 'The changes could not be shown.',
+        );
+      }
+      return;
+    }
+    // Looked at again: a reply, a switch or a discard may have begun meanwhile.
+    if (this.#discardable(page, chat, key)?.turn !== turn) {
+      return;
+    }
+    const plan = planReview(result, (root, path) => this.#changes?.unsaved(root, path) ?? false);
+    if (plan.skipped.length > 0) {
+      this.#addNote(
+        record,
+        key,
+        `${plan.rows.length === 0 ? 'Nothing of this reply can be shown side by side' : 'Not shown'}:\n${plan.skipped.join('\n')}`,
+      );
+    }
+    if (plan.rows.length === 0) {
+      return;
+    }
+    try {
+      await actions.showChanges({
+        title: 'Changes of this message',
+        owner: turn.conversationId,
+        files: plan.rows.map((row) => ({
+          root: row.root,
+          path: row.path,
+          name: row.name,
+          now: row.now,
+          before:
+            row.before === undefined
+              ? undefined
+              : {
+                  size: row.before,
+                  read: () =>
+                    backend.turnFile?.(turn, result.checkpoint, row.root, row.path) ??
+                    Promise.reject(new Error('it cannot be read')),
+                },
+        })),
+        failed: (line) => {
+          this.#addNote(record, key, `Not shown: ${line}`);
+        },
+      });
+    } catch {
+      this.#addNote(record, key, 'The changes could not be shown.');
+    }
+  }
+
   /** Takes back every question about a discard that is shown in a chat. */
   #withdrawQuestions(record: ChatRecord): void {
     for (const key of [...record.asked.keys()]) {
@@ -1330,6 +1469,8 @@ export class ChatPanelController {
     if (this.#chat.discard === undefined) {
       return;
     }
+    // What a review shows of the reply's earlier files is read no more.
+    this.#actions?.endReviews?.(turn.conversationId);
     this.#discarding = true;
     try {
       const undone = await this.#chat.discard(
