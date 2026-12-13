@@ -22,7 +22,7 @@ import type { Workspace } from './workspace.js';
 /** The file of the rules, at the root of each folder of the workspace. */
 export const RULES_FILE = 'AGENTS.md';
 
-/** The most bytes of rules told in all, as Codex keeps by default. */
+/** The most bytes of rules told in all: 32 KiB keeps them a small part of the context. */
 export const MAX_RULES_BYTES = 32 * 1024;
 
 /** How every note of project rules begins: the mark the model is told of. */
