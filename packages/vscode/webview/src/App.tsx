@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -58,6 +59,14 @@ import {
   stopsReply,
   thoughtNote,
 } from './timing';
+import {
+  type ReplyBlock,
+  type StretchItem,
+  type ThinkingBlock,
+  liveWords,
+  stretchWords,
+  stretchesOf,
+} from './stretches';
 import { plainOutput, toolLine } from './toolWords';
 
 /** One of VS Code's own icons. */
@@ -175,7 +184,10 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
         is written and may hold its changes back until then.
       */}
       <div role="status" className="sr-only">
-        {working && state.pending.reply === '' ? 'iCode is working' : ''}
+        {working
+          ? (questionWords(state.pending.parts) ??
+            (state.pending.reply === '' ? 'iCode is working' : ''))
+          : ''}
       </div>
       {state.inTab && (
         // A tab has no view title of its own for these, as the side view has.
@@ -425,6 +437,7 @@ function Entry({
       parts={entry.parts}
       thinking={entry.thinking ?? []}
       note={endNote(entry.stopReason, entry.elapsedMs)}
+      stopped={entry.stopReason === 'cancelled'}
       changes={entry.changes}
       store={store}
       shownRef={shownRef}
@@ -433,10 +446,9 @@ function Entry({
 }
 
 /**
- * One reply: its thinking, folded, then its text, then what is going on now
- * or how it ended. `startedAt` is set while the reply is being written. In
- * a reply in which tools were asked for, the text and the tool requests are
- * drawn in the order they happened.
+ * One reply: its text, with a quiet row for each stretch of work between
+ * its pieces, then how it ended. `startedAt` is set while the reply is
+ * being written; then the stretch at work is one live line.
  */
 export function Reply({
   text,
@@ -444,6 +456,7 @@ export function Reply({
   thinking,
   startedAt,
   note,
+  stopped = false,
   changes,
   store,
   shownRef,
@@ -453,19 +466,21 @@ export function Reply({
   text: string;
   /** The reply in order, when it is known so. Without a tool request in it, the text is drawn. */
   parts?: readonly ReplyPart[] | undefined;
-  /** A stretch without a time has not ended yet. */
-  thinking: readonly { readonly summary: string; readonly elapsedMs?: number }[];
+  /** A block without a time has not ended yet. */
+  thinking: readonly ThinkingBlock[];
   startedAt?: number | undefined;
   note?: string | undefined;
+  /** The person stopped the reply. */
+  stopped?: boolean;
   store: ChatStore;
   shownRef: (element: HTMLElement | null) => void;
 }): ReactNode {
   const live = startedAt !== undefined;
-  const active = live ? thinking.find((block) => block.elapsedMs === undefined) : undefined;
-  const ordered = parts !== undefined && usedTools(parts) ? parts : undefined;
-  const write = (written: string, streaming: boolean, key?: number): ReactNode => (
+  const ordered: readonly ReplyPart[] =
+    parts !== undefined && usedTools(parts) ? parts : text === '' ? [] : [{ kind: 'text', text }];
+  const blocks = replyBlocks(ordered, thinking, live);
+  const write = (written: string, streaming: boolean): ReactNode => (
     <Markdown
-      key={key}
       text={written}
       streaming={streaming}
       onCopy={(copied) => store.copy(copied)}
@@ -474,45 +489,45 @@ export function Reply({
       }}
     />
   );
-  const thought = foldThinking(thinking);
-  // After a tool request the model has not written yet: it is still at work.
-  const afterTool = ordered?.at(-1)?.kind === 'tool';
-  // While a question waits for the person, iCode is not at work: nothing
-  // moves and no time is counted.
-  const asking =
-    ordered?.some(
-      (part) =>
-        part.kind === 'tool' &&
-        part.state === undefined &&
-        (part.change?.waiting === true || part.command?.waiting === true),
-    ) ?? false;
+  // A stretch is at work while something in it goes on, or, when it ends the
+  // reply, while the model has not written after its requests.
+  const atWork = blocks.map(
+    (block, index) =>
+      live &&
+      block.kind === 'stretch' &&
+      (block.items.some(stillGoing) ||
+        (index === blocks.length - 1 && block.items.some((item) => item.kind === 'tool'))),
+  );
+  let before = 'start';
   return (
     <div className="group flex flex-col gap-1">
-      {/* All thinking that has ended folds into one line, its summaries in the order they came. */}
-      {thought !== undefined && <Thought note={thought} />}
       {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
-      <div ref={shownRef} className={ordered === undefined ? undefined : 'flex flex-col gap-1'}>
-        {ordered === undefined
-          ? text !== '' && write(text, live)
-          : ordered.map((part, index) =>
-              part.kind === 'text' ? (
-                // Only the last piece can still be growing.
-                write(part.text, live && index === ordered.length - 1, index)
-              ) : (
-                <ToolStepLine
-                  key={index}
-                  note={part}
-                  live={live}
-                  onDecide={(answer) => {
-                    store.decide(part.call, answer);
-                  }}
-                />
-              ),
-            )}
+      <div ref={shownRef} className="flex flex-col gap-1">
+        {blocks.map((block, index) => {
+          const last = index === blocks.length - 1;
+          if (block.kind === 'text') {
+            // Named by the stretch before it, so it keeps its place as the reply grows.
+            return (
+              <Fragment key={`text after ${before}`}>{write(block.text, live && last)}</Fragment>
+            );
+          }
+          before = block.key;
+          return (
+            <Stretch
+              key={block.key}
+              items={block.items}
+              startedAt={atWork[index] === true ? startedAt : undefined}
+              stopped={stopped}
+              onDecide={(call, answer) => {
+                store.decide(call, answer);
+              }}
+            />
+          );
+        })}
       </div>
-      {/* Shown until the text starts, and again whenever the model thinks or works once more. */}
-      {live && !asking && (text === '' || active !== undefined || afterTool) && (
-        <Working startedAt={startedAt} thinking={active?.summary} />
+      {/* Before anything has arrived, and after thinking until the model writes. */}
+      {live && !atWork.includes(true) && blocks.at(-1)?.kind !== 'text' && (
+        <Working startedAt={startedAt} />
       )}
       {changes !== undefined && (
         <ChangesLine
@@ -530,6 +545,180 @@ export function Reply({
       )}
       {note !== undefined && <EndNote text={note} />}
       {!live && text !== '' && <ReplyActions text={text} store={store} />}
+    </div>
+  );
+}
+
+/** A request still running or waiting, or thinking not yet ended. */
+function stillGoing(item: StretchItem): boolean {
+  return item.kind === 'tool' ? item.state === undefined : item.elapsedMs === undefined;
+}
+
+/** A request that waits for the person's answer. */
+function waitsForAnswer(item: StretchItem): boolean {
+  return (
+    item.kind === 'tool' &&
+    item.state === undefined &&
+    (item.command?.waiting === true || item.change?.waiting === true)
+  );
+}
+
+/**
+ * The blocks of a reply. Thinking that is still going is what happens now,
+ * so it comes last: it joins a stretch that ends the reply, or starts one
+ * after the text.
+ */
+function replyBlocks(
+  parts: readonly ReplyPart[],
+  thinking: readonly ThinkingBlock[],
+  live: boolean,
+): ReplyBlock[] {
+  const at = live ? thinking.findIndex((block) => block.elapsedMs === undefined) : -1;
+  const active = thinking[at];
+  if (active === undefined || at !== thinking.length - 1) {
+    return stretchesOf(parts, thinking);
+  }
+  const blocks = stretchesOf(parts, thinking.slice(0, at));
+  const item: StretchItem = { kind: 'thinking', index: at, ...active };
+  const last = blocks.at(-1);
+  if (last?.kind === 'stretch') {
+    blocks[blocks.length - 1] = { ...last, items: [...last.items, item] };
+  } else {
+    blocks.push({ kind: 'stretch', key: `thought ${String(at)}`, items: [item] });
+  }
+  return blocks;
+}
+
+/** What the status line says while a request waits for the person, if one does. */
+function questionWords(parts: readonly ReplyPart[]): string | undefined {
+  const items: StretchItem[] = parts.filter((part) => part.kind === 'tool');
+  return items.some(waitsForAnswer) ? liveWords(items, '') : undefined;
+}
+
+/**
+ * One stretch of work: one row that opens onto its steps. While it is at
+ * work (`startedAt` set) the row says what runs now, with the reply's
+ * timer; once over, it counts what was done. A question is always shown
+ * under the row, whatever is folded, and once it is answered the focus
+ * goes to the row. A stretch with nothing to open is plain text.
+ */
+function Stretch({
+  items,
+  startedAt,
+  stopped,
+  onDecide,
+}: {
+  items: readonly StretchItem[];
+  startedAt?: number | undefined;
+  stopped: boolean;
+  onDecide: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const row = useRef<HTMLButtonElement>(null);
+  const list = useId();
+  const atWork = startedAt !== undefined;
+  const questions = atWork ? items.filter(waitsForAnswer) : [];
+  const asking = questions.length > 0;
+  const active = atWork
+    ? items.find((item) => item.kind === 'thinking' && item.elapsedMs === undefined)
+    : undefined;
+  const words = atWork
+    ? liveWords(items, workingLabel(active?.summary))
+    : stretchWords(items, { stopped });
+  const failed =
+    !atWork &&
+    items.some(
+      (item) =>
+        item.kind === 'tool' &&
+        (item.state === 'failed' || (item.state === 'interrupted' && !stopped)),
+    );
+  const opens = items.some(
+    (item) => item.kind === 'tool' || (item.elapsedMs !== undefined && item.summary.trim() !== ''),
+  );
+  const line = (
+    <>
+      {atWork && !asking && <Mark working className="h-4 w-4 flex-none" />}
+      {failed && (
+        <Icon name="error" className="flex-none text-[12px] text-[var(--vscode-errorForeground)]" />
+      )}
+      <span className={`min-w-0 truncate ${atWork && !asking ? 'shimmer' : ''}`}>{words}</span>
+      {atWork && !asking && <Elapsed startedAt={startedAt} />}
+    </>
+  );
+  return (
+    <div className="flex flex-col gap-1">
+      {opens ? (
+        <button
+          ref={row}
+          type="button"
+          aria-expanded={open}
+          aria-controls={list}
+          className={`thought-toggle flex max-w-full min-w-0 items-center gap-1.5 self-start rounded text-[var(--vscode-descriptionForeground)] ${atWork ? '' : 'text-[12px]'}`}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="flex-none text-[12px]" />
+          {line}
+        </button>
+      ) : (
+        <p
+          className={`flex min-w-0 items-center gap-1.5 text-[var(--vscode-descriptionForeground)] ${atWork ? '' : 'text-[12px]'}`}
+        >
+          {line}
+        </p>
+      )}
+      {/* Always in the page, so the row names a list that exists. */}
+      <div
+        id={list}
+        className="flex flex-col gap-1 pl-4 text-[12px] text-[var(--vscode-descriptionForeground)]"
+      >
+        {open && !items.some((item) => item.kind === 'tool') && (
+          // Thinking alone opens onto its summaries, one after another, in plain text.
+          <p className="thought-summary whitespace-pre-wrap">
+            {items
+              .map((item) =>
+                item.kind === 'thinking' && item.elapsedMs !== undefined ? item.summary.trim() : '',
+              )
+              .filter((summary) => summary !== '')
+              .join('\n\n')}
+          </p>
+        )}
+        {open &&
+          items.some((item) => item.kind === 'tool') &&
+          items.map((item) =>
+            item.kind === 'thinking'
+              ? item.elapsedMs !== undefined && (
+                  <Thought
+                    key={`thought ${String(item.index)}`}
+                    note={{ summary: item.summary, elapsedMs: item.elapsedMs }}
+                  />
+                )
+              : !questions.includes(item) && (
+                  <ToolStepLine
+                    key={`call ${String(item.call)}`}
+                    note={item}
+                    live={atWork}
+                    onDecide={() => undefined}
+                  />
+                ),
+          )}
+      </div>
+      {questions.map(
+        (item) =>
+          item.kind === 'tool' && (
+            <ToolStepLine
+              key={`asks ${String(item.call)}`}
+              note={item}
+              live
+              onDecide={(answer) => {
+                onDecide(item.call, answer);
+                // The question goes with its buttons: the focus stays on this stretch.
+                row.current?.focus();
+              }}
+            />
+          ),
+      )}
     </div>
   );
 }
@@ -999,29 +1188,6 @@ function workingLabel(thinking: string | undefined): string {
 }
 
 /**
- * The thinking of a reply that has ended, as one note: the time of every
- * stretch added up, and their summaries one after another. Nothing when no
- * stretch has ended.
- */
-export function foldThinking(
-  thinking: readonly { readonly summary: string; readonly elapsedMs?: number | undefined }[],
-): ThinkingNote | undefined {
-  const ended = thinking.filter(
-    (block): block is { summary: string; elapsedMs: number } => block.elapsedMs !== undefined,
-  );
-  if (ended.length === 0) {
-    return undefined;
-  }
-  return {
-    summary: ended
-      .map((block) => block.summary.trim())
-      .filter((summary) => summary !== '')
-      .join('\n\n'),
-    elapsedMs: ended.reduce((total, block) => total + block.elapsedMs, 0),
-  };
-}
-
-/**
  * The thinking of a reply that has ended so far, folded: one quiet line with
  * its time. With a summary it opens and closes on a click or a key. Without
  * one it is plain text, so there is never a line that opens onto nothing.
@@ -1064,14 +1230,18 @@ function EndNote({ text }: { text: string }): ReactNode {
  * with its turning dot, the word, and a timer that counts up. The timer is not read out as it
  * ticks; a screen reader is told by the status line of the chat.
  */
-function Working({
-  startedAt,
-  thinking,
-}: {
-  startedAt: number;
-  /** The summary so far, while the provider says the model is thinking. */
-  thinking?: string | undefined;
-}): ReactNode {
+function Working({ startedAt }: { startedAt: number }): ReactNode {
+  return (
+    <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
+      <Mark working className="h-4 w-4 flex-none" />
+      <span className="shimmer min-w-0 truncate">Working</span>
+      <Elapsed startedAt={startedAt} />
+    </div>
+  );
+}
+
+/** The time of the reply so far, counting up. Not read out as it ticks. */
+function Elapsed({ startedAt }: { startedAt: number }): ReactNode {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1082,14 +1252,9 @@ function Working({
     };
   }, []);
   return (
-    <div className="flex items-center gap-2 text-[var(--vscode-descriptionForeground)]">
-      <Mark working className="h-4 w-4 flex-none" />
-      {/* "Thinking" only once the provider has said so, with a few words of what about. */}
-      <span className="shimmer min-w-0 truncate">{workingLabel(thinking)}</span>
-      <span aria-hidden="true" className="flex-none text-[12px] tabular-nums opacity-80">
-        {formatElapsed(now - startedAt)}
-      </span>
-    </div>
+    <span aria-hidden="true" className="flex-none text-[12px] tabular-nums opacity-80">
+      {formatElapsed(now - startedAt)}
+    </span>
   );
 }
 

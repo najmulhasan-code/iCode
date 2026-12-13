@@ -438,8 +438,9 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The word is heron.');
-            // The page drew the step of the tool, and then the answer.
-            assert.match(outcome.shown ?? '', /Read notes\.md, lines 1 to 3 of 3/);
+            // The page drew the stretch of work as one folded row, and then the answer.
+            assert.match(outcome.shown ?? '', /Read notes\.md/);
+            assert.doesNotMatch(outcome.shown ?? '', /lines 1 to 3 of 3/);
             assert.match(outcome.shown ?? '', /The word is heron\./);
             // The model was offered the tools, with the search program of the editor.
             const [first, second] = server.requests;
@@ -501,9 +502,8 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(outcome.text, 'The file is made.');
             const written = Buffer.from(await vscode.workspace.fs.readFile(made)).toString('utf8');
             assert.equal(written, 'first line\nsecond line\n');
-            // The page drew the step of the tool with its change, and then the answer.
+            // The page drew the stretch of work as one folded row, and then the answer.
             assert.match(outcome.shown ?? '', /Created made-by-test\.txt/);
-            assert.match(outcome.shown ?? '', /New file/);
             assert.match(outcome.shown ?? '', /The file is made\./);
           },
         );
