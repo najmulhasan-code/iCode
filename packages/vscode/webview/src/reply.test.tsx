@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Reply, foldThinking } from './App';
+import { Reply } from './App';
 import type { ChatStore } from './store';
 
 const store = {
@@ -47,9 +47,31 @@ describe('a reply while it is written', () => {
       ],
       startedAt: 0,
     });
-    expect(html).toContain('Thought for 3s');
+    // One stretch, at the place the thinking keeps when it ends: it is at work.
+    expect(html).not.toContain('Thought for');
     expect(html).toContain('Part one.');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
+  });
+
+  it('draws thinking that is still going in the place it keeps once it has ended', () => {
+    const parts = [
+      { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
+      { kind: 'text', text: 'Text B.' },
+    ] as const;
+    const live = draw({
+      text: 'Text B.',
+      parts,
+      thinking: [{ summary: 'More. ', afterCall: 1 }],
+      startedAt: 0,
+    });
+    const ended = draw({
+      text: 'Text B.',
+      parts,
+      thinking: [{ summary: 'More.', elapsedMs: 1_000, afterCall: 1 }],
+    });
+
+    expect(live.indexOf('Thinking')).toBeLessThan(live.indexOf('Text B.'));
+    expect(ended.indexOf('Read a.ts')).toBeLessThan(ended.indexOf('Text B.'));
   });
 });
 
@@ -107,13 +129,14 @@ describe('a reply in which tools were asked for', () => {
     const html = draw({ text: 'I will look.\n\nIt exports a.', parts, thinking: [] });
 
     const first = html.indexOf('I will look.');
-    const step = html.indexOf('Read src/a.ts');
+    const step = html.indexOf('Read a.ts');
     const last = html.indexOf('It exports a.');
     expect(first).toBeGreaterThan(-1);
     expect(step).toBeGreaterThan(first);
     expect(last).toBeGreaterThan(step);
-    expect(html).toContain('lines 1 to 3 of 3');
-    expect(html).toContain('codicon-file');
+    // Folded: the stretch is one row that opens onto its step.
+    expect(html).not.toContain('lines 1 to 3 of 3');
+    expect(html).toContain('aria-expanded="false"');
   });
 
   it('says that a tool is running, and that iCode is at work until the model writes again', () => {
@@ -123,13 +146,16 @@ describe('a reply in which tools were asked for', () => {
     ] as const;
     const html = draw({ text: 'I will look.', parts: running, thinking: [], startedAt: 0 });
 
+    // The live line of the stretch says what runs: there is no second working line.
     expect(html).toContain('Reading src/a.ts');
-    expect(html).toContain('Working');
-    // Once the model writes again, the working line goes.
-    expect(draw({ text: 'x', parts, thinking: [], startedAt: 0 })).not.toContain('Working');
+    expect(html).not.toContain('Working');
+    // Once the model writes again, the stretch folds into what it did.
+    const after = draw({ text: 'x', parts, thinking: [], startedAt: 0 });
+    expect(after).toContain('Read a.ts');
+    expect(after).not.toContain('Reading');
   });
 
-  it('shows no working line while a question waits for the person', () => {
+  it('shows the question in full under its row, with no motion, while it waits for the person', () => {
     const asking = [
       parts[0],
       {
@@ -142,6 +168,10 @@ describe('a reply in which tools were asked for', () => {
     const html = draw({ text: 'I will look.', parts: asking, thinking: [], startedAt: 0 });
 
     expect(html).not.toContain('Working');
+    expect(html).not.toContain('shimmer');
+    expect(html).toContain('Wants to run a command');
+    expect(html).toContain('npm test');
+    expect(html).toContain('Run');
   });
 
   it('draws a reply without a tool request from its text, as before', () => {
@@ -156,26 +186,15 @@ describe('a reply with a request for a tool that does not exist', () => {
   it.each(['constructor', '__proto__'])('is drawn, whatever the name is: %s', (name) => {
     const html = draw({
       text: '',
-      parts: [{ kind: 'tool', call: 0, name, state: 'refused' }],
+      parts: [{ kind: 'tool', call: 0, name, state: 'succeeded' }],
       thinking: [],
     });
 
-    expect(html).toContain(`Could not run ${name}`);
+    expect(html).toContain(`Used ${name}`);
   });
 });
 
 describe('the thinking of a reply, folded', () => {
-  it('adds up the time of the stretches that ended and keeps their summaries in order', () => {
-    expect(
-      foldThinking([
-        { summary: ' First. ', elapsedMs: 3_000 },
-        { summary: '', elapsedMs: 1_000 },
-        { summary: 'Second.', elapsedMs: 2_000 },
-        { summary: 'Still going.' },
-      ]),
-    ).toEqual({ summary: 'First.\n\nSecond.', elapsedMs: 6_000 });
-  });
-
   it('adds short stretches before it rounds, so two parts of a second can make one', () => {
     const html = draw({
       text: 'Done.',
@@ -199,7 +218,7 @@ describe('the thinking of a reply, folded', () => {
     expect(html).toContain('aria-expanded="false"');
   });
 
-  it('shows the stretches that ended as one line while another is still going', () => {
+  it('keeps the blocks that ended in the stretch of the one still going', () => {
     const html = draw({
       text: 'Part one.',
       thinking: [
@@ -209,13 +228,8 @@ describe('the thinking of a reply, folded', () => {
       ],
       startedAt: 0,
     });
-    expect(html.match(/Thought for/g)).toHaveLength(1);
-    expect(html).toContain('Thought for 5s');
+    // The blocks are one stretch, which says what goes on now.
+    expect(html).not.toContain('Thought for');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
-  });
-
-  it('is nothing while no stretch has ended', () => {
-    expect(foldThinking([])).toBeUndefined();
-    expect(foldThinking([{ summary: 'Still going.' }])).toBeUndefined();
   });
 });
