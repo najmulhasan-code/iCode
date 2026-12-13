@@ -2647,6 +2647,27 @@ describe('a change to a file', () => {
       expect(context.port.efforts.map((told) => told.effort)).toEqual(['medium', 'high']);
     });
 
+    it('is not asked while no page is open, since asking starts the engine, and is asked when one opens', async () => {
+      const chat = fakeChat();
+      let asked = 0;
+      const controller = new ChatPanelController({
+        ...chat.backend,
+        effortChoices: () => {
+          asked += 1;
+          return Promise.resolve('medium-high');
+        },
+      });
+      controller.setAccess({ provider: 'anthropic', hasKey: true });
+      expect(asked).toBe(0);
+
+      const port = page(controller);
+      controller.attach(port);
+      await settle();
+
+      expect(asked).toBe(1);
+      expect(port.efforts.at(-1)).toEqual({ effort: 'medium', choices: 'medium-high' });
+    });
+
     it('has its choices asked again after a reply, when the model may have refused High', async () => {
       const context = await withChoices();
       context.port.send(1, 'hi');

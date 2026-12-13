@@ -275,6 +275,26 @@ describe('ChatSession.effortChoices', () => {
     expect(await again).toBe('none');
   });
 
+  it('lets a message leave before the core has answered about the choices', async () => {
+    const context = setup();
+    const choices = context.chat.effortChoices();
+    await settle();
+    context.fromCore({ id: 1, result: {} });
+    await settle();
+    const reply = context.chat.send('hi', () => undefined);
+    await settle();
+    // The question is out; the message goes on without waiting for its answer.
+    expect(context.methods()).toEqual(['model/set', 'model/effort', 'conversation/create']);
+    context.fromCore({ id: 3, result: { conversationId: 'c1' } });
+    await settle();
+    expect(context.methods().at(-1)).toBe('chat/send');
+    context.fromCore({ id: 2, result: { choices: 'medium-high' } });
+    context.fromCore({ id: 4, result: { stopReason: 'end' } });
+
+    expect(await choices).toBe('medium-high');
+    await reply;
+  });
+
   it('has none without a key, and none when the core refuses the question', async () => {
     const noKey = setup({ key: undefined });
     expect(await noKey.chat.effortChoices()).toBe('none');

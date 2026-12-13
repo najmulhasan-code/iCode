@@ -557,6 +557,8 @@ export class ChatPanelController {
   #choices: EffortChoices = 'none';
   /** Counts the questions about the choices: only the latest answer is kept. */
   #choicesAsked = 0;
+  /** The choices were to be asked while no page was open: they are asked when one opens. */
+  #choicesWanted = false;
   #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
@@ -687,6 +689,9 @@ export class ChatPanelController {
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
     port.post({ type: 'effort', effort: this.#effort, choices: this.#choices });
+    if (this.#choicesWanted) {
+      this.refreshEffortChoices();
+    }
     if (!place.side) {
       port.post({ type: 'inTab' });
     }
@@ -1141,6 +1146,12 @@ export class ChatPanelController {
     if (this.#chat.effortChoices === undefined) {
       return;
     }
+    // Asking starts the engine: never while nobody looks at a chat.
+    if (this.#pages.size === 0) {
+      this.#choicesWanted = true;
+      return;
+    }
+    this.#choicesWanted = false;
     this.#choicesAsked += 1;
     const asked = this.#choicesAsked;
     void this.#chat.effortChoices().then((choices) => {

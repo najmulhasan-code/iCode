@@ -505,10 +505,13 @@ export class ChatSession {
           await session.connection.request(SET_MODEL_METHOD, params);
           this.#applied = { generation: session.generation, fingerprint };
         }
-        return session.connection.request(EFFORT_CHOICES_METHOD);
+        // Out of the turn once it has left: the core reads which model is in
+        // use as the question arrives, so a message after it need not wait
+        // for the provider's answer about the model.
+        return { answer: session.connection.request(EFFORT_CHOICES_METHOD) };
       });
       this.#handing = asked.catch(() => undefined);
-      const answer = await asked;
+      const answer = await (await asked).answer;
       return isEffortChoicesResult(answer) ? answer.choices : 'none';
     } catch {
       return 'none';

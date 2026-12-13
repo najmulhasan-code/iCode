@@ -2386,6 +2386,13 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
     state.effort === null || state.effort.choices === 'none'
       ? undefined
       : EFFORT_WORDS[state.effort.choices];
+  // The menu goes with its button, and does not come back by itself with it.
+  const effortShown = effortWords !== undefined;
+  useEffect(() => {
+    if (!effortShown) {
+      setSheet((open) => (open === 'effort' ? null : open));
+    }
+  }, [effortShown]);
   const modelButton = useRef<HTMLButtonElement>(null);
   // The list of keys is asked for by the key button at the top of the panel, outside this page.
   const noOpener = useRef<HTMLElement>(null);
