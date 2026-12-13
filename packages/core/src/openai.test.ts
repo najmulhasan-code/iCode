@@ -1,6 +1,7 @@
+import { createHash, createHmac } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import type { Model, ModelEvent } from './model.js';
+import type { ChatMessage, Model, ModelEvent } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
 import { standIn } from './testing/standIn.js';
@@ -545,5 +546,327 @@ describe('the effort the person chose', () => {
     await expect(choose(modelFor(api.url), 'high')).rejects.toBeDefined();
 
     expect(api.requests).toHaveLength(1);
+  });
+});
+
+describe('the reasoning a reply carries back', () => {
+  const READ_TOOL = {
+    name: 'read_file',
+    description: 'Reads a file.',
+    inputSchema: { type: 'object' },
+  } as const;
+  const delta = (fields: Chunk): Chunk => ({
+    ...base,
+    choices: [{ index: 0, delta: fields, finish_reason: null }],
+  });
+  interface Message {
+    role: string;
+    [field: string]: unknown;
+  }
+  /** Streams the chunks of each request in turn, then a plain reply. */
+  const serve = async (replies: readonly (readonly Chunk[])[]) =>
+    standIn((response, _request, count) => {
+      startStream(response);
+      writeChunks(response, replies[count - 1] ?? [textChunk('ok'), finishChunk('stop')]);
+      finishStream(response);
+    });
+  const modelWith = (url: string, apiKey = 'test-key', model = 'some-model') =>
+    createOpenAICompatibleModel({ apiKey, model, baseURL: url, maxRetries: 0 });
+  /** Asks once, and returns the reply as the conversation keeps it. */
+  const ask = async (
+    model: Model,
+    messages: readonly ChatMessage[],
+  ): Promise<{ events: ModelEvent[]; kept: ChatMessage }> => {
+    const events: ModelEvent[] = [];
+    for await (const event of model.stream({
+      messages,
+      signal: new AbortController().signal,
+      tools: [READ_TOOL],
+    })) {
+      events.push(event);
+    }
+    const end = events.at(-1);
+    const parts =
+      end?.type === 'end' && end.parts !== undefined
+        ? end.parts
+        : [{ kind: 'text' as const, text: '' }];
+    return { events, kept: { role: 'assistant', parts } };
+  };
+  const question = (text: string): ChatMessage => ({
+    role: 'user',
+    parts: [{ kind: 'text', text }],
+  });
+  const resultsFor = (kept: ChatMessage): ChatMessage => ({
+    role: 'user',
+    parts: kept.parts.flatMap((part) =>
+      part.kind === 'tool-request'
+        ? [
+            {
+              kind: 'tool-result' as const,
+              result: { requestKey: part.request.key, content: '1: x', failed: false },
+            },
+          ]
+        : [],
+    ),
+  });
+  const callChunk = (index: number, fields: Chunk): Chunk =>
+    delta({ tool_calls: [{ index, ...fields }] });
+
+  it('sends reasoning_content back on its message, in this turn and in later ones', async () => {
+    const api = await serve([
+      [
+        delta({ reasoning_content: 'Look at ' }),
+        delta({ reasoning_content: 'a.ts.' }),
+        callChunk(0, {
+          id: 'call_1',
+          function: { name: 'read_file', arguments: '{"path":"a.ts"}' },
+        }),
+        finishChunk('tool_calls'),
+      ],
+      [delta({ reasoning_content: 'It says x.' }), textChunk('x'), finishChunk('stop')],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Read a.ts')]);
+    const history = [question('Read a.ts'), first.kept, resultsFor(first.kept)];
+    const second = await ask(model, history);
+    await ask(model, [...history, second.kept, question('And b.ts?')]);
+
+    const sent = (n: number) => api.requests[n]?.body.messages as Message[];
+    expect(sent(1)[1]).toMatchObject({ role: 'assistant', reasoning_content: 'Look at a.ts.' });
+    expect(sent(2)[1]).toMatchObject({ reasoning_content: 'Look at a.ts.' });
+    expect(sent(2)[3]).toMatchObject({
+      role: 'assistant',
+      content: 'x',
+      reasoning_content: 'It says x.',
+    });
+  });
+
+  it('keeps the signature of a tool call whole across pieces, on that call only', async () => {
+    const api = await serve([
+      [
+        callChunk(0, {
+          id: 'call_1',
+          function: { name: 'read_file', arguments: '' },
+          extra_content: { google: { thought_signature: 'sig-1' } },
+        }),
+        callChunk(0, {
+          function: { arguments: '{"path":"a.ts"}' },
+          extra_content: { google: { note: 'n' } },
+        }),
+        callChunk(1, {
+          id: 'call_2',
+          function: { name: 'read_file', arguments: '{"path":"b.ts"}' },
+        }),
+        finishChunk('tool_calls'),
+      ],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Read both')]);
+    await ask(model, [question('Read both'), first.kept, resultsFor(first.kept)]);
+
+    const calls = (api.requests[1]?.body.messages as Message[])[1]?.tool_calls as Message[];
+    expect(calls[0]?.extra_content).toEqual({ google: { thought_signature: 'sig-1', note: 'n' } });
+    expect(calls[1]).not.toHaveProperty('extra_content');
+  });
+
+  it('fails a reply whose pieces give a call two different signatures, and runs nothing', async () => {
+    const api = await serve([
+      [
+        callChunk(0, {
+          id: 'call_1',
+          function: { name: 'read_file', arguments: '{}' },
+          extra_content: { google: { thought_signature: 'a' } },
+        }),
+        callChunk(0, { extra_content: { google: { thought_signature: 'b' } } }),
+        finishChunk('tool_calls'),
+      ],
+    ]);
+
+    await expect(ask(modelWith(api.url), [question('Read')])).rejects.toMatchObject({
+      kind: 'unexpected',
+    });
+  });
+
+  it('sends reasoning_details back in order, and reasoning under its own name', async () => {
+    const api = await serve([
+      [
+        delta({
+          reasoning: 'Think.',
+          reasoning_details: [{ type: 'reasoning.text', text: 'one' }],
+        }),
+        delta({ reasoning_details: [{ type: 'reasoning.encrypted', data: 'two' }] }),
+        textChunk('Done.'),
+        finishChunk('stop'),
+      ],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    await ask(model, [question('Go'), first.kept, question('Again')]);
+
+    const sent = (api.requests[1]?.body.messages as Message[])[1];
+    expect(sent).toMatchObject({
+      reasoning: 'Think.',
+      reasoning_details: [
+        { type: 'reasoning.text', text: 'one' },
+        { type: 'reasoning.encrypted', data: 'two' },
+      ],
+    });
+    expect(sent).not.toHaveProperty('reasoning_content');
+  });
+
+  it('sends nothing back to another address, model or key', async () => {
+    const reply = [delta({ reasoning_content: 'Private.' }), textChunk('ok'), finishChunk('stop')];
+    const api = await serve([reply, reply, reply, reply]);
+    const first = await ask(modelWith(api.url), [question('Go')]);
+    const history = [question('Go'), first.kept, question('Again')];
+    const other = await standIn((response) => {
+      sendReply(response, ['ok'], 'stop');
+    });
+
+    await ask(modelWith(api.url, 'another-key'), history);
+    await ask(modelWith(api.url, 'test-key', 'another-model'), history);
+    await ask(modelWith(other.url), history);
+
+    for (const request of [api.requests[1], api.requests[2], other.requests[0]]) {
+      expect((request?.body.messages as Message[])[1]).not.toHaveProperty('reasoning_content');
+    }
+  });
+
+  it('sends without the reasoning, from then on, once a server refuses it', async () => {
+    const api = await standIn((response, request) => {
+      const sent = request.body.messages as Message[] | undefined;
+      if (sent?.some((message) => 'reasoning' in message) === true) {
+        sendError(response, 400, { message: 'unknown field reasoning' });
+        return;
+      }
+      startStream(response);
+      writeChunks(response, [delta({ reasoning: 'Think.' }), textChunk('ok'), finishChunk('stop')]);
+      finishStream(response);
+    });
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    const second = await ask(model, [question('Go'), first.kept, question('Again')]);
+    await ask(model, [
+      question('Go'),
+      first.kept,
+      question('Again'),
+      second.kept,
+      question('More'),
+    ]);
+
+    const carried = api.requests.map((request) =>
+      (request.body.messages as Message[]).some((message) => 'reasoning' in message),
+    );
+    expect(carried).toEqual([false, true, false, false]);
+  });
+
+  it('reports a refusal that remains without quoting the reasoning', async () => {
+    const api = await standIn((response, request) => {
+      const sent = request.body.messages as Message[];
+      if (sent.length > 1) {
+        sendError(response, 400, { message: `bad request: ${JSON.stringify(sent)}` });
+        return;
+      }
+      startStream(response);
+      writeChunks(response, [
+        delta({ reasoning: 'Secret plan.' }),
+        textChunk('ok'),
+        finishChunk('stop'),
+      ]);
+      finishStream(response);
+    });
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+
+    const failed = await ask(model, [question('Go'), first.kept, question('Again')]).catch(
+      (error: unknown) => error,
+    );
+    expect(failed).toMatchObject({ kind: 'invalid_request', status: 400 });
+    expect(
+      JSON.stringify({ ...(failed as object), message: (failed as Error).message }),
+    ).not.toContain('Secret plan.');
+    expect(api.requests).toHaveLength(3);
+  });
+
+  it("keeps a field named __proto__ in a tool call's extra content", async () => {
+    const api = await serve([
+      [
+        callChunk(0, {
+          id: 'call_1',
+          function: { name: 'read_file', arguments: '{}' },
+          extra_content: { google: { a: 1 } },
+        }),
+        // Parsed, as a server's reply is, so the name stays a field.
+        JSON.parse(
+          '{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"__proto__":{"b":2}}}}]},"finish_reason":null}]}',
+        ) as Chunk,
+        finishChunk('tool_calls'),
+      ],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    await ask(model, [question('Go'), first.kept, resultsFor(first.kept)]);
+
+    const raw = JSON.stringify((api.requests[1]?.body.messages as Message[])[1]);
+    expect(raw).toContain('"__proto__":{"b":2}');
+  });
+
+  it('sends back no field the server did not document taking', async () => {
+    const api = await serve([
+      [
+        delta({ reasoning_signature: 'unknown' }),
+        callChunk(0, {
+          id: 'call_1',
+          signature: 'unknown',
+          function: { name: 'read_file', arguments: '{}' },
+        }),
+        finishChunk('tool_calls'),
+      ],
+    ]);
+    const model = modelWith(api.url);
+    const first = await ask(model, [question('Go')]);
+    await ask(model, [question('Go'), first.kept, resultsFor(first.kept)]);
+
+    const sent = (api.requests[1]?.body.messages as Message[])[1];
+    expect(JSON.stringify(sent)).not.toContain('unknown');
+  });
+
+  it('keeps nothing with the reasoning that could check a guessed key', async () => {
+    const api = await serve([
+      [delta({ reasoning_content: 'Think.' }), textChunk('ok'), finishChunk('stop')],
+    ]);
+    const { kept } = await ask(modelWith(api.url), [question('Go')]);
+    const saved = JSON.stringify(kept);
+    const fixed = createHmac('sha256', 'icode-reasoning-account').update('test-key').digest('hex');
+
+    expect(saved).toContain('Think.');
+    expect(saved).not.toContain('test-key');
+    expect(saved).not.toContain(fixed.slice(0, 16));
+    expect(saved).not.toContain(createHash('sha256').update('test-key').digest('hex').slice(0, 16));
+  });
+
+  it('fails a reply whose reasoning is past the bound before any tool can run', async () => {
+    const big = 'x'.repeat(64 * 1024);
+    const api = await serve([
+      [
+        ...Array.from({ length: 17 }, () => delta({ reasoning_content: big })),
+        callChunk(0, { id: 'call_1', function: { name: 'read_file', arguments: '{}' } }),
+        finishChunk('tool_calls'),
+      ],
+    ]);
+    const events: ModelEvent[] = [];
+    const failed = await (async () => {
+      for await (const event of modelWith(api.url).stream({
+        messages: [question('Go')],
+        signal: new AbortController().signal,
+        tools: [READ_TOOL],
+      })) {
+        events.push(event);
+      }
+    })().catch((error: unknown) => error);
+
+    expect(failed).toMatchObject({ kind: 'unexpected' });
+    expect((failed as Error).message).toContain('1 MiB');
+    expect(events.some((event) => event.type === 'end')).toBe(false);
   });
 });
