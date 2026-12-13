@@ -402,9 +402,13 @@ export function toolCallIds(): {
   return { ids, idOf };
 }
 
-/** A request the server refused as it was asked. */
+/**
+ * A request the server refused as it was asked: 400, or 422, which servers
+ * that check every field use for one they do not know.
+ */
 function isRefusal(error: unknown): boolean {
-  return error instanceof OpenAI.APIError && (error.status as unknown) === 400;
+  const status: unknown = error instanceof OpenAI.APIError ? error.status : undefined;
+  return status === 400 || status === 422;
 }
 
 /**

@@ -493,25 +493,28 @@ describe('the effort the person chose', () => {
     expect(api.requests[1]?.body).not.toHaveProperty('reasoning_effort');
   });
 
-  it('is sent once more without High when a request with it is refused, and High is not sent again', async () => {
-    const api = await standIn((response, request) => {
-      if ('reasoning_effort' in request.body) {
-        sendError(response, 400, { message: 'unknown field' });
-      } else {
-        sendReply(response, ['ok'], 'stop');
-      }
-    });
-    const model = modelFor(api.url);
+  it.each([400, 422])(
+    'is sent once more without High when a request with it is refused with %i, and High is not sent again',
+    async (status) => {
+      const api = await standIn((response, request) => {
+        if ('reasoning_effort' in request.body) {
+          sendError(response, status, { message: 'unknown field' });
+        } else {
+          sendReply(response, ['ok'], 'stop');
+        }
+      });
+      const model = modelFor(api.url);
 
-    expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
-    await choose(model, 'high');
+      expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
+      await choose(model, 'high');
 
-    expect(api.requests.map((request) => 'reasoning_effort' in request.body)).toEqual([
-      true,
-      false,
-      false,
-    ]);
-  });
+      expect(api.requests.map((request) => 'reasoning_effort' in request.body)).toEqual([
+        true,
+        false,
+        false,
+      ]);
+    },
+  );
 
   it('keeps High when the request without it is refused too, and reports that refusal', async () => {
     const api = await standIn((response) => {
