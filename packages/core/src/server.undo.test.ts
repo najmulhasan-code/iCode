@@ -3,6 +3,8 @@ import {
   ErrorCode,
   type Message,
   PROTOCOL_VERSION,
+  isChatTurnFileResult,
+  isChatTurnReviewResult,
   isChatUndoFilesResult,
   isChatUndoResult,
   isResponse,
@@ -508,6 +510,58 @@ describe('taking a turn back at the request of the client', () => {
     const client = await connect([]);
 
     expect((await client.undo(3, params)).error?.code).toBe(ErrorCode.InvalidParams);
+    await client.end();
+  });
+});
+
+describe('reviewing a turn at the request of the client', () => {
+  it('names each file as it was before and is now, and gives what it held before', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    const turn = { conversationId: 'c1', requestId: 3 };
+
+    const review = await client.ask(4, 'chat/turnReview', turn);
+
+    expect(isChatTurnReviewResult(review.result)).toBe(true);
+    expect(review.result).toStrictEqual({
+      checkpoint: expect.stringMatching(/^[0-9a-f]{24}$/) as unknown,
+      files: [
+        {
+          root: client.root,
+          path: 'src/a.ts',
+          before: { state: 'file', size: 4, text: true },
+          now: { state: 'file', size: 4, text: true },
+        },
+      ],
+      more: 0,
+    });
+    const file = { ...turn, checkpoint: review.result?.checkpoint, root: client.root };
+    const before = await client.ask(5, 'chat/turnFile', { ...file, path: 'src/a.ts' });
+    expect(isChatTurnFileResult(before.result)).toBe(true);
+    expect(Buffer.from(String(before.result?.content), 'base64').toString()).toBe('one\n');
+    expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it('gives nothing of another file, an old list, or a turn taken back', async () => {
+    const client = await connect(CHANGES);
+    await client.chat(3);
+    const turn = { conversationId: 'c1', requestId: 3 };
+    const review = await client.ask(4, 'chat/turnReview', turn);
+    const file = { ...turn, checkpoint: review.result?.checkpoint, root: client.root };
+    const code = async (id: number, params: unknown) =>
+      (await client.ask(id, 'chat/turnFile', params)).error?.code;
+
+    expect(await code(5, { ...file, path: 'src/other.ts' })).toBe(CoreErrorCode.FileNotKept);
+    expect(await code(6, { ...file, path: '../outside.ts' })).toBe(ErrorCode.InvalidParams);
+    expect(await code(7, { ...file, checkpoint: 'old', path: 'src/a.ts' })).toBe(
+      CoreErrorCode.UndoOutOfDate,
+    );
+    await client.undo(8, turn);
+    expect(await code(9, { ...file, path: 'src/a.ts' })).toBe(CoreErrorCode.NothingToUndo);
+    expect((await client.ask(10, 'chat/turnReview', turn)).error?.code).toBe(
+      CoreErrorCode.NothingToUndo,
+    );
     await client.end();
   });
 });

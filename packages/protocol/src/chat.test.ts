@@ -11,6 +11,9 @@ import {
   isChatApproveParams,
   isChatCloseParams,
   isChatUndoFilesParams,
+  isChatTurnFileParams,
+  isChatTurnFileResult,
+  isChatTurnReviewResult,
   isChatUndoFilesResult,
   isChatUndoParams,
   isChatUndoResult,
@@ -425,6 +428,40 @@ describe('asking which files are kept of a turn', () => {
     expect(isChatUndoFilesParams({ conversationId: 'c1' })).toBe(false);
     expect(isChatUndoFilesParams({ requestId: 3 })).toBe(false);
     expect(isChatUndoFilesParams(undefined)).toBe(false);
+  });
+
+  it('is reviewed with each file as it was before and is now', () => {
+    const file = {
+      root: '/work',
+      path: 'src/a.ts',
+      before: { state: 'file', size: 4, text: true },
+      now: { state: 'absent' },
+    };
+    const result = { checkpoint: 'k1', files: [file], more: 0 };
+    expect(isChatTurnReviewResult(result)).toBe(true);
+    expect(
+      isChatTurnReviewResult({
+        ...result,
+        files: [{ ...file, before: { state: 'unavailable', why: 'too large' } }],
+      }),
+    ).toBe(true);
+    // Each side has only its own way of being missing.
+    expect(
+      isChatTurnReviewResult({
+        ...result,
+        files: [{ ...file, now: { state: 'unavailable', why: 'x' } }],
+      }),
+    ).toBe(false);
+    expect(
+      isChatTurnReviewResult({ ...result, files: [{ ...file, before: { state: 'file' } }] }),
+    ).toBe(false);
+    expect(isChatTurnReviewResult({ ...result, more: -1 })).toBe(false);
+    const turn = { conversationId: 'c1', requestId: 3, checkpoint: 'k1' };
+    expect(isChatTurnFileParams({ ...turn, root: '/work', path: 'src/a.ts' })).toBe(true);
+    expect(isChatTurnFileParams({ ...turn, root: '/work', path: '../a.ts' })).toBe(false);
+    expect(isChatTurnFileParams({ ...turn, path: 'src/a.ts' })).toBe(false);
+    expect(isChatTurnFileResult({ content: 'b25lCg==' })).toBe(true);
+    expect(isChatTurnFileResult({ content: 'not base64!' })).toBe(false);
   });
 
   it('is answered with the files, each by its folder and its path', () => {

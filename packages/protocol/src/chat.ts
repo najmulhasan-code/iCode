@@ -68,6 +68,20 @@ export const CHAT_UNDO_FILES_METHOD = 'chat/undoFiles';
 export const CHAT_UNDO_METHOD = 'chat/undo';
 
 /**
+ * Request from a client: for each file kept of one turn, what was there
+ * before the turn and what is there now, so the changes can be shown side
+ * by side. Nothing is changed.
+ */
+export const CHAT_TURN_REVIEW_METHOD = 'chat/turnReview';
+
+/**
+ * Request from a client: what one file kept of a turn held before the
+ * turn. Only a file `chat/turnReview` named as there before, under the same
+ * checkpoint, is read.
+ */
+export const CHAT_TURN_FILE_METHOD = 'chat/turnFile';
+
+/**
  * Request from a client: let go of a conversation, its messages and what
  * its tools keep, when the client no longer needs it. A saved chat stays
  * saved and can be opened again. A conversation that is writing a reply,
@@ -915,6 +929,116 @@ export function isChatUndoFilesResult(value: unknown): value is ChatUndoFilesRes
   return isRecord(value) && isCheckpointName(value.checkpoint) && isTurnFiles(value.files);
 }
 
+/** The most files one answer of `chat/turnReview` names. */
+export const MAX_REVIEW_FILES = 200;
+
+/**
+ * The most bytes of one side of a file that are shown. Sent in base64,
+ * this much stays well inside one line of the connection.
+ */
+export const MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024;
+
+/** The most characters of a reason a side of a file is not shown. */
+export const MAX_REVIEW_WHY = 1024;
+
+/** A plain file, with its size and whether it reads as text. */
+export interface ReviewedFile {
+  readonly state: 'file';
+  readonly size: number;
+  readonly text: boolean;
+}
+
+/** What a file held before the turn. Content that is missing is never taken for absence. */
+export type ReviewBefore =
+  | ReviewedFile
+  | { readonly state: 'absent' }
+  | { readonly state: 'unavailable'; readonly why: string };
+
+/** What is at the file's path now. A path that cannot be looked at safely is `unsafe`. */
+export type ReviewNow =
+  ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
+
+export interface ReviewFile extends TurnFile {
+  readonly before: ReviewBefore;
+  readonly now: ReviewNow;
+}
+
+export interface ChatTurnReviewResult {
+  /** As `chat/undoFiles` gives it: `chat/turnFile` asks with it. */
+  readonly checkpoint: string;
+  /** In the order of the folders, and by path in each. */
+  readonly files: readonly ReviewFile[];
+  /** How many files of the turn are not named, past the most one answer names. */
+  readonly more: number;
+}
+
+export interface ChatTurnFileParams extends ChatUndoFilesParams {
+  readonly checkpoint: string;
+  readonly root: string;
+  readonly path: string;
+}
+
+export interface ChatTurnFileResult {
+  /** The bytes the file held before the turn, in base64. */
+  readonly content: string;
+}
+
+const isSize = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const isWhy = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length <= MAX_REVIEW_WHY;
+
+function isSide(value: unknown, missing: 'unavailable' | 'unsafe'): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.state === 'file') {
+    return isSize(value.size) && typeof value.text === 'boolean';
+  }
+  return value.state === 'absent' || (value.state === missing && isWhy(value.why));
+}
+
+export function isChatTurnReviewResult(value: unknown): value is ChatTurnReviewResult {
+  if (
+    !isRecord(value) ||
+    !isCheckpointName(value.checkpoint) ||
+    !isSize(value.more) ||
+    !Array.isArray(value.files) ||
+    value.files.length > MAX_REVIEW_FILES
+  ) {
+    return false;
+  }
+  for (const file of value.files as unknown[]) {
+    if (
+      !isTurnFile(file) ||
+      !isSide((file as { before?: unknown }).before, 'unavailable') ||
+      !isSide((file as { now?: unknown }).now, 'unsafe')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isChatTurnFileParams(value: unknown): value is ChatTurnFileParams {
+  if (!isChatUndoFilesParams(value)) {
+    return false;
+  }
+  const more = value as { checkpoint?: unknown; root?: unknown; path?: unknown };
+  return isCheckpointName(more.checkpoint) && isTurnFile({ root: more.root, path: more.path });
+}
+
+export function isChatTurnFileResult(value: unknown): value is ChatTurnFileResult {
+  return (
+    isRecord(value) &&
+    typeof value.content === 'string' &&
+    // Base64 of at most the bytes that are shown.
+    value.content.length <= Math.ceil(MAX_REVIEW_FILE_BYTES / 3) * 4 &&
+    /^[A-Za-z0-9+/]*={0,2}$/.test(value.content)
+  );
+}
+
 export function isChatUndoParams(value: unknown): value is ChatUndoParams {
   if (!isChatUndoFilesParams(value)) {
     return false;
@@ -1064,6 +1188,12 @@ export const CoreErrorCode = {
    * `data.conversationId` names it.
    */
   SavedChatInUse: -32014,
+  /**
+   * A file of a turn was asked for whose content from before the turn is
+   * not given: it is not of the turn, was not there, or cannot be read or
+   * sent. The message says why, in words for the person.
+   */
+  FileNotKept: -32015,
 } as const;
 
 /**
