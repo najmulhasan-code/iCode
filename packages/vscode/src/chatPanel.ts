@@ -236,7 +236,7 @@ export interface PanelActions {
 /** What a review of a reply's changes shows in the editor. */
 export interface ShownReview {
   readonly title: string;
-  /** The conversation of the reply. */
+  /** The reply, as `reviewOwner` names it. */
   readonly owner: string;
   readonly files: readonly {
     readonly root: string;
@@ -250,6 +250,11 @@ export interface ShownReview {
   }[];
   /** Told when a file could not be shown after all, with a line for the person. */
   readonly failed: (line: string) => void;
+}
+
+/** The name a review of one reply's changes is known by, which no other reply's has. */
+export function reviewOwner(turn: TurnRef): string {
+  return JSON.stringify([turn.generation, turn.conversationId, turn.requestId]);
 }
 
 /** The effort the person chose, kept in their settings. */
@@ -579,6 +584,8 @@ export class ChatPanelController {
   #nextChanges = 1;
   /** Changes are being put back. Nothing is sent meanwhile. */
   #discarding = false;
+  /** The replies whose review is being worked out: a second press waits for nothing. */
+  readonly #reviewing = new Set<TurnRef>();
   #access: ModelAccess | undefined;
   readonly #effortSetting: EffortSetting | undefined;
   /** The effort the person chose, sent with each message. */
@@ -1331,7 +1338,7 @@ export class ChatPanelController {
   #addNote(record: ChatRecord, key: number, line: string): void {
     this.#renote(record, key, (now) => {
       const said = now.note;
-      const note = said === undefined || said.endsWith(line) ? (said ?? line) : `${said}\n${line}`;
+      const note = said === undefined ? line : said.includes(line) ? said : `${said}\n${line}`;
       return { ...now, note };
     });
   }
@@ -1352,15 +1359,21 @@ export class ChatPanelController {
       backend.review === undefined ||
       backend.turnFile === undefined ||
       actions?.showChanges === undefined ||
-      found.record.asked.has(key)
+      found.record.asked.has(key) ||
+      this.#reviewing.has(found.turn)
     ) {
       return;
     }
     const { record, turn } = found;
     let result: ChatTurnReviewResult;
+    this.#reviewing.add(turn);
     try {
       result = await backend.review(turn);
     } catch (error) {
+      // A discard that ended meanwhile has said what it has to say.
+      if (record.turns.get(key) !== turn) {
+        return;
+      }
       if (error instanceof ChatError && error.code === CoreErrorCode.NothingToUndo) {
         record.turns.delete(key);
         record.left.delete(key);
@@ -1377,6 +1390,8 @@ export class ChatPanelController {
         );
       }
       return;
+    } finally {
+      this.#reviewing.delete(turn);
     }
     // Looked at again: a reply, a switch or a discard may have begun meanwhile.
     if (this.#discardable(page, chat, key)?.turn !== turn) {
@@ -1396,7 +1411,7 @@ export class ChatPanelController {
     try {
       await actions.showChanges({
         title: 'Changes of this message',
-        owner: turn.conversationId,
+        owner: reviewOwner(turn),
         files: plan.rows.map((row) => ({
           root: row.root,
           path: row.path,
@@ -1413,7 +1428,10 @@ export class ChatPanelController {
                 },
         })),
         failed: (line) => {
-          this.#addNote(record, key, `Not shown: ${line}`);
+          // A read that fails because a later reply runs says nothing of this one.
+          if (record.running === undefined && record.turns.get(key) === turn) {
+            this.#addNote(record, key, `Not shown: ${line}`);
+          }
         },
       });
     } catch {
@@ -1470,7 +1488,7 @@ export class ChatPanelController {
       return;
     }
     // What a review shows of the reply's earlier files is read no more.
-    this.#actions?.endReviews?.(turn.conversationId);
+    this.#actions?.endReviews?.(reviewOwner(turn));
     this.#discarding = true;
     try {
       const undone = await this.#chat.discard(

@@ -11,7 +11,7 @@ const ENDED = 'this review has ended';
 
 /** One earlier file a review may read, and the chat it belongs to. */
 export interface ReviewEntry {
-  /** The conversation of the reply: its files go when it is discarded or closed. */
+  /** The reply the file belongs to: its files go when its changes are discarded. */
   readonly owner: string;
   readonly size: number;
   /** Reads what the file held before the reply, from the engine. */
@@ -79,10 +79,13 @@ export class ReviewFiles implements vscode.FileSystemProvider {
 
   async readFile(uri: vscode.Uri): Promise<Uint8Array> {
     const entry = this.#entryOf(uri);
+    // A read that ends hands its place to the next that waits, so no more
+    // than the most ever run at once.
     if (this.#reading >= READS_AT_ONCE) {
       await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    } else {
+      this.#reading += 1;
     }
-    this.#reading += 1;
     try {
       // Let go of while it waited: nothing is read.
       if (this.#entryOf(uri) !== entry) {
@@ -102,8 +105,12 @@ export class ReviewFiles implements vscode.FileSystemProvider {
       }
       return bytes;
     } finally {
-      this.#reading -= 1;
-      this.#waiting.shift()?.();
+      const next = this.#waiting.shift();
+      if (next === undefined) {
+        this.#reading -= 1;
+      } else {
+        next();
+      }
     }
   }
 

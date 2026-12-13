@@ -481,8 +481,6 @@ export function Reply({
   shownRef: (element: HTMLElement | null) => void;
 }): ReactNode {
   const live = startedAt !== undefined;
-  // While a reply is written, the changes of earlier replies are not reviewed.
-  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
   const ordered: readonly ReplyPart[] =
     parts !== undefined && usedTools(parts) ? parts : text === '' ? [] : [{ kind: 'text', text }];
   const blocks = stretchesOf(ordered, thinking);
@@ -541,7 +539,7 @@ export function Reply({
       {changes !== undefined && (
         <ChangesLine
           changes={changes}
-          busy={busy}
+          store={store}
           onReview={() => {
             store.review(changes.key);
           }}
@@ -840,20 +838,21 @@ function ToolStepLine({
  */
 function ChangesLine({
   changes,
-  busy,
+  store,
   onReview,
   onDiscard,
   onConfirm,
   onCancel,
 }: {
   changes: ChangesNote;
-  /** A reply is being written in the chat. */
-  busy: boolean;
+  store: ChatStore;
   onReview: () => void;
   onDiscard: () => void;
   onConfirm: (uncertain: boolean) => void;
   onCancel: () => void;
 }): ReactNode {
+  // While a reply is written, the changes of earlier replies are not reviewed.
+  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
   const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
   const words =
     changes.state === 'discarded'

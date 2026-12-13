@@ -2915,7 +2915,7 @@ describe('what a reply changed in the files', () => {
 
       await discard(context, 1);
 
-      expect(context.reviews.ended).toEqual(['c1']);
+      expect(context.reviews.ended).toEqual(['[1,"c1",1]']);
     });
   });
 
