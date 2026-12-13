@@ -22,6 +22,7 @@ import {
   wholeChange,
   readChangedByTurn,
   readRequestTiming,
+  readEffort,
   readWaitedMs,
 } from './chat.js';
 
@@ -119,6 +120,21 @@ describe('readWaitedMs', () => {
     ['params that are not an object', 'waitedMs'],
   ])('counts %s as nothing', (_name, params) => {
     expect(readWaitedMs(params)).toBe(0);
+  });
+});
+
+describe('readEffort', () => {
+  it.each([
+    [{ conversationId: 'c', text: 'hi', effort: 'medium' }, 'medium'],
+    [{ conversationId: 'c', text: 'hi', effort: 'high' }, 'high'],
+    [{ conversationId: 'c', text: 'hi' }, undefined],
+    [{ effort: 'low' }, undefined],
+    [{ effort: 'High' }, undefined],
+    [{ effort: 2 }, undefined],
+    ['effort', undefined],
+    [null, undefined],
+  ])('reads Medium and High, and nothing else', (params, effort) => {
+    expect(readEffort(params)).toBe(effort);
   });
 });
 

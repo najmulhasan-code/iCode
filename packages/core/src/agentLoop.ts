@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import {
   type ChatMessage,
+  type Effort,
   type MessagePart,
   type Model,
   ModelError,
@@ -279,6 +281,8 @@ export interface TurnOptions {
   /** Aborted when the person stops the turn. */
   readonly signal: AbortSignal;
   readonly memory?: Map<string, string>;
+  /** The effort the person chose for the turn, the same in every request of it. */
+  readonly effort?: Effort;
   readonly bounds?: Partial<LoopBounds>;
   /** The most input tokens the model takes, when that is known. */
   readonly contextTokens?: number;
@@ -403,6 +407,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   const { model, tools, signal } = options;
   const bounds = checkedBounds(options.bounds);
   const definitions = tools.map((tool) => tool.definition);
+  // One name for every request of this reply, and for no other reply.
+  const replyName = randomUUID();
   const unsettled = options.unsettled ?? new Set<Promise<unknown>>();
   // Read through a function: the signal can change at any time, and a plain
   // check would tell the compiler that it never does.
@@ -496,6 +502,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           signal: request.signal,
           ...(definitions.length === 0 ? {} : { tools: definitions }),
           ...(options.memory === undefined ? {} : { memory: options.memory }),
+          ...(options.effort === undefined ? {} : { effort: options.effort }),
+          reply: replyName,
         });
         events = stream[Symbol.asyncIterator]();
         // Once the turn is stopped the provider is not asked for anything more.
