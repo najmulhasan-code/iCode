@@ -227,39 +227,14 @@ export function anthropicEndpoint(baseURL: string | undefined): string {
   return requestAddress(baseURL, ANTHROPIC_ADDRESS);
 }
 
+/** How many replies' decisions an adapter holds at once. */
+const KEPT_DECISIONS = 64;
+
 /** How one reply thinks, decided at its first request. */
 interface Thinking {
   readonly adaptive: boolean;
   readonly level?: Effort;
   readonly budget?: number;
-}
-
-/** A kept decision, when it is one: anything else is decided anew. */
-function readThinking(note: string | undefined): Thinking | undefined {
-  if (note === undefined) {
-    return undefined;
-  }
-  try {
-    const value: unknown = JSON.parse(note);
-    if (typeof value !== 'object' || value === null) {
-      return undefined;
-    }
-    const { adaptive, level, budget } = value as Record<string, unknown>;
-    if (
-      typeof adaptive !== 'boolean' ||
-      (level !== undefined && level !== 'medium' && level !== 'high') ||
-      (budget !== undefined && (typeof budget !== 'number' || !Number.isSafeInteger(budget)))
-    ) {
-      return undefined;
-    }
-    return {
-      adaptive,
-      ...(level === undefined ? {} : { level }),
-      ...(budget === undefined ? {} : { budget }),
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 /** Whether the provider said the model takes adaptive thinking. */
@@ -300,8 +275,12 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   /** When the provider may be asked again: never, or from a time on. */
   let askAgain = 0;
   const offByDefault = THINKING_OFF_BY_DEFAULT.some((name) => isSameModel(name, model));
-  /** Noted in a conversation: how the reply being written thinks. */
-  const turnNote = `${ADAPTER}|${endpoint}|thinking-of-reply`;
+  /**
+   * How the latest replies think, by the name of the reply. Held only while
+   * a reply runs, so it is not written with the conversation: a reply does
+   * not outlive the core, and a few are enough for several chats at once.
+   */
+  const decisions = new Map<string, Thinking>();
 
   /**
    * Asks the provider about the model: its limits and whether it accepts
@@ -394,15 +373,14 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
 
   /**
    * How a request thinks: adaptively or not, at which level, with which
-   * budget. A reply keeps one way from its first request to its last: a
-   * request that goes on after tool results takes what the reply's first
-   * request took, even when the provider's answer about the model came in
-   * between. A new message decides anew.
+   * budget. A reply keeps one way from its first request to its last:
+   * every later request of the same reply takes what
+   * the first took, even when the provider's answer about the model came in
+   * between. Another reply decides anew, whatever its messages look like.
    */
   const decideThinking = async (request: ModelRequest): Promise<Thinking> => {
-    const goesOn =
-      request.messages.at(-1)?.parts.some((part) => part.kind === 'tool-result') === true;
-    const kept = goesOn ? readThinking(request.memory?.get(turnNote)) : undefined;
+    const { reply } = request;
+    const kept = reply === undefined ? undefined : decisions.get(reply);
     if (kept !== undefined) {
       return kept;
     }
@@ -418,7 +396,16 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       ...(level === undefined ? {} : { level }),
       ...(budget === undefined ? {} : { budget }),
     };
-    request.memory?.set(turnNote, JSON.stringify(decided));
+    if (reply !== undefined) {
+      decisions.set(reply, decided);
+      // The oldest goes first: a Map keeps the order things were added in.
+      for (const name of decisions.keys()) {
+        if (decisions.size <= KEPT_DECISIONS) {
+          break;
+        }
+        decisions.delete(name);
+      }
+    }
     return decided;
   };
 

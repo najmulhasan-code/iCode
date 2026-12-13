@@ -520,7 +520,7 @@ describe('the effort the person chose', () => {
     expect(api.requests[1]?.headers['anthropic-beta']).toContain('interleaved-thinking-2025-05-14');
   });
 
-  it('is decided once for a reply: steps after tool results keep it, a new message decides anew', async () => {
+  it('is decided once for a reply: its later steps keep it, another reply decides anew', async () => {
     // The provider answers about the model only after the first request has gone.
     const api = await standIn(reply, (response) => {
       setTimeout(() => {
@@ -558,24 +558,27 @@ describe('the effort the person chose', () => {
         { kind: 'tool-result', result: { requestKey: 'k1', content: '1: x', failed: false } },
       ],
     };
-    const run = async (messages: readonly ChatMessage[]): Promise<void> => {
+    const run = async (reply: string, messages: readonly ChatMessage[]): Promise<void> => {
       const events: ModelEvent[] = [];
       for await (const event of model.stream({
         messages,
         signal: new AbortController().signal,
         effort: 'high',
         memory,
+        reply,
       })) {
         events.push(event);
       }
       expect(events.at(-1)).toMatchObject({ type: 'end' });
     };
 
-    await run([question]);
+    await run('first', [question]);
     // Wait until the answer has come.
     await model.limits?.();
-    await run([question, step, results]);
-    await run([question]);
+    await run('first', [question, step, results]);
+    // Another reply, as after a stop once the tool results were in, whose
+    // messages look like the step of one that goes on.
+    await run('second', [question, step, results]);
 
     // The first request went before the answer: no level, no thinking.
     expect(api.requests[0]?.body).not.toHaveProperty('output_config');
@@ -583,9 +586,11 @@ describe('the effort the person chose', () => {
     // The step after the tool results keeps that, though the answer has come.
     expect(api.requests[1]?.body).not.toHaveProperty('output_config');
     expect(api.requests[1]?.body).not.toHaveProperty('thinking');
-    // A new message takes the answer.
+    // Another reply takes the answer.
     expect(api.requests[2]?.body.output_config).toEqual({ effort: 'high' });
     expect(api.requests[2]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    // Nothing of it is written with the conversation.
+    expect(memory.size).toBe(0);
   });
 
   it('sends nothing on a model the provider says nothing about', async () => {
@@ -1691,11 +1696,7 @@ describe('a request whose replayed thinking no longer matches its conversation',
     const memory = new Map<string, string>();
     await collect(modelFor(typed, { model: 'claude-opus-5-5' }), undefined, memory);
 
-    expect(memory.get(`anthropic|${api.url}|drop-mismatched`)).toBe('yes');
-    expect([...memory.keys()].sort()).toEqual([
-      `anthropic|${api.url}|drop-mismatched`,
-      `anthropic|${api.url}|thinking-of-reply`,
-    ]);
+    expect([...memory.entries()]).toEqual([[`anthropic|${api.url}|drop-mismatched`, 'yes']]);
 
     // A later adapter, given the address typed plainly, finds the note.
     await collect(modelFor(api.url, { model: 'claude-opus-5-5' }), undefined, memory);
