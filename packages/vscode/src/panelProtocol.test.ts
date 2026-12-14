@@ -30,6 +30,21 @@ describe('the parts of a reply', () => {
     expect(usedTools([{ kind: 'text', text: 'x' }])).toBe(false);
   });
 
+  it('hold what a running command wrote so far, each time in place of before, and let it go at the end', () => {
+    const run = { call: 0, name: 'run_command' } as const;
+    let parts = withTool([], { ...run, step: 'start', target: 'npm test' });
+    parts = withTool(parts, { ...run, step: 'output', output: 'one\n' });
+    parts = withTool(parts, { ...run, step: 'output', output: 'one\ntwo\n' });
+    expect(parts).toEqual([{ kind: 'tool', ...run, target: 'npm test', output: 'one\ntwo\n' }]);
+
+    // An end without output tells that the command wrote nothing the person may read.
+    const ended = withTool(parts, { ...run, step: 'end', state: 'succeeded' });
+    expect(ended).toEqual([{ kind: 'tool', ...run, target: 'npm test', state: 'succeeded' }]);
+    expect(withTool(ended, { ...run, step: 'output', output: 'late\n' })).toBe(ended);
+    const told = withTool(parts, { ...run, step: 'end', state: 'failed', output: 'all\n' });
+    expect(told).toMatchObject([{ state: 'failed', output: 'all\n' }]);
+  });
+
   it('take a request once: a second start and an end after the end change nothing', () => {
     const started = withTool([], start);
 

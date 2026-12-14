@@ -344,6 +344,9 @@ export const MAX_TOOL_WORDS = 200;
 /** The most characters of what a command wrote that a client is given with its end. */
 export const MAX_TOOL_OUTPUT_CHARS = 32_000;
 
+/** The most characters of the end of what a running command wrote so far. */
+export const MAX_LIVE_OUTPUT_CHARS = 4_000;
+
 /**
  * One step of a tool during a turn. `call` tells the requests of a turn
  * apart, counted from zero in the order they are first told. A request
@@ -361,6 +364,9 @@ export const MAX_TOOL_OUTPUT_CHARS = 32_000;
  * `output` is given with the end of a tool that ran a command: what the
  * command wrote, as the model is given it, for the person to read. It has
  * many lines and is text of a program: a client draws it as plain text.
+ * While a command runs, `output` steps tell the end of what it wrote so
+ * far, each in place of the one before, a few times a second at most. They
+ * come after the start and before the end of their request.
  */
 export type ChatToolParams =
   | {
@@ -369,6 +375,13 @@ export type ChatToolParams =
       readonly step: 'start';
       readonly name: string;
       readonly target?: string;
+    }
+  | {
+      readonly requestId: RequestId;
+      readonly call: number;
+      readonly step: 'output';
+      readonly name: string;
+      readonly output: string;
     }
   | {
       readonly requestId: RequestId;
@@ -648,6 +661,9 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
   }
   if (value.step === 'start') {
     return isToolWords(value.target);
+  }
+  if (value.step === 'output') {
+    return typeof value.output === 'string' && value.output.length <= MAX_LIVE_OUTPUT_CHARS;
   }
   return (
     value.step === 'end' &&

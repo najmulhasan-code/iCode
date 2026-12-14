@@ -1,4 +1,9 @@
-import { MAX_COMMAND_CHARS, MAX_COMMAND_PARTS, type ProposedCommand } from '@icode/protocol';
+import {
+  MAX_COMMAND_CHARS,
+  MAX_COMMAND_PARTS,
+  MAX_LIVE_OUTPUT_CHARS,
+  type ProposedCommand,
+} from '@icode/protocol';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { type CommandShell, decideCommand } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
@@ -162,6 +167,61 @@ function shellWords(shell: ToolShell): string {
   ].join(' ');
 }
 
+/** The least time between two tellings of what a running command wrote. */
+export const LIVE_OUTPUT_MS = 250;
+
+/**
+ * Tells what a running command wrote so far, at most once in
+ * `LIVE_OUTPUT_MS`: its last characters, from the start of a line. The
+ * first telling waits as long, so a command that ends at once is told only
+ * by its end.
+ */
+export class LiveOutput {
+  readonly #tell: (output: string) => void;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #soFar: (() => string) | undefined;
+  #over = false;
+
+  constructor(tell: (output: string) => void) {
+    this.#tell = tell;
+  }
+
+  wrote(soFar: () => string): void {
+    this.#soFar = soFar;
+    if (this.#timer !== undefined || this.#over) {
+      return;
+    }
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      const read = this.#soFar;
+      if (read !== undefined && !this.#over) {
+        this.#tell(lastLines(read(), MAX_LIVE_OUTPUT_CHARS));
+      }
+    }, LIVE_OUTPUT_MS);
+  }
+
+  /** Nothing is told from here on. */
+  end(): void {
+    this.#over = true;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+}
+
+/** The last characters of a text, at most `max`, starting at a line when one starts within them. */
+export function lastLines(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  const end = text.slice(text.length - max);
+  const line = end.indexOf('\n');
+  if (line >= 0) {
+    return end.slice(line + 1);
+  }
+  // Not half of a character that takes two places.
+  return /^[\uDC00-\uDFFF]/.test(end) ? end.slice(1) : end;
+}
+
 export interface CommandToolOptions {
   /** The shell commands run in. The one this system has, unless a test gives another. */
   readonly shell?: ToolShell;
@@ -236,7 +296,11 @@ export function runCommandTool(
       };
       return Promise.resolve({
         ask,
-        apply: async (stop?: AbortSignal): Promise<ToolOutcome> => {
+        apply: async (
+          stop?: AbortSignal,
+          progress?: (output: string) => void,
+        ): Promise<ToolOutcome> => {
+          const live = progress === undefined ? undefined : new LiveOutput(progress);
           const start = (): Promise<CommandResult> =>
             run({
               command,
@@ -246,13 +310,24 @@ export function runCommandTool(
               maxOutputBytes: COMMAND_LIMITS.outputBytes,
               signal: stop ?? new AbortController().signal,
               ...(typeof tool === 'string' ? {} : { powerShell: tool }),
+              ...(live === undefined
+                ? {}
+                : {
+                    onOutput: (soFar) => {
+                      live.wrote(soFar);
+                    },
+                  }),
             });
-          return commandOutcome(
-            await (decided.decision === 'run' || options.around === undefined
-              ? start()
-              : options.around(start)),
-            seconds,
-          );
+          try {
+            return commandOutcome(
+              await (decided.decision === 'run' || options.around === undefined
+                ? start()
+                : options.around(start)),
+              seconds,
+            );
+          } finally {
+            live?.end();
+          }
         },
       });
     },
