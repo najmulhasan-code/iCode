@@ -423,44 +423,6 @@ body {
   background: var(--brand-ink);
 }
 
-/*
- * While iCode works, a short green light runs along the bottom edge of the
- * message box. It stops moving, as a plain line, for people who turn motion off.
- */
-.work-line {
-  position: absolute;
-  right: 10px;
-  bottom: -1px;
-  left: 10px;
-  height: 2px;
-  pointer-events: none;
-  background-image: linear-gradient(
-    90deg,
-    transparent,
-    var(--brand-go, var(--vscode-focusBorder)),
-    transparent
-  );
-  background-repeat: no-repeat;
-  background-size: 40% 100%;
-  animation: work-line-run 1.6s ease-in-out infinite;
-}
-
-@keyframes work-line-run {
-  from {
-    background-position: -70% 0;
-  }
-  to {
-    background-position: 170% 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .work-line {
-    background-size: 100% 100%;
-    animation: none;
-  }
-}
-
 .history-item:hover {
   background: var(--vscode-list-hoverBackground);
 }
@@ -634,26 +596,13 @@ body {
   stroke-width: 64;
 }
 
-/* Only the dot moves: a quarter turn, a rest, again. */
-.working .mark-dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: mark-turn 1s cubic-bezier(0.6, 0, 0.2, 1) infinite;
-}
-
-@keyframes mark-turn {
-  0% {
-    transform: rotate(0);
-  }
-
-  60%,
-  100% {
-    transform: rotate(90deg);
-  }
-}
-
+/*
+ * While iCode works, one thing moves: the words of the step that runs now
+ * fade slowly, in their own grey, where the person reads. Nothing else on
+ * the page moves, so the eye is not pulled to an edge.
+ */
 .shimmer {
-  animation: shimmer-fade 1.5s ease-in-out infinite;
+  animation: shimmer-fade 1.8s ease-in-out infinite;
 }
 
 @keyframes shimmer-fade {
@@ -663,19 +612,17 @@ body {
   }
 
   50% {
-    opacity: 0.35;
+    opacity: 0.55;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .working .mark-dot,
   .shimmer {
     animation: none;
   }
 }
 
 /* VS Code's own setting to reduce motion, which the page is told by a class. */
-.vscode-reduce-motion .working .mark-dot,
 .vscode-reduce-motion .shimmer {
   animation: none;
 }
