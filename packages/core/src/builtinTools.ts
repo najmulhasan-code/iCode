@@ -36,6 +36,18 @@ const PURPOSE: ReadonlyMap<string, string> = new Map([
 const CHANGING = ['edit_file', 'create_file'];
 
 /**
+ * How a reply opens. The person may read only its first line, so that line
+ * carries the answer; the detail follows for whoever wants it.
+ */
+export const ANSWER_FIRST = [
+  'When you answer, after any work, begin with the answer itself, in one short sentence that stands on its own. First work out what the person wants to know.',
+  'For a question about this code, give the answer and where it lives. For a yes or no question, say yes or no and why. For a task, say what you did and whether it worked. For a problem, give the cause, or the likely cause and how sure you are. When it depends, say on what. When you must ask before you can act, your question is the first sentence.',
+  'Claim only what you checked: when you could not run or check something, say so right after the first sentence.',
+  'Then give the detail a reader may want, briefly. Do not add a summary heading, and do not repeat the answer at the end. In a long reply, set the first sentence in bold.',
+  'Be direct and brief.',
+].join(' ');
+
+/**
  * The standing instructions for a model that works with these tools. They
  * name no path of the machine: the model works with paths from the folder
  * of the workspace only.
@@ -48,18 +60,6 @@ const CHANGING = ['edit_file', 'create_file'];
  * @param changing Whether one of the tools changes something.
  * @throws Error when a tool has no line here, or the tools that change are not the two known here.
  */
-/**
- * How a reply opens. The person may read only its first line, so that line
- * carries the answer; the detail follows for whoever wants it.
- */
-export const ANSWER_FIRST = [
-  'When you answer, after any work, begin with the answer itself, in one short sentence that stands on its own. First work out what the person wants to know.',
-  'For a question, give the answer and where it lives in the code. For a yes or no question, say yes or no and why. For a task, say what you did and whether it worked, as far as you checked it. For a problem, give the cause, or the likely cause and how sure you are. When it depends, say on what.',
-  'Claim only what you checked: when you could not run or check something, say so in that first sentence.',
-  'Then give the detail a reader may want, briefly. Do not add a summary heading, and do not repeat the answer at the end. In a long reply, set the first sentence in bold.',
-  'Be direct and brief.',
-].join(' ');
-
 export function instructionsFor(names: readonly string[], changing = false): string {
   const unknown = names.find((name) => !PURPOSE.has(name));
   if (unknown !== undefined) {

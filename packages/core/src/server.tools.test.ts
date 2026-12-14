@@ -476,6 +476,15 @@ End of the project rules.
       expect(told).not.toContain('When you are done');
     }
     expect(ANSWER_FIRST).toMatch(/^When you answer, after any work, begin with the answer itself/);
+    for (const rule of [
+      'For a question about this code',
+      'When you must ask before you can act, your question is the first sentence.',
+      'Claim only what you checked',
+      'do not repeat the answer at the end',
+      'Be direct and brief.',
+    ]) {
+      expect(ANSWER_FIRST).toContain(rule);
+    }
   });
 
   it('tells the model only of the tools it is offered', () => {
