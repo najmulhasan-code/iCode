@@ -30,15 +30,47 @@ const KEPT_BACK = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_PAT|_PASS|_DS
 /** What the editor sets so that its own git can ask it for the person's sign-in. */
 const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
 
-/** The environment a command sees: the engine's own, without what holds a secret. */
-export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/**
+ * Set for every command, since nobody is at its keyboard: git shows its
+ * output whole and never waits for a password, programs that page through
+ * text print it, Python writes UTF-8 whatever the system's code page, and a
+ * program can tell that an agent runs it. A pager is named only where `cat`
+ * is sure to be found; git brings its own on Windows.
+ */
+export function quietSettings(
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  return {
+    GIT_PAGER: 'cat',
+    ...(platform === 'win32' ? {} : { PAGER: 'cat' }),
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'false',
+    PYTHONUTF8: '1',
+    AI_AGENT: 'icode',
+  };
+}
+
+/** The environment a command sees: the engine's own, without what holds a secret, and quiet. */
+export function commandEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const quiet = quietSettings(platform);
+  // Names on Windows are the same whatever their case: one of the person's
+  // that differs only in case would stand beside the quiet one, and either could win.
+  const set = new Set(Object.keys(quiet).map((name) => name.toUpperCase()));
   const seen: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !KEPT_BACK.test(name) && !OF_THE_EDITOR.test(name)) {
+    if (
+      value !== undefined &&
+      !KEPT_BACK.test(name) &&
+      !OF_THE_EDITOR.test(name) &&
+      !set.has(name.toUpperCase())
+    ) {
       seen[name] = value;
     }
   }
-  return seen;
+  return { ...seen, ...quiet };
 }
 
 /** What is wrong with an input, for the model to correct, or nothing. */
