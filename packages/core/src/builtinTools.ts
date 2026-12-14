@@ -36,6 +36,13 @@ const PURPOSE: ReadonlyMap<string, string> = new Map([
 const CHANGING = ['edit_file', 'create_file'];
 
 /**
+ * How a task is worked through: in small steps, each checked, as a person
+ * who writes software works, so that a mistake shows after one step.
+ */
+export const SMALL_STEPS =
+  'Work through a task in small steps, as an engineer does: make one change, check it in the quickest way that shows it worked, such as reading it back or running the one test it touches, then go on to the next. Run the full checks once the change is whole: a check that needs files you have not written yet cannot pass before they exist. When a task has several steps, say in one short sentence what you will do first, and start on it in the same reply. Write one file at a time, unless the files are small and do not depend on each other.';
+
+/**
  * How a reply opens. The person may read only its first line, so that line
  * carries the answer; the detail follows for whoever wants it.
  */
@@ -95,6 +102,7 @@ export function instructionsFor(names: readonly string[], changing = false): str
           'When the person asks for a change, make it: do not only describe it. Read a file before you edit it. Copy the text to replace exactly from what you read, without the line numbers, with enough of the lines around it that it occurs once. Make the change the task needs, in the style of the code around it, and no other change. The person sees every change. When a change is not made, the answer says why. When it names what to do, such as reading the file again or giving more of the lines around the text, do that. When the person refused it or the file is kept from you, stop and say so: do not try to reach the same end another way.',
         ]
       : []),
+    ...(changing ? [SMALL_STEPS] : []),
     ...(runs
       ? [
           'Run a command to do what the tools for files cannot: run the tests, the build and the checks of the project, and see how they end. After a change, run what proves it, and when it fails, read what it wrote, correct the cause and run it again. To read, search and change files, use the tools for files. The person may be asked before a command runs, and sees every command. A command gets no input from a keyboard and is ended at its time limit, so never start one that waits for typing or keeps running, such as a server or a watcher. What a command did is not taken back by anything: run nothing that deletes or overwrites what the task does not name. When the person refused a command, stop and say so: do not try to reach the same end another way. Other chats of the person may change files of the workspace at the same time as you: when you stage or commit with git, name only the paths you changed, and never stage everything.',
