@@ -44,6 +44,7 @@ import {
   INITIALIZE_METHOD,
   type InitializeResult,
   LineDecoder,
+  MAX_LIVE_OUTPUT_CHARS,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
@@ -1161,6 +1162,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     };
     /** Passes on what the model writes and thinks, and the steps of its tools. */
     const onEvent = async (told: LoopEvent): Promise<void> => {
+      if (told.type === 'tool-output') {
+        const params: ChatToolParams = {
+          requestId: request.id,
+          call: callOf(told.key),
+          step: 'output',
+          name: isToolName(told.name) ? told.name : 'unknown',
+          output: told.output.slice(-MAX_LIVE_OUTPUT_CHARS),
+        };
+        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
+        return;
+      }
       if (told.type !== 'model') {
         const started = told.type === 'tool-started';
         const asked = started ? told : told.invocation;

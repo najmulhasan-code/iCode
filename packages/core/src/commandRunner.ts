@@ -28,6 +28,12 @@ export interface CommandRun {
   readonly maxOutputBytes: number;
   /** Ends the command when it is aborted. */
   readonly signal: AbortSignal;
+  /**
+   * Told each time the command writes, with a way to read what is kept of
+   * its output so far. Reading is left to the listener, which may do it
+   * less often.
+   */
+  readonly onOutput?: (soFar: () => string) => void;
   /** The PowerShell to run it in. Left out: the system's shell, cmd.exe or sh. */
   readonly powerShell?: PowerShell;
 }
@@ -274,11 +280,21 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     );
     run.signal.addEventListener('abort', stop, { once: true });
 
+    const soFar = (): string => output.text();
+    const wrote = (): void => {
+      try {
+        run.onOutput?.(soFar);
+      } catch {
+        // A listener that fails changes nothing of the command.
+      }
+    };
     child.stdout?.on('data', (chunk: Buffer) => {
       output.add(chunk);
+      wrote();
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       output.add(chunk);
+      wrote();
     });
     child.on('error', (error) => {
       if (child.pid === undefined) {

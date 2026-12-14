@@ -231,6 +231,9 @@ function isToolStep(data: {
       typeof data.waiting === 'boolean' && typeof data.must === 'boolean' && isChange(data.change)
     );
   }
+  if (data.step === 'output') {
+    return typeof data.output === 'string';
+  }
   if (data.step === 'command') {
     return (
       typeof data.waiting === 'boolean' &&
