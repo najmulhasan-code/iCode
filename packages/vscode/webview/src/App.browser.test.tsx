@@ -656,14 +656,16 @@ describe('the effort, chosen above the message box', () => {
     }
   });
 
-  it('keeps only the icons of the mode and effort in a narrow panel, and never squeezes Send', async () => {
-    const { store } = await open();
+  it('keeps only the icons of the mode and effort in a narrow panel, and keeps Send whole inside the box', async () => {
+    const { store, exchange } = await open();
     store.receive({ type: 'mode', mode: 'auto' });
     store.receive({ type: 'effort', effort: 'high', choices: 'medium-high' });
     store.receive({
       type: 'access',
       access: { provider: 'Anthropic', hasKey: true, model: 'Claude Model 5' },
     });
+    // The meter shows a number, its widest form.
+    await exchange('first', { context: known });
     const auto = page.getByRole('button', { name: 'Auto', exact: true });
     await expect.element(auto).toBeVisible();
     const frame = auto.element().closest<HTMLElement>('[style*="width"]');
@@ -675,18 +677,36 @@ describe('the effort, chosen above the message box', () => {
         (word) => word.getBoundingClientRect().width,
       );
     const send = () => page.getByRole('button', { name: 'Send' }).element().getBoundingClientRect();
+    // Every control of the row stays within the box, on both sides, and Send keeps its size.
+    const inside = () => {
+      const box = document.querySelector('.composer')?.getBoundingClientRect();
+      const parts = [...document.querySelectorAll('.composer-row > *')].map((part) =>
+        part.getBoundingClientRect(),
+      );
+      return (
+        box !== undefined &&
+        send().width === 26 &&
+        parts.every((part) => part.left >= box.left && part.right <= box.right)
+      );
+    };
 
-    for (const width of ['200px', '260px']) {
+    // 170 px is the narrowest VS Code lets a side bar be.
+    for (const width of ['170px', '200px', '300px']) {
       frame.style.width = width;
       await expect.poll(() => words().every((shown) => shown <= 1)).toBe(true);
-      expect(send().width).toBe(26);
+      await expect.poll(inside).toBe(true);
     }
+
+    // A side bar of the width VS Code opens it at shows the words.
+    frame.style.width = '340px';
+    await expect.poll(() => words().every((shown) => shown > 10)).toBe(true);
+    await expect.poll(inside).toBe(true);
 
     frame.style.width = '600px';
     await expect.poll(() => words().every((shown) => shown > 10)).toBe(true);
     const model = page.getByRole('button', { name: /^Model: Claude Model 5/ }).element();
     expect(model.scrollWidth).toBeLessThanOrEqual(model.clientWidth);
-    expect(send().width).toBe(26);
+    expect(inside()).toBe(true);
   });
 
   it('offers both with what each does, and tells the extension the one that is picked', async () => {
