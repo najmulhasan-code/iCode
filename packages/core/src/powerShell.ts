@@ -61,14 +61,16 @@ export function findShell(
   }
   const search = valueOf(env, 'PATH') ?? '';
   const system = valueOf(env, 'SYSTEMROOT') ?? '';
-  const key = `${search}\0${system}`;
+  const programs = valueOf(env, 'PROGRAMFILES') ?? '';
+  const key = `${search}\0${system}\0${programs}`;
   const known = exists === isFile ? found.get(key) : undefined;
   if (known !== undefined) {
     return known;
   }
   let shell: ToolShell = 'cmd';
   const folders = search.split(';').map((folder) => folder.trim().replace(/^"(.*)"$/, '$1'));
-  const core = folders
+  // Its own folder as well, for an install that did not add itself to the search path.
+  const core = [...folders, ...(programs === '' ? [] : [win32.join(programs, 'PowerShell', '7')])]
     .filter(whole)
     .map((folder) => win32.join(folder, 'pwsh.exe'))
     .find(exists);
@@ -97,11 +99,32 @@ const SETUP =
 /**
  * What comes after it. PowerShell ends with 1 when a program it ran
  * failed, whatever code the program gave: this passes the program's own
- * code on, and 0 or 1 after a command of PowerShell itself.
+ * code on, and 0 or 1 after a command of PowerShell itself. A program that
+ * wrote to its errors under `2>&1` leaves a failure behind without failing
+ * itself: its own code, 0, is passed on. One gap stays: when a command of
+ * PowerShell fails after a program that failed, the program's code is
+ * passed on, which still tells a failure.
  */
-const END = 'if ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }';
+const END =
+  "if ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } elseif ($Error.Count -gt 0 -and $Error[0].FullyQualifiedErrorId -eq 'NativeCommandError') { exit 0 } else { exit 1 }";
 
-/** The arguments that start PowerShell for one command: no profile, no questions, no banner. */
+/**
+ * The arguments that start PowerShell for one command: no profile, no
+ * questions, no banner. Scripts may run in this one process: programs such
+ * as npm start through a script of PowerShell, which the setting of a new
+ * Windows refuses. A policy that an administrator set still wins, and the
+ * policy is no boundary of safety: what may run is decided before, by the
+ * person. The empty line keeps the end apart from a last line that
+ * continues onto the next.
+ */
 export function powerShellArgs(command: string): string[] {
-  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `${SETUP}\n${command}\n${END}`];
+  return [
+    '-NoLogo',
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    `${SETUP}\n${command}\n\n${END}`,
+  ];
 }

@@ -158,7 +158,7 @@ function shellWords(shell: ToolShell): string {
     shell.edition === 'core'
       ? 'The shell is PowerShell 7 (pwsh): write the command for it.'
       : 'The shell is Windows PowerShell 5.1: write the command for it. It has no && or ||: join steps with ;, and to run a step only when the one before worked, write a; if ($?) { b }.',
-    'To run a program at a path in quotes, put & before it. When the system does not allow the script of a program to run, run the program by its .cmd name, such as npm.cmd.',
+    'To run a program at a path in quotes, put & before it. What a program writes to its errors comes back with its output: 2>&1 is not needed.',
   ].join(' ');
 }
 

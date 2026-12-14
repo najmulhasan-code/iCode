@@ -280,6 +280,18 @@ describe.skipIf(powerShell === undefined)('a command in PowerShell', { timeout: 
     expect(thrown.exitCode).toBe(1);
     expect(thrown.output).toContain('it broke');
     expect(await ps('exit 5')).toMatchObject({ exitCode: 5 });
+    // A program that writes to its errors under 2>&1 has not failed.
+    const errors = await ps(`& "${process.execPath}" -e "process.stderr.write('x')" 2>&1`);
+    expect(errors.exitCode).toBe(0);
+    // A last line that goes on to the next does not take the exit code with it.
+    expect(await ps('cmd /c exit 4 `')).toMatchObject({ exitCode: 4 });
+  });
+
+  it('may run scripts, whatever this system allows, in its own process only', async () => {
+    const env = { ...process.env };
+    delete env.PSExecutionPolicyPreference;
+    const policy = await ps('Get-ExecutionPolicy', { env });
+    expect(policy.output.trim()).toBe('Bypass');
   });
 
   it('runs every line, and passes quotes and backslashes on as they were written', async () => {

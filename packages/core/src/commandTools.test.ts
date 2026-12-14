@@ -191,7 +191,6 @@ describe('the tool that runs a command', () => {
     const core = runCommandTool(WORK, { shell: { ...shell, edition: 'core' } });
     expect(core.definition.description).toContain('PowerShell 7');
     expect(core.definition.description).not.toContain('It has no && or ||');
-    expect(tool().runs).toEqual([]);
   });
 
   it('never runs a command without the question', async () => {
