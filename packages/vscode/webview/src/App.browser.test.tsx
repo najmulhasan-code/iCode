@@ -293,14 +293,18 @@ describe('the Stop button', () => {
     }
   });
 
-  it('has a green line running along the message box only while iCode works', async () => {
+  it('moves only the words of the running step while iCode works, and nothing once it ends', async () => {
     const { ask, store } = await open();
-    expect(document.querySelector('.work-line')).toBeNull();
+    const moving = () =>
+      document.getAnimations().map((motion) => (motion as CSSAnimation).animationName);
     const id = await ask('hello');
-    await expect.poll(() => document.querySelector('.work-line')).not.toBeNull();
+    await expect.poll(() => document.querySelector('.shimmer')).not.toBeNull();
+    // No line along the message box and no turning mark: one fade, where the person reads.
+    expect(document.querySelector('.work-line')).toBeNull();
+    expect(new Set(moving())).toEqual(new Set(['shimmer-fade']));
 
     store.receive({ type: 'end', id, stopReason: 'end' });
-    await expect.poll(() => document.querySelector('.work-line')).toBeNull();
+    await expect.poll(moving).toEqual([]);
   });
 
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {

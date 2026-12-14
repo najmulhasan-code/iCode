@@ -2518,8 +2518,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         </Sheet>
       )}
       <div className="composer relative flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">
-        {/* While iCode works, a green line runs along the bottom edge of the box. */}
-        {working && <span className="work-line" aria-hidden="true" />}
         <textarea
           ref={input}
           rows={1}
