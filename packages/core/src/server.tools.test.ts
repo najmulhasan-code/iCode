@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
-import { ANSWER_FIRST, instructionsFor, openBuiltinTools } from './builtinTools.js';
+import { ANSWER_FIRST, SMALL_STEPS, instructionsFor, openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
 import { RULES_MARK } from './projectRules.js';
@@ -485,6 +485,18 @@ End of the project rules.
     ]) {
       expect(ANSWER_FIRST).toContain(rule);
     }
+  });
+
+  it('asks for small checked steps only where files can change', () => {
+    expect(instructionsFor(['read_file'])).not.toContain(SMALL_STEPS);
+    for (const told of [
+      instructionsFor(['read_file', 'edit_file', 'create_file'], true),
+      instructionsFor(['read_file', 'edit_file', 'create_file', 'run_command'], true),
+    ]) {
+      expect(told.split(SMALL_STEPS)).toHaveLength(2);
+    }
+    expect(SMALL_STEPS).toContain('make one change, check it when you can, then go on to the next');
+    expect(SMALL_STEPS).toContain('Write one file at a time');
   });
 
   it('tells the model only of the tools it is offered', () => {
