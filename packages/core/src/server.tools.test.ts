@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
-import { instructionsFor, openBuiltinTools } from './builtinTools.js';
+import { ANSWER_FIRST, instructionsFor, openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
 import { RULES_MARK } from './projectRules.js';
@@ -464,6 +464,18 @@ End of the project rules.
     // Without tools there are no instructions about them.
     expect(client.model.asked[0]).not.toHaveProperty('system');
     await client.end();
+  });
+
+  it('asks for the answer first in every kind of reply, once, and not for a closing recap', () => {
+    for (const told of [
+      instructionsFor(['read_file']),
+      instructionsFor(['read_file', 'edit_file', 'create_file'], true),
+      instructionsFor(['read_file', 'edit_file', 'create_file', 'run_command'], true),
+    ]) {
+      expect(told.split(ANSWER_FIRST)).toHaveLength(2);
+      expect(told).not.toContain('When you are done');
+    }
+    expect(ANSWER_FIRST).toMatch(/^When you answer, after any work, begin with the answer itself/);
   });
 
   it('tells the model only of the tools it is offered', () => {
