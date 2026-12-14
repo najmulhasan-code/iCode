@@ -41,6 +41,9 @@ import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
 import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 
+/** Where the model and effort choices the panel last showed are kept, per folder. */
+const LAST_SEEN = 'icode.lastSeen';
+
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
   /** Saves a key for an address and makes it the key in use, with a model. */
@@ -227,6 +230,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }),
   );
   const panel = new ChatPanelController(session, {
+    // Per folder, as the key in use can be.
+    lastSeen: {
+      read: () => context.workspaceState.get(LAST_SEEN),
+      keep: (seen) => void context.workspaceState.update(LAST_SEEN, seen),
+    },
     effort: {
       read: () => effort,
       keep: (chosen) => {

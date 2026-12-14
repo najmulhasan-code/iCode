@@ -2648,6 +2648,74 @@ describe('a change to a file', () => {
       ]);
     });
 
+    it('a page opens with the model and choices last shown, and what is known now is kept for next time', async () => {
+      const chat = fakeChat();
+      const asked: ((choices: EffortChoices) => void)[] = [];
+      let stored: unknown = {
+        access: { provider: 'anthropic', hasKey: true, model: 'Model B' },
+        choices: 'medium-high',
+      };
+      const controller = new ChatPanelController(
+        {
+          ...chat.backend,
+          effortChoices: () =>
+            new Promise<EffortChoices>((resolve) => {
+              asked.push(resolve);
+            }),
+        },
+        {
+          lastSeen: {
+            read: () => stored,
+            keep: (seen) => {
+              stored = seen;
+            },
+          },
+        },
+      );
+      const port = page(controller);
+      controller.attach(port);
+
+      // All of it is told at once, before the engine answers anything.
+      expect(port.efforts).toEqual([{ effort: 'medium', choices: 'medium-high' }]);
+      expect(port.posted).toContainEqual({
+        type: 'access',
+        access: { provider: 'anthropic', hasKey: true, model: 'Model B' },
+      });
+
+      // A question about Model B is still out when the model changes.
+      controller.refreshEffortChoices();
+      controller.setAccess({ provider: 'openai', hasKey: true, model: 'Model C' });
+      expect(asked).toHaveLength(2);
+      // Another model is kept only with its own choices, and an answer asked before it is dropped.
+      expect(stored).toMatchObject({ access: { model: 'Model B' } });
+      asked[0]?.('none');
+      await settle();
+      expect(stored).toMatchObject({ access: { model: 'Model B' } });
+      asked.at(-1)?.('default-high');
+      await settle();
+      expect(stored).toEqual({
+        access: { provider: 'openai', hasKey: true, model: 'Model C' },
+        choices: 'default-high',
+      });
+    });
+
+    it('ignores what storage holds when it is not what was kept', () => {
+      for (const stored of [
+        undefined,
+        'Model B',
+        { access: { provider: 'anthropic', hasKey: 'yes' }, choices: 'none' },
+        { access: { provider: 'anthropic', hasKey: true }, choices: 'most' },
+      ]) {
+        const controller = new ChatPanelController(fakeChat().backend, {
+          lastSeen: { read: () => stored, keep: () => undefined },
+        });
+        const port = page(controller);
+        controller.attach(port);
+        expect(port.efforts).toEqual([{ effort: 'medium', choices: 'none' }]);
+        expect(port.posted.some((message) => message.type === 'access')).toBe(false);
+      }
+    });
+
     it('from the page is kept and told back, and an effort it does not know changes nothing', async () => {
       const context = await withChoices();
 
