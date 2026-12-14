@@ -328,7 +328,7 @@ describe('what a command sees of the environment', () => {
   });
 
   it('never waits at a keyboard: no pager, no password question, UTF-8 from Python, and says an agent runs it', () => {
-    expect(commandEnv({ PATH: '/bin' }, 'linux')).toEqual({
+    expect(commandEnv({ PATH: '/bin' }, 'linux', () => false)).toEqual({
       PATH: '/bin',
       GIT_PAGER: 'cat',
       PAGER: 'cat',
