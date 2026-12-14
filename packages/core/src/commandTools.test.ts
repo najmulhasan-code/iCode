@@ -13,7 +13,13 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { instructionsFor, openBuiltinTools } from './builtinTools.js';
 import type { CommandResult, CommandRun } from './commandRunner.js';
-import { COMMAND_LIMITS, commandEnv, commandOutcome, runCommandTool } from './commandTools.js';
+import {
+  COMMAND_LIMITS,
+  commandEnv,
+  commandOutcome,
+  quietSettings,
+  runCommandTool,
+} from './commandTools.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -222,28 +228,49 @@ describe('what the model is told of a command', () => {
 describe('what a command sees of the environment', () => {
   it('is everything but what holds a secret by its name', () => {
     expect(
-      commandEnv({
-        PATH: '/bin',
-        LANG: 'C',
-        ANTHROPIC_API_KEY: 'k',
-        OPENAI_API_KEY: 'k',
-        GITHUB_TOKEN: 't',
-        gh_token: 't',
-        NPM_CONFIG_PASSWORD: 'p',
-        AWS_SECRET_ACCESS_KEY: 's',
-        CLIENT_SECRET: 's',
-        GOOGLE_APPLICATION_CREDENTIALS: 'c',
-        ELECTRON_RUN_AS_NODE: '1',
-        GIT_ASKPASS: 'a',
-        SSH_ASKPASS: 'a',
-        VSCODE_GIT_ASKPASS_NODE: 'a',
-        VSCODE_GIT_IPC_HANDLE: 'a',
-        AZURE_DEVOPS_PAT: 'p',
-        SENTRY_DSN: 'd',
-        KEYBOARD_LAYOUT: 'us',
-        GONE: undefined,
-      }),
-    ).toEqual({ PATH: '/bin', LANG: 'C', KEYBOARD_LAYOUT: 'us' });
+      commandEnv(
+        {
+          PATH: '/bin',
+          LANG: 'C',
+          ANTHROPIC_API_KEY: 'k',
+          OPENAI_API_KEY: 'k',
+          GITHUB_TOKEN: 't',
+          gh_token: 't',
+          NPM_CONFIG_PASSWORD: 'p',
+          AWS_SECRET_ACCESS_KEY: 's',
+          CLIENT_SECRET: 's',
+          GOOGLE_APPLICATION_CREDENTIALS: 'c',
+          ELECTRON_RUN_AS_NODE: '1',
+          GIT_ASKPASS: 'a',
+          SSH_ASKPASS: 'a',
+          VSCODE_GIT_ASKPASS_NODE: 'a',
+          VSCODE_GIT_IPC_HANDLE: 'a',
+          AZURE_DEVOPS_PAT: 'p',
+          SENTRY_DSN: 'd',
+          KEYBOARD_LAYOUT: 'us',
+          GONE: undefined,
+        },
+        'linux',
+      ),
+    ).toEqual({ PATH: '/bin', LANG: 'C', KEYBOARD_LAYOUT: 'us', ...quietSettings('linux') });
+  });
+
+  it('never waits at a keyboard: no pager, no password question, UTF-8 from Python, and says an agent runs it', () => {
+    expect(commandEnv({ PATH: '/bin' }, 'linux')).toEqual({
+      PATH: '/bin',
+      GIT_PAGER: 'cat',
+      PAGER: 'cat',
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'false',
+      PYTHONUTF8: '1',
+      AI_AGENT: 'icode',
+    });
+    // On Windows no pager is named that may not be there, and a name in another case does not stand beside ours.
+    const windows = commandEnv({ Path: 'C:\\bin', git_pager: 'less', PAGER: 'more' }, 'win32');
+    expect(windows).toEqual({ Path: 'C:\\bin', PAGER: 'more', ...quietSettings('win32') });
+    expect(Object.keys(windows).filter((name) => name.toUpperCase() === 'GIT_PAGER')).toEqual([
+      'GIT_PAGER',
+    ]);
   });
 });
 
