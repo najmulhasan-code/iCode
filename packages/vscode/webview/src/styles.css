@@ -29,6 +29,14 @@ body,
   height: 100%;
 }
 
+/* Anything that can be pressed shows the pointing hand, as in the rest of VS Code. */
+@layer base {
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+}
+
 body {
   margin: 0;
   padding: 0;
