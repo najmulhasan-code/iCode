@@ -7,6 +7,7 @@ import {
   type ChatUndoResult,
   type ChatsListResult,
   type ChatsOpenResult,
+  EFFORT_CHOICES,
   MAX_CHAT_TITLE,
   type RulesInUse,
   type SavedChatItem,
@@ -255,6 +256,42 @@ export interface ShownReview {
 /** The name a review of one reply's changes is known by, which no other reply's has. */
 export function reviewOwner(turn: TurnRef): string {
   return JSON.stringify([turn.generation, turn.conversationId, turn.requestId]);
+}
+
+/**
+ * What the controls under the message box last showed: the model in use and
+ * its effort choices. Kept between starts, so that a page shows them all at
+ * once when it opens, before the engine is asked again. It holds names only,
+ * never a key.
+ */
+export interface LastSeen {
+  readonly access: ModelAccess;
+  readonly choices: EffortChoices;
+}
+
+/** Whether a value read back from storage is a {@link LastSeen}. */
+export function isLastSeen(value: unknown): value is LastSeen {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const { access, choices } = value as Record<string, unknown>;
+  if (typeof access !== 'object' || access === null) {
+    return false;
+  }
+  const { provider, hasKey, model } = access as Record<string, unknown>;
+  return (
+    typeof provider === 'string' &&
+    typeof hasKey === 'boolean' &&
+    (model === undefined || typeof model === 'string') &&
+    typeof choices === 'string' &&
+    (EFFORT_CHOICES as readonly string[]).includes(choices)
+  );
+}
+
+/** Where {@link LastSeen} is kept between starts. */
+export interface LastSeenStore {
+  readonly read: () => unknown;
+  readonly keep: (seen: LastSeen) => void;
 }
 
 /** The effort the person chose, kept in their settings. */
@@ -587,6 +624,7 @@ export class ChatPanelController {
   /** The replies whose review is being worked out: a second press waits for nothing. */
   readonly #reviewing = new Set<TurnRef>();
   #access: ModelAccess | undefined;
+  readonly #lastSeen: LastSeenStore | undefined;
   readonly #effortSetting: EffortSetting | undefined;
   /** The effort the person chose, sent with each message. */
   #effort: Effort;
@@ -630,6 +668,7 @@ export class ChatPanelController {
       readonly actions?: PanelActions;
       readonly changes?: ChangeSettings;
       readonly effort?: EffortSetting;
+      readonly lastSeen?: LastSeenStore;
     } = {},
   ) {
     this.#chat = chat;
@@ -642,6 +681,16 @@ export class ChatPanelController {
     this.#mode = options.changes?.mode() ?? 'ask';
     this.#effortSetting = options.effort;
     this.#effort = options.effort?.read() ?? 'medium';
+    this.#lastSeen = options.lastSeen;
+    // Shown at once to the first page; what is true now follows when it is known.
+    const seen = options.lastSeen?.read();
+    if (isLastSeen(seen)) {
+      this.#access = { provider: seen.access.provider, hasKey: seen.access.hasKey };
+      if (seen.access.model !== undefined) {
+        this.#access = { ...this.#access, model: seen.access.model };
+      }
+      this.#choices = seen.choices;
+    }
     this.#side = { current: this.#create(), page: undefined, side: true };
   }
 
@@ -1163,9 +1212,17 @@ export class ChatPanelController {
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
     this.#access = access;
+    this.#keepSeen();
     this.#broadcast({ type: 'access', access });
     // Another key or model may have other choices.
     this.refreshEffortChoices();
+  }
+
+  /** Keeps what the controls show now, for the next start. */
+  #keepSeen(): void {
+    if (this.#access !== undefined) {
+      this.#lastSeen?.keep({ access: this.#access, choices: this.#choices });
+    }
   }
 
   /** The person's settings name another effort. */
@@ -1196,6 +1253,7 @@ export class ChatPanelController {
     void this.#chat.effortChoices().then((choices) => {
       if (asked === this.#choicesAsked && choices !== this.#choices) {
         this.#choices = choices;
+        this.#keepSeen();
         this.#broadcast({ type: 'effort', effort: this.#effort, choices });
       }
     });
