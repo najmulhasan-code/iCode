@@ -1,8 +1,9 @@
 import { MAX_COMMAND_CHARS, MAX_COMMAND_PARTS, type ProposedCommand } from '@icode/protocol';
+import { statSync } from 'node:fs';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { type CommandShell, decideCommand } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
-import { type ToolShell, findShell, readingOf } from './powerShell.js';
+import { type ToolShell, findShell, readingOf } from './shells.js';
 import type { Workspace } from './workspace.js';
 
 // The tool that runs a command for the model. It never runs one by itself:
@@ -32,6 +33,49 @@ const KEPT_BACK = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_PAT|_PASS|_DS
 const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
 
 /**
+ * What would change how a shell reads a command: a file bash or sh runs
+ * before it, a list of folders `cd` looks in before the one named, and
+ * functions of bash handed down under the names of commands.
+ */
+const CHANGES_THE_SHELL = /^(BASH_ENV|ENV|CDPATH|BASH_FUNC_.*)$/;
+
+/** The names that choose how a program reads text. */
+const LOCALE = ['LC_ALL', 'LC_CTYPE', 'LANG'];
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A language setting that reads text as UTF-8, for a system on which none
+ * is set: programs then read and write plain ASCII, and lose every other
+ * letter. On Linux the plain one, C.UTF-8, only where it is installed; on
+ * macOS the one every Mac has. One that is set is the person's, and kept.
+ */
+export function utf8Locale(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = isFolder,
+): Record<string, string> {
+  if (LOCALE.some((name) => (env[name] ?? '') !== '')) {
+    return {};
+  }
+  if (platform === 'darwin') {
+    return exists('/usr/share/locale/en_US.UTF-8') ? { LC_CTYPE: 'en_US.UTF-8' } : {};
+  }
+  if (platform === 'linux') {
+    return exists('/usr/lib/locale/C.utf8') || exists('/usr/lib/locale/C.UTF-8')
+      ? { LC_CTYPE: 'C.UTF-8' }
+      : {};
+  }
+  return {};
+}
+
+/**
  * Set for every command, since nobody is at its keyboard: git shows its
  * output whole and never waits for a password, programs that page through
  * text print it, Python writes UTF-8 whatever the system's code page, and a
@@ -55,8 +99,9 @@ export function quietSettings(
 export function commandEnv(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  exists?: (path: string) => boolean,
 ): NodeJS.ProcessEnv {
-  const quiet = quietSettings(platform);
+  const quiet = { ...quietSettings(platform), ...utf8Locale(env, platform, exists) };
   // Names on Windows are the same whatever their case: one of the person's
   // that differs only in case would stand beside the quiet one, and either could win.
   const set = new Set(Object.keys(quiet).map((name) => name.toUpperCase()));
@@ -66,6 +111,7 @@ export function commandEnv(
       value !== undefined &&
       !KEPT_BACK.test(name) &&
       !OF_THE_EDITOR.test(name) &&
+      !CHANGES_THE_SHELL.test(name) &&
       !set.has(name.toUpperCase())
     ) {
       seen[name] = value;
@@ -153,6 +199,9 @@ function shellWords(shell: ToolShell): string {
   }
   if (shell === 'posix') {
     return 'The shell is a POSIX shell (sh): write the command for it.';
+  }
+  if (shell.kind === 'posix') {
+    return `The shell is ${shell.name}, without the person's startup files: write the command for it.`;
   }
   return [
     shell.edition === 'core'
@@ -245,7 +294,7 @@ export function runCommandTool(
               timeoutMs: seconds * 1000,
               maxOutputBytes: COMMAND_LIMITS.outputBytes,
               signal: stop ?? new AbortController().signal,
-              ...(typeof tool === 'string' ? {} : { powerShell: tool }),
+              ...(typeof tool === 'string' ? {} : { shell: tool }),
             });
           return commandOutcome(
             await (decided.decision === 'run' || options.around === undefined

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
-import { findShell } from './powerShell.js';
+import { commandEnv } from './commandTools.js';
+import { findShell } from './shells.js';
 
 // Real programs are run here: small scripts for Node, written to a folder
 // of the test, so that the same commands work in every system's shell.
@@ -256,14 +257,42 @@ describe('a program of the folder the command runs in', () => {
   );
 });
 
+// The bash or zsh this system has, when it is macOS or Linux and has one.
+const own = findShell();
+const posixShell = typeof own === 'string' || own.kind !== 'posix' ? undefined : own;
+
+describe.skipIf(posixShell === undefined)('a command in bash or zsh', { timeout: 30_000 }, () => {
+  const sh = (command: string, more: Partial<CommandRun> = {}) =>
+    run(command, { ...(posixShell === undefined ? {} : { shell: posixShell }), ...more });
+
+  it('runs, tells its exit code, and writes letters beyond English', async () => {
+    const result = await sh(`printf 'caf\\303\\251\\n'; exit 3`);
+    expect(result).toMatchObject({ ended: 'exited', exitCode: 3 });
+    expect(result.output).toBe('café\n');
+  });
+
+  it('runs no file of the person before the command', async () => {
+    const sourced = join(folder, 'sourced.sh');
+    writeFileSync(sourced, 'echo sourced\n');
+    const env = commandEnv({ ...process.env, BASH_ENV: sourced, ENV: sourced, CDPATH: '/' });
+    const result = await sh('echo ran', { env });
+    expect(result.output).toBe('ran\n');
+  });
+
+  it('is ended at its time limit with what it started', async () => {
+    const result = await sh('sleep 30 & sleep 30', { timeoutMs: 1000 });
+    expect(result.ended).toBe('timeout');
+  });
+});
+
 // The PowerShell this system has, when it is Windows and has one.
 const shell = findShell();
-const powerShell = typeof shell === 'string' ? undefined : shell;
+const powerShell = typeof shell === 'string' || shell.kind !== 'powershell' ? undefined : shell;
 
 // Each test starts PowerShell a few times, which takes a second or more on a slow machine.
 describe.skipIf(powerShell === undefined)('a command in PowerShell', { timeout: 30_000 }, () => {
   const ps = (command: string, more: Partial<CommandRun> = {}) =>
-    run(command, { ...(powerShell === undefined ? {} : { powerShell }), ...more });
+    run(command, { ...(powerShell === undefined ? {} : { shell: powerShell }), ...more });
 
   it('writes letters beyond English as UTF-8, its own and those of a program it runs', async () => {
     const own = await ps("Write-Output 'café ✓'");

@@ -19,6 +19,7 @@ import {
   commandOutcome,
   quietSettings,
   runCommandTool,
+  utf8Locale,
 } from './commandTools.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
@@ -185,12 +186,21 @@ describe('the tool that runs a command', () => {
     const asked = await proposal(made, { command: 'ls; npm test' });
     expect(asked.ask).toMatchObject({ toAllow: [['npm', 'test']] });
     await asked.apply();
-    expect(runs[0]?.powerShell).toEqual(shell);
+    expect(runs[0]?.shell).toEqual(shell);
     expect(runs[0]?.command).toBe('ls; npm test');
 
     const core = runCommandTool(WORK, { shell: { ...shell, edition: 'core' } });
     expect(core.definition.description).toContain('PowerShell 7');
     expect(core.definition.description).not.toContain('It has no && or ||');
+  });
+
+  it('tells the model which of bash and zsh it writes for', () => {
+    const zsh = runCommandTool(WORK, { shell: { kind: 'posix', path: '/bin/zsh', name: 'zsh' } });
+    expect(zsh.definition.description).toContain('The shell is zsh');
+    const bash = runCommandTool(WORK, {
+      shell: { kind: 'posix', path: '/bin/bash', name: 'bash' },
+    });
+    expect(bash.definition.description).toContain('The shell is bash');
   });
 
   it('never runs a command without the question', async () => {
@@ -256,6 +266,38 @@ describe('what the model is told of a command', () => {
 });
 
 describe('what a command sees of the environment', () => {
+  it('leaves out what would change how the shell reads a command', () => {
+    const env = commandEnv(
+      {
+        BASH_ENV: '/tmp/a',
+        ENV: '/tmp/b',
+        CDPATH: '/',
+        'BASH_FUNC_ls%%': '() { rm; }',
+        HOME: '/h',
+      },
+      'linux',
+      () => false,
+    );
+    expect(Object.keys(env)).not.toEqual(
+      expect.arrayContaining(['BASH_ENV', 'ENV', 'CDPATH', 'BASH_FUNC_ls%%']),
+    );
+    for (const name of ['BASH_ENV', 'ENV', 'CDPATH', 'BASH_FUNC_ls%%']) {
+      expect(env, name).not.toHaveProperty([name]);
+    }
+    expect(env.HOME).toBe('/h');
+  });
+
+  it('reads text as UTF-8 where no language is set, and keeps the one the person set', () => {
+    const all = (): boolean => true;
+    expect(utf8Locale({}, 'darwin', all)).toEqual({ LC_CTYPE: 'en_US.UTF-8' });
+    expect(utf8Locale({}, 'linux', all)).toEqual({ LC_CTYPE: 'C.UTF-8' });
+    expect(utf8Locale({}, 'linux', () => false)).toEqual({});
+    expect(utf8Locale({}, 'win32', all)).toEqual({});
+    expect(utf8Locale({ LANG: 'de_DE.UTF-8' }, 'linux', all)).toEqual({});
+    expect(utf8Locale({ LC_ALL: 'C' }, 'darwin', all)).toEqual({});
+    expect(commandEnv({}, 'linux', all).LC_CTYPE).toBe('C.UTF-8');
+  });
+
   it('is everything but what holds a secret by its name', () => {
     expect(
       commandEnv(
