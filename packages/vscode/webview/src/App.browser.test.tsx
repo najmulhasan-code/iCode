@@ -628,6 +628,67 @@ describe('the effort, chosen above the message box', () => {
     await expect.element(effort('Default')).toBeVisible();
   });
 
+  it('shows its icon with its word, and sits with the mode and model on a fill of their own', async () => {
+    const { store } = await open();
+    store.receive({ type: 'mode', mode: 'auto' });
+    store.receive({ type: 'effort', effort: 'high', choices: 'medium-high' });
+    store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 'Model B' },
+    });
+    await expect.element(effort('High')).toBeVisible();
+    expect(effort('High').element().querySelector('.codicon-flame')).not.toBeNull();
+
+    const composer = document.querySelector('.composer');
+    if (composer === null) {
+      throw new Error('there is no message box');
+    }
+    const box = getComputedStyle(composer).backgroundColor;
+    const controls = [
+      page.getByRole('button', { name: 'Auto', exact: true }),
+      effort('High'),
+      page.getByRole('button', { name: /^Model: Model B/ }),
+    ];
+    for (const control of controls) {
+      const fill = getComputedStyle(control.element()).backgroundColor;
+      expect(fill).not.toBe('rgba(0, 0, 0, 0)');
+      expect(fill).not.toBe(box);
+    }
+  });
+
+  it('keeps only the icons of the mode and effort in a narrow panel, and never squeezes Send', async () => {
+    const { store } = await open();
+    store.receive({ type: 'mode', mode: 'auto' });
+    store.receive({ type: 'effort', effort: 'high', choices: 'medium-high' });
+    store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, model: 'Claude Model 5' },
+    });
+    const auto = page.getByRole('button', { name: 'Auto', exact: true });
+    await expect.element(auto).toBeVisible();
+    const frame = auto.element().closest<HTMLElement>('[style*="width"]');
+    if (frame === null) {
+      throw new Error('the panel has no width');
+    }
+    const words = () =>
+      [...document.querySelectorAll('.choice-word')].map(
+        (word) => word.getBoundingClientRect().width,
+      );
+    const send = () => page.getByRole('button', { name: 'Send' }).element().getBoundingClientRect();
+
+    for (const width of ['200px', '260px']) {
+      frame.style.width = width;
+      await expect.poll(() => words().every((shown) => shown <= 1)).toBe(true);
+      expect(send().width).toBe(26);
+    }
+
+    frame.style.width = '600px';
+    await expect.poll(() => words().every((shown) => shown > 10)).toBe(true);
+    const model = page.getByRole('button', { name: /^Model: Claude Model 5/ }).element();
+    expect(model.scrollWidth).toBeLessThanOrEqual(model.clientWidth);
+    expect(send().width).toBe(26);
+  });
+
   it('offers both with what each does, and tells the extension the one that is picked', async () => {
     const { store, posted } = await open();
     store.receive({ type: 'effort', effort: 'medium', choices: 'medium-high' });
