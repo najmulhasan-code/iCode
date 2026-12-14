@@ -278,6 +278,21 @@ describe('the Stop button', () => {
     );
   });
 
+  it('shows the pointing hand over buttons that can be pressed, and the arrow over the rest', async () => {
+    const { box } = await open();
+    const send = page.getByRole('button', { name: 'Send' });
+    await expect.element(send).toBeDisabled();
+    expect(getComputedStyle(send.element()).cursor).toBe('default');
+    await box.fill('hello');
+    await expect.element(send).toBeEnabled();
+    expect(getComputedStyle(send.element()).cursor).toBe('pointer');
+    for (const button of document.querySelectorAll('button:not(:disabled)')) {
+      expect(getComputedStyle(button).cursor, button.getAttribute('aria-label') ?? '').toBe(
+        'pointer',
+      );
+    }
+  });
+
   it('has a green line running along the message box only while iCode works', async () => {
     const { ask, store } = await open();
     expect(document.querySelector('.work-line')).toBeNull();
