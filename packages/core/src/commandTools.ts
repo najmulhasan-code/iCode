@@ -174,7 +174,7 @@ export function runCommandTool(
           ? 'The shell is the Windows command shell (cmd.exe): write the command for it.'
           : 'The shell is a POSIX shell (sh): write the command for it.',
         'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.',
-        'Of a long output the start and the end are kept.',
+        'Of a long output the start and the end are kept. Python runs in UTF-8 mode: to read or write a file in another encoding, name it with encoding=.',
       ].join(' '),
       inputSchema: {
         type: 'object',
