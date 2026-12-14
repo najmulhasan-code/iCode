@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { App, TEXT_PAUSE_MS } from './App';
+import { App, LIVE_LINES, TEXT_PAUSE_MS } from './App';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
@@ -231,6 +231,36 @@ describe('a stretch of work', () => {
     await expect.element(row).toHaveAttribute('aria-expanded', 'false');
     const log = page.getByRole('log').element();
     expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+  });
+});
+
+describe('a command that runs', () => {
+  it('shows the last lines it wrote under its line while it runs, and only its line once it ended', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Test');
+    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm test' });
+    const lines = Array.from({ length: 8 }, (_, at) => `line ${String(at + 1)}`);
+    store.receive({ ...run, step: 'output', output: `${lines.join('\n')}\n` });
+
+    const live = page.getByLabelText('What the command writes');
+    await expect.element(live).toBeVisible();
+    // Only the last few lines, under the row of the work, which stays folded.
+    expect(live.element().textContent).toBe(lines.slice(-LIVE_LINES).join('\n'));
+    const row = page.getByRole('button', { expanded: false }).first();
+    await expect.element(row).toBeVisible();
+
+    store.receive({ ...run, step: 'output', output: 'line 9\n' });
+    await expect.element(live).toHaveTextContent('line 9');
+
+    store.receive({
+      ...run,
+      step: 'end',
+      state: 'succeeded',
+      summary: 'exit code 0',
+      output: 'all\n',
+    });
+    await expect.element(live).not.toBeInTheDocument();
   });
 });
 

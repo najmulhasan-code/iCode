@@ -671,6 +671,16 @@ function Stretch({
   const opens = items.some(
     (item) => item.kind === 'tool' || (item.elapsedMs !== undefined && item.summary.trim() !== ''),
   );
+  // What the command that runs now writes shows under the row, which stays folded.
+  const writing = atWork
+    ? items.findLast(
+        (item) =>
+          item.kind === 'tool' &&
+          item.state === undefined &&
+          item.output !== undefined &&
+          item.command?.waiting !== true,
+      )
+    : undefined;
   const line = (
     <>
       {atWork && !asking && <Mark working className="h-4 w-4 flex-none" />}
@@ -704,6 +714,9 @@ function Stretch({
         >
           {line}
         </p>
+      )}
+      {!open && writing?.kind === 'tool' && writing.output !== undefined && (
+        <LiveOutput text={writing.output} />
       )}
       {/* Always in the page, so the row names a list that exists. */}
       <div
@@ -789,9 +802,15 @@ function ToolStepLine({
     live &&
     note.state === undefined &&
     (note.command?.waiting === true || note.change?.waiting === true);
+  // What a running command writes shows under its line by itself, and the
+  // line opens onto the whole of it once the command has ended.
+  const running = live && note.state === undefined;
+  const tail = running && !asking && note.output !== undefined && <LiveOutput text={note.output} />;
   const opens =
     !asking &&
-    (note.command !== undefined || note.output !== undefined || note.change !== undefined);
+    (note.command !== undefined ||
+      (note.output !== undefined && !running) ||
+      note.change !== undefined);
   const body = useId();
   const words = (
     <>
@@ -805,7 +824,14 @@ function ToolStepLine({
   const quiet =
     'flex items-baseline gap-1.5 text-[12px] text-[var(--vscode-descriptionForeground)]';
   if (!opens && !asking) {
-    return <p className={`tool-step ${quiet}`}>{words}</p>;
+    return tail === false ? (
+      <p className={`tool-step ${quiet}`}>{words}</p>
+    ) : (
+      <div className="flex flex-col gap-1">
+        <p className={`tool-step ${quiet}`}>{words}</p>
+        {tail}
+      </div>
+    );
   }
   const shown = asking || open;
   return (
@@ -835,8 +861,9 @@ function ToolStepLine({
         {shown && note.change !== undefined && (
           <Change note={note.change} asking={asking} onDecide={onDecide} />
         )}
-        {open && note.output !== undefined && <Output text={note.output} />}
+        {open && !running && note.output !== undefined && <Output text={note.output} />}
       </div>
+      {tail}
     </div>
   );
 }
@@ -999,6 +1026,26 @@ function DiscardAsk({
 }
 
 /** What a command wrote. Plain text, never drawn as anything else. */
+/** The most lines of what a running command wrote that show under its line. */
+export const LIVE_LINES = 5;
+
+/**
+ * The last lines a running command wrote, quiet under its line, each on
+ * one line of the panel. They change as it writes, and are not read out:
+ * the end of the command is.
+ */
+function LiveOutput({ text }: { text: string }): ReactNode {
+  const lines = plainOutput(text).replace(/\s+$/, '').split('\n').slice(-LIVE_LINES);
+  if (lines.length === 1 && lines[0] === '') {
+    return null;
+  }
+  return (
+    <pre className="live-output" dir="ltr" aria-label="What the command writes">
+      {lines.join('\n')}
+    </pre>
+  );
+}
+
 function Output({ text }: { text: string }): ReactNode {
   return (
     <div className="diff text-[12px]" role="group" aria-label="Output of the command">

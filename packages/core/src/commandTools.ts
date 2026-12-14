@@ -310,7 +310,13 @@ export function runCommandTool(
               maxOutputBytes: COMMAND_LIMITS.outputBytes,
               signal: stop ?? new AbortController().signal,
               ...(typeof tool === 'string' ? {} : { powerShell: tool }),
-              ...(live === undefined ? {} : { onOutput: (soFar) => live.wrote(soFar) }),
+              ...(live === undefined
+                ? {}
+                : {
+                    onOutput: (soFar) => {
+                      live.wrote(soFar);
+                    },
+                  }),
             });
           try {
             return commandOutcome(

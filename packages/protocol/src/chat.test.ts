@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_CHANGE_CHARS,
   MAX_CHANGE_PATH,
+  MAX_LIVE_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   MAX_RULE_FILES,
   MAX_UNDONE_FILES,
@@ -50,6 +51,7 @@ describe('isChatToolParams', () => {
     ['an end', end],
     ['an end with a summary', { ...end, summary: 'lines 1 to 3 of 3' }],
     ['an end that was refused', { ...end, state: 'refused' }],
+    ['what a running command wrote', { ...start, step: 'output', output: 'one\ntwo\n' }],
   ])('accepts %s', (_name, value) => {
     expect(isChatToolParams(value)).toBe(true);
   });
@@ -66,6 +68,11 @@ describe('isChatToolParams', () => {
     ['a target of several lines', { ...start, target: 'a\nb' }],
     ['a target that is too long', { ...start, target: 'x'.repeat(MAX_TOOL_WORDS + 1) }],
     ['a summary that is too long', { ...end, summary: 'x'.repeat(MAX_TOOL_WORDS + 1) }],
+    ['output so far without its text', { ...start, step: 'output' }],
+    [
+      'output so far that is too long',
+      { ...start, step: 'output', output: 'x'.repeat(MAX_LIVE_OUTPUT_CHARS + 1) },
+    ],
   ])('rejects %s', (_name, value) => {
     expect(isChatToolParams(value)).toBe(false);
   });
