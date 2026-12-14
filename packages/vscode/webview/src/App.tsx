@@ -809,7 +809,7 @@ function ToolStepLine({
   const opens =
     !asking &&
     (note.command !== undefined ||
-      (note.output !== undefined && !running) ||
+      (note.output !== undefined && note.state !== undefined) ||
       note.change !== undefined);
   const body = useId();
   const words = (
@@ -861,7 +861,10 @@ function ToolStepLine({
         {shown && note.change !== undefined && (
           <Change note={note.change} asking={asking} onDecide={onDecide} />
         )}
-        {open && !running && note.output !== undefined && <Output text={note.output} />}
+        {/* Before its end, output is only the last of it: never shown as all it wrote. */}
+        {open && note.state !== undefined && note.output !== undefined && (
+          <Output text={note.output} />
+        )}
       </div>
       {tail}
     </div>
@@ -1035,7 +1038,13 @@ export const LIVE_LINES = 5;
  * the end of the command is.
  */
 function LiveOutput({ text }: { text: string }): ReactNode {
-  const lines = plainOutput(text).replace(/\s+$/, '').split('\n').slice(-LIVE_LINES);
+  // A line that a program draws again after a carriage return, such as a
+  // bar of progress, shows as it was drawn last.
+  const lines = plainOutput(text)
+    .replace(/\s+$/, '')
+    .split('\n')
+    .map((line) => line.slice(line.lastIndexOf('\r') + 1))
+    .slice(-LIVE_LINES);
   if (lines.length === 1 && lines[0] === '') {
     return null;
   }
