@@ -254,6 +254,14 @@ describe('a command for PowerShell', () => {
       'npm test --% x',
       'npm test # note',
       'npm test\nls',
+      // PowerShell would pass these on as other words than they read as.
+      "ls '*'-Path..",
+      "node -- 'x'y",
+      "node a'b'",
+      "node ''@ConfirmPreference",
+      'node a@b',
+      'node -x.y',
+      'node -x:y',
     ]) {
       expect(commandParts(command, 'powershell'), command).toBeUndefined();
       expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
@@ -265,6 +273,13 @@ describe('a command for PowerShell', () => {
       decision: 'ask',
     });
     expect(decideCommand('sl sub; npm test', 'powershell', allowed)).toEqual({ decision: 'ask' });
+    for (const command of [
+      'cd..; npm test',
+      'cd\\; npm test',
+      'Microsoft.PowerShell.Management\\Set-Location sub; npm test',
+    ]) {
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+    }
     for (const command of ['iex foo', 'Set-Alias ls npm; ls', 'Start-Process npm', 'ipmo x']) {
       expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
     }

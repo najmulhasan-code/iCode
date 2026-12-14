@@ -24,6 +24,11 @@ describe('the shell commands run in', () => {
     });
   });
 
+  it('is PowerShell 7 from its own folder when the search path does not name it', () => {
+    const away = { ...env, Path: 'C:\\Windows\\system32', ProgramFiles: 'C:\\Program Files' };
+    expect(findShell('win32', away, holds(PWSH, DESKTOP))).toMatchObject({ path: PWSH });
+  });
+
   it('is Windows PowerShell 5.1 without it, and the Windows command shell without both', () => {
     expect(findShell('win32', env, holds(DESKTOP))).toEqual({
       kind: 'powershell',
@@ -46,11 +51,19 @@ describe('the shell commands run in', () => {
 
   it('is started without a profile or questions, with the command between the setup and its exit code', () => {
     const args = powerShellArgs('npm test');
-    expect(args.slice(0, 4)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']);
-    const lines = (args[4] ?? '').split('\n');
-    expect(lines).toHaveLength(3);
+    expect(args.slice(0, 6)).toEqual([
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+    ]);
+    const lines = (args[6] ?? '').split('\n');
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toContain('[Console]::OutputEncoding = [Text.Encoding]::UTF8');
     expect(lines[1]).toBe('npm test');
-    expect(lines[2]).toContain('exit $LASTEXITCODE');
+    expect(lines[2]).toBe('');
+    expect(lines[3]).toContain('exit $LASTEXITCODE');
   });
 });

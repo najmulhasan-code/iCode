@@ -10,10 +10,11 @@
 // harmless commands, and lets no command through whose parts were misread.
 //
 // PowerShell is read as strictly. It gives a meaning of its own to a dollar
-// sign, a backtick and an at sign besides, also inside double quotes; it
-// reads a quote at the start of a command as text, not as a program; and a
-// quote written twice inside quotes stands for one quote. Each of these is
-// refused.
+// sign and a backtick, also inside double quotes, and to an at sign; it
+// reads a quote at the start of a command as text, not as a program; a
+// quote written twice inside quotes stands for one quote; text against a
+// quote can be an argument of its own; and Windows PowerShell splits a word
+// that starts with a dash at a dot or a colon. Each of these is refused.
 
 /** The shell a command is written for. */
 export type CommandShell = 'posix' | 'cmd' | 'powershell';
@@ -72,7 +73,7 @@ export function commandParts(
       if (
         close < 0 ||
         (shell !== 'posix' && words.length === 0) ||
-        (shell === 'powershell' && command.charAt(close + 1) === char)
+        (shell === 'powershell' && (word !== undefined || !wordEnds(command, close + 1)))
       ) {
         return undefined;
       }
@@ -99,8 +100,8 @@ export function commandParts(
         return undefined;
       }
     } else if (
-      // In PowerShell an at sign that starts a word passes on a list of values.
-      (PLAIN.test(char) && !(shell === 'powershell' && char === '@' && word === undefined)) ||
+      // In PowerShell an at sign passes on the values of a variable.
+      (PLAIN.test(char) && !(shell === 'powershell' && char === '@')) ||
       (char === '\\' && shell !== 'posix')
     ) {
       word = (word ?? '') + char;
@@ -109,7 +110,25 @@ export function commandParts(
     }
   }
   // A command line does not end on a joining sign, and is not empty.
-  return endPart() ? parts : undefined;
+  if (!endPart()) {
+    return undefined;
+  }
+  if (
+    shell === 'powershell' &&
+    parts.some((part) => part.some((one) => one.startsWith('-') && /[.:]/.test(one)))
+  ) {
+    return undefined;
+  }
+  return parts;
+}
+
+/** Whether a word ends at a place in a PowerShell command: at its end, a gap, or a joining sign. */
+function wordEnds(command: string, at: number): boolean {
+  const next = command.charAt(at);
+  const pair = command.slice(at, at + 2);
+  return (
+    next === '' || next === ' ' || next === '\t' || next === ';' || next === '|' || pair === '&&'
+  );
 }
 
 /**
@@ -164,7 +183,7 @@ export function onlyLooks(words: CommandWords): boolean {
 
 /** Commands that move the parts after them to another folder. */
 const MOVING = new Set([
-  ...['cd', 'chdir', 'pushd', 'popd'],
+  ...['cd', 'chdir', 'pushd', 'popd', 'cd..', 'cd\\'],
   ...['set-location', 'sl', 'push-location', 'pop-location'],
 ]);
 
@@ -186,9 +205,15 @@ const CHANGING = new Set([
   ...['import-module', 'ipmo', 'add-type', 'set-psdebug', 'set-strictmode'],
 ]);
 
-/** The first word of a part as a shell compares it: the Windows shell and PowerShell ignore case. */
+/**
+ * The first word of a part as a shell compares it: the Windows shell and
+ * PowerShell ignore case, and PowerShell finds a command also by the name
+ * of its module before a backslash.
+ */
 function first(part: CommandWords): string {
-  return (part[0] ?? '').toLowerCase();
+  const word = (part[0] ?? '').toLowerCase();
+  const name = word.slice(word.lastIndexOf('\\') + 1);
+  return MOVING.has(word) || CHANGING.has(word) || name === '' ? word : name;
 }
 
 function same(a: CommandWords, b: CommandWords): boolean {
@@ -235,7 +260,7 @@ export function decideCommand(
   if (!looking && parts.some((part) => MOVING.has(first(part)))) {
     return { decision: 'ask' };
   }
-  if (toAllow.some((part) => CHANGING.has(first(part)) || first(part).includes('='))) {
+  if (toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))) {
     return { decision: 'ask' };
   }
   return toAllow.length === 0 ? { decision: 'run' } : { decision: 'ask', toAllow };
