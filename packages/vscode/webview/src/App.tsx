@@ -539,6 +539,10 @@ export function Reply({
       {changes !== undefined && (
         <ChangesLine
           changes={changes}
+          store={store}
+          onReview={() => {
+            store.review(changes.key);
+          }}
           onDiscard={() => {
             store.discard(changes.key);
           }}
@@ -834,15 +838,21 @@ function ToolStepLine({
  */
 function ChangesLine({
   changes,
+  store,
+  onReview,
   onDiscard,
   onConfirm,
   onCancel,
 }: {
   changes: ChangesNote;
+  store: ChatStore;
+  onReview: () => void;
   onDiscard: () => void;
   onConfirm: (uncertain: boolean) => void;
   onCancel: () => void;
 }): ReactNode {
+  // While a reply is written, the changes of earlier replies are not reviewed.
+  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
   const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
   const words =
     changes.state === 'discarded'
@@ -855,6 +865,21 @@ function ChangesLine({
       <div className="flex items-center gap-1.5">
         <Icon name="diff" className="text-[12px]" />
         <span>{words}</span>
+        {changes.state !== 'discarded' &&
+          changes.final !== true &&
+          changes.asking === undefined &&
+          !busy && (
+            // An icon with the word: an icon alone does not say this.
+            <button
+              type="button"
+              title="Review: each file before this message beside what it is now"
+              onClick={onReview}
+              className="text-button flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+            >
+              <Icon name="diff-multiple" className="text-[12px]" />
+              Review
+            </button>
+          )}
         {changes.state !== 'discarded' &&
           changes.final !== true &&
           changes.asking === undefined && (

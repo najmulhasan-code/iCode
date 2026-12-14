@@ -1,14 +1,16 @@
-import type {
-  ApprovalAnswer,
-  ChangedByTurn,
-  ChatUndoFilesResult,
-  ChatUndoResult,
-  ContextSize,
-  PastEntry,
-  ProposedChange,
-  RequestTiming,
-  RulesInUse,
-  StopReason,
+import {
+  type ApprovalAnswer,
+  type ChangedByTurn,
+  type ChatTurnReviewResult,
+  type ChatUndoFilesResult,
+  CoreErrorCode,
+  type ChatUndoResult,
+  type ContextSize,
+  type PastEntry,
+  type ProposedChange,
+  type RequestTiming,
+  type RulesInUse,
+  type StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import {
@@ -17,6 +19,7 @@ import {
   type PanelMessage,
   type PanelPort,
   questionOf,
+  type ShownReview,
   type WorkingCount,
 } from './chatPanel';
 import {
@@ -364,10 +367,19 @@ async function setup(mode: ChangeMode = 'ask') {
     unsaved: new Set<string>(),
     allowed: [] as (readonly string[])[],
   };
+  /** The reviews shown in the editor, and the conversations whose reviews ended. */
+  const reviews = { shown: [] as ShownReview[], ended: [] as string[] };
   const controller = new ChatPanelController(chat.backend, {
     now: () => clock.now,
     elapsed: () => clock.elapsed,
     actions: {
+      showChanges: (review) => {
+        reviews.shown.push(review);
+        return Promise.resolve();
+      },
+      endReviews: (owner) => {
+        reviews.ended.push(owner);
+      },
       copy: () => Promise.resolve(),
       openLink: () => undefined,
       openFile: (root, path) => {
@@ -400,7 +412,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working, revealed };
+  return { ...chat, clock, controller, port, editor, said, opened, working, revealed, reviews };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -2830,6 +2842,81 @@ describe('what a reply changed in the files', () => {
     // Discarded once, it is not asked for again.
     await discard(context, 1);
     expect(context.discards).toHaveLength(1);
+  });
+
+  describe('reviewed side by side', () => {
+    const REVIEW: ChatTurnReviewResult = {
+      checkpoint: 'k1',
+      files: [
+        {
+          root: '/work',
+          path: 'src/a.ts',
+          before: { state: 'file', size: 4, text: true },
+          now: { state: 'file', size: 4, text: true },
+        },
+        {
+          root: '/work',
+          path: 'logo.png',
+          before: { state: 'file', size: 9, text: false },
+          now: { state: 'file', size: 9, text: false },
+        },
+      ],
+      more: 0,
+    };
+    const review = async (context: Context) => {
+      context.controller.handle(context.port, { type: 'review', chat: context.port.key, key: 1 });
+      await settle();
+    };
+
+    it('opens each file that can be shown, and names in the note those that cannot', async () => {
+      const context = await setup('auto');
+      const asked: string[] = [];
+      context.backend.review = () => Promise.resolve(REVIEW);
+      context.backend.turnFile = (_turn, checkpoint, root, path) => {
+        asked.push(`${checkpoint}|${root}|${path}`);
+        return Promise.resolve(Buffer.from('one\n'));
+      };
+      await changed(context);
+
+      await review(context);
+
+      const shown = context.reviews.shown[0];
+      expect(
+        shown?.files.map(({ path, before, now }) => ({ path, before: before?.size, now })),
+      ).toEqual([{ path: 'src/a.ts', before: 4, now: true }]);
+      expect(Buffer.from((await shown?.files[0]?.before?.read()) ?? []).toString()).toBe('one\n');
+      expect(asked).toEqual(['k1|/work|src/a.ts']);
+      expect(noted(context).at(-1)?.changes).toMatchObject({
+        state: 'kept',
+        note: 'Not shown:\nlogo.png: it is not text',
+      });
+    });
+
+    it('says for good that nothing is kept once the engine keeps nothing of the reply', async () => {
+      const context = await setup('auto');
+      const gone = new ChatError('no changes of this turn are kept');
+      gone.code = CoreErrorCode.NothingToUndo;
+      context.backend.review = () => Promise.reject(gone);
+      context.backend.turnFile = () => Promise.reject(gone);
+      await changed(context);
+
+      await review(context);
+
+      expect(context.reviews.shown).toHaveLength(0);
+      expect(noted(context).at(-1)?.changes).toMatchObject({ final: true });
+      // Neither can be asked for again.
+      await discard(context, 1);
+      expect(context.discards).toHaveLength(0);
+    });
+
+    it('lets go of what a review reads once the changes are discarded', async () => {
+      const context = await setup('auto');
+      await changed(context);
+
+      await discard(context, 1);
+
+      expect(context.reviews.ended).toEqual(['[1,"c1",1]']);
+    });
   });
 
   describe('before any file is put back', () => {

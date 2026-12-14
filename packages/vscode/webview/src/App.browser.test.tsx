@@ -1619,3 +1619,21 @@ describe('a question about a change', () => {
     expect(page.getByRole('button', { name: 'Accept all' }).elements()).toHaveLength(0);
   });
 });
+
+describe('the changes of a reply', () => {
+  it('can be reviewed beside Discard, but not while another reply is written', async () => {
+    const { posted, exchange, ask } = await open();
+    await exchange('change it', { changes: { key: 1, files: 2, state: 'kept' } });
+    const review = page.getByRole('button', { name: /^Review/ });
+    await expect.element(review).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /^Discard these changes/ }))
+      .toBeVisible();
+
+    await review.click();
+    expect(posted.at(-1)).toEqual({ type: 'review', chat: 1, key: 1 });
+
+    await ask('more');
+    await expect.element(review).not.toBeInTheDocument();
+  });
+});
