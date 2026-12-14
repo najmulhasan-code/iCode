@@ -1211,8 +1211,14 @@ export class ChatPanelController {
 
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
+    const before = this.#access;
     this.#access = access;
-    this.#keepSeen();
+    // An answer about the choices of the model before is no longer wanted.
+    this.#choicesAsked += 1;
+    // Another model's choices are kept only once its own are known.
+    if (before?.provider === access.provider && before.model === access.model) {
+      this.#keepSeen();
+    }
     this.#broadcast({ type: 'access', access });
     // Another key or model may have other choices.
     this.refreshEffortChoices();
@@ -1251,11 +1257,14 @@ export class ChatPanelController {
     this.#choicesAsked += 1;
     const asked = this.#choicesAsked;
     void this.#chat.effortChoices().then((choices) => {
-      if (asked === this.#choicesAsked && choices !== this.#choices) {
+      if (asked !== this.#choicesAsked) {
+        return;
+      }
+      if (choices !== this.#choices) {
         this.#choices = choices;
-        this.#keepSeen();
         this.#broadcast({ type: 'effort', effort: this.#effort, choices });
       }
+      this.#keepSeen();
     });
   }
 

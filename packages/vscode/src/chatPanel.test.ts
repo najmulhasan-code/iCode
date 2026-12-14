@@ -2682,7 +2682,15 @@ describe('a change to a file', () => {
         access: { provider: 'anthropic', hasKey: true, model: 'Model B' },
       });
 
+      // A question about Model B is still out when the model changes.
+      controller.refreshEffortChoices();
       controller.setAccess({ provider: 'openai', hasKey: true, model: 'Model C' });
+      expect(asked).toHaveLength(2);
+      // Another model is kept only with its own choices, and an answer asked before it is dropped.
+      expect(stored).toMatchObject({ access: { model: 'Model B' } });
+      asked[0]?.('none');
+      await settle();
+      expect(stored).toMatchObject({ access: { model: 'Model B' } });
       asked.at(-1)?.('default-high');
       await settle();
       expect(stored).toEqual({
