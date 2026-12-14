@@ -494,9 +494,9 @@ End of the project rules.
       instructionsFor(['read_file', 'edit_file', 'create_file', 'run_command'], true),
     ]) {
       expect(told.split(SMALL_STEPS)).toHaveLength(2);
+      expect(told.split('\n\n')).toContain(SMALL_STEPS);
+      expect(told.indexOf(SMALL_STEPS)).toBeLessThan(told.indexOf(ANSWER_FIRST));
     }
-    expect(SMALL_STEPS).toContain('make one change, check it when you can, then go on to the next');
-    expect(SMALL_STEPS).toContain('Write one file at a time');
   });
 
   it('tells the model only of the tools it is offered', () => {

@@ -40,7 +40,7 @@ const CHANGING = ['edit_file', 'create_file'];
  * who writes software works, so that a mistake shows after one step.
  */
 export const SMALL_STEPS =
-  'Work through a task in small steps, as an engineer does: make one change, check it when you can, then go on to the next. Before a task of several steps, say in one short sentence what you will do first. Write one file at a time, unless the files are small and do not depend on each other.';
+  'Work through a task in small steps, as an engineer does: make one change, check it in the quickest way that shows it worked, such as reading it back or running the one test it touches, then go on to the next. Run the full checks once the change is whole: a check that needs files you have not written yet cannot pass before they exist. When a task has several steps, say in one short sentence what you will do first, and start on it in the same reply. Write one file at a time, unless the files are small and do not depend on each other.';
 
 /**
  * How a reply opens. The person may read only its first line, so that line
