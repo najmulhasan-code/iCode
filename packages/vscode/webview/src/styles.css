@@ -236,7 +236,8 @@ body {
   border: 1px solid var(--vscode-contrastBorder);
 }
 
-.vscode-high-contrast .composer-choice:hover {
+.vscode-high-contrast .composer-choice:hover,
+.vscode-high-contrast .composer-choice[aria-expanded='true'] {
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 }
 
@@ -249,7 +250,7 @@ body {
   container-type: inline-size;
 }
 
-@container (max-width: 320px) {
+@container (max-width: 270px) {
   .composer-choice .choice-word {
     position: absolute;
     width: 1px;
@@ -261,6 +262,22 @@ body {
 
   .composer-choice:has(.choice-word) {
     padding: 1px 5px;
+  }
+}
+
+/* In the narrowest side bar the meter keeps only its disc and the controls draw closer. */
+@container (max-width: 190px) {
+  .composer-row > * + * {
+    margin-left: -3px;
+  }
+
+  .composer-choice,
+  .composer-choice:has(.choice-word) {
+    padding: 1px 3px;
+  }
+
+  .context-meter .meter-short {
+    display: none;
   }
 }
 
