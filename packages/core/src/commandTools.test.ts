@@ -163,6 +163,37 @@ describe('the tool that runs a command', () => {
     expect(tool().made.check?.({ command: 'echo one\necho two' })).toBeUndefined();
   });
 
+  it('runs in PowerShell when given one, reads the command for it, and tells the model which', async () => {
+    const runs: CommandRun[] = [];
+    const shell = {
+      kind: 'powershell',
+      path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      edition: 'desktop',
+    } as const;
+    const made = runCommandTool(WORK, {
+      shell,
+      run: (run) => {
+        runs.push(run);
+        return Promise.resolve(EXITED);
+      },
+    });
+
+    expect(made.definition.description).toContain('Windows PowerShell 5.1');
+    expect(made.definition.description).toContain('It has no && or ||');
+    // Lines are fine in PowerShell; a semicolon joins two parts that only look.
+    expect(made.check?.({ command: 'echo one\necho two' })).toBeUndefined();
+    const asked = await proposal(made, { command: 'ls; npm test' });
+    expect(asked.ask).toMatchObject({ toAllow: [['npm', 'test']] });
+    await asked.apply();
+    expect(runs[0]?.powerShell).toEqual(shell);
+    expect(runs[0]?.command).toBe('ls; npm test');
+
+    const core = runCommandTool(WORK, { shell: { ...shell, edition: 'core' } });
+    expect(core.definition.description).toContain('PowerShell 7');
+    expect(core.definition.description).not.toContain('It has no && or ||');
+    expect(tool().runs).toEqual([]);
+  });
+
   it('never runs a command without the question', async () => {
     const { made, runs } = tool();
 

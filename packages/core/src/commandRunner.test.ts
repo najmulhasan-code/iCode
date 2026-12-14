@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
+import { findShell } from './powerShell.js';
 
 // Real programs are run here: small scripts for Node, written to a folder
 // of the test, so that the same commands work in every system's shell.
@@ -253,4 +254,43 @@ describe('a program of the folder the command runs in', () => {
       expect(named.output).toContain('ran from the folder');
     },
   );
+});
+
+// The PowerShell this system has, when it is Windows and has one.
+const shell = findShell();
+const powerShell = typeof shell === 'string' ? undefined : shell;
+
+// Each test starts PowerShell a few times, which takes a second or more on a slow machine.
+describe.skipIf(powerShell === undefined)('a command in PowerShell', { timeout: 30_000 }, () => {
+  const ps = (command: string, more: Partial<CommandRun> = {}) =>
+    run(command, { ...(powerShell === undefined ? {} : { powerShell }), ...more });
+
+  it('writes letters beyond English as UTF-8, its own and those of a program it runs', async () => {
+    const own = await ps("Write-Output 'café ✓'");
+    const program = await ps(`& "${process.execPath}" -e "console.log('café ✓')"`);
+    expect(own).toMatchObject({ ended: 'exited', exitCode: 0 });
+    expect(own.output.trim()).toBe('café ✓');
+    expect(program.output.trim()).toBe('café ✓');
+  });
+
+  it("tells a program's own exit code, and 1 when PowerShell itself failed", async () => {
+    expect(await ps('cmd /c exit 3')).toMatchObject({ exitCode: 3 });
+    expect(await ps('cmd /c exit 3; Write-Output fine')).toMatchObject({ exitCode: 0 });
+    const thrown = await ps("throw 'it broke'");
+    expect(thrown.exitCode).toBe(1);
+    expect(thrown.output).toContain('it broke');
+    expect(await ps('exit 5')).toMatchObject({ exitCode: 5 });
+  });
+
+  it('runs every line, and passes quotes and backslashes on as they were written', async () => {
+    const lines = await ps('Write-Output one\nWrite-Output two');
+    expect(lines.output.split(/\r?\n/).filter(Boolean)).toEqual(['one', 'two']);
+    const quoted = await ps(`Write-Output 'a "b" c\\' "d 'e' f\\"`);
+    expect(quoted.output.split(/\r?\n/).filter(Boolean)).toEqual(['a "b" c\\', "d 'e' f\\"]);
+  });
+
+  it('is ended at its time limit', async () => {
+    const result = await ps('Start-Sleep -Seconds 30', { timeoutMs: 1500 });
+    expect(result.ended).toBe('timeout');
+  });
 });
