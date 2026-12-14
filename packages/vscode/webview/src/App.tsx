@@ -2546,23 +2546,23 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           }}
           className="max-h-[200px] w-full resize-none bg-transparent leading-[1.45] text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)]"
         />
-        <div className="flex items-center justify-end gap-2">
+        <div className="composer-row flex items-center justify-end gap-1.5">
           {state.mode !== null && (
             <button
               ref={modeButton}
               type="button"
               aria-haspopup="menu"
               aria-expanded={sheet === 'mode'}
-              title="How changes to files are made. Click to choose."
+              title={`${MODES[state.mode].name}: how changes to files are made. Click to choose.`}
               onClick={() => {
                 store.closeModels();
                 store.closeKeys();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
-              className="text-button mr-auto flex items-center gap-1 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+              className="text-button composer-choice mr-auto flex shrink-0 items-center gap-1"
             >
               <Icon name={MODES[state.mode].icon} />
-              {MODES[state.mode].name}
+              <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
           {state.effort !== null && effortWords !== undefined && (
@@ -2571,17 +2571,17 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               type="button"
               aria-haspopup="menu"
               aria-expanded={sheet === 'effort'}
-              title="How much the model thinks. Click to choose."
+              title={`${effortWords[state.effort.effort].name} effort: how much the model thinks. Click to choose.`}
               aria-label={`Effort: ${effortWords[state.effort.effort].name}. Choose another.`}
               onClick={() => {
                 store.closeModels();
                 store.closeKeys();
                 setSheet(sheet === 'effort' ? null : 'effort');
               }}
-              className="text-button shrink-0 rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+              className="text-button composer-choice flex shrink-0 items-center gap-1"
             >
-              {/* In words only: the icons are in the menu, and the meter beside it is a circle too. */}
-              {effortWords[state.effort.effort].name}
+              <Icon name={effortWords[state.effort.effort].icon} />
+              <span className="choice-word">{effortWords[state.effort.effort].name}</span>
             </button>
           )}
           {state.access?.hasKey === true && state.access.model !== undefined && (
@@ -2601,7 +2601,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   store.closeModels();
                 }
               }}
-              className="text-button max-w-[45%] truncate rounded px-1 py-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)] hover:text-[var(--vscode-foreground)]"
+              className="text-button composer-choice min-w-0 truncate"
             >
               {state.access.model}
             </button>
@@ -2622,7 +2622,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 // The button goes away, so the cursor returns to the text.
                 input.current?.focus();
               }}
-              className="send-button stop-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
+              className="send-button stop-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
             >
               <Icon name="primitive-square" />
             </button>
@@ -2633,7 +2633,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               aria-label="Send"
               title="Send"
               disabled={!canSend}
-              className="send-button flex h-[26px] w-[26px] items-center justify-center rounded-[7px]"
+              className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
             >
               {/* The ">" of the iCode mark turned to point up, in the same weight. */}
               <svg

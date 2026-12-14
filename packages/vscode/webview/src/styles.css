@@ -204,6 +204,58 @@ body {
   outline-offset: 1px;
 }
 
+/*
+ * The mode, effort and model in the message box. Each has a soft fill of its
+ * own, so its icon and word read as one control, apart from the text above.
+ * The fill is the text colour made faint, so it suits any theme.
+ */
+.composer-choice {
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 0.92em;
+  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+}
+
+.composer-choice:hover,
+.composer-choice[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+}
+
+/* High contrast themes mark a control with a border, not a fill. */
+.vscode-high-contrast .composer-choice {
+  background: transparent;
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+.vscode-high-contrast .composer-choice:hover {
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
+/*
+ * In a narrow panel the mode and effort keep only their icons, so the model's
+ * name keeps room to be read. Their words stay for screen readers, and the
+ * tooltip still says what each is. The send button and the meter never shrink.
+ */
+.composer-row {
+  container-type: inline-size;
+}
+
+@container (max-width: 320px) {
+  .composer-choice .choice-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .composer-choice:has(.choice-word) {
+    padding: 1px 5px;
+  }
+}
+
 /* The context meter. Its numbers use the normal text colour; only the disc is coloured. */
 
 .context-meter {

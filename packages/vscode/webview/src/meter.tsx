@@ -193,7 +193,7 @@ function Meter({ view }: { view: MeterView }): ReactNode {
     <span
       {...semantics}
       tabIndex={0}
-      className="context-meter relative flex h-[22px] items-center gap-[5px] rounded px-[3px]"
+      className="context-meter relative flex h-[22px] shrink-0 items-center gap-[5px] rounded px-[3px]"
       onMouseEnter={() => {
         tell('enter');
       }}
