@@ -1,8 +1,8 @@
+import { findShell } from './powerShell.js';
 import type { WorkspaceConfig } from '@icode/protocol';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import { systemShell } from './commandRules.js';
 import { NestedRules, RULES_MARK, readProjectRules } from './projectRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
@@ -237,7 +237,7 @@ export async function openBuiltinTools(
         ...(changes !== undefined && offer.commands === true
           ? [
               runCommandTool(workspace, {
-                shell: systemShell(platform),
+                shell: findShell(platform),
                 // What a command changes is found by the snapshots around it.
                 ...(bySnapshots === undefined
                   ? {}

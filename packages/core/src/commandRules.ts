@@ -8,19 +8,25 @@
 // star. A command that holds any of them outside what is listed here is not
 // read at all, and so is always shown to the person. That refuses many
 // harmless commands, and lets no command through whose parts were misread.
+//
+// PowerShell is read as strictly. It gives a meaning of its own to a dollar
+// sign, a backtick and an at sign besides, also inside double quotes; it
+// reads a quote at the start of a command as text, not as a program; and a
+// quote written twice inside quotes stands for one quote. Each of these is
+// refused.
 
-/** The shell a command is written for: the one the system starts for a command line. */
-export type CommandShell = 'posix' | 'cmd';
+/** The shell a command is written for. */
+export type CommandShell = 'posix' | 'cmd' | 'powershell';
 
-/** The shell this system starts for a command line. */
-export function systemShell(platform: string = process.platform): CommandShell {
+/** The shell this system starts for a command line of its own. */
+export function systemShell(platform: string = process.platform): 'posix' | 'cmd' {
   return platform === 'win32' ? 'cmd' : 'posix';
 }
 
 /** One plain command: the program and its arguments, as the shell would pass them on. */
 export type CommandWords = readonly string[];
 
-/** Characters a word may hold outside quotes: none of them means anything to either shell. */
+/** Characters a word may hold outside quotes: none of them means anything to these shells. */
 const PLAIN = /^[A-Za-z0-9_\-./:=@+,]$/;
 
 /** What a quoted stretch may hold besides: a space, and marks of plain writing. */
@@ -29,7 +35,7 @@ const QUOTED = /^[A-Za-z0-9_\-./:=@+, #?*[\]{}()<>;|&']$/;
 /**
  * The plain commands a command line is made of, in order, or undefined when
  * it cannot be read with certainty. The parts are joined by `&&`, `||` and
- * `|`, and by `;` in a POSIX shell or `&` in the Windows shell.
+ * `|`, by `;` in a POSIX shell or PowerShell, and by `&` in the Windows shell.
  */
 export function commandParts(
   command: string,
@@ -58,11 +64,16 @@ export function commandParts(
     const next = command.charAt(at + 1);
     if (char === ' ' || char === '\t') {
       endWord();
-    } else if (char === '"' || (char === "'" && shell === 'posix')) {
+    } else if (char === '"' || (char === "'" && shell !== 'cmd')) {
       const close = command.indexOf(char, at + 1);
       // The Windows shell does not take a quoted name for a command of its
-      // own: it looks for a program of that name.
-      if (close < 0 || (shell === 'cmd' && words.length === 0)) {
+      // own: it looks for a program of that name. PowerShell reads it as
+      // text to show. In PowerShell two quotes in a row stand for one.
+      if (
+        close < 0 ||
+        (shell !== 'posix' && words.length === 0) ||
+        (shell === 'powershell' && command.charAt(close + 1) === char)
+      ) {
         return undefined;
       }
       const inside = command.slice(at + 1, close);
@@ -81,13 +92,17 @@ export function commandParts(
       at += 1;
     } else if (
       char === '|' ||
-      (char === ';' && shell === 'posix') ||
+      (char === ';' && shell !== 'cmd') ||
       (char === '&' && shell === 'cmd')
     ) {
       if (!endPart()) {
         return undefined;
       }
-    } else if (PLAIN.test(char) || (char === '\\' && shell === 'cmd')) {
+    } else if (
+      // In PowerShell an at sign that starts a word passes on a list of values.
+      (PLAIN.test(char) && !(shell === 'powershell' && char === '@' && word === undefined)) ||
+      (char === '\\' && shell !== 'posix')
+    ) {
       word = (word ?? '') + char;
     } else {
       return undefined;
@@ -148,7 +163,10 @@ export function onlyLooks(words: CommandWords): boolean {
 }
 
 /** Commands that move the parts after them to another folder. */
-const MOVING = new Set(['cd', 'chdir', 'pushd', 'popd']);
+const MOVING = new Set([
+  ...['cd', 'chdir', 'pushd', 'popd'],
+  ...['set-location', 'sl', 'push-location', 'pop-location'],
+]);
 
 /**
  * Words of a shell that change what the parts after them mean, or that run
@@ -160,9 +178,15 @@ const CHANGING = new Set([
   ...['in', 'function', 'time', 'exec', 'eval', 'command', 'builtin', 'export', 'set', 'unset'],
   ...['alias', 'unalias', 'source', '.', ':', 'trap', 'readonly', 'local', 'declare', 'typeset'],
   ...['hash', 'enable', 'path', 'call', 'start', 'setlocal', 'endlocal', 'goto', 'rem'],
+  // PowerShell's own.
+  ...['filter', 'foreach', 'switch', 'try', 'param', 'data', 'using', 'class', 'enum'],
+  ...['invoke-expression', 'iex', 'invoke-command', 'icm', 'start-process', 'saps'],
+  ...['start-job', 'sajb', 'set-alias', 'sal', 'new-alias', 'nal', 'import-alias', 'ipal'],
+  ...['set-variable', 'sv', 'new-variable', 'nv', 'set-item', 'si', 'new-psdrive', 'ndr'],
+  ...['import-module', 'ipmo', 'add-type', 'set-psdebug', 'set-strictmode'],
 ]);
 
-/** The first word of a part as a shell compares it: the Windows shell ignores case. */
+/** The first word of a part as a shell compares it: the Windows shell and PowerShell ignore case. */
 function first(part: CommandWords): string {
   return (part[0] ?? '').toLowerCase();
 }

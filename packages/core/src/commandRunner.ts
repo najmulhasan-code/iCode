@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { quietPipes } from './childPipes.js';
+import { type PowerShell, powerShellArgs } from './powerShell.js';
 
 // Runs one command of the system's shell for a tool, within fixed limits: a
 // time limit, a cap on what is kept of its output, no keyboard, and an end
@@ -27,6 +28,8 @@ export interface CommandRun {
   readonly maxOutputBytes: number;
   /** Ends the command when it is aborted. */
   readonly signal: AbortSignal;
+  /** The PowerShell to run it in. Left out: the system's shell, cmd.exe or sh. */
+  readonly powerShell?: PowerShell;
 }
 
 /**
@@ -189,7 +192,7 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     const output = new CappedOutput(run.maxOutputBytes);
     let child: ChildProcess;
     try {
-      child = spawn(run.command, {
+      const options = {
         cwd: run.cwd,
         // The Windows shell looks for a program in the folder it runs in
         // before anywhere else, so a file of the project named like a
@@ -198,13 +201,16 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
           process.platform === 'win32'
             ? { ...run.env, NoDefaultCurrentDirectoryInExePath: '1' }
             : run.env,
-        shell: true,
         // Nobody is at its keyboard: a command that asks a question reads the end of input.
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         // A group of its own, so that the whole group can be ended.
         detached: process.platform !== 'win32',
-      });
+      };
+      child =
+        run.powerShell === undefined
+          ? spawn(run.command, { ...options, shell: true })
+          : spawn(run.powerShell.path, powerShellArgs(run.command), options);
     } catch (error) {
       // Some commands are refused before anything starts: one that holds a zero byte, for one.
       notStarted(error instanceof Error ? error.message : 'it was refused.');

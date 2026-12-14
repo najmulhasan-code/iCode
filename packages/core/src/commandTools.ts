@@ -1,7 +1,8 @@
 import { MAX_COMMAND_CHARS, MAX_COMMAND_PARTS, type ProposedCommand } from '@icode/protocol';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
-import { type CommandShell, decideCommand, systemShell } from './commandRules.js';
+import { type CommandShell, decideCommand } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
+import { type ToolShell, findShell, readingOf } from './powerShell.js';
 import type { Workspace } from './workspace.js';
 
 // The tool that runs a command for the model. It never runs one by itself:
@@ -145,8 +146,25 @@ export function commandOutcome(result: CommandResult, seconds: number): ToolOutc
   };
 }
 
+/** What the model is told of the shell, so that it writes commands for it. */
+function shellWords(shell: ToolShell): string {
+  if (shell === 'cmd') {
+    return 'The shell is the Windows command shell (cmd.exe): write the command for it.';
+  }
+  if (shell === 'posix') {
+    return 'The shell is a POSIX shell (sh): write the command for it.';
+  }
+  return [
+    shell.edition === 'core'
+      ? 'The shell is PowerShell 7 (pwsh): write the command for it.'
+      : 'The shell is Windows PowerShell 5.1: write the command for it. It has no && or ||: join steps with ;, and to run a step only when the one before worked, write a; if ($?) { b }.',
+    'To run a program at a path in quotes, put & before it. When the system does not allow the script of a program to run, run the program by its .cmd name, such as npm.cmd.',
+  ].join(' ');
+}
+
 export interface CommandToolOptions {
-  readonly shell?: CommandShell;
+  /** The shell commands run in. The one this system has, unless a test gives another. */
+  readonly shell?: ToolShell;
   /** Runs a command. The real runner, unless a test gives another. */
   readonly run?: (run: CommandRun) => Promise<CommandResult>;
   readonly env?: () => NodeJS.ProcessEnv;
@@ -162,7 +180,8 @@ export function runCommandTool(
   workspace: Pick<Workspace, 'root'>,
   options: CommandToolOptions = {},
 ): Tool {
-  const shell = options.shell ?? systemShell();
+  const tool = options.shell ?? findShell();
+  const shell = readingOf(tool);
   const run = options.run ?? runCommand;
   const env = options.env ?? commandEnv;
   return {
@@ -170,9 +189,7 @@ export function runCommandTool(
       name: 'run_command',
       description: [
         'Runs one command line in the folder of the workspace and returns what it wrote, to its output and its errors together, and its exit code.',
-        shell === 'cmd'
-          ? 'The shell is the Windows command shell (cmd.exe): write the command for it.'
-          : 'The shell is a POSIX shell (sh): write the command for it.',
+        shellWords(tool),
         'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.',
         'Of a long output the start and the end are kept. Python runs in UTF-8 mode: to read or write a file in another encoding, name it with encoding=.',
       ].join(' '),
@@ -228,6 +245,7 @@ export function runCommandTool(
               timeoutMs: seconds * 1000,
               maxOutputBytes: COMMAND_LIMITS.outputBytes,
               signal: stop ?? new AbortController().signal,
+              ...(typeof tool === 'string' ? {} : { powerShell: tool }),
             });
           return commandOutcome(
             await (decided.decision === 'run' || options.around === undefined

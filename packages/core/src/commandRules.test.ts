@@ -223,6 +223,54 @@ describe('what is decided about a command', () => {
   });
 });
 
+describe('a command for PowerShell', () => {
+  const allowed = [['npm', 'test']];
+
+  it('is read in parts joined by ; and |, with quotes of both kinds and Windows paths', () => {
+    expect(commandParts('npm test; ls -la src | more', 'powershell')).toEqual([
+      ['npm', 'test'],
+      ['ls', '-la', 'src'],
+      ['more'],
+    ]);
+    expect(commandParts('git commit -m "fix: a (b) & c" \'it d\'', 'powershell')).toEqual([
+      ['git', 'commit', '-m', 'fix: a (b) & c', 'it d'],
+    ]);
+    expect(commandParts('type src\\a.ts', 'powershell')).toEqual([['type', 'src\\a.ts']]);
+    expect(decideCommand('ls -la src; dir', 'powershell', [])).toEqual({ decision: 'run' });
+    expect(decideCommand('npm test', 'powershell', allowed)).toEqual({ decision: 'run' });
+  });
+
+  it('is not read when it holds what PowerShell gives a meaning of its own', () => {
+    for (const command of [
+      'npm test & ls',
+      'echo $env:PATH',
+      'echo "a $(rm x) b"',
+      'echo "a `$ b"',
+      'npm test @args',
+      '"npm" test',
+      "'npm' test",
+      'npm test "a""b"',
+      "npm test 'it''s'",
+      'npm test --% x',
+      'npm test # note',
+      'npm test\nls',
+    ]) {
+      expect(commandParts(command, 'powershell'), command).toBeUndefined();
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+    }
+  });
+
+  it('asks after a move, and never allows for good what changes how the rest runs', () => {
+    expect(decideCommand('Set-Location sub; npm test', 'powershell', allowed)).toEqual({
+      decision: 'ask',
+    });
+    expect(decideCommand('sl sub; npm test', 'powershell', allowed)).toEqual({ decision: 'ask' });
+    for (const command of ['iex foo', 'Set-Alias ls npm; ls', 'Start-Process npm', 'ipmo x']) {
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+    }
+  });
+});
+
 describe('the shell of the system', () => {
   it('is the Windows shell on Windows, and a POSIX shell everywhere else', () => {
     expect(systemShell('win32')).toBe('cmd');
