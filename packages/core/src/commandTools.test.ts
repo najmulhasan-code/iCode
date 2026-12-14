@@ -137,6 +137,26 @@ describe('the tool that runs a command', () => {
     expect(runs).toEqual([]);
   });
 
+  it('sends back a command of several lines under cmd, which would run only the first, and lets POSIX run it', async () => {
+    const runs: CommandRun[] = [];
+    const cmd = runCommandTool(WORK, {
+      shell: 'cmd',
+      run: (run) => {
+        runs.push(run);
+        return Promise.resolve(EXITED);
+      },
+    });
+
+    for (const command of ['echo one\necho two', 'echo one\r\necho two', 'echo one\recho two']) {
+      expect(cmd.check?.({ command })).toMatch(/only the first line/);
+      const prepared = await cmd.prepare?.({ command }, new AbortController().signal);
+      expect(prepared).toMatchObject({ failed: true });
+    }
+    expect(runs).toEqual([]);
+    expect(cmd.check?.({ command: 'echo one && echo two' })).toBeUndefined();
+    expect(tool().made.check?.({ command: 'echo one\necho two' })).toBeUndefined();
+  });
+
   it('never runs a command without the question', async () => {
     const { made, runs } = tool();
 
