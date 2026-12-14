@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { App } from './App';
+import { App, TEXT_PAUSE_MS } from './App';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
@@ -305,6 +305,22 @@ describe('the Stop button', () => {
 
     store.receive({ type: 'end', id, stopReason: 'end' });
     await expect.poll(moving).toEqual([]);
+  });
+
+  it('shows again that it works when its text stands still while the reply goes on', async () => {
+    const { ask, store } = await open();
+    const id = await ask('hello');
+    store.receive({ type: 'text', id, text: 'Let me check the tests.' });
+    await expect.element(page.getByText('Let me check the tests.')).toBeVisible();
+    // While text arrives, the text is the sign of work.
+    expect(document.querySelector('.shimmer')).toBeNull();
+
+    await expect
+      .poll(() => document.querySelector('.shimmer'), { timeout: TEXT_PAUSE_MS + 2000 })
+      .not.toBeNull();
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => document.querySelector('.shimmer')).toBeNull();
   });
 
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {

@@ -536,6 +536,16 @@ export function Reply({
       {live && !atWork.includes(true) && blocks.at(-1)?.kind !== 'text' && (
         <Working startedAt={startedAt} />
       )}
+      {/* After text, once it has stopped coming for a moment while the reply goes on. */}
+      {live && !atWork.includes(true) && blocks.at(-1)?.kind === 'text' && (
+        <WorkingAfterPause
+          length={(() => {
+            const end = blocks.at(-1);
+            return end?.kind === 'text' ? end.text.length : 0;
+          })()}
+          startedAt={startedAt}
+        />
+      )}
       {changes !== undefined && (
         <ChangesLine
           changes={changes}
@@ -1274,6 +1284,33 @@ function Working({ startedAt }: { startedAt: number }): ReactNode {
       <Elapsed startedAt={startedAt} />
     </div>
   );
+}
+
+/** How long text may stand still before the reply shows again that it goes on. */
+export const TEXT_PAUSE_MS = 1500;
+
+/**
+ * The working line under text that has stopped growing while the reply goes
+ * on: while text arrives, the text itself shows the work.
+ */
+function WorkingAfterPause({
+  length,
+  startedAt,
+}: {
+  length: number;
+  startedAt: number;
+}): ReactNode {
+  const [still, setStill] = useState(false);
+  useEffect(() => {
+    setStill(false);
+    const timer = setTimeout(() => {
+      setStill(true);
+    }, TEXT_PAUSE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [length]);
+  return still ? <Working startedAt={startedAt} /> : null;
 }
 
 /** The time of the reply so far, counting up. Not read out as it ticks. */
