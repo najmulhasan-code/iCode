@@ -42,7 +42,10 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
 }
 
 /** What is wrong with an input, for the model to correct, or nothing. */
-function problemOf(input: Readonly<Record<string, unknown>>): string | undefined {
+function problemOf(
+  input: Readonly<Record<string, unknown>>,
+  shell: CommandShell,
+): string | undefined {
   const { command, timeout_seconds: seconds } = input;
   if (typeof command !== 'string' || command.trim() === '') {
     return 'command must be a command line, as text';
@@ -52,6 +55,11 @@ function problemOf(input: Readonly<Record<string, unknown>>): string | undefined
   }
   if (command.includes('\0')) {
     return 'command holds a zero byte';
+  }
+  // cmd.exe runs only the first line of what it is given, and says nothing
+  // of the rest: the person would agree to lines that never run.
+  if (shell === 'cmd' && /[\r\n]/.test(command)) {
+    return 'the Windows command shell runs only the first line of a command. Give one line, joining steps with &&, or run them one at a time';
   }
   if (
     seconds !== undefined &&
@@ -152,12 +160,12 @@ export function runCommandTool(
     changes: true,
     // The runner ends the command at its own limit; this one is only for a runner that hangs.
     timeoutMs: COMMAND_LIMITS.maxSeconds * 1000 + END_MS,
-    check: problemOf,
+    check: (input) => problemOf(input, shell),
     target: (input) => (typeof input.command === 'string' ? input.command : undefined),
     run: () =>
       Promise.resolve({ content: 'A command runs only after the person was asked.', failed: true }),
     prepare(input): Promise<Proposal | ToolOutcome> {
-      const problem = problemOf(input);
+      const problem = problemOf(input, shell);
       if (problem !== undefined) {
         return Promise.resolve({ content: `Not run: ${problem}.`, failed: true });
       }
