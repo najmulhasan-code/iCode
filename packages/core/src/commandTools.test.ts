@@ -248,12 +248,12 @@ describe('a command that keeps running', () => {
       in_background: true,
     });
     // The folder is given as the system names it, which may differ from the name of the test.
-    expect({ ...asked.ask, root: 'the folder' }).toEqual({
+    expect(asked.ask).toMatchObject({
       kind: 'command',
       command: 'node serve.js',
-      root: 'the folder',
       background: true,
     });
+    expect(asked.ask).not.toHaveProperty('toAllow');
     try {
       const started = await asked.apply(signal);
       expect(started.content).toMatch(/^Started\. It keeps running as command 1:/);
