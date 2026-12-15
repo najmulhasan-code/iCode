@@ -187,6 +187,8 @@ export interface RunningCommand {
   detach(): boolean;
   /** Ends the command and what it started, as its signal does. */
   stop(): void;
+  /** The number the system gave the command's process, once it started. */
+  readonly pid: number | undefined;
 }
 
 /**
@@ -201,6 +203,7 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
 export function startCommand(run: CommandRun): RunningCommand {
   let detach = (): boolean => false;
   let stopNow = (): void => undefined;
+  let pid: number | undefined;
   const whenEnded = new Promise<CommandResult>((resolve) => {
     const notStarted = (why: string): void => {
       resolve({
@@ -245,6 +248,7 @@ export function startCommand(run: CommandRun): RunningCommand {
       return;
     }
     quietPipes(child);
+    pid = child.pid;
     let ended: CommandResult['ended'] = 'exited';
     let exited = false;
     let exitCode: number | null = null;
@@ -363,6 +367,9 @@ export function startCommand(run: CommandRun): RunningCommand {
     detach: () => detach(),
     stop: () => {
       stopNow();
+    },
+    get pid() {
+      return pid;
     },
   };
 }
