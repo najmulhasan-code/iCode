@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
-import { findShell } from './powerShell.js';
+import { commandEnv, utf8Locale } from './commandTools.js';
+import { findShell } from './shells.js';
 
 // Real programs are run here: small scripts for Node, written to a folder
 // of the test, so that the same commands work in every system's shell.
@@ -275,14 +276,64 @@ describe('a program of the folder the command runs in', () => {
   );
 });
 
+// The bash or zsh this system has, when it is macOS or Linux and has one.
+const own = findShell();
+const posixShell = typeof own === 'string' || own.kind !== 'posix' ? undefined : own;
+
+describe.skipIf(posixShell === undefined)('a command in bash or zsh', { timeout: 30_000 }, () => {
+  const sh = (command: string, more: Partial<CommandRun> = {}) =>
+    run(command, { ...(posixShell === undefined ? {} : { shell: posixShell }), ...more });
+
+  it('runs, and tells its exit code', async () => {
+    expect(await sh('exit 3')).toMatchObject({ ended: 'exited', exitCode: 3 });
+    // A command that starts with a dash is run, not read as an option of the shell.
+    expect(await sh('-x')).toMatchObject({ exitCode: 127 });
+  });
+
+  it('reads text as UTF-8 where no language is set', async () => {
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !['LANG', 'LC_ALL', 'LC_CTYPE'].includes(name),
+      ),
+    );
+    const result = await sh("printf '%s' 'é' | wc -m", { env: commandEnv(env) });
+    // Where no UTF-8 setting is installed, none is set, and a letter counts as its bytes.
+    expect(result.output.trim()).toBe(Object.keys(utf8Locale(env)).length > 0 ? '1' : '2');
+  });
+
+  it('runs no file and keeps no setting of the person that changes how it reads a command', async () => {
+    const sourced = join(folder, 'sourced.sh');
+    writeFileSync(sourced, 'echo sourced\n');
+    const elsewhere = join(folder, 'elsewhere');
+    mkdirSync(join(elsewhere, 'sub'), { recursive: true });
+    mkdirSync(join(folder, 'sub'), { recursive: true });
+    const env = commandEnv({ ...process.env, BASH_ENV: sourced, ENV: sourced, CDPATH: elsewhere });
+    const result = await sh('cd sub && pwd', { env });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).not.toContain('sourced');
+    expect(result.output).not.toContain('elsewhere');
+    // bash itself, whichever shell the person has: it is the one that reads BASH_ENV.
+    if (existsSync('/bin/bash')) {
+      const bash = { kind: 'posix', path: '/bin/bash', name: 'bash' } as const;
+      const plain = await run('echo ran', { env, shell: bash });
+      expect(plain.output).toBe('ran\n');
+    }
+  });
+
+  it('is ended at its time limit with what it started', async () => {
+    const result = await sh('sleep 30 & sleep 30', { timeoutMs: 1000 });
+    expect(result.ended).toBe('timeout');
+  });
+});
+
 // The PowerShell this system has, when it is Windows and has one.
 const shell = findShell();
-const powerShell = typeof shell === 'string' ? undefined : shell;
+const powerShell = typeof shell === 'string' || shell.kind !== 'powershell' ? undefined : shell;
 
 // Each test starts PowerShell a few times, which takes a second or more on a slow machine.
 describe.skipIf(powerShell === undefined)('a command in PowerShell', { timeout: 30_000 }, () => {
   const ps = (command: string, more: Partial<CommandRun> = {}) =>
-    run(command, { ...(powerShell === undefined ? {} : { powerShell }), ...more });
+    run(command, { ...(powerShell === undefined ? {} : { shell: powerShell }), ...more });
 
   it('writes letters beyond English as UTF-8, its own and those of a program it runs', async () => {
     const own = await ps("Write-Output 'café ✓'");

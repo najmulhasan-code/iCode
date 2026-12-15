@@ -1,10 +1,12 @@
 import { statSync } from 'node:fs';
-import { win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import type { CommandShell } from './commandRules.js';
 
-// The shell a command runs in on Windows: PowerShell, the shell Windows
+// The shell a command runs in. On Windows: PowerShell, the shell Windows
 // gives a person today, when it is found; the Windows command shell
-// (cmd.exe) when it is not.
+// (cmd.exe) when it is not. On macOS and Linux: the person's own shell when
+// it is bash or zsh, else bash, else the system's sh. Never with the
+// person's startup files: their settings must not change what a command does.
 //
 // Each program is found at a whole path, never by its name alone: Windows
 // looks for a bare name in the folder a program starts in before anywhere
@@ -17,8 +19,18 @@ export interface PowerShell {
   readonly edition: 'core' | 'desktop';
 }
 
-/** The shell a command tool runs its commands in. */
-export type ToolShell = Exclude<CommandShell, 'powershell'> | PowerShell;
+/** bash or zsh, found at a whole path. */
+export interface PosixShell {
+  readonly kind: 'posix';
+  readonly path: string;
+  readonly name: 'bash' | 'zsh';
+}
+
+/**
+ * The shell a command tool runs its commands in. `posix` and `cmd` alone:
+ * the shell the system starts for a command line, sh or cmd.exe.
+ */
+export type ToolShell = Exclude<CommandShell, 'powershell'> | PowerShell | PosixShell;
 
 /** The shell a command is read for, to decide whether it may run unasked. */
 export function readingOf(shell: ToolShell): CommandShell {
@@ -46,6 +58,24 @@ function whole(path: string): boolean {
 
 const found = new Map<string, ToolShell>();
 
+/** bash or zsh by the name of a whole path, or nothing. */
+function bashOrZsh(path: string | undefined): PosixShell['name'] | undefined {
+  if (path === undefined || !posix.isAbsolute(path)) {
+    return undefined;
+  }
+  const name = posix.basename(path);
+  return name === 'bash' || name === 'zsh' ? name : undefined;
+}
+
+function findPosix(env: NodeJS.ProcessEnv, exists: (path: string) => boolean): ToolShell {
+  const own = env.SHELL;
+  const name = bashOrZsh(own);
+  if (own !== undefined && name !== undefined && exists(own)) {
+    return { kind: 'posix', path: own, name };
+  }
+  return exists('/bin/bash') ? { kind: 'posix', path: '/bin/bash', name: 'bash' } : 'posix';
+}
+
 /**
  * The shell commands run in: on Windows PowerShell 7 when a folder of the
  * search path holds it, else Windows PowerShell 5.1 from the folder of
@@ -57,7 +87,16 @@ export function findShell(
   exists: (path: string) => boolean = isFile,
 ): ToolShell {
   if (platform !== 'win32') {
-    return 'posix';
+    const key = `posix\0${env.SHELL ?? ''}`;
+    const known = exists === isFile ? found.get(key) : undefined;
+    if (known !== undefined) {
+      return known;
+    }
+    const shell = findPosix(env, exists);
+    if (exists === isFile) {
+      found.set(key, shell);
+    }
+    return shell;
   }
   const search = valueOf(env, 'PATH') ?? '';
   const system = valueOf(env, 'SYSTEMROOT') ?? '';
@@ -127,4 +166,21 @@ export function powerShellArgs(command: string): string[] {
     '-Command',
     `${SETUP}\n${command}\n\n${END}`,
   ];
+}
+
+/**
+ * The arguments that start bash or zsh for one command, without the
+ * person's startup files. zsh reads /etc/zshenv all the same: no option
+ * turns that off. The two dashes end the shell's own options, so a command
+ * that starts with a dash or a plus is run, not read as one.
+ */
+export function posixArgs(shell: PosixShell, command: string): string[] {
+  return shell.name === 'zsh'
+    ? ['-f', '-c', '--', command]
+    : ['--noprofile', '--norc', '-c', '--', command];
+}
+
+/** The program and arguments that run one command in a shell found here. */
+export function shellArgs(shell: PowerShell | PosixShell, command: string): string[] {
+  return shell.kind === 'powershell' ? powerShellArgs(command) : posixArgs(shell, command);
 }

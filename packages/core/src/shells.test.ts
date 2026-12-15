@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findShell, powerShellArgs } from './powerShell.js';
+import { findShell, posixArgs, powerShellArgs } from './shells.js';
 
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
 const DESKTOP = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -44,9 +44,38 @@ describe('the shell commands run in', () => {
     expect(findShell('win32', near, all)).toBe('cmd');
   });
 
-  it('is a POSIX shell everywhere else', () => {
-    expect(findShell('linux', env, holds(PWSH))).toBe('posix');
-    expect(findShell('darwin', env, holds(PWSH))).toBe('posix');
+  it("is the person's own shell on macOS and Linux when it is bash or zsh", () => {
+    const zsh = { kind: 'posix', path: '/bin/zsh', name: 'zsh' };
+    expect(findShell('darwin', { SHELL: '/bin/zsh' }, holds('/bin/zsh', '/bin/bash'))).toEqual(zsh);
+    expect(findShell('linux', { SHELL: '/usr/bin/zsh' }, holds('/usr/bin/zsh'))).toMatchObject({
+      path: '/usr/bin/zsh',
+      name: 'zsh',
+    });
+  });
+
+  it('is bash else, and the system shell without bash', () => {
+    const bash = { kind: 'posix', path: '/bin/bash', name: 'bash' };
+    // Another shell, one at a path that is not whole, and one that is not there.
+    for (const SHELL of ['/usr/bin/fish', 'zsh', 'bin/zsh', '/opt/zsh', undefined]) {
+      expect(findShell('linux', { SHELL }, holds('/bin/bash')), String(SHELL)).toEqual(bash);
+    }
+    expect(findShell('darwin', { SHELL: '/bin/zsh' }, holds())).toBe('posix');
+  });
+
+  it('starts bash and zsh without the startup files of the person', () => {
+    expect(posixArgs({ kind: 'posix', path: '/bin/bash', name: 'bash' }, 'ls')).toEqual([
+      '--noprofile',
+      '--norc',
+      '-c',
+      '--',
+      'ls',
+    ]);
+    expect(posixArgs({ kind: 'posix', path: '/bin/zsh', name: 'zsh' }, 'ls')).toEqual([
+      '-f',
+      '-c',
+      '--',
+      'ls',
+    ]);
   });
 
   it('is started without a profile or questions, with the command between the setup and its exit code', () => {

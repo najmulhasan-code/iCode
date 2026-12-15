@@ -119,6 +119,11 @@ export function commandParts(
   ) {
     return undefined;
   }
+  // zsh puts the path of a program in place of a word that starts with an
+  // equals sign. A quoted one would not be, but the quotes are gone here.
+  if (shell === 'posix' && parts.some((part) => part.some((one) => one.startsWith('=')))) {
+    return undefined;
+  }
   return parts;
 }
 
@@ -203,6 +208,12 @@ const CHANGING = new Set([
   ...['start-job', 'sajb', 'set-alias', 'sal', 'new-alias', 'nal', 'import-alias', 'ipal'],
   ...['set-variable', 'sv', 'new-variable', 'nv', 'set-item', 'si', 'new-psdrive', 'ndr'],
   ...['import-module', 'ipmo', 'add-type', 'set-psdebug', 'set-strictmode'],
+  // Of bash and zsh.
+  ...['noglob', 'nocorrect', '-', 'repeat', 'select', 'coproc', 'emulate', 'setopt'],
+  ...['unsetopt', 'autoload', 'zmodload', 'fc', 'r', 'shopt', 'let', 'disable'],
+  // They can give a variable such as PATH a value of their own.
+  ...['printf', 'print', 'read', 'getopts', 'mapfile', 'readarray', 'vared', 'zparseopts'],
+  ...['integer', 'float'],
 ]);
 
 /**

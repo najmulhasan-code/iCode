@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { quietPipes } from './childPipes.js';
-import { type PowerShell, powerShellArgs } from './powerShell.js';
+import { type PosixShell, type PowerShell, shellArgs } from './shells.js';
 
 // Runs one command of the system's shell for a tool, within fixed limits: a
 // time limit, a cap on what is kept of its output, no keyboard, and an end
@@ -34,8 +34,8 @@ export interface CommandRun {
    * less often.
    */
   readonly onOutput?: (soFar: () => string) => void;
-  /** The PowerShell to run it in. Left out: the system's shell, cmd.exe or sh. */
-  readonly powerShell?: PowerShell;
+  /** The shell to run it in, found at a whole path. Left out: the system's shell, cmd.exe or sh. */
+  readonly shell?: PowerShell | PosixShell;
 }
 
 /**
@@ -214,9 +214,9 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
         detached: process.platform !== 'win32',
       };
       child =
-        run.powerShell === undefined
+        run.shell === undefined
           ? spawn(run.command, { ...options, shell: true })
-          : spawn(run.powerShell.path, powerShellArgs(run.command), options);
+          : spawn(run.shell.path, shellArgs(run.shell, run.command), options);
     } catch (error) {
       // Some commands are refused before anything starts: one that holds a zero byte, for one.
       notStarted(error instanceof Error ? error.message : 'it was refused.');

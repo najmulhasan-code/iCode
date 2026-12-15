@@ -1,4 +1,4 @@
-import { findShell } from './powerShell.js';
+import { findShell } from './shells.js';
 import type { WorkspaceConfig } from '@icode/protocol';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';

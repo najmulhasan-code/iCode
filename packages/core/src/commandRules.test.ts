@@ -223,6 +223,29 @@ describe('what is decided about a command', () => {
   });
 });
 
+describe('a command for bash or zsh', () => {
+  const allowed = [['npm', 'test']];
+
+  it('is not read when a word starts with an equals sign, which zsh makes the path of a program', () => {
+    for (const command of ['npm test =rm', "npm test '=rm'", '=npm test']) {
+      expect(commandParts(command, 'posix'), command).toBeUndefined();
+    }
+    expect(commandParts('npm test a=b', 'posix')).toEqual([['npm', 'test', 'a=b']]);
+  });
+
+  it('never allows for good what changes how the rest runs', () => {
+    for (const command of [
+      'setopt x; npm test',
+      'noglob npm test',
+      'shopt -s x; npm test',
+      'printf -v PATH .; npm test',
+      'read PATH; npm test',
+    ]) {
+      expect(decideCommand(command, 'posix', allowed), command).toEqual({ decision: 'ask' });
+    }
+  });
+});
+
 describe('a command for PowerShell', () => {
   const allowed = [['npm', 'test']];
 
