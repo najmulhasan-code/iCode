@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { CappedOutput, type CommandRun, runCommand } from './commandRunner.js';
+import { CappedOutput, type CommandRun, runCommand, startCommand } from './commandRunner.js';
 import { commandEnv, utf8Locale } from './commandTools.js';
 import { findShell } from './shells.js';
 
@@ -187,6 +187,51 @@ describe('a command', () => {
 
     expect(result.ended).toBe('exited');
     expect(result.exitCode).not.toBe(0);
+  });
+});
+
+describe('a command that was let go', () => {
+  it('runs on past its time limit and its signal, until it is stopped', async () => {
+    const command = script('stays.js', "console.log('up'); setTimeout(() => undefined, 60_000);");
+    const turn = new AbortController();
+    let seen = '';
+    const started = startCommand({
+      command,
+      cwd: folder,
+      env: process.env,
+      timeoutMs: 300,
+      maxOutputBytes: 64_000,
+      signal: turn.signal,
+      onOutput: (soFar) => {
+        seen = soFar();
+      },
+    });
+
+    expect(started.detach()).toBe(true);
+    turn.abort();
+    const early = await Promise.race([started.ended, wait(1500).then(() => 'still running')]);
+    expect(early).toBe('still running');
+    // A slow machine may start the program late: it is stopped only once it wrote.
+    await expect.poll(() => seen, { timeout: 10_000 }).toContain('up');
+    started.stop();
+    const result = await started.ended;
+
+    expect(result.ended).toBe('stopped');
+    expect(result.output.replace(/\r/g, '')).toBe('up\n');
+  });
+
+  it('cannot be let go once it has ended', async () => {
+    const started = startCommand({
+      command: script('done.js', "console.log('done');"),
+      cwd: folder,
+      env: process.env,
+      timeoutMs: 20_000,
+      maxOutputBytes: 64_000,
+      signal: new AbortController().signal,
+    });
+
+    expect((await started.ended).exitCode).toBe(0);
+    expect(started.detach()).toBe(false);
   });
 });
 
