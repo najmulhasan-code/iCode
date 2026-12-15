@@ -363,6 +363,26 @@ describe('the danger list', () => {
     'npm publish',
     'cargo yank 1.0.0',
     'find . -name x -delete',
+    // The Windows shell ends the name of its own command at a slash or a comma.
+    'rd/s/q build',
+    'del,x.txt',
+    // What runs another command is as dangerous as that command.
+    'bash -c rm',
+    'pwsh -Command Remove-Item',
+    'cmd /c del',
+    'env rm -rf build',
+    'timeout 5 rm x',
+    'xargs rm',
+    // git can be given another name for a command, and has more ways to throw work away.
+    'git -c alias.p=push p',
+    'git --config-env x=Y push',
+    'git config alias.x !rm',
+    'git checkout .',
+    'git switch -f main',
+    'git branch -d -f old',
+    'git tag -d v1',
+    'git worktree remove tree',
+    'docker compose down -v',
   ])('holds %s', (command) => {
     expect(dangerous(command.split(' '))).toBe(true);
   });
@@ -377,6 +397,10 @@ describe('the danger list', () => {
     'npm run build',
     'find . -name x',
     'echo rm',
+    'bash build.sh',
+    'env CI=1 npm test',
+    'git tag v1',
+    'git switch main',
   ])('leaves out %s', (command) => {
     expect(dangerous(command.split(' '))).toBe(false);
   });

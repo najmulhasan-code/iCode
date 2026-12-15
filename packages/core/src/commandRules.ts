@@ -431,12 +431,13 @@ export type CommandDecision =
  */
 const DANGEROUS = new Set([
   ...['rm', 'rmdir', 'unlink', 'shred', 'truncate', 'del', 'erase', 'rd'],
-  ...['remove-item', 'ri', 'clear-content', 'clc', 'clear-recyclebin'],
+  ...['remove-item', 'ri', 'clear-content', 'clc', 'clear-item', 'cli', 'clear-recyclebin'],
   ...['sudo', 'su', 'doas', 'runas', 'pkexec'],
   ...['shutdown', 'reboot', 'halt', 'poweroff', 'stop-computer', 'restart-computer'],
   ...['format', 'format-volume', 'clear-disk', 'diskpart', 'dd', 'mkfs', 'fdisk', 'diskutil'],
   ...['kill', 'killall', 'pkill', 'taskkill', 'stop-process', 'spps'],
   ...['curl', 'wget', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'scp', 'ssh'],
+  ...['sftp', 'rsync', 'nc', 'ncat', 'certutil', 'bitsadmin', 'start-bitstransfer', 'robocopy'],
   ...['gh', 'crontab', 'reg', 'schtasks'],
 ]);
 
@@ -448,12 +449,26 @@ const DANGEROUS_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   yarn: new Set(['publish', 'npm']),
   bun: new Set(['publish']),
   cargo: new Set(['publish', 'yank']),
-  docker: new Set(['push', 'rm', 'rmi', 'prune']),
-  podman: new Set(['push', 'rm', 'rmi', 'prune']),
+  docker: new Set(['push', 'rm', 'rmi', 'prune', 'kill', 'down']),
+  podman: new Set(['push', 'rm', 'rmi', 'prune', 'kill', 'down']),
 };
 
 /** Options of git that take the next word as their value. */
-const GIT_VALUED = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace']);
+const GIT_VALUED = new Set([
+  ...['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source'],
+  ...['--exec-path', '--super-prefix'],
+]);
+
+/** Shells, which run a command of their own when given one as text. */
+const SHELLS = new Set([
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'wsl'],
+]);
+
+/** Programs that run the command given after them. */
+const RUN_ANOTHER = new Set([
+  ...['env', 'nohup', 'nice', 'ionice', 'timeout', 'xargs', 'stdbuf', 'watch', 'busybox'],
+  ...['setsid', 'chroot', 'flock', 'caffeinate', 'forfiles'],
+]);
 
 /**
  * The name of a program as a system finds it: without its folder, without
@@ -465,39 +480,72 @@ function programName(word: string): string {
   return name.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
 }
 
+/** Whether a name is of a program whose every use is on the danger list. */
+function alwaysDangerous(name: string): boolean {
+  return DANGEROUS.has(name) || name.startsWith('mkfs.');
+}
+
+/** Whether the words after `git` are on the danger list. */
+function dangerousGit(rest: readonly string[]): boolean {
+  // A setting given for one run can name another command, or a program, by a name of its own.
+  if (rest.some((word) => /^alias\./i.test(word) || word.startsWith('--config-env'))) {
+    return true;
+  }
+  // The command of git is the first word after its own options.
+  let at = 0;
+  while (at < rest.length && (rest[at] ?? '').startsWith('-')) {
+    at += GIT_VALUED.has(rest[at] ?? '') ? 2 : 1;
+  }
+  const command = (rest[at] ?? '').toLowerCase();
+  const after = rest.slice(at + 1);
+  const has = (...words: string[]): boolean => after.some((word) => words.includes(word));
+  const short = (letter: string): boolean =>
+    after.some((word) => /^-[a-zA-Z]+$/.test(word) && word.includes(letter));
+  return (
+    (DANGEROUS_COMMANDS.git?.has(command) ?? false) ||
+    (command === 'branch' &&
+      (short('D') || ((short('d') || has('--delete')) && (short('f') || has('--force'))))) ||
+    (command === 'stash' && has('drop', 'clear')) ||
+    (command === 'checkout' && (short('f') || has('--force', '--', '.'))) ||
+    (command === 'switch' && (short('f') || has('--force', '--discard-changes'))) ||
+    (command === 'tag' && (short('d') || has('--delete'))) ||
+    (command === 'worktree' && has('remove')) ||
+    (command === 'update-ref' && (short('d') || has('--delete'))) ||
+    (command === 'reflog' && has('expire', 'delete'))
+  );
+}
+
 /**
  * Whether a plain command is on the danger list. Such a command is asked
  * about every time: allowed for good once, it would run unasked in every
  * later chat of the folder.
  */
 export function dangerous(words: CommandWords): boolean {
-  const name = programName(words[0] ?? '');
-  if (DANGEROUS.has(name) || name.startsWith('mkfs.')) {
+  const word = words[0] ?? '';
+  const name = programName(word);
+  // The Windows shell ends the name of its own command at a slash or a comma: `rd/s/q` is `rd`.
+  const stuck = /^[^/\\,;=]+(?=[/,;=])/.exec(word)?.[0].toLowerCase();
+  if (alwaysDangerous(name) || (stuck !== undefined && alwaysDangerous(stuck))) {
     return true;
   }
   const rest = words.slice(1);
   if (name === 'find') {
-    return rest.some((word) => ['-delete', '-exec', '-execdir', '-ok', '-okdir'].includes(word));
+    return rest.some((one) => ['-delete', '-exec', '-execdir', '-ok', '-okdir'].includes(one));
   }
   if (name === 'git') {
-    // The command of git is the first word after its own options.
-    let at = 0;
-    while (at < rest.length && (rest[at] ?? '').startsWith('-')) {
-      at += GIT_VALUED.has(rest[at] ?? '') ? 2 : 1;
-    }
-    const command = rest[at];
-    const after = rest.slice(at + 1);
-    return (
-      (command !== undefined && (DANGEROUS_COMMANDS.git?.has(command) ?? false)) ||
-      (command === 'branch' &&
-        after.some((word) => /^-[a-zA-Z]*D/.test(word) || word === '--delete')) ||
-      (command === 'stash' && after.some((word) => word === 'drop' || word === 'clear')) ||
-      (command === 'checkout' && after.some((word) => ['-f', '--force', '--'].includes(word)))
-    );
+    return dangerousGit(rest);
+  }
+  // A shell given a command as text runs what cannot be read here.
+  if (SHELLS.has(name)) {
+    return rest.some((one) => /^(-[a-z]*[ce]|\/[ck])/i.test(one));
+  }
+  // What runs the command after it is as dangerous as that command, wherever it starts.
+  if (RUN_ANOTHER.has(name)) {
+    return rest.some((_, at) => dangerous(rest.slice(at)));
   }
   // For the others, a dangerous command anywhere among the words is enough: it asks more often, never less.
   const commands = Object.hasOwn(DANGEROUS_COMMANDS, name) ? DANGEROUS_COMMANDS[name] : undefined;
-  return commands !== undefined && rest.some((word) => commands.has(word));
+  return commands !== undefined && rest.some((one) => commands.has(one.toLowerCase()));
 }
 
 /** What decides whether a part that only looks counts as such, beside how it is written. */
