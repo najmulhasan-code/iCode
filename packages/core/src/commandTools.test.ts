@@ -225,6 +225,100 @@ describe('the tool that runs a command', () => {
   });
 });
 
+describe('a command that keeps running', () => {
+  it('is asked about every time, runs on, is read by its name, and ends when stopped, with the shell of this system', async () => {
+    writeFileSync(
+      join(folder, 'serve.js'),
+      "console.log('ready'); setInterval(() => undefined, 1000);",
+    );
+    const own = (
+      await openBuiltinTools({ folders: [folder] }, undefined, { changes: true, commands: true })
+    ).forConversation();
+    const named = (name: string): Tool => {
+      const found = own.tools.find((one) => one.definition.name === name);
+      if (found === undefined) {
+        throw new Error(`no tool ${name}`);
+      }
+      return found;
+    };
+    const signal = new AbortController().signal;
+
+    const asked = await proposal(named('run_command'), {
+      command: 'node serve.js',
+      in_background: true,
+    });
+    expect(asked.ask).toEqual({
+      kind: 'command',
+      command: 'node serve.js',
+      root: folder,
+      background: true,
+    });
+    const started = await asked.apply(signal);
+    expect(started.content).toMatch(/^Started\. It keeps running as command 1:/);
+    const first = await named('command_output').run({ name: 'command 1', wait_seconds: 2 }, signal);
+    const seen = first.content.includes('ready')
+      ? first
+      : await named('command_output').run({ name: 'command 1', wait_seconds: 5 }, signal);
+    expect(seen.content).toMatch(/^command 1 still runs\.\n(.*\n)*ready/);
+    const stopped = await named('stop_command').run({ name: 'command 1' }, signal);
+    expect(stopped.content).toMatch(/^command 1 was stopped\./);
+    expect((await named('command_output').run({ name: 'command 1' }, signal)).failed).toBe(true);
+    await own.end?.();
+  }, 30_000);
+
+  it('may write any file while it runs, so that no turn takes back what it wrote as its own', async () => {
+    const spans: string[] = [];
+    let ended = (): void => undefined;
+    const made = runCommandTool(WORK, {
+      shell: 'posix',
+      env: () => ({}),
+      background: {
+        start: (_run, end) => {
+          ended = () => end?.();
+          return 'command 1';
+        },
+        read: () => Promise.resolve(undefined),
+        stop: () => Promise.resolve(undefined),
+      },
+      writes: {
+        writing: (_owner, paths) => {
+          spans.push(paths === undefined ? 'any file' : 'named files');
+          return {
+            end: () => {
+              spans.push('ended');
+            },
+          };
+        },
+      },
+    });
+
+    await (await proposal(made, { command: 'npm run dev', in_background: true })).apply();
+    expect(spans).toEqual(['any file']);
+    ended();
+    expect(spans).toEqual(['any file', 'ended']);
+  });
+
+  it('has no time limit, and is offered only where it can be started', async () => {
+    const { made } = tool();
+    const prepared = await made.prepare?.(
+      { command: 'npm run dev', in_background: true },
+      new AbortController().signal,
+    );
+    expect(prepared).toMatchObject({ content: 'Not run: there is no input named in_background.' });
+    const offered = runCommandTool(WORK, {
+      shell: 'posix',
+      background: {
+        start: () => 'command 1',
+        read: () => Promise.resolve(undefined),
+        stop: () => Promise.resolve(undefined),
+      },
+    });
+    expect(
+      offered.check?.({ command: 'npm run dev', in_background: true, timeout_seconds: 5 }),
+    ).toBe('a command that keeps running has no time limit: leave out timeout_seconds');
+  });
+});
+
 describe('a long output', () => {
   it('is kept whole, and the model reads it by the name it is told, with the shell of this system', async () => {
     writeFileSync(
@@ -407,6 +501,8 @@ describe('the tools of a workspace', () => {
       'edit_file',
       'create_file',
       'run_command',
+      'command_output',
+      'stop_command',
     ]);
     expect(await names({ changes: true })).not.toContain('run_command');
     expect(await names({ changes: false, commands: true })).toEqual(['read_file']);
