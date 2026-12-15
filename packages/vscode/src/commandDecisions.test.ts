@@ -17,6 +17,24 @@ const question = (toAllow: string[][] | undefined, mustAsk = toAllow === undefin
     mustAsk,
   }) satisfies CommandQuestion;
 
+describe('a command that keeps running', () => {
+  it('is never allowed for good, even when the engine named parts to allow', () => {
+    const running = {
+      ...question([['npm', 'run', 'dev']], false),
+      command: {
+        kind: 'command',
+        command: 'npm run dev',
+        root: '/work',
+        toAllow: [['npm', 'run', 'dev']],
+        background: true,
+      },
+    } satisfies CommandQuestion;
+
+    expect(partsToAllow(running)).toBeUndefined();
+    expect(onTheList(running, [['npm', 'run', 'dev']])).toBe(false);
+  });
+});
+
 describe('whether a command is on the list of the person', () => {
   const list = [
     ['npm', 'test'],

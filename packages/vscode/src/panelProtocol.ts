@@ -97,6 +97,8 @@ export interface CommandNote {
   readonly command: string;
   readonly waiting: boolean;
   readonly always: boolean;
+  /** The command keeps running after the reply, until it is stopped or its chat is closed. */
+  readonly background?: true;
   /**
    * What an answer of "always" allows from then on: each plain command of
    * the line that does more than look, as its words with a space between.
@@ -547,6 +549,7 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       command: step.command,
       waiting: step.waiting,
       always: step.always,
+      ...(step.background === true ? { background: true } : {}),
       ...(step.parts === undefined ? {} : { parts: step.parts }),
     };
     if (known === undefined) {

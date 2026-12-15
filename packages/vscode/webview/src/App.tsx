@@ -1115,10 +1115,17 @@ function Command({
               onDecide('refuse');
             }}
           />
-          {!note.always && (
+          {note.background === true ? (
             <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-              iCode asks about this command every time.
+              It keeps running after this reply, until it is stopped or this chat is closed. iCode
+              asks about such a command every time.
             </div>
+          ) : (
+            !note.always && (
+              <div className="basis-full text-[var(--vscode-descriptionForeground)]">
+                iCode asks about this command every time.
+              </div>
+            )
           )}
           {note.always && note.parts !== undefined && (
             <div className="basis-full text-[var(--vscode-descriptionForeground)]">

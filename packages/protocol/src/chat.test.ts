@@ -565,6 +565,8 @@ describe('a question about a command', () => {
     ['a part with a word that is no text', { ...command, toAllow: [['npm', 7]] }],
     ['a part with a word over two lines', { ...command, toAllow: [['npm', 'a\nb']] }],
     ['parts that are no list', { ...command, toAllow: 'npm test' }],
+    ['a background mark that is not true', { ...command, toAllow: undefined, background: false }],
+    ['parts to allow for one that keeps running', { ...command, background: true }],
   ])('is not taken with %s', (_, broken) => {
     expect(isChatCommandApprovalParams({ ...question, command: broken })).toBe(false);
     expect(wholeCommand(broken)).toBeUndefined();
@@ -572,6 +574,20 @@ describe('a question about a command', () => {
 
   it('is copied with nothing but what a command holds', () => {
     expect(wholeCommand({ ...command, more: 'x' })).toStrictEqual(command);
+  });
+
+  it('may keep running, and is then never allowed for good', () => {
+    const running = {
+      kind: command.kind,
+      command: command.command,
+      root: command.root,
+      background: true,
+    };
+
+    expect(isChatCommandApprovalParams({ ...question, command: running, mustAsk: true })).toBe(
+      true,
+    );
+    expect(wholeCommand({ ...running, more: 'x' })).toStrictEqual(running);
   });
 });
 
