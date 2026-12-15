@@ -15,6 +15,7 @@ import { WriteRecord } from './writeRecord.js';
 // The real tools and the real git program work here, on folders of the test.
 
 const base = mkdtempSync(join(tmpdir(), 'icode-turn-'));
+// Snapshots in a folder of their own: tidying looks at the folder above them.
 afterAll(() => {
   rmSync(base, { recursive: true, force: true });
 });
@@ -53,7 +54,7 @@ async function project(files: Record<string, string> = {}) {
   const set = await openBuiltinTools({ folders: [root] }, undefined, {
     changes: true,
     commands: true,
-    snapshots: join(base, `snapshots${String(made)}`),
+    snapshots: join(base, 'snapshots', String(made)),
   });
   const conversation = () => conversationIn(set.forConversation(), root, write);
   /** Another conversation in the same folder, with tools of its own. */
@@ -429,7 +430,7 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
     mkdirSync(root);
     const file = join(root, 'b.txt');
     writeFileSync(file, 'old\n');
-    const store = await SnapshotStore.open(join(base, `snapshots${String(made)}`), root);
+    const store = await SnapshotStore.open(join(base, 'snapshots', String(made)), root);
     if (store === undefined) {
       throw new Error('the git program is needed for these tests');
     }
@@ -759,7 +760,7 @@ describe('two places of one set of tools', SLOW, () => {
     const set = await openBuiltinTools({ folders: [work.root] }, undefined, {
       changes: true,
       commands: true,
-      snapshots: join(base, `snapshots${String(made)}`),
+      snapshots: join(base, 'snapshots', String(made)),
     });
     const place = await set.openPlace([elsewhere]);
     const there = conversationIn(set.forConversation(place), elsewhere, (path, content) => {
@@ -791,7 +792,7 @@ describe('folders of the workspace that lie in one another', SLOW, () => {
     const set = await openBuiltinTools({ folders: [join(root, 'sub'), root] }, undefined, {
       changes: true,
       commands: true,
-      snapshots: join(base, `snapshots${String(made)}`),
+      snapshots: join(base, 'snapshots', String(made)),
     });
     const own = set.forConversation();
     const changes = own.changes as SnapshotChanges;
