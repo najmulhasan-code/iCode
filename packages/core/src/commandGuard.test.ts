@@ -1,6 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { startGuard } from './commandGuard.js';
 import { type CommandResult, startCommand } from './commandRunner.js';
@@ -68,5 +70,56 @@ describe('the guard of a command that keeps running', { timeout: 30_000 }, () =>
     expect(ended).toBe('still running');
     started.stop();
     expect(await started.ended).toMatchObject({ ended: 'stopped' });
+  });
+
+  it('ends what a command started once the engine was ended by force, with the shell of this system', async () => {
+    // The engine as built, which the tests are run after: a stand-in starts it in a process of its own.
+    const built = fileURLToPath(new URL('../dist/backgroundCommands.js', import.meta.url));
+    const pidFile = join(folder, 'started.pid');
+    writeFileSync(
+      join(folder, 'started.js'),
+      "require('node:fs').writeFileSync('started.pid', String(process.pid)); setInterval(() => undefined, 1000);",
+    );
+    writeFileSync(
+      join(folder, 'engine.mjs'),
+      [
+        `const { BackgroundCommands } = await import(${JSON.stringify(new URL(`file:///${built.replace(/\\/g, '/')}`).href)});`,
+        'new BackgroundCommands().start({}, {',
+        `  command: ${JSON.stringify(`"${process.execPath}" started.js`)},`,
+        `  cwd: ${JSON.stringify(folder)},`,
+        '  env: process.env,',
+        '  maxOutputBytes: 64000,',
+        '});',
+        'setInterval(() => undefined, 1000);',
+      ].join('\n'),
+    );
+    const engine = spawn(process.execPath, ['engine.mjs'], {
+      cwd: folder,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    await expect.poll(() => existsSync(pidFile), { timeout: 15_000 }).toBe(true);
+    const started = Number(readFileSync(pidFile, 'utf8'));
+    const alive = (): boolean => {
+      try {
+        process.kill(started, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive()).toBe(true);
+
+    try {
+      // Ended by force: it ends nothing itself.
+      engine.kill('SIGKILL');
+
+      await expect.poll(alive, { timeout: 15_000, interval: 200 }).toBe(false);
+    } finally {
+      // Should the guard have failed, nothing of the test runs on.
+      if (alive()) {
+        process.kill(started);
+      }
+    }
   });
 });
