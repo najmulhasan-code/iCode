@@ -118,7 +118,10 @@ export interface ToolNote {
   readonly target?: string;
   readonly state?: ToolState;
   readonly summary?: string;
-  /** What a command wrote, when the request ran one. */
+  /**
+   * What a command wrote, when the request ran one. Before the request
+   * ended: the end of what the command wrote so far.
+   */
   readonly output?: string;
   /** The change the request would make to a file, when it is one that changes a file. */
   readonly change?: ChangeNote;
@@ -145,6 +148,13 @@ export type ToolStep =
       readonly step: 'start';
       readonly name: string;
       readonly target?: string;
+    }
+  /** The end of what a running command wrote so far, in place of what came before. */
+  | {
+      readonly call: number;
+      readonly step: 'output';
+      readonly name: string;
+      readonly output: string;
     }
   | {
       readonly call: number;
@@ -547,6 +557,16 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     }
     return parts.map((part) => (part === known ? { ...known, command } : part));
   }
+  if (step.step === 'output') {
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, output: step.output }];
+    }
+    // What a running command wrote is told no more once its request has ended.
+    if (known.kind !== 'tool' || known.state !== undefined) {
+      return parts;
+    }
+    return parts.map((part) => (part === known ? { ...known, output: step.output } : part));
+  }
   if (step.step === 'start') {
     const target = step.target === undefined ? {} : { target: step.target };
     if (known === undefined) {
@@ -574,7 +594,10 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     ...(known.change === undefined ? {} : { change: { ...known.change, waiting: false } }),
     ...(known.command === undefined ? {} : { command: { ...known.command, waiting: false } }),
   };
-  return parts.map((part) => (part === known ? { ...known, ...settled, ...ended } : part));
+  // What the command wrote so far goes: the end tells all it wrote, or nothing.
+  const before: ReplyPart = { ...known };
+  delete (before as { output?: string }).output;
+  return parts.map((part) => (part === known ? { ...before, ...settled, ...ended } : part));
 }
 
 /** The text of a reply: its pieces of text, each set apart from the next. */

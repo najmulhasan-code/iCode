@@ -38,6 +38,25 @@ function run(command: string, more: Partial<CommandRun> = {}) {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('a command', () => {
+  it('tells each time it writes, with a way to read all it wrote so far', async () => {
+    const command = script(
+      'talk.js',
+      "console.log('one'); setTimeout(() => console.log('two'), 200);",
+    );
+    const told: string[] = [];
+
+    const result = await run(command, {
+      onOutput: (soFar) => {
+        told.push(soFar());
+      },
+    });
+
+    expect(result.output.replace(/\r/g, '')).toBe('one\ntwo\n');
+    expect(told.length).toBeGreaterThanOrEqual(2);
+    expect(told[0]?.replace(/\r/g, '')).toBe('one\n');
+    expect(told.at(-1)).toBe(result.output);
+  });
+
   it('runs in its folder, and what it wrote and how it exited are told', async () => {
     const command = script(
       'hello.js',

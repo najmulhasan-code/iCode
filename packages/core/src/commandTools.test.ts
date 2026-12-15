@@ -17,6 +17,8 @@ import {
   COMMAND_LIMITS,
   commandEnv,
   commandOutcome,
+  LIVE_OUTPUT_MS,
+  lastLines,
   quietSettings,
   runCommandTool,
   utf8Locale,
@@ -477,6 +479,13 @@ function connect(made: Tool, command: string) {
       );
       return (message as { params: Record<string, unknown> }).params;
     },
+    /** Every step of a tool that was told, in order. */
+    steps: () =>
+      received.flatMap((one) =>
+        'method' in one && one.method === 'chat/tool'
+          ? [one.params as { step: string; call: number; output?: string }]
+          : [],
+      ),
     result: () => {
       const part = model.asked.at(-1)?.messages.at(-1)?.parts[0];
       return part?.kind === 'tool-result' ? part.result : undefined;
@@ -487,6 +496,16 @@ function connect(made: Tool, command: string) {
     },
   };
 }
+
+describe('the end of what a command wrote so far', () => {
+  it('starts at a line, and is the whole text when that is short', () => {
+    expect(lastLines('one\ntwo\nthree', 100)).toBe('one\ntwo\nthree');
+    expect(lastLines('one\ntwo\nthree', 8)).toBe('three');
+    expect(lastLines('abcdef', 3)).toBe('def');
+    // Never half of a character that takes two places.
+    expect(lastLines('a😀b', 2)).toBe('b');
+  });
+});
 
 describe('a command that waits for the person', () => {
   it('is shown to the client whole, and runs when the person accepts', async () => {
@@ -521,6 +540,44 @@ describe('a command that waits for the person', () => {
       summary: 'exit code 0',
       output: 'fine\n',
     });
+    await client.end();
+  });
+
+  it('tells what it writes while it runs, between its start and its end, and nothing after', async () => {
+    let late: (() => void) | undefined;
+    const { made } = tool(async (run) => {
+      const soFar = { text: '' };
+      const write = (text: string): void => {
+        soFar.text += text;
+        run.onOutput?.(() => soFar.text);
+      };
+      write('one\n');
+      write('two\n');
+      await new Promise((resolve) => setTimeout(resolve, LIVE_OUTPUT_MS * 3));
+      write('three\n');
+      // Written as it ends: told by the end alone.
+      late = () => {
+        write('after\n');
+      };
+      return { ended: 'exited', exitCode: 0, output: soFar.text, truncated: false };
+    });
+    const client = connect(made, 'npm test');
+    const question = await client.question();
+    client.send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'chat/approve',
+      params: { approval: question.approval, decision: 'accept' },
+    });
+    await client.ended();
+    late?.();
+    await new Promise((resolve) => setTimeout(resolve, LIVE_OUTPUT_MS * 2));
+
+    const steps = client.steps().filter((one) => one.call === 0);
+    expect(steps.map((one) => one.step)).toEqual(['start', 'output', 'end']);
+    // Two writes close together are told once, as all that was written so far.
+    expect(steps[1]?.output).toBe('one\ntwo\n');
+    expect(steps[2]?.output).toBe('one\ntwo\nthree\n');
     await client.end();
   });
 

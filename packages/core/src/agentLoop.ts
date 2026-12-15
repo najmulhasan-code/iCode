@@ -70,9 +70,12 @@ export interface Proposal {
    * it is not left behind when the turn is stopped: the loop waits for it,
    * so that what is told about it is what happened. `stop` aborts when
    * the turn is stopped: work that can be ended then, such as a command
-   * that runs, ends it and tells what happened until then.
+   * that runs, ends it and tells what happened until then. `progress`
+   * tells the person what the work has written so far, such as the end of
+   * a command's output, each time in place of the time before; it is not
+   * heard once the work has ended.
    */
-  apply(stop?: AbortSignal): Promise<ToolOutcome>;
+  apply(stop?: AbortSignal, progress?: (output: string) => void): Promise<ToolOutcome>;
 }
 
 /** What the person decided about a change. */
@@ -156,6 +159,14 @@ export type LoopEvent =
       readonly name: string;
       /** What the tool works on, as the tool words it. */
       readonly target?: string;
+    }
+  | {
+      /** What a running tool wrote so far, for the person: in place of what was told before. */
+      readonly type: 'tool-output';
+      readonly step: number;
+      readonly key: string;
+      readonly name: string;
+      readonly output: string;
     }
   | {
       readonly type: 'tool-ended';
@@ -980,7 +991,13 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
       // From here it is not left behind: a stop waits for what really happened.
       const apply = proposal.apply.bind(proposal);
-      const begun = { yes: false };
+      const begun = { yes: false, over: false };
+      // Told without waiting: the work goes on while the person is told.
+      const progress = (output: string): void => {
+        if (!begun.over && typeof output === 'string') {
+          void tell({ type: 'tool-output', step, key: request.key, name: request.name, output });
+        }
+      };
       // What it answers is taken as anything: a tool is code like any other.
       const applied = await within(tool, false, (): Promise<unknown> => {
         // Asked a last time, in the very step in which it begins.
@@ -988,8 +1005,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           return Promise.resolve(undefined);
         }
         begun.yes = true;
-        return apply(signal);
+        return apply(signal, progress);
       });
+      begun.over = true;
       if (!begun.yes) {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
       } else if (applied === 'late' || applied === 'stopped') {
