@@ -22,12 +22,14 @@ const SINCE_MARGIN_MS = 10_000;
 
 /**
  * What the guard runs on Windows: the processes started by the command's
- * shell, and by those, that began after it. `PID` and `SINCE` (a time in
- * milliseconds) are put in by the guard.
+ * shell, and by those, that began after it and before the engine was
+ * gone: a number the system gave again since then names another process.
+ * `PID`, `SINCE` and `UNTIL` (times in milliseconds) are put in by the guard.
  */
 const SWEEP = [
   '$since = [DateTimeOffset]::FromUnixTimeMilliseconds(SINCE).UtcDateTime',
-  '$all = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate.ToUniversalTime() -ge $since })',
+  '$until = [DateTimeOffset]::FromUnixTimeMilliseconds(UNTIL).UtcDateTime',
+  '$all = @(Get-CimInstance Win32_Process | Where-Object { $made = $_.CreationDate.ToUniversalTime(); $made -ge $since -and $made -lt $until })',
   '$found = @(PID)',
   '$next = @(PID)',
   'for ($depth = 0; $depth -lt 32 -and $next.Count -gt 0; $depth++) {',
@@ -48,10 +50,11 @@ const GUARD = [
   'const end = () => {',
   '  if (done) return;',
   '  done = true;',
+  '  const until = Date.now();',
   '  try {',
   "    if (process.platform === 'win32') {",
   "      const shell = join(process.env.SystemRoot || 'C:\\\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');",
-  "      const script = sweep.replaceAll('PID', String(pid)).replaceAll('SINCE', String(since));",
+  "      const script = sweep.replaceAll('PID', String(pid)).replaceAll('SINCE', String(since)).replaceAll('UNTIL', String(until));",
   "      execFileSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', windowsHide: true, timeout: 30000 });",
   '    } else {',
   "      process.kill(-pid, 'SIGKILL');",
