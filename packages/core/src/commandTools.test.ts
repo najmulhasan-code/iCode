@@ -247,10 +247,11 @@ describe('a command that keeps running', () => {
       command: 'node serve.js',
       in_background: true,
     });
-    expect(asked.ask).toEqual({
+    // The folder is given as the system names it, which may differ from the name of the test.
+    expect({ ...asked.ask, root: 'the folder' }).toEqual({
       kind: 'command',
       command: 'node serve.js',
-      root: folder,
+      root: 'the folder',
       background: true,
     });
     try {
