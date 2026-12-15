@@ -7,6 +7,7 @@ import { NestedRules, RULES_MARK, readProjectRules } from './projectRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
+import { SavedOutputs } from './savedOutput.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
 import { SNAPSHOT_WAITS, SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
@@ -164,6 +165,8 @@ export interface Place {
   readonly workspace: Workspace;
   readonly snapshots: readonly SnapshotFolder[] | undefined;
   readonly writes: WriteRecord;
+  /** The whole output of its long commands, kept for the model to read, when commands are offered. */
+  readonly saved: SavedOutputs | undefined;
 }
 
 /** The tools the core brings, for the person's folders or for another place. */
@@ -197,7 +200,9 @@ export async function openBuiltinTools(
       offer.changes && offer.snapshots !== undefined
         ? await openSnapshots(workspace, offer.snapshots, log)
         : undefined;
-    return { workspace, snapshots, writes: new WriteRecord() };
+    // Each place keeps its own: a conversation reads the outputs of its own folders only.
+    const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
+    return { workspace, snapshots, writes: new WriteRecord(), saved };
   };
   const home = await openPlace(config.folders);
   const { workspace } = home;
@@ -214,7 +219,12 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
-  const forConversation = ({ workspace, snapshots, writes }: Place = home): ConversationTools => {
+  const forConversation = ({
+    workspace,
+    snapshots,
+    writes,
+    saved,
+  }: Place = home): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
@@ -225,7 +235,7 @@ export async function openBuiltinTools(
     const changes = bySnapshots ?? (offer.changes ? new TurnChanges(ledger) : undefined);
     return {
       tools: [
-        readFileTool(workspace, ledger),
+        readFileTool(workspace, ledger, saved),
         ...(changes === undefined
           ? []
           : [editFileTool(workspace, ledger, changes), createFileTool(workspace, ledger, changes)]),
@@ -238,6 +248,7 @@ export async function openBuiltinTools(
           ? [
               runCommandTool(workspace, {
                 shell: findShell(platform),
+                ...(saved === undefined ? {} : { saved }),
                 // What a command changes is found by the snapshots around it.
                 ...(bySnapshots === undefined
                   ? {}

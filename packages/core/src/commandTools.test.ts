@@ -6,7 +6,7 @@ import {
   isResponse,
   parseMessage,
 } from '@icode/protocol';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -222,6 +222,44 @@ describe('the tool that runs a command', () => {
 
     expect(outcome.failed).toBe(false);
     expect(outcome.content).toMatch(/^Exit code 0\.\nit-ran/);
+  });
+});
+
+describe('a long output', () => {
+  it('is kept whole, and the model reads it by the name it is told, with the shell of this system', async () => {
+    writeFileSync(
+      join(folder, 'long.js'),
+      "for (let line = 1; line <= 5000; line += 1) console.log('line ' + String(line));",
+    );
+    const own = (
+      await openBuiltinTools({ folders: [folder] }, undefined, { changes: true, commands: true })
+    ).forConversation();
+    const named = (name: string): Tool => {
+      const found = own.tools.find((one) => one.definition.name === name);
+      if (found === undefined) {
+        throw new Error(`no tool ${name}`);
+      }
+      return found;
+    };
+    const signal = new AbortController().signal;
+
+    const outcome = await (
+      await proposal(named('run_command'), { command: 'node long.js' })
+    ).apply(signal);
+    expect(outcome.content).toMatch(
+      /^Exit code 0\.\nIts output was long, and the middle is left out below\. All of it is kept, 5000 lines: read it with read_file, path command-output:1\.\nline 1\r?\n/,
+    );
+    expect(outcome.content).not.toMatch(/line 2500\r?\n/);
+    const middle = await named('read_file').run(
+      { path: 'command-output:1', start_line: 2500, line_count: 1 },
+      signal,
+    );
+    expect(middle.content).toBe(
+      'command-output:1, lines 2500 to 2500 of 5000\n2500\tline 2500\n[More lines follow. Read from line 2501 to go on.]',
+    );
+    expect(middle.delivered).toBeUndefined();
+    const none = await named('read_file').run({ path: 'command-output:2' }, signal);
+    expect(none.failed).toBe(true);
   });
 });
 
