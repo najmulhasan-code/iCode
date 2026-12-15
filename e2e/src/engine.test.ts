@@ -465,6 +465,107 @@ export const engineTests: readonly TestCase[] = [
     },
   },
   {
+    name: 'chat panel: a command that only looks runs without a question, and what it wrote reaches the model',
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          streamToolRequest(response, 'run_command', { command: 'ls' });
+        } else {
+          streamReply(response, ['The folder holds notes.md.']);
+        }
+      });
+      try {
+        const extension = await api();
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            const outcome = await extension.submitInChatView('What is in this folder?');
+
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'The folder holds notes.md.');
+            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            // The shell of this system listed the folder, and the model was told.
+            const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
+            const result = sent.find((message) => message.role === 'tool');
+            assert.match(result?.content ?? '', /Exit code 0\./);
+            assert.match(result?.content ?? '', /notes\.md/);
+          },
+        );
+      } finally {
+        await server.close();
+      }
+    },
+  },
+  {
+    name: "chat panel: a command on the person's list runs without a question, and all it wrote over time reaches the model",
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          streamToolRequest(response, 'run_command', { command: 'node count-by-test.js' });
+        } else {
+          streamReply(response, ['It counted to three.']);
+        }
+      });
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+      assert.ok(folder !== undefined);
+      const script = vscode.Uri.joinPath(folder, 'count-by-test.js');
+      await vscode.workspace.fs.writeFile(
+        script,
+        Buffer.from(
+          "let n = 0;\nconst t = setInterval(() => { n += 1; console.log('count ' + n); if (n === 3) clearInterval(t); }, 400);\n",
+        ),
+      );
+      const config = vscode.workspace.getConfiguration('icode');
+      const target = vscode.ConfigurationTarget.Global;
+      // The folder as the engine names it; on Windows the drive letter may be written either way.
+      const root = folder.fsPath;
+      const roots = new Set([
+        root,
+        root.charAt(0).toUpperCase() + root.slice(1),
+        root.charAt(0).toLowerCase() + root.slice(1),
+      ]);
+      const rule = [['node', 'count-by-test.js']];
+      try {
+        await config.update(
+          'allowedCommands',
+          Object.fromEntries([...roots].map((one) => [one, rule])),
+          target,
+        );
+        const extension = await api();
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            const outcome = await extension.submitInChatView('Run the counter.');
+
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'It counted to three.');
+            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
+            const result = sent.find((message) => message.role === 'tool');
+            assert.match(
+              result?.content ?? '',
+              /Exit code 0\.\r?\ncount 1\r?\ncount 2\r?\ncount 3/,
+            );
+          },
+        );
+      } finally {
+        await server.close();
+        await config.update('allowedCommands', undefined, target);
+        await vscode.workspace.fs.delete(script).then(undefined, () => undefined);
+      }
+    },
+  },
+  {
     name: 'chat panel: the model makes a new file, and the panel shows the change',
     async run() {
       let asked = 0;

@@ -85,10 +85,27 @@ jobs:
           ICODE_REQUIRE_RG: '1'
 
   e2e:
-    name: End-to-end tests
-    runs-on: ubuntu-latest
+    name: End-to-end tests on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      # One system failing says nothing about the other.
+      fail-fast: false
+      matrix:
+        include:
+          # Linux has no screen of its own: the editor draws on a virtual one.
+          - name: Linux
+            os: ubuntu-latest
+            run: xvfb-run -a npm run test:e2e
+          - name: Windows
+            os: windows-latest
+            run: npm run test:e2e
+          - name: macOS
+            os: macos-latest
+            run: npm run test:e2e
     steps:
+      # The files are checked out as they are in the repository, on every system.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -97,4 +114,4 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: xvfb-run -a npm run test:e2e
+      - run: ${{ matrix.run }}
