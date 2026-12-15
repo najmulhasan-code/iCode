@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type CommandShell,
   commandParts,
+  dangerous,
   decideCommand,
   lookedAt,
   onlyLooks,
@@ -291,11 +292,11 @@ describe('what is decided about a command', () => {
 
   it('is to ask when one part is not allowed, naming the parts an "always" would add, each once', () => {
     expect(
-      decideCommand('npm test && git push && npm run build && git push', 'posix', allowed),
+      decideCommand('npm test && git commit && npm run build && git commit', 'posix', allowed),
     ).toEqual({
       decision: 'ask',
       toAllow: [
-        ['git', 'push'],
+        ['git', 'commit'],
         ['npm', 'run', 'build'],
       ],
     });
@@ -333,6 +334,98 @@ describe('what is decided about a command', () => {
         expect(decideCommand(command, shell, allowed).decision, command).toBe('ask');
       }
     }
+  });
+});
+
+describe('the danger list', () => {
+  it.each([
+    'rm -rf build',
+    'rm notes.txt',
+    '/bin/rm x',
+    'RM x',
+    'del /q build',
+    'Remove-Item -Recurse build',
+    'ri build',
+    'sudo npm test',
+    'curl.exe -o a https://example.com',
+    'Invoke-WebRequest https://example.com',
+    'mkfs.ext4 disk',
+    'taskkill /f /im node.exe',
+    'gh pr merge 1',
+    'git push',
+    'git.exe push origin main',
+    'git -C sub push',
+    'git -c a=b reset --hard',
+    'git clean -fdx',
+    'git branch -D old',
+    'git stash drop',
+    'git checkout -- a.ts',
+    'npm publish',
+    'cargo yank 1.0.0',
+    'find . -name x -delete',
+    // The Windows shell ends the name of its own command at a slash or a comma.
+    'rd/s/q build',
+    'del,x.txt',
+    // What runs another command is as dangerous as that command.
+    'bash -c rm',
+    'pwsh -Command Remove-Item',
+    'cmd /c del',
+    'env rm -rf build',
+    'timeout 5 rm x',
+    'xargs rm',
+    // git can be given another name for a command, and has more ways to throw work away.
+    'git -c alias.p=push p',
+    'git --config-env x=Y push',
+    'git config alias.x !rm',
+    'git checkout .',
+    'git switch -f main',
+    'git branch -d -f old',
+    'git tag -d v1',
+    'git worktree remove tree',
+    'docker compose down -v',
+  ])('holds %s', (command) => {
+    expect(dangerous(command.split(' '))).toBe(true);
+  });
+
+  it.each([
+    'git status',
+    'git commit -m reset',
+    'git log --grep push',
+    'git checkout main',
+    'git branch -d merged',
+    'npm test',
+    'npm run build',
+    'find . -name x',
+    'echo rm',
+    'bash build.sh',
+    'pwsh -NoProfile -File build.ps1',
+    'env CI=1 npm test',
+    'git tag v1',
+    'git switch main',
+  ])('leaves out %s', (command) => {
+    expect(dangerous(command.split(' '))).toBe(false);
+  });
+
+  it('is quick about many programs that run another, and finds the command after them', () => {
+    const many = Array.from({ length: 200 }, () => 'nohup');
+    const started = Date.now();
+    expect(dangerous(many)).toBe(false);
+    expect(dangerous([...many, 'rm', 'x'])).toBe(true);
+    expect(dangerous(['env', 'nohup', 'bash', '-lc', 'x'])).toBe(true);
+    expect(dangerous(['wsl', 'rm', 'x'])).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('is asked about every time, also when the person allowed it for good', () => {
+    const allowed = [
+      ['rm', 'build'],
+      ['npm', 'test'],
+    ];
+    for (const shell of BOTH) {
+      expect(decideCommand('rm build', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('npm test && git push', shell, allowed)).toEqual({ decision: 'ask' });
+    }
+    expect(decideCommand('Remove-Item build', 'powershell', [])).toEqual({ decision: 'ask' });
   });
 });
 
