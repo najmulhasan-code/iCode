@@ -3,7 +3,10 @@ import {
   type CommandShell,
   commandParts,
   decideCommand,
+  lookedAt,
   onlyLooks,
+  pathsLookedAt,
+  programOf,
   systemShell,
 } from './commandRules.js';
 
@@ -89,35 +92,120 @@ describe('the parts of a command line', () => {
   });
 });
 
+/** A command that lists a folder, in each shell. */
+const LIST: Readonly<Record<CommandShell, string>> = {
+  posix: 'ls -la',
+  cmd: 'dir',
+  powershell: 'ls',
+};
+
 describe('a command that only looks', () => {
-  it.each(['ls', 'ls -la src', 'dir src', 'pwd', 'cd packages/core'])('is %s', (command) => {
-    expect(onlyLooks(command.split(' '))).toBe(true);
+  it.each<[CommandShell, string]>([
+    ['posix', 'ls'],
+    ['posix', 'ls -la src'],
+    ['posix', 'ls src -1'],
+    ['posix', 'pwd'],
+    ['posix', 'cd packages/core'],
+    ['posix', 'cat -n src/a.ts b.md'],
+    ['posix', 'head -n 20 src/a.ts'],
+    ['posix', 'tail -n +5 a.log'],
+    ['posix', 'grep -in todo src/a.ts'],
+    ['posix', 'grep -e todo -C 2 src/a.ts'],
+    ['posix', 'grep todo'],
+    ['posix', 'wc -lw a.ts'],
+    ['posix', 'echo done'],
+    ['cmd', 'dir src'],
+    ['cmd', 'DIR /B src'],
+    ['cmd', 'type src\\a.ts'],
+    ['cmd', 'cd src'],
+    ['cmd', 'echo done'],
+    ['powershell', 'Get-ChildItem -File src'],
+    ['powershell', 'ls -Filter *.ts'],
+    ['powershell', 'Get-Content -TotalCount 20 src\\a.ts'],
+    ['powershell', 'gc a.log -Tail 5'],
+    ['powershell', 'Select-String todo src/a.ts'],
+    ['powershell', 'sls -Pattern todo -Path a.ts b.ts'],
+    ['powershell', 'Measure-Object -Line'],
+    ['powershell', 'pwd'],
+  ])('in %s is %s', (shell, command) => {
+    expect(onlyLooks(command.split(' '), shell)).toBe(true);
   });
 
-  it.each([
+  it.each<[string, CommandShell, string]>([
     // The settings of a repository can name programs that git then runs.
-    ['is a command of git', 'git status'],
-    ['is another command of git', 'git diff --stat'],
-    ['moves to the home folder', 'cd'],
-    ['moves by two words', 'cd a b'],
-    ['looks above the folder', 'ls ..'],
-    ['looks above the folder further down', 'ls src/../..'],
-    ['looks above the folder with a backslash', 'dir src\\..\\..'],
-    ['looks at a full path', 'ls /etc'],
-    ['looks at a drive', 'dir C:'],
-    ['looks at a share', 'dir \\\\server\\share'],
-    ['names two folders as one argument of the Windows shell', 'dir src,..'],
-    ['moves above the folder', 'cd ..'],
-    ['moves to the folder before', 'cd -'],
-    ['moves to a full path', 'cd /tmp'],
-    ['has an argument', 'pwd -P'],
-    ['is written in other case', 'LS src'],
-    ['is named by a path', './ls src'],
-    ['sets a variable first', 'A=1 ls'],
-    ['is a program that changes things', 'rm -rf src'],
-    ['is nothing', ''],
-  ])('is not one that %s', (_, command) => {
-    expect(onlyLooks(command === '' ? [] : command.split(' '))).toBe(false);
+    ['is a command of git', 'posix', 'git status'],
+    ['is another command of git', 'posix', 'git diff --stat'],
+    ['moves to the home folder', 'posix', 'cd'],
+    ['moves by two words', 'posix', 'cd a b'],
+    ['looks above the folder', 'posix', 'ls ..'],
+    ['looks above the folder further down', 'posix', 'ls src/../..'],
+    ['looks above the folder with a backslash', 'cmd', 'dir src\\..\\..'],
+    ['looks at a full path', 'posix', 'ls /etc'],
+    ['looks at a drive', 'cmd', 'dir C:'],
+    ['looks at a share', 'cmd', 'dir \\\\server\\share'],
+    ['names two folders as one argument of the Windows shell', 'cmd', 'dir src,..'],
+    ['moves above the folder', 'posix', 'cd ..'],
+    ['moves to the folder before', 'posix', 'cd -'],
+    ['moves to a full path', 'posix', 'cd /tmp'],
+    ['has an argument', 'posix', 'pwd -P'],
+    ['is written in other case in a POSIX shell', 'posix', 'LS src'],
+    ['is named by a path', 'posix', './ls src'],
+    ['is named by a path in PowerShell', 'powershell', '.\\Get-Content a.ts'],
+    ['sets a variable first', 'posix', 'A=1 ls'],
+    ['is a program that changes things', 'posix', 'rm -rf src'],
+    ['is nothing', 'posix', ''],
+    // The Windows shell runs a program of that name from the folder first.
+    ['is no command of the Windows shell', 'cmd', 'ls src'],
+    ['is another program for the Windows shell', 'cmd', 'findstr x a.ts'],
+    ['lists every folder below', 'posix', 'ls -R'],
+    ['lists every folder below, the option last', 'posix', 'ls src -R'],
+    ['lists every folder below in the Windows shell', 'cmd', 'dir /s'],
+    ['lists every folder below in PowerShell', 'powershell', 'gci -Recurse'],
+    ['waits for a file to grow', 'posix', 'tail -f a.log'],
+    ['waits for a file to grow, the option last', 'posix', 'tail a.log -f'],
+    ['waits for a file to grow in PowerShell', 'powershell', 'gc a.log -Wait'],
+    ['shortens an option of PowerShell', 'powershell', 'gc a.log -Wa'],
+    ['shortens a long option', 'posix', 'grep --rec x'],
+    ['searches every folder below', 'posix', 'grep -rn x .'],
+    ['takes its patterns from a file', 'posix', 'grep -f a.txt b.ts'],
+    ['counts back from the end', 'posix', 'head -n -5 a.ts'],
+    ['names a file with a star', 'powershell', 'gc *.env'],
+    ['names a file with a question mark', 'cmd', 'type .en?'],
+    ['names a file with a plus', 'posix', 'head +5'],
+    ['names a store of PowerShell', 'powershell', 'gc env:PATH'],
+    ['searches without a pattern', 'posix', 'grep -i'],
+    ['writes the counts to a file', 'powershell', 'Measure-Object a.ts'],
+  ])('is not one that %s', (_, shell, command) => {
+    expect(onlyLooks(command === '' ? [] : command.split(' '), shell)).toBe(false);
+  });
+
+  it('reads every word as a file once a pattern was given by an option', () => {
+    expect(lookedAt(['grep', '-e', 'x', '.env'], 'posix')).toEqual(['.env']);
+    expect(lookedAt(['grep', 'x', '.env'], 'posix')).toEqual(['.env']);
+    expect(lookedAt(['sls', '-Pattern', 'x', '.env'], 'powershell')).toEqual(['.env']);
+    expect(lookedAt(['sls', '-Path', 'a.ts', '.env'], 'powershell')).toEqual(['a.ts']);
+    expect(lookedAt(['echo', '.env'], 'posix')).toEqual([]);
+  });
+
+  it('gives a file named after a move from every folder it may be read in', () => {
+    expect(
+      pathsLookedAt(
+        [
+          ['cd', 'a'],
+          ['cd', 'b'],
+          ['cat', 'x'],
+          ['npm', 'test'],
+        ],
+        'posix',
+      ),
+    ).toEqual([['a'], ['b', 'a/b'], ['x', 'a/x', 'b/x', 'a/b/x'], undefined]);
+  });
+
+  it('counts a program found on the search path only when it is trusted', () => {
+    expect(lookedAt(['cat', 'a.ts'], 'posix', () => false)).toBeUndefined();
+    expect(lookedAt(['cd', 'src'], 'posix', () => false)).toEqual(['src']);
+    expect(programOf(['cat', 'a.ts'], 'posix')).toBe('cat');
+    expect(programOf(['type', 'a.ts'], 'cmd')).toBeUndefined();
   });
 });
 
@@ -129,16 +217,28 @@ describe('what is decided about a command', () => {
 
   it('is to run it when every part only looks or is allowed word for word', () => {
     for (const shell of BOTH) {
-      expect(decideCommand('ls -la src', shell, [])).toEqual({ decision: 'run' });
+      expect(decideCommand(`${LIST[shell]} src`, shell, [])).toEqual({ decision: 'run' });
       expect(decideCommand('npm test', shell, allowed)).toEqual({ decision: 'run' });
-      expect(decideCommand('npm run lint && npm test | ls', shell, allowed)).toEqual({
+      expect(decideCommand(`npm run lint && npm test | ${LIST[shell]}`, shell, allowed)).toEqual({
         decision: 'run',
       });
-      expect(decideCommand('cd packages/core && ls -la', shell, allowed)).toEqual({
+      expect(decideCommand(`cd packages/core && ${LIST[shell]}`, shell, allowed)).toEqual({
         decision: 'run',
       });
     }
     expect(decideCommand('"npm" "test"', 'posix', allowed)).toEqual({ decision: 'run' });
+  });
+
+  it('is to ask when a file a looking part reads may not be read, or its program is not trusted', () => {
+    const limits = { readable: (path: string) => path !== '.env', programs: () => true };
+    expect(decideCommand('cat a.ts', 'posix', [], limits)).toEqual({ decision: 'run' });
+    expect(decideCommand('cat a.ts .env', 'posix', [], limits)).toEqual({
+      decision: 'ask',
+      toAllow: [['cat', 'a.ts', '.env']],
+    });
+    expect(
+      decideCommand('cat a.ts', 'posix', [], { readable: () => true, programs: () => false }),
+    ).toEqual({ decision: 'ask', toAllow: [['cat', 'a.ts']] });
   });
 
   it('is to ask about a quoted name in the Windows shell, which runs a program in the place of its own command', () => {
@@ -259,7 +359,7 @@ describe('a command for PowerShell', () => {
       ['git', 'commit', '-m', 'fix: a (b) & c', 'it d'],
     ]);
     expect(commandParts('type src\\a.ts', 'powershell')).toEqual([['type', 'src\\a.ts']]);
-    expect(decideCommand('ls -la src; dir', 'powershell', [])).toEqual({ decision: 'run' });
+    expect(decideCommand('ls -Force src; dir', 'powershell', [])).toEqual({ decision: 'run' });
     expect(decideCommand('npm test', 'powershell', allowed)).toEqual({ decision: 'run' });
   });
 

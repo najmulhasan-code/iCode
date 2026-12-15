@@ -4,9 +4,18 @@ import {
   MAX_LIVE_OUTPUT_CHARS,
   type ProposedCommand,
 } from '@icode/protocol';
-import { statSync } from 'node:fs';
+import { constants, statSync } from 'node:fs';
+import { access, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, relative } from 'node:path';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
-import { type CommandShell, decideCommand } from './commandRules.js';
+import {
+  type CommandShell,
+  type LookingLimits,
+  commandParts,
+  decideCommand,
+  pathsLookedAt,
+  programOf,
+} from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
 import { BACKGROUND, type ConversationBackground } from './backgroundCommands.js';
 import { SAVED_OUTPUT, type SavedFile, type SavedOutputs } from './savedOutput.js';
@@ -49,6 +58,13 @@ const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
  */
 const CHANGES_THE_SHELL =
   /^(BASH_ENV|ENV|CDPATH|BASH_FUNC_.*|SHELLOPTS|BASHOPTS|PS4|EXECIGNORE|BASH_XTRACEFD|POSIXLY_CORRECT)$/;
+
+/**
+ * Options a command of the shell or a program takes from the environment
+ * before those it was given: the Windows shell's dir, and older versions
+ * of grep. Either could make a command that only looks read every folder.
+ */
+const ADDS_OPTIONS = /^(DIRCMD|GREP_OPTIONS)$/i;
 
 /** The names that choose how a program reads text. */
 const LOCALE = ['LC_ALL', 'LC_CTYPE', 'LANG'];
@@ -123,12 +139,87 @@ export function commandEnv(
       !KEPT_BACK.test(name) &&
       !OF_THE_EDITOR.test(name) &&
       !CHANGES_THE_SHELL.test(name) &&
+      !ADDS_OPTIONS.test(name) &&
       !set.has(name.toUpperCase())
     ) {
       seen[name] = value;
     }
   }
   return { ...seen, ...quiet };
+}
+
+/** The most paths of one command that are looked up on the disk; past it, none counts as readable. */
+const MOST_PATHS = 32;
+
+/** What the limits of the commands that only look need of a workspace. */
+type LookingPlace = Pick<Workspace, 'root'> & Partial<Pick<Workspace, 'locate' | 'folders'>>;
+
+/**
+ * Where the search path finds a program first, as the disk resolves it, or
+ * nothing when a folder before it is not given as a whole path: such a
+ * folder is where the command runs, and could hold a program of the project.
+ */
+async function foundAt(name: string, search: string): Promise<string | undefined> {
+  for (const folder of search.split(':')) {
+    if (!folder.startsWith('/')) {
+      return undefined;
+    }
+    const path = `${folder}/${name}`;
+    try {
+      await access(path, constants.X_OK);
+      if ((await stat(path)).isFile()) {
+        return await realpath(path);
+      }
+    } catch {
+      // Not in this folder.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What decides whether the parts of a command that only look count as
+ * such: each path they read is one a tool may read, and a program they
+ * name is found on the search path outside every folder of the workspace,
+ * so that a program of the project never stands in for the system's own.
+ * Without a way to look a path up, no path counts as readable.
+ */
+export async function lookingLimits(
+  command: string,
+  shell: CommandShell,
+  workspace: LookingPlace,
+  env: NodeJS.ProcessEnv,
+): Promise<LookingLimits> {
+  const parts = commandParts(command, shell) ?? [];
+  const search = Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1] ?? '';
+  const roots = (workspace.folders ?? [{ root: workspace.root }]).map(({ root }) => root);
+  const trusted = new Set<string>();
+  for (const name of new Set(parts.map((part) => programOf(part, shell)))) {
+    const found = name === undefined ? undefined : await foundAt(name, search);
+    if (
+      name !== undefined &&
+      found !== undefined &&
+      roots.every((root) => {
+        const from = relative(root, found);
+        return from.startsWith('..') || isAbsolute(from);
+      })
+    ) {
+      trusted.add(name);
+    }
+  }
+  const programs = (name: string): boolean => trusted.has(name);
+  const paths = [...new Set(pathsLookedAt(parts, shell, programs).flatMap((one) => one ?? []))];
+  const locate = workspace.locate?.bind(workspace);
+  if (locate === undefined || paths.length > MOST_PATHS) {
+    return { readable: () => false, programs };
+  }
+  const refused = new Set<string>();
+  for (const path of paths) {
+    if ('refused' in (await locate(path, 'read'))) {
+      refused.add(path);
+    }
+  }
+  return { readable: (path) => !refused.has(path), programs };
 }
 
 /** What is wrong with an input, for the model to correct, or nothing. */
@@ -317,10 +408,7 @@ export interface CommandToolOptions {
 }
 
 /** The tool that runs a command line in the first folder of the workspace. */
-export function runCommandTool(
-  workspace: Pick<Workspace, 'root'>,
-  options: CommandToolOptions = {},
-): Tool {
+export function runCommandTool(workspace: LookingPlace, options: CommandToolOptions = {}): Tool {
   const tool = options.shell ?? findShell();
   const shell = readingOf(tool);
   const run = options.run ?? runCommand;
@@ -364,10 +452,10 @@ export function runCommandTool(
     target: (input) => (typeof input.command === 'string' ? input.command : undefined),
     run: () =>
       Promise.resolve({ content: 'A command runs only after the person was asked.', failed: true }),
-    prepare(input): Promise<Proposal | ToolOutcome> {
+    async prepare(input): Promise<Proposal | ToolOutcome> {
       const problem = problemOf(input, shell, options.background !== undefined);
       if (problem !== undefined) {
-        return Promise.resolve({ content: `Not run: ${problem}.`, failed: true });
+        return { content: `Not run: ${problem}.`, failed: true };
       }
       const command = input.command as string;
       const seconds =
@@ -375,14 +463,19 @@ export function runCommandTool(
           ? input.timeout_seconds
           : COMMAND_LIMITS.defaultSeconds;
       // Judged with an empty list: the list is the person's, and their client keeps it.
-      const decided = decideCommand(command, shell, []);
+      const decided = decideCommand(
+        command,
+        shell,
+        [],
+        await lookingLimits(command, shell, workspace, env()),
+      );
       const parts = decided.decision === 'run' ? [] : decided.toAllow;
       // More parts than a question names are not allowed for good: the person is asked each time.
       const toAllow = parts !== undefined && parts.length > MAX_COMMAND_PARTS ? undefined : parts;
       const background = input.in_background === true ? options.background : undefined;
       if (background !== undefined) {
         // One that keeps running is asked about every time: it is never allowed for good.
-        return Promise.resolve({
+        return {
           ask: { kind: 'command', command, root: workspace.root, background: true },
           apply: (): Promise<ToolOutcome> => {
             // Begun before it starts, and ended once it has ended.
@@ -413,7 +506,7 @@ export function runCommandTool(
               summary: `runs in the background as ${name}`,
             });
           },
-        });
+        };
       }
       const ask: ProposedCommand = {
         kind: 'command',
@@ -421,7 +514,7 @@ export function runCommandTool(
         root: workspace.root,
         ...(toAllow === undefined ? {} : { toAllow: toAllow.map((part) => [...part]) }),
       };
-      return Promise.resolve({
+      return {
         ask,
         apply: async (
           stop?: AbortSignal,
@@ -467,7 +560,7 @@ export function runCommandTool(
           const file = await saving?.end();
           return commandOutcome(result, seconds, result.truncated ? file : undefined);
         },
-      });
+      };
     },
   };
 }
