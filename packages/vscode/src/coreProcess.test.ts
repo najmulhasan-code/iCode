@@ -71,6 +71,17 @@ describe('CoreProcess', { timeout: 30_000 }, () => {
     expect((await core.session()).generation).toBe(2);
   });
 
+  it('closes the core in order: it ends by itself once its input ends', async () => {
+    const { core, logged } = createCore();
+    await core.session();
+
+    await core.close(20_000);
+
+    // Ended by itself, with code 0: ended by force it would have no code.
+    expect(logged).toContain('the core exited with code 0');
+    await expect(core.session()).rejects.toThrow('iCode is shutting down');
+  });
+
   it('does not start a core once it has been disposed', async () => {
     const { core, logged } = createCore();
     core.dispose();

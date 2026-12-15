@@ -98,6 +98,14 @@ async function showChatHistory(panel: ChatPanelController): Promise<void> {
 /**
  * Called by VS Code the first time the extension is needed.
  */
+/** Closes the core in order when the window closes: set while the extension is active. */
+let closeCore: (() => Promise<void>) | undefined;
+
+/** Called by VS Code when the window closes or the extension is turned off. */
+export function deactivate(): Promise<void> | undefined {
+  return closeCore?.();
+}
+
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
   const log = vscode.window.createOutputChannel('iCode', { log: true });
   // Filled in below, because the core and the session refer to each other.
@@ -583,10 +591,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   const chatTabs = new ChatTabs(context.extensionUri, panel);
   tabs = chatTabs;
 
+  closeCore = () => core.close();
   context.subscriptions.push(
     log,
     {
       dispose: () => {
+        closeCore = undefined;
         core.dispose();
       },
     },

@@ -9,6 +9,9 @@ import {
   type WorkspaceConfig,
 } from '@icode/protocol';
 
+/** How long a core that is closed is given to end what it runs, before it is ended by force. */
+const CLOSE_MS = 5000;
+
 /** A running core and the connection to it. */
 export interface CoreSession {
   readonly connection: ClientConnection;
@@ -79,6 +82,32 @@ export class CoreProcess {
     );
     child.kill();
     await exited;
+  }
+
+  /**
+   * Stops the core for good, in order: its input is closed, so that it ends
+   * what it still runs, such as commands that keep running, and it is
+   * ended by force only if it has not exited within `waitMs`.
+   */
+  async close(waitMs: number = CLOSE_MS): Promise<void> {
+    const child = this.#child;
+    this.#disposed = true;
+    if (child?.exitCode === null && child.signalCode === null) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          child.once('exit', () => {
+            resolve();
+          });
+          child.stdin?.end();
+        }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    this.dispose();
   }
 
   /** Stops the core for good. Requests that are waiting are rejected, and no new core is started. */

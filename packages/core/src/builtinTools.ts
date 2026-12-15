@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { NestedRules, RULES_MARK, readProjectRules } from './projectRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
+import { BackgroundCommands } from './backgroundCommands.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { SavedOutputs } from './savedOutput.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
@@ -219,6 +220,8 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
+  // The commands that keep running, of every conversation: the limit is the engine's.
+  const background = new BackgroundCommands();
   const forConversation = ({
     workspace,
     snapshots,
@@ -228,6 +231,8 @@ export async function openBuiltinTools(
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
+    // What the commands of this conversation still run is known by this.
+    const owner = {};
     const bySnapshots =
       offer.changes && snapshots !== undefined
         ? new SnapshotChanges(snapshots, ledger, log, SNAPSHOT_WAITS.beforeMs, writes)
@@ -258,6 +263,7 @@ export async function openBuiltinTools(
           : []),
       ],
       ...(changes === undefined ? {} : { changes }),
+      end: () => background.stop(owner),
     };
   };
   const { tools } = forConversation();
@@ -272,6 +278,7 @@ export async function openBuiltinTools(
       readProjectRules(workspace, program === undefined ? undefined : rulesFilesFinder(program)),
     nested: (rules, conversation) => new NestedRules(workspace, rules, conversation),
     forConversation,
+    close: () => background.stop(),
     openPlace,
   };
 }
