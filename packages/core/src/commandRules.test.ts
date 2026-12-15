@@ -234,7 +234,13 @@ describe('a command for bash or zsh', () => {
   });
 
   it('never allows for good what changes how the rest runs', () => {
-    for (const command of ['setopt x; npm test', 'noglob npm test', 'shopt -s x; npm test']) {
+    for (const command of [
+      'setopt x; npm test',
+      'noglob npm test',
+      'shopt -s x; npm test',
+      'printf -v PATH .; npm test',
+      'read PATH; npm test',
+    ]) {
       expect(decideCommand(command, 'posix', allowed), command).toEqual({ decision: 'ask' });
     }
   });

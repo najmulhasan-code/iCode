@@ -34,10 +34,13 @@ const OF_THE_EDITOR = /^(VSCODE_GIT_|ELECTRON_RUN_AS_NODE$)/i;
 
 /**
  * What would change how a shell reads a command: a file bash or sh runs
- * before it, a list of folders `cd` looks in before the one named, and
- * functions of bash handed down under the names of commands.
+ * before it, a list of folders `cd` looks in before the one named,
+ * functions of bash handed down under the names of commands, options bash
+ * turns on before anything else, the prompt bash shows and expands when it
+ * traces, programs bash is told not to find, and where it writes a trace.
  */
-const CHANGES_THE_SHELL = /^(BASH_ENV|ENV|CDPATH|BASH_FUNC_.*)$/;
+const CHANGES_THE_SHELL =
+  /^(BASH_ENV|ENV|CDPATH|BASH_FUNC_.*|SHELLOPTS|BASHOPTS|PS4|EXECIGNORE|BASH_XTRACEFD|POSIXLY_CORRECT)$/;
 
 /** The names that choose how a program reads text. */
 const LOCALE = ['LC_ALL', 'LC_CTYPE', 'LANG'];

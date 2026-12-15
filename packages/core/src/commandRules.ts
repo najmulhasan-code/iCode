@@ -211,6 +211,9 @@ const CHANGING = new Set([
   // Of bash and zsh.
   ...['noglob', 'nocorrect', '-', 'repeat', 'select', 'coproc', 'emulate', 'setopt'],
   ...['unsetopt', 'autoload', 'zmodload', 'fc', 'r', 'shopt', 'let', 'disable'],
+  // They can give a variable such as PATH a value of their own.
+  ...['printf', 'print', 'read', 'getopts', 'mapfile', 'readarray', 'vared', 'zparseopts'],
+  ...['integer', 'float'],
 ]);
 
 /**

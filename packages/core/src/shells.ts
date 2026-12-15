@@ -171,10 +171,13 @@ export function powerShellArgs(command: string): string[] {
 /**
  * The arguments that start bash or zsh for one command, without the
  * person's startup files. zsh reads /etc/zshenv all the same: no option
- * turns that off.
+ * turns that off. The two dashes end the shell's own options, so a command
+ * that starts with a dash or a plus is run, not read as one.
  */
 export function posixArgs(shell: PosixShell, command: string): string[] {
-  return shell.name === 'zsh' ? ['-f', '-c', command] : ['--noprofile', '--norc', '-c', command];
+  return shell.name === 'zsh'
+    ? ['-f', '-c', '--', command]
+    : ['--noprofile', '--norc', '-c', '--', command];
 }
 
 /** The program and arguments that run one command in a shell found here. */

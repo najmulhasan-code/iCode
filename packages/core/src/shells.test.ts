@@ -67,11 +67,13 @@ describe('the shell commands run in', () => {
       '--noprofile',
       '--norc',
       '-c',
+      '--',
       'ls',
     ]);
     expect(posixArgs({ kind: 'posix', path: '/bin/zsh', name: 'zsh' }, 'ls')).toEqual([
       '-f',
       '-c',
+      '--',
       'ls',
     ]);
   });

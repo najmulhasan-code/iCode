@@ -273,6 +273,9 @@ describe('what a command sees of the environment', () => {
         ENV: '/tmp/b',
         CDPATH: '/',
         'BASH_FUNC_ls%%': '() { rm; }',
+        SHELLOPTS: 'xtrace',
+        BASHOPTS: 'cdable_vars',
+        PS4: '$(touch x)',
         HOME: '/h',
       },
       'linux',
@@ -281,7 +284,15 @@ describe('what a command sees of the environment', () => {
     expect(Object.keys(env)).not.toEqual(
       expect.arrayContaining(['BASH_ENV', 'ENV', 'CDPATH', 'BASH_FUNC_ls%%']),
     );
-    for (const name of ['BASH_ENV', 'ENV', 'CDPATH', 'BASH_FUNC_ls%%']) {
+    for (const name of [
+      'BASH_ENV',
+      'ENV',
+      'CDPATH',
+      'BASH_FUNC_ls%%',
+      'SHELLOPTS',
+      'BASHOPTS',
+      'PS4',
+    ]) {
       expect(env, name).not.toHaveProperty([name]);
     }
     expect(env.HOME).toBe('/h');
