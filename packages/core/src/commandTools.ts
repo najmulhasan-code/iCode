@@ -8,6 +8,7 @@ import { statSync } from 'node:fs';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { type CommandShell, decideCommand } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
+import { SAVED_OUTPUT, type SavedFile, type SavedOutputs } from './savedOutput.js';
 import { type ToolShell, findShell, readingOf } from './shells.js';
 import type { Workspace } from './workspace.js';
 
@@ -161,8 +162,16 @@ function problemOf(
 }
 
 /** What the model is told of a command that ended, and the few words for the person. */
-export function commandOutcome(result: CommandResult, seconds: number): ToolOutcome {
-  const wrote = result.output === '' ? 'It wrote nothing.' : result.output;
+export function commandOutcome(
+  result: CommandResult,
+  seconds: number,
+  saved?: SavedFile,
+): ToolOutcome {
+  const kept =
+    saved === undefined
+      ? ''
+      : `Its output was long, and the middle is left out below. ${saved.cut ? `The first ${String(SAVED_OUTPUT.maxBytes)} bytes of it are` : 'All of it is'} kept, ${String(saved.lines)} lines: read it with read_file, path ${saved.name}.\n`;
+  const wrote = result.output === '' ? 'It wrote nothing.' : `${kept}${result.output}`;
   if (result.ended === 'not-started') {
     return { content: result.output, failed: true, summary: 'not started' };
   }
@@ -285,6 +294,8 @@ export interface CommandToolOptions {
    * find what the folder held before the command and what it holds after.
    */
   readonly around?: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Where the whole output of a command is kept when it is long. Left out: it is not kept. */
+  readonly saved?: SavedOutputs;
 }
 
 /** The tool that runs a command line in the first folder of the workspace. */
@@ -353,6 +364,7 @@ export function runCommandTool(
           progress?: (output: string) => void,
         ): Promise<ToolOutcome> => {
           const live = progress === undefined ? undefined : new LiveOutput(progress);
+          const saving = options.saved?.begin(COMMAND_LIMITS.outputBytes);
           const start = (): Promise<CommandResult> =>
             run({
               command,
@@ -362,6 +374,13 @@ export function runCommandTool(
               maxOutputBytes: COMMAND_LIMITS.outputBytes,
               signal: stop ?? new AbortController().signal,
               ...(typeof tool === 'string' ? {} : { shell: tool }),
+              ...(saving === undefined
+                ? {}
+                : {
+                    onBytes: (chunk) => {
+                      saving.add(chunk);
+                    },
+                  }),
               ...(live === undefined
                 ? {}
                 : {
@@ -371,12 +390,11 @@ export function runCommandTool(
                   }),
             });
           try {
-            return commandOutcome(
-              await (decided.decision === 'run' || options.around === undefined
-                ? start()
-                : options.around(start)),
-              seconds,
-            );
+            const result = await (decided.decision === 'run' || options.around === undefined
+              ? start()
+              : options.around(start));
+            const file = await saving?.end();
+            return commandOutcome(result, seconds, result.truncated ? file : undefined);
           } finally {
             live?.end();
           }

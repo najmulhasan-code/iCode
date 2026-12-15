@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { Tool, ToolOutcome } from './agentLoop.js';
+import { SavedOutputs } from './savedOutput.js';
 import type { Workspace } from './workspace.js';
 
 // The tools that read the files of the workspace. Each result has a size
@@ -119,7 +120,7 @@ function isLineNumber(value: unknown): value is number {
  * stated number of lines and bytes per call, says how many lines the file
  * has, and says from which line to go on.
  */
-export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
+export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: SavedOutputs): Tool {
   return {
     definition: {
       name: 'read_file',
@@ -168,14 +169,33 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
       return typeof input.path === 'string' ? input.path : undefined;
     },
     async run(input, signal) {
-      const located = await workspace.locate(input.path, 'read');
-      if ('refused' in located) {
-        return failed(`Not read: ${located.refused}.`);
+      // The whole output of a command, kept by its name: it is read, never edited.
+      const output =
+        saved !== undefined && typeof input.path === 'string' && SavedOutputs.isName(input.path)
+          ? input.path
+          : undefined;
+      let located: { real: string; relative: string };
+      if (output !== undefined) {
+        const real = saved?.path(output);
+        if (real === undefined) {
+          return failed(
+            `Not read: no output is kept as ${output}. Only the latest long outputs are kept, while this window is open.`,
+          );
+        }
+        located = { real, relative: output };
+      } else {
+        const found = await workspace.locate(input.path, 'read');
+        if ('refused' in found) {
+          return failed(`Not read: ${found.refused}.`);
+        }
+        if (!found.exists) {
+          return failed(
+            `Not read: there is no file ${found.relative === '' ? '.' : found.relative}.`,
+          );
+        }
+        located = found;
       }
       const name = located.relative === '' ? '.' : located.relative;
-      if (!located.exists) {
-        return failed(`Not read: there is no file ${name}.`);
-      }
       const since = ledger.written(located.real);
       // Opened once: what is judged is what is read, whatever becomes of
       // the name in between.
@@ -216,7 +236,8 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
         // Strict: a file in another encoding would be shown wrongly, and an
         // edit made from what was shown would spoil it. The decoder leaves
         // out a byte order mark at the start by itself.
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        // What a command wrote is shown as well as it can be: it is never edited.
+        text = new TextDecoder('utf-8', { fatal: output === undefined }).decode(bytes);
       } catch {
         return failed(`Not read: ${name} is not text in UTF-8.`);
       }
@@ -232,9 +253,13 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
         return {
           content: `${name} is empty.`,
           summary: 'empty',
-          delivered: () => {
-            ledger.note(located.real, hash, [], since);
-          },
+          ...(output === undefined
+            ? {
+                delivered: () => {
+                  ledger.note(located.real, hash, [], since);
+                },
+              }
+            : {}),
         };
       }
       const start = (input.start_line as number | undefined) ?? 1;
@@ -280,9 +305,13 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger): Tool {
         // Noted when the lines reach the model whole, and not before: a
         // result that was cut or left out for want of room showed nothing
         // that an edit may rest on.
-        delivered: () => {
-          ledger.note(located.real, hash, whole, since);
-        },
+        ...(output === undefined
+          ? {
+              delivered: () => {
+                ledger.note(located.real, hash, whole, since);
+              },
+            }
+          : {}),
       };
     },
   };

@@ -34,6 +34,8 @@ export interface CommandRun {
    * less often.
    */
   readonly onOutput?: (soFar: () => string) => void;
+  /** Given each piece the command writes, whole and as bytes, before anything is left out. */
+  readonly onBytes?: (chunk: Buffer) => void;
   /** The shell to run it in, found at a whole path. Left out: the system's shell, cmd.exe or sh. */
   readonly shell?: PowerShell | PosixShell;
 }
@@ -281,7 +283,12 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     run.signal.addEventListener('abort', stop, { once: true });
 
     const soFar = (): string => output.text();
-    const wrote = (): void => {
+    const wrote = (chunk: Buffer): void => {
+      try {
+        run.onBytes?.(chunk);
+      } catch {
+        // A listener that fails changes nothing of the command.
+      }
       try {
         run.onOutput?.(soFar);
       } catch {
@@ -290,11 +297,11 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     };
     child.stdout?.on('data', (chunk: Buffer) => {
       output.add(chunk);
-      wrote();
+      wrote(chunk);
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       output.add(chunk);
-      wrote();
+      wrote(chunk);
     });
     child.on('error', (error) => {
       if (child.pid === undefined) {

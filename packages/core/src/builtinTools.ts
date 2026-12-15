@@ -7,6 +7,7 @@ import { NestedRules, RULES_MARK, readProjectRules } from './projectRules.js';
 import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
+import { SavedOutputs } from './savedOutput.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './server.js';
 import { SNAPSHOT_WAITS, SnapshotChanges, type SnapshotFolder } from './snapshotChanges.js';
@@ -214,6 +215,9 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
+  // The whole output of long commands, kept for the model to read; one
+  // place for all conversations, so that a name never means two outputs.
+  const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
   const forConversation = ({ workspace, snapshots, writes }: Place = home): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
@@ -225,7 +229,7 @@ export async function openBuiltinTools(
     const changes = bySnapshots ?? (offer.changes ? new TurnChanges(ledger) : undefined);
     return {
       tools: [
-        readFileTool(workspace, ledger),
+        readFileTool(workspace, ledger, saved),
         ...(changes === undefined
           ? []
           : [editFileTool(workspace, ledger, changes), createFileTool(workspace, ledger, changes)]),
@@ -238,6 +242,7 @@ export async function openBuiltinTools(
           ? [
               runCommandTool(workspace, {
                 shell: findShell(platform),
+                ...(saved === undefined ? {} : { saved }),
                 // What a command changes is found by the snapshots around it.
                 ...(bySnapshots === undefined
                   ? {}
