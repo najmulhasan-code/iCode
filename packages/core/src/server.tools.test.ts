@@ -150,6 +150,43 @@ afterEach(async () => {
   }
 });
 
+describe('what tools still run', () => {
+  it('ends with its conversation when the chat is closed, and all of it with the engine', async () => {
+    const happened: string[] = [];
+    const client = connect(
+      [{ steps: [{ text: 'Hi.' }] }],
+      [],
+      {
+        openTools: () =>
+          Promise.resolve({
+            names: [],
+            forConversation: () => ({
+              tools: [],
+              end: () => {
+                happened.push('conversation ended');
+                return Promise.resolve();
+              },
+            }),
+            close: () => {
+              happened.push('all ended');
+              return Promise.resolve();
+            },
+          }),
+      },
+      { folders: [process.cwd()] },
+    );
+    await client.ready;
+    client.send(chat(3, 'hello'));
+    await client.response(3);
+
+    client.send({ jsonrpc: '2.0', id: 4, method: 'chat/close', params: { conversationId: 'c1' } });
+    expect(await client.response(4)).toMatchObject({ result: {} });
+    expect(happened).toEqual(['conversation ended']);
+    await client.end();
+    expect(happened).toEqual(['conversation ended', 'all ended']);
+  });
+});
+
 describe('the steps of tools that a client is told', () => {
   it('tells the start and the end of each request, numbered, between the text of the replies', async () => {
     const read: Tool = {

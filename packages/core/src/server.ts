@@ -188,6 +188,8 @@ export interface ToolSet {
    * tool can keep what that conversation was shown.
    */
   forConversation(): ConversationTools;
+  /** Ends what the tools still run in any conversation, when the engine ends. */
+  close?(): Promise<void>;
 }
 
 /** What of the tools a connection can use. */
@@ -232,6 +234,8 @@ export interface ToolOffer {
 /** The tools of one conversation, and what they keep of its turns. */
 export interface ConversationTools {
   readonly tools: readonly Tool[];
+  /** Ends what the tools of the conversation still run, when it ends: commands that keep running. */
+  end?(): Promise<void>;
   /**
    * What the tools keep of the changes a turn makes to files, when they
    * change files: told when a turn begins and ends, and asked to take a
@@ -963,9 +967,10 @@ export async function serve(options: ServerOptions): Promise<void> {
         deleted.outcome === 'deleted'
       ) {
         listed.delete(chatId);
-        // The conversation ends with its chat.
+        // The conversation ends with its chat, and what its commands still run.
         if (open !== undefined) {
           conversations.delete(open[0]);
+          await toolsOf.get(open[1])?.end?.();
         }
         await reply(request.id, {});
         return;
@@ -1629,6 +1634,9 @@ export async function serve(options: ServerOptions): Promise<void> {
     if (conversations.get(conversationId) === conversation) {
       conversations.delete(conversationId);
     }
+    if (conversation !== undefined) {
+      await toolsOf.get(conversation)?.end?.();
+    }
     await reply(request.id, {});
   };
 
@@ -2237,6 +2245,9 @@ export async function serve(options: ServerOptions): Promise<void> {
         await Promise.all(work);
       }
     };
+    // Nothing a tool started runs on after the engine: ended at once,
+    // beside the turns that end, so that it never waits for them.
+    const toolsClosed = toolSet.close?.();
     const settled = (async () => {
       await drained(tasks);
       await lastWrite;
@@ -2246,6 +2257,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     // within the same time: when the time is over the end no longer waits,
     // and what the system has taken may still be finished after it.
     await Promise.race([settled, timedOut, connectionClosed]);
+    await Promise.race([toolsClosed, timedOut]);
     await Promise.race([drained(maintenance), timedOut]);
     // Every save was waited for with its turn: the database can be closed.
     if (chats !== undefined) {

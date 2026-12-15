@@ -9,6 +9,12 @@ import {
   type WorkspaceConfig,
 } from '@icode/protocol';
 
+/**
+ * How long a core that is closed is given to end what it runs, before it is
+ * ended by force: a little less than VS Code waits for an extension to end.
+ */
+const CLOSE_MS = 4000;
+
 /** A running core and the connection to it. */
 export interface CoreSession {
   readonly connection: ClientConnection;
@@ -48,6 +54,8 @@ export class CoreProcess {
   #session: Promise<CoreSession> | undefined;
   #generation = 0;
   #disposed = false;
+  /** Whether the core was asked to end by itself, and is given the time for it. */
+  #closing = false;
 
   constructor(options: CoreProcessOptions) {
     this.#options = options;
@@ -81,13 +89,48 @@ export class CoreProcess {
     await exited;
   }
 
-  /** Stops the core for good. Requests that are waiting are rejected, and no new core is started. */
+  /**
+   * Stops the core for good, in order: its input is closed, so that it ends
+   * what it still runs, such as commands that keep running, and it is
+   * ended by force only if it has not exited within `waitMs`.
+   */
+  async close(waitMs: number = CLOSE_MS): Promise<void> {
+    const child = this.#child;
+    this.#disposed = true;
+    if (child?.exitCode === null && child.signalCode === null) {
+      this.#closing = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          child.once('exit', () => {
+            resolve();
+          });
+          child.stdin?.end();
+        }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      this.#closing = false;
+    }
+    this.dispose();
+  }
+
+  /**
+   * Stops the core for good. Requests that are waiting are rejected, and no
+   * new core is started. A core that is being closed in order is left to
+   * end by itself: VS Code disposes right after it asked to close, without
+   * waiting.
+   */
   dispose(): void {
     this.#disposed = true;
     this.#connection?.close(new Error('iCode is shutting down'));
     this.#connection = undefined;
-    this.#child?.kill();
-    this.#child = undefined;
+    if (!this.#closing) {
+      this.#child?.kill();
+      this.#child = undefined;
+    }
     this.#session = undefined;
   }
 
