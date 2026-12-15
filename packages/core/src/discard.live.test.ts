@@ -37,7 +37,9 @@ const FILES: Readonly<Record<string, string>> = {
 describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
   it('puts back what its command and its edit changed', { timeout: 600_000 }, async () => {
     const folder = mkdtempSync(join(tmpdir(), 'icode-live-'));
-    const place = mkdtempSync(join(tmpdir(), 'icode-live-snapshots-'));
+    const kept = mkdtempSync(join(tmpdir(), 'icode-live-snapshots-'));
+    // In a folder of its own: tidying looks at the folder above it.
+    const place = join(kept, 'snapshots');
     try {
       for (const [name, content] of Object.entries(FILES)) {
         writeFileSync(join(folder, name), content);
@@ -138,7 +140,7 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
       }
       expect(existsSync(join(folder, 'out', 'result.txt'))).toBe(false);
     } finally {
-      for (const made of [folder, place]) {
+      for (const made of [folder, kept]) {
         try {
           rmSync(made, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch {
