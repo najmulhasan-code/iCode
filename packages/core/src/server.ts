@@ -2245,6 +2245,9 @@ export async function serve(options: ServerOptions): Promise<void> {
         await Promise.all(work);
       }
     };
+    // Nothing a tool started runs on after the engine: ended at once,
+    // beside the turns that end, so that it never waits for them.
+    const toolsClosed = toolSet.close?.();
     const settled = (async () => {
       await drained(tasks);
       await lastWrite;
@@ -2254,8 +2257,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     // within the same time: when the time is over the end no longer waits,
     // and what the system has taken may still be finished after it.
     await Promise.race([settled, timedOut, connectionClosed]);
-    // Nothing a tool started runs on after the engine.
-    await Promise.race([toolSet.close?.(), timedOut]);
+    await Promise.race([toolsClosed, timedOut]);
     await Promise.race([drained(maintenance), timedOut]);
     // Every save was waited for with its turn: the database can be closed.
     if (chats !== undefined) {

@@ -82,6 +82,17 @@ describe('CoreProcess', { timeout: 30_000 }, () => {
     await expect(core.session()).rejects.toThrow('iCode is shutting down');
   });
 
+  it('is not ended by force when disposed while it closes in order, as VS Code does', async () => {
+    const { core, logged } = createCore();
+    await core.session();
+
+    const closing = core.close(20_000);
+    core.dispose();
+    await closing;
+
+    expect(logged).toContain('the core exited with code 0');
+  });
+
   it('does not start a core once it has been disposed', async () => {
     const { core, logged } = createCore();
     core.dispose();
