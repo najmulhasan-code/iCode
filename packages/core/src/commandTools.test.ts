@@ -6,7 +6,7 @@ import {
   isResponse,
   parseMessage,
 } from '@icode/protocol';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -24,6 +24,8 @@ import {
   utf8Locale,
 } from './commandTools.js';
 import { serve } from './server.js';
+import { findShell, readingOf } from './shells.js';
+import { Workspace } from './workspace.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 const folder = mkdtempSync(join(tmpdir(), 'icode-tool-'));
@@ -60,11 +62,11 @@ describe('the tool that runs a command', () => {
   it('asks about the command and runs nothing until the answer', async () => {
     const { made, runs } = tool();
 
-    const asked = await proposal(made, { command: 'npm test && ls' });
+    const asked = await proposal(made, { command: 'npm test && pwd' });
 
     expect(asked.ask).toEqual({
       kind: 'command',
-      command: 'npm test && ls',
+      command: 'npm test && pwd',
       root: '/work',
       toAllow: [['npm', 'test']],
     });
@@ -74,7 +76,9 @@ describe('the tool that runs a command', () => {
   it('names nothing to allow for a command that only looks, and leaves the list out for one that can never be allowed for good', async () => {
     const { made } = tool();
 
-    expect((await proposal(made, { command: 'ls -la src' })).ask).toMatchObject({ toAllow: [] });
+    expect((await proposal(made, { command: 'pwd && echo done' })).ask).toMatchObject({
+      toAllow: [],
+    });
     for (const command of ['npm test > out.txt', 'cd sub && npm test', 'echo $HOME']) {
       expect((await proposal(made, { command })).ask).not.toHaveProperty('toAllow');
     }
@@ -222,6 +226,43 @@ describe('the tool that runs a command', () => {
 
     expect(outcome.failed).toBe(false);
     expect(outcome.content).toMatch(/^Exit code 0\.\nit-ran/);
+  });
+
+  it('runs a command that only looks unasked, and asks when it names a secret or its program is of the project, with the shell of this system', async () => {
+    const place = mkdtempSync(join(tmpdir(), 'icode-look-'));
+    try {
+      writeFileSync(join(place, 'notes.txt'), 'seen\n');
+      writeFileSync(join(place, '.env'), 'KEY=x\n');
+      const workspace = await Workspace.open([place]);
+      const shell = findShell();
+      const reading = readingOf(shell);
+      const read = { posix: 'cat', cmd: 'type', powershell: 'Get-Content' }[reading];
+      const real = runCommandTool(workspace, { shell });
+
+      const looks = await proposal(real, { command: `${read} notes.txt` });
+      expect(looks.ask).toMatchObject({ toAllow: [] });
+      const outcome = await looks.apply(new AbortController().signal);
+      expect(outcome.content).toMatch(/^Exit code 0\.\nseen/);
+
+      expect((await proposal(real, { command: `${read} .env` })).ask).toMatchObject({
+        toAllow: [[read, '.env']],
+      });
+      if (reading === 'posix') {
+        // A program of the project found first on the search path never counts as the system's own.
+        mkdirSync(join(place, 'bin'));
+        writeFileSync(join(place, 'bin', 'cat'), '#!/bin/sh\n', { mode: 0o755 });
+        const env = commandEnv();
+        const tricked = runCommandTool(workspace, {
+          shell,
+          env: () => ({ ...env, PATH: `${join(place, 'bin')}:${env.PATH ?? ''}` }),
+        });
+        expect((await proposal(tricked, { command: 'cat notes.txt' })).ask).toMatchObject({
+          toAllow: [['cat', 'notes.txt']],
+        });
+      }
+    } finally {
+      rmSync(place, { recursive: true, force: true });
+    }
   });
 });
 
@@ -421,6 +462,8 @@ describe('what a command sees of the environment', () => {
         SHELLOPTS: 'xtrace',
         BASHOPTS: 'cdable_vars',
         PS4: '$(touch x)',
+        GREP_OPTIONS: '-r',
+        dircmd: '/s',
         HOME: '/h',
       },
       'linux',
@@ -437,6 +480,8 @@ describe('what a command sees of the environment', () => {
       'SHELLOPTS',
       'BASHOPTS',
       'PS4',
+      'GREP_OPTIONS',
+      'dircmd',
     ]) {
       expect(env, name).not.toHaveProperty([name]);
     }
