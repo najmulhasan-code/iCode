@@ -1051,7 +1051,7 @@ describe('a command that only looks', () => {
       }
     };
 
-    await apply('ls');
+    await apply('pwd');
     expect(around).toEqual([]);
     await apply('node change.js');
     expect(around).toEqual(['around']);
