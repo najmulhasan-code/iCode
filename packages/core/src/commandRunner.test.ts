@@ -194,6 +194,7 @@ describe('a command that was let go', () => {
   it('runs on past its time limit and its signal, until it is stopped', async () => {
     const command = script('stays.js', "console.log('up'); setTimeout(() => undefined, 60_000);");
     const turn = new AbortController();
+    let seen = '';
     const started = startCommand({
       command,
       cwd: folder,
@@ -201,12 +202,17 @@ describe('a command that was let go', () => {
       timeoutMs: 300,
       maxOutputBytes: 64_000,
       signal: turn.signal,
+      onOutput: (soFar) => {
+        seen = soFar();
+      },
     });
 
     expect(started.detach()).toBe(true);
     turn.abort();
     const early = await Promise.race([started.ended, wait(1500).then(() => 'still running')]);
     expect(early).toBe('still running');
+    // A slow machine may start the program late: it is stopped only once it wrote.
+    await expect.poll(() => seen, { timeout: 10_000 }).toContain('up');
     started.stop();
     const result = await started.ended;
 
