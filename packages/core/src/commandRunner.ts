@@ -176,12 +176,32 @@ function isLimit(value: number, least: number): boolean {
   return Number.isSafeInteger(value) && value >= least;
 }
 
+/** A command that was started, and ways to change how it is ended. */
+export interface RunningCommand {
+  /** Resolves when the command has ended. It never rejects: every way a command can end, or fail to start, is a result. */
+  readonly ended: Promise<CommandResult>;
+  /**
+   * From now on neither its time limit nor its signal ends the command:
+   * only `stop`, or its own end. Says whether it was still running.
+   */
+  detach(): boolean;
+  /** Ends the command and what it started, as its signal does. */
+  stop(): void;
+}
+
 /**
  * Runs a command and resolves when it has ended. It never rejects: every
  * way a command can end, or fail to start, is a result.
  */
 export function runCommand(run: CommandRun): Promise<CommandResult> {
-  return new Promise((resolve) => {
+  return startCommand(run).ended;
+}
+
+/** Starts a command, and gives ways to change how it is ended while it runs. */
+export function startCommand(run: CommandRun): RunningCommand {
+  let detach = (): boolean => false;
+  let stopNow = (): void => undefined;
+  const whenEnded = new Promise<CommandResult>((resolve) => {
     const notStarted = (why: string): void => {
       resolve({
         ended: 'not-started',
@@ -274,13 +294,23 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
     function stop(): void {
       end('stopped');
     }
-    later(
+    const limit = setTimeout(
       () => {
         end('timeout');
       },
       Math.min(run.timeoutMs, MAX_TIMER_MS),
     );
+    timers.push(limit);
     run.signal.addEventListener('abort', stop, { once: true });
+    detach = () => {
+      if (done || exited || ended !== 'exited') {
+        return false;
+      }
+      clearTimeout(limit);
+      run.signal.removeEventListener('abort', stop);
+      return true;
+    };
+    stopNow = stop;
 
     const soFar = (): string => output.text();
     const wrote = (chunk: Buffer): void => {
@@ -328,4 +358,11 @@ export function runCommand(run: CommandRun): Promise<CommandResult> {
       finish(result());
     });
   });
+  return {
+    ended: whenEnded,
+    detach: () => detach(),
+    stop: () => {
+      stopNow();
+    },
+  };
 }
