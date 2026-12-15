@@ -287,7 +287,7 @@ describe.skipIf(posixShell === undefined)('a command in bash or zsh', { timeout:
   it('runs, and tells its exit code', async () => {
     expect(await sh('exit 3')).toMatchObject({ ended: 'exited', exitCode: 3 });
     // A command that starts with a dash is run, not read as an option of the shell.
-    expect((await sh('-x')).output).not.toBe('');
+    expect(await sh('-x')).toMatchObject({ exitCode: 127 });
   });
 
   it('reads text as UTF-8 where no language is set', async () => {
