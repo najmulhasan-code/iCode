@@ -1,5 +1,5 @@
-import { type WriteStream, createWriteStream, mkdtempSync, rmSync } from 'node:fs';
-import { unlink } from 'node:fs/promises';
+import { type WriteStream, createWriteStream, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { lstat, readdir, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,7 +16,15 @@ export const SAVED_OUTPUT = {
   maxBytes: 8 * 1024 * 1024,
   /** How many files are kept at once: the oldest goes when another comes. */
   keep: 20,
+  /**
+   * A folder of another engine not changed for this long is removed: one
+   * that ended without its own removal, as when its window was ended by force.
+   */
+  leftMs: 24 * 60 * 60 * 1000,
 } as const;
+
+/** The start of the name of a folder of kept outputs. */
+const FOLDER = 'icode-output-';
 
 /** How the model names a file kept. */
 const NAME = /^command-output:([1-9][0-9]{0,8})$/;
@@ -59,14 +67,19 @@ export class SavedOutputs {
   }
 
   #next(): { name: string; path: string; keep: () => void } {
-    if (this.#folder === undefined) {
+    // Made again when another engine took it for one left behind.
+    if (this.#folder === undefined || !existsSync(this.#folder)) {
+      const first = this.#folder === undefined;
       // Made only for this user, on every system: on Windows the folder for
       // temporary files is the user's own.
-      const folder = mkdtempSync(join(this.#parent, 'icode-output-'));
+      const folder = mkdtempSync(join(this.#parent, FOLDER));
       this.#folder = folder;
       process.once('exit', () => {
         rmSync(folder, { recursive: true, force: true });
       });
+      if (first) {
+        void sweepLeft(this.#parent, folder);
+      }
     }
     this.#count += 1;
     const name = `command-output:${String(this.#count)}`;
@@ -158,6 +171,20 @@ export class SavingOutput {
     this.#file?.stream.write(part);
   }
 
+  /** Ends the file and removes it: for a command whose end is not known. */
+  async discard(): Promise<void> {
+    const file = this.#file;
+    this.#failed = true;
+    if (file !== undefined) {
+      await new Promise<void>((resolve) => {
+        file.stream.end(() => {
+          resolve();
+        });
+      });
+      await unlink(file.path).catch(() => undefined);
+    }
+  }
+
   /**
    * Ends the file and resolves with what the model is told of it, or
    * `undefined` when nothing was written to the disk or the file could not be
@@ -187,5 +214,36 @@ export class SavingOutput {
       lines: this.#lines + (this.#last === 0x0a || this.#last === 0x0d ? 0 : 1),
       cut: this.#cut,
     };
+  }
+}
+
+/**
+ * Removes the folders of kept outputs under a parent that no engine changed
+ * for a day: left by an engine that ended without removing its own.
+ */
+export async function sweepLeft(
+  parent: string,
+  own: string,
+  now: number = Date.now(),
+): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(parent);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const path = join(parent, name);
+    if (!name.startsWith(FOLDER) || path === own) {
+      continue;
+    }
+    try {
+      const found = await lstat(path);
+      if (found.isDirectory() && now - found.mtimeMs > SAVED_OUTPUT.leftMs) {
+        await rm(path, { recursive: true, force: true });
+      }
+    } catch {
+      // Gone meanwhile, or not ours to remove.
+    }
   }
 }

@@ -227,7 +227,8 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: S
       if (bytes.length > READ_LIMITS.maxFileBytes) {
         return failed(`Not read: ${name} is larger than a file that is read.`);
       }
-      if (bytes.subarray(0, 8192).includes(0)) {
+      // What a command wrote may hold zero bytes, as text in UTF-16 does: they are left out below.
+      if (output === undefined && bytes.subarray(0, 8192).includes(0)) {
         return failed(`Not read: ${name} is not a text file.`);
       }
       const hash = createHash('sha256').update(bytes).digest('hex');
@@ -238,6 +239,9 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: S
         // out a byte order mark at the start by itself.
         // What a command wrote is shown as well as it can be: it is never edited.
         text = new TextDecoder('utf-8', { fatal: output === undefined }).decode(bytes);
+        if (output !== undefined) {
+          text = text.replaceAll('\0', '');
+        }
       } catch {
         return failed(`Not read: ${name} is not text in UTF-8.`);
       }

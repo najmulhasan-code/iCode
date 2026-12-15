@@ -165,6 +165,8 @@ export interface Place {
   readonly workspace: Workspace;
   readonly snapshots: readonly SnapshotFolder[] | undefined;
   readonly writes: WriteRecord;
+  /** The whole output of its long commands, kept for the model to read, when commands are offered. */
+  readonly saved: SavedOutputs | undefined;
 }
 
 /** The tools the core brings, for the person's folders or for another place. */
@@ -198,7 +200,9 @@ export async function openBuiltinTools(
       offer.changes && offer.snapshots !== undefined
         ? await openSnapshots(workspace, offer.snapshots, log)
         : undefined;
-    return { workspace, snapshots, writes: new WriteRecord() };
+    // Each place keeps its own: a conversation reads the outputs of its own folders only.
+    const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
+    return { workspace, snapshots, writes: new WriteRecord(), saved };
   };
   const home = await openPlace(config.folders);
   const { workspace } = home;
@@ -215,10 +219,12 @@ export async function openBuiltinTools(
       log('the search program is no file at a whole path: the tools that search are not offered');
     }
   }
-  // The whole output of long commands, kept for the model to read; one
-  // place for all conversations, so that a name never means two outputs.
-  const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
-  const forConversation = ({ workspace, snapshots, writes }: Place = home): ConversationTools => {
+  const forConversation = ({
+    workspace,
+    snapshots,
+    writes,
+    saved,
+  }: Place = home): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();

@@ -1,8 +1,18 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { SAVED_OUTPUT, SavedOutputs } from './savedOutput.js';
+import { ReadLedger, readFileTool } from './fileTools.js';
+import { SAVED_OUTPUT, SavedOutputs, sweepLeft } from './savedOutput.js';
+import { Workspace } from './workspace.js';
 
 const base = mkdtempSync(join(tmpdir(), 'icode-saved-'));
 afterAll(() => {
@@ -73,5 +83,49 @@ describe('the whole output of a command', () => {
     for (const name of ['command-output:0', 'command-output:1/../x', '../1.txt', '1.txt']) {
       expect(outputs.path(name)).toBeUndefined();
     }
+  });
+
+  it('is removed, and never named, when the command did not end as a command does', async () => {
+    const { parent, outputs } = place();
+    const saving = outputs.begin(1);
+    saving.add(Buffer.from('long\n'));
+
+    await saving.discard();
+
+    const [folder] = readdirSync(parent);
+    expect(readdirSync(join(parent, folder ?? ''))).toEqual([]);
+    expect(outputs.path('command-output:1')).toBeUndefined();
+  });
+
+  it('is read by read_file even with zero bytes in it, as text in UTF-16 has', async () => {
+    const { parent, outputs } = place();
+    const saving = outputs.begin(1);
+    saving.add(Buffer.from('ok\r\n', 'utf16le'));
+    await saving.end();
+    const read = readFileTool(await Workspace.open([parent]), new ReadLedger(), outputs);
+
+    const answer = await read.run({ path: 'command-output:1' }, new AbortController().signal);
+
+    expect(answer.content).toBe('command-output:1, lines 1 to 1 of 1\n1\tok');
+  });
+});
+
+describe('the folders of kept outputs', () => {
+  it('that no engine changed for a day are removed, and nothing else', async () => {
+    const parent = mkdtempSync(join(base, 'left-'));
+    const old = Date.now() / 1000 - 2 * 24 * 60 * 60;
+    for (const name of ['icode-output-old', 'icode-output-own', 'other-old']) {
+      mkdirSync(join(parent, name));
+      utimesSync(join(parent, name), old, old);
+    }
+    mkdirSync(join(parent, 'icode-output-new'));
+
+    await sweepLeft(parent, join(parent, 'icode-output-own'));
+
+    expect(readdirSync(parent).sort()).toEqual([
+      'icode-output-new',
+      'icode-output-own',
+      'other-old',
+    ]);
   });
 });

@@ -389,15 +389,19 @@ export function runCommandTool(
                     },
                   }),
             });
+          let result: CommandResult;
           try {
-            const result = await (decided.decision === 'run' || options.around === undefined
+            result = await (decided.decision === 'run' || options.around === undefined
               ? start()
               : options.around(start));
-            const file = await saving?.end();
-            return commandOutcome(result, seconds, result.truncated ? file : undefined);
+          } catch (error) {
+            await saving?.discard();
+            throw error;
           } finally {
             live?.end();
           }
+          const file = await saving?.end();
+          return commandOutcome(result, seconds, result.truncated ? file : undefined);
         },
       });
     },
