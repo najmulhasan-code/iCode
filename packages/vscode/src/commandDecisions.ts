@@ -25,8 +25,9 @@ function same(a: AllowedCommand, b: AllowedCommand): boolean {
  * here as well, so that this does not rest on the engine's mark alone.
  */
 export function partsToAllow(question: CommandQuestion): readonly AllowedCommand[] | undefined {
-  const { toAllow } = question.command;
-  return question.mustAsk || toAllow === undefined ? undefined : toAllow;
+  const { toAllow, background } = question.command;
+  // A command that keeps running is asked about every time, whatever the engine says of it.
+  return question.mustAsk || background === true || toAllow === undefined ? undefined : toAllow;
 }
 
 /**

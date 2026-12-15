@@ -475,6 +475,12 @@ export interface ProposedCommand {
   readonly command: string;
   readonly root: string;
   readonly toAllow?: readonly (readonly string[])[];
+  /**
+   * The command keeps running after the reply, until it is stopped or its
+   * chat is closed. The person is always asked about such a command:
+   * `toAllow` is then left out, and a client never accepts it for them.
+   */
+  readonly background?: true;
 }
 
 /**
@@ -833,7 +839,8 @@ export function isProposedCommand(value: unknown): value is ProposedCommand {
     (value.toAllow === undefined ||
       (Array.isArray(value.toAllow) &&
         value.toAllow.length <= MAX_COMMAND_PARTS &&
-        value.toAllow.every(isCommandPart)))
+        value.toAllow.every(isCommandPart))) &&
+    (value.background === undefined || (value.background === true && value.toAllow === undefined))
   );
 }
 
@@ -850,6 +857,7 @@ export function wholeCommand(value: unknown): ProposedCommand | undefined {
     command: value.command,
     root: value.root,
     ...(value.toAllow === undefined ? {} : { toAllow: value.toAllow.map((part) => [...part]) }),
+    ...(value.background === true ? { background: true } : {}),
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedCommand(command) ? command : undefined;

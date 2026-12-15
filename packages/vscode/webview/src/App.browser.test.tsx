@@ -1724,6 +1724,26 @@ describe('a question about a command', () => {
     await expect.element(page.getByRole('button', { name: "Don't run" })).toBeVisible();
     expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
   });
+
+  it('says that a command keeps running after the reply, and offers no way to allow it for good', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Serve');
+    store.receive({
+      type: 'tool',
+      id,
+      ...command({ command: 'npm run dev', always: false }),
+      background: true,
+    });
+
+    await expect
+      .element(
+        page.getByText(
+          'It keeps running after this reply, until it is stopped or this chat is closed. iCode asks about such a command every time.',
+        ),
+      )
+      .toBeVisible();
+    expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
+  });
 });
 
 describe('a question about a change', () => {

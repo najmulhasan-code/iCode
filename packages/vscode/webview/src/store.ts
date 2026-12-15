@@ -216,6 +216,7 @@ function isToolStep(data: {
   readonly must?: unknown;
   readonly command?: unknown;
   readonly always?: unknown;
+  readonly background?: unknown;
   readonly parts?: unknown;
   readonly output?: unknown;
 }): boolean {
@@ -238,6 +239,7 @@ function isToolStep(data: {
     return (
       typeof data.waiting === 'boolean' &&
       typeof data.always === 'boolean' &&
+      (data.background === undefined || data.background === true) &&
       typeof data.command === 'string' &&
       (data.parts === undefined ||
         (Array.isArray(data.parts) && data.parts.every((part) => typeof part === 'string')))

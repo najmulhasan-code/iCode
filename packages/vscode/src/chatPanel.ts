@@ -2314,6 +2314,7 @@ export class ChatPanelController {
         command: question.command.command,
         waiting,
         always: allowing.length > 0,
+        ...(question.command.background === true ? { background: true } : {}),
         ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
       };
       running.parts = withTool(running.parts, step);
