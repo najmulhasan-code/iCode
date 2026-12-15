@@ -8,9 +8,11 @@ import { statSync } from 'node:fs';
 import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import { type CommandShell, decideCommand } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
+import { BACKGROUND, type ConversationBackground } from './backgroundCommands.js';
 import { SAVED_OUTPUT, type SavedFile, type SavedOutputs } from './savedOutput.js';
 import { type ToolShell, findShell, readingOf } from './shells.js';
 import type { Workspace } from './workspace.js';
+import type { WriteRecord } from './writeRecord.js';
 
 // The tool that runs a command for the model. It never runs one by itself:
 // it works out what the person is asked, and the command starts only after
@@ -133,8 +135,17 @@ export function commandEnv(
 function problemOf(
   input: Readonly<Record<string, unknown>>,
   shell: CommandShell,
+  background: boolean,
 ): string | undefined {
-  const { command, timeout_seconds: seconds } = input;
+  const { command, timeout_seconds: seconds, in_background: kept } = input;
+  if (kept !== undefined && (!background || typeof kept !== 'boolean')) {
+    return background
+      ? 'in_background must be true or false'
+      : 'there is no input named in_background';
+  }
+  if (kept === true && seconds !== undefined) {
+    return 'a command that keeps running has no time limit: leave out timeout_seconds';
+  }
   if (typeof command !== 'string' || command.trim() === '') {
     return 'command must be a command line, as text';
   }
@@ -296,6 +307,13 @@ export interface CommandToolOptions {
   readonly around?: <T>(run: () => Promise<T>) => Promise<T>;
   /** Where the whole output of a command is kept when it is long. Left out: it is not kept. */
   readonly saved?: SavedOutputs;
+  /** Where commands that keep running are started. Left out: none is started. */
+  readonly background?: ConversationBackground;
+  /**
+   * Told that a command that keeps running may write any file until it
+   * ends, so that no turn takes back what it wrote as its own.
+   */
+  readonly writes?: Pick<WriteRecord, 'writing'>;
 }
 
 /** The tool that runs a command line in the first folder of the workspace. */
@@ -313,7 +331,9 @@ export function runCommandTool(
       description: [
         'Runs one command line in the folder of the workspace and returns what it wrote, to its output and its errors together, and its exit code.',
         shellWords(tool),
-        'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.',
+        options.background === undefined
+          ? 'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.'
+          : 'The command gets no input from a keyboard. It is ended at its time limit. Start what keeps running, such as a server or a watcher, with in_background: it then runs on, and command_output reads what it writes.',
         'Of a long output the start and the end are kept. Python runs in UTF-8 mode: to read or write a file in another encoding, name it with encoding=.',
       ].join(' '),
       inputSchema: {
@@ -324,6 +344,14 @@ export function runCommandTool(
             type: 'integer',
             description: `The time limit in seconds. ${String(COMMAND_LIMITS.defaultSeconds)} when left out, at most ${String(COMMAND_LIMITS.maxSeconds)}.`,
           },
+          ...(options.background === undefined
+            ? {}
+            : {
+                in_background: {
+                  type: 'boolean',
+                  description: `True for a command that keeps running, such as a server: it gets a name and no time limit, runs on after the reply, and ends when stopped with stop_command or when the chat is closed. At most ${String(BACKGROUND.most)} run at once.`,
+                },
+              }),
         },
         required: ['command'],
         additionalProperties: false,
@@ -332,12 +360,12 @@ export function runCommandTool(
     changes: true,
     // The runner ends the command at its own limit; this one is only for a runner that hangs.
     timeoutMs: COMMAND_LIMITS.maxSeconds * 1000 + END_MS,
-    check: (input) => problemOf(input, shell),
+    check: (input) => problemOf(input, shell, options.background !== undefined),
     target: (input) => (typeof input.command === 'string' ? input.command : undefined),
     run: () =>
       Promise.resolve({ content: 'A command runs only after the person was asked.', failed: true }),
     prepare(input): Promise<Proposal | ToolOutcome> {
-      const problem = problemOf(input, shell);
+      const problem = problemOf(input, shell, options.background !== undefined);
       if (problem !== undefined) {
         return Promise.resolve({ content: `Not run: ${problem}.`, failed: true });
       }
@@ -351,6 +379,42 @@ export function runCommandTool(
       const parts = decided.decision === 'run' ? [] : decided.toAllow;
       // More parts than a question names are not allowed for good: the person is asked each time.
       const toAllow = parts !== undefined && parts.length > MAX_COMMAND_PARTS ? undefined : parts;
+      const background = input.in_background === true ? options.background : undefined;
+      if (background !== undefined) {
+        // One that keeps running is asked about every time: it is never allowed for good.
+        return Promise.resolve({
+          ask: { kind: 'command', command, root: workspace.root, background: true },
+          apply: (): Promise<ToolOutcome> => {
+            // Begun before it starts, and ended once it has ended.
+            const span = options.writes?.writing({});
+            const name = background.start(
+              {
+                command,
+                cwd: workspace.root,
+                env: env(),
+                maxOutputBytes: COMMAND_LIMITS.outputBytes,
+                ...(typeof tool === 'string' ? {} : { shell: tool }),
+              },
+              () => span?.end(),
+            );
+            if (name === 'full' || name === 'closed') {
+              span?.end();
+              return Promise.resolve({
+                content:
+                  name === 'full'
+                    ? `Not started: ${String(BACKGROUND.most)} commands run already. End one that is no longer needed with stop_command first.`
+                    : 'Not started: iCode is closing.',
+                failed: true,
+                summary: 'not started',
+              });
+            }
+            return Promise.resolve({
+              content: `Started. It keeps running as ${name}: read what it writes with command_output, and end it with stop_command once it is no longer needed. It ends by itself when this chat is closed.`,
+              summary: `runs in the background as ${name}`,
+            });
+          },
+        });
+      }
       const ask: ProposedCommand = {
         kind: 'command',
         command,

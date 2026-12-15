@@ -61,12 +61,108 @@ describe('commands that keep running', () => {
     });
     const run = { command: 'x', cwd: folder, env: {}, maxOutputBytes: 64_000 };
     for (let one = 0; one < BACKGROUND.most; one += 1) {
-      expect(commands.start({}, run)).toBeDefined();
+      expect(commands.start({}, run)).toMatch(/^command /);
     }
 
-    expect(commands.start({}, run)).toBeUndefined();
+    expect(commands.start({}, run)).toBe('full');
     ends[0]?.();
     await Promise.resolve();
     expect(commands.start({}, run)).toBe(`command ${String(BACKGROUND.most + 1)}`);
+  });
+
+  it('start no more once all were ended, as at the end of the engine', async () => {
+    const commands = new BackgroundCommands();
+
+    await commands.stop();
+
+    expect(
+      commands.start({}, { command: STAYS, cwd: folder, env: process.env, maxOutputBytes: 64_000 }),
+    ).toBe('closed');
+  });
+
+  it('give what they wrote and how they ended, to their own conversation only', async () => {
+    writeFileSync(
+      join(folder, 'talks.js'),
+      "console.log('first'); setTimeout(() => { console.log('second'); process.exit(3); }, 1000);",
+    );
+    const commands = new BackgroundCommands();
+    const mine = {};
+    const name = commands.start(mine, {
+      command: `"${process.execPath}" talks.js`,
+      cwd: folder,
+      env: process.env,
+      maxOutputBytes: 64_000,
+    });
+
+    expect(await commands.read({}, name)).toBeUndefined();
+    const read = await commands.read(mine, name, 20_000);
+
+    expect(read?.result).toMatchObject({ ended: 'exited', exitCode: 3 });
+    expect(read?.text.replace(/\r/g, '')).toBe('first\nsecond\n');
+    // Read once it ended, it is let go of.
+    expect(await commands.read(mine, name)).toBeUndefined();
+  }, 30_000);
+
+  it('keep the newest of what was not read, say how much was left out, and never cut a character', async () => {
+    let write: (chunk: Buffer) => void = () => undefined;
+    const commands = new BackgroundCommands((run) => {
+      write = (chunk) => run.onBytes?.(chunk);
+      return {
+        ended: new Promise<CommandResult>(() => undefined),
+        detach: () => true,
+        stop: () => undefined,
+      };
+    });
+    const mine = {};
+    const name = commands.start(mine, { command: 'x', cwd: folder, env: {}, maxOutputBytes: 1 });
+
+    write(Buffer.from('é'.repeat(BACKGROUND.unreadBytes) + 'end'));
+    const long = await commands.read(mine, name);
+    write(Buffer.from([0xc3]));
+    const half = await commands.read(mine, name);
+    write(Buffer.from([0xa9]));
+    const whole = await commands.read(mine, name);
+
+    expect(long?.text.endsWith('end')).toBe(true);
+    expect(long?.text.startsWith('é')).toBe(true);
+    expect(Buffer.byteLength(long?.text ?? '') + (long?.skipped ?? 0)).toBe(
+      2 * BACKGROUND.unreadBytes + 3,
+    );
+    expect(half).toEqual({ text: '', skipped: 0 });
+    expect(whole).toEqual({ text: 'é', skipped: 0 });
+  });
+
+  it('keep what is new for the next read when a read was stopped, and tell a stop that the conversation ended meanwhile', async () => {
+    let write: (chunk: Buffer) => void = () => undefined;
+    let end = (): void => undefined;
+    const commands = new BackgroundCommands((run) => {
+      write = (chunk) => run.onBytes?.(chunk);
+      const ended = new Promise<CommandResult>((resolve) => {
+        end = () => {
+          setTimeout(() => {
+            resolve({ ended: 'stopped', output: '', truncated: false });
+          }, 50);
+        };
+      });
+      return {
+        ended,
+        detach: () => true,
+        stop: () => {
+          end();
+        },
+      };
+    });
+    const mine = {};
+    const name = commands.start(mine, { command: 'x', cwd: folder, env: {}, maxOutputBytes: 1 });
+    write(Buffer.from('kept'));
+    const turn = new AbortController();
+
+    const waiting = commands.read(mine, name, 10_000, turn.signal);
+    turn.abort();
+    expect(await waiting).toEqual({ text: '', skipped: 0 });
+    const stopping = commands.stopOne(mine, name);
+    await commands.stop(mine);
+
+    expect(await stopping).toMatchObject({ result: { ended: 'stopped' }, text: 'kept' });
   });
 });
