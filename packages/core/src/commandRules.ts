@@ -461,13 +461,13 @@ const GIT_VALUED = new Set([
 
 /** Shells, which run a command of their own when given one as text. */
 const SHELLS = new Set([
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'wsl'],
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd'],
 ]);
 
 /** Programs that run the command given after them. */
 const RUN_ANOTHER = new Set([
   ...['env', 'nohup', 'nice', 'ionice', 'timeout', 'xargs', 'stdbuf', 'watch', 'busybox'],
-  ...['setsid', 'chroot', 'flock', 'caffeinate', 'forfiles'],
+  ...['setsid', 'chroot', 'flock', 'caffeinate', 'forfiles', 'wsl'],
 ]);
 
 /**
@@ -478,6 +478,21 @@ const RUN_ANOTHER = new Set([
 function programName(word: string): string {
   const name = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
   return name.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
+}
+
+/** Whether an option, in small letters, hands a shell a command as text. PowerShell takes the start of a name for the whole. */
+function givesCommand(shell: string, option: string): boolean {
+  if (shell === 'cmd') {
+    return /^\/[ck]/.test(option);
+  }
+  if (shell === 'pwsh' || shell === 'powershell') {
+    return (
+      option.length > 1 &&
+      option.startsWith('-') &&
+      ('-command'.startsWith(option) || '-encodedcommand'.startsWith(option) || option === '-ec')
+    );
+  }
+  return /^-[a-z]*c[a-z]*$/.test(option);
 }
 
 /** Whether a name is of a program whose every use is on the danger list. */
@@ -520,7 +535,7 @@ function dangerousGit(rest: readonly string[]): boolean {
  * about every time: allowed for good once, it would run unasked in every
  * later chat of the folder.
  */
-export function dangerous(words: CommandWords): boolean {
+export function dangerous(words: CommandWords, nested = false): boolean {
   const word = words[0] ?? '';
   const name = programName(word);
   // The Windows shell ends the name of its own command at a slash or a comma: `rd/s/q` is `rd`.
@@ -537,11 +552,12 @@ export function dangerous(words: CommandWords): boolean {
   }
   // A shell given a command as text runs what cannot be read here.
   if (SHELLS.has(name)) {
-    return rest.some((one) => /^(-[a-z]*[ce]|\/[ck])/i.test(one));
+    return rest.some((one) => givesCommand(name, one.toLowerCase()));
   }
   // What runs the command after it is as dangerous as that command, wherever it starts.
+  // Each start is looked at once: one that is such a program again is covered by the starts after it.
   if (RUN_ANOTHER.has(name)) {
-    return rest.some((_, at) => dangerous(rest.slice(at)));
+    return !nested && rest.some((_, at) => dangerous(rest.slice(at), true));
   }
   // For the others, a dangerous command anywhere among the words is enough: it asks more often, never less.
   const commands = Object.hasOwn(DANGEROUS_COMMANDS, name) ? DANGEROUS_COMMANDS[name] : undefined;
@@ -589,7 +605,7 @@ export function decideCommand(
   }
   // A part on the danger list is asked about even when the person's list holds it.
   if (
-    parts.some(dangerous) ||
+    parts.some((part) => dangerous(part)) ||
     toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))
   ) {
     return { decision: 'ask' };

@@ -398,11 +398,22 @@ describe('the danger list', () => {
     'find . -name x',
     'echo rm',
     'bash build.sh',
+    'pwsh -NoProfile -File build.ps1',
     'env CI=1 npm test',
     'git tag v1',
     'git switch main',
   ])('leaves out %s', (command) => {
     expect(dangerous(command.split(' '))).toBe(false);
+  });
+
+  it('is quick about many programs that run another, and finds the command after them', () => {
+    const many = Array.from({ length: 200 }, () => 'nohup');
+    const started = Date.now();
+    expect(dangerous(many)).toBe(false);
+    expect(dangerous([...many, 'rm', 'x'])).toBe(true);
+    expect(dangerous(['env', 'nohup', 'bash', '-lc', 'x'])).toBe(true);
+    expect(dangerous(['wsl', 'rm', 'x'])).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('is asked about every time, also when the person allowed it for good', () => {
