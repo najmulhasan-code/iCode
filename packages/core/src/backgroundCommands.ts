@@ -1,3 +1,5 @@
+import type { ChildProcess } from 'node:child_process';
+import { startGuard } from './commandGuard.js';
 import {
   type CommandResult,
   type CommandRun,
@@ -102,9 +104,18 @@ export class BackgroundCommands {
   #count = 0;
   #closed = false;
 
-  /** @param start Starts a command: the real runner, unless a test gives another. */
-  constructor(start: (run: CommandRun) => RunningCommand = startCommand) {
+  readonly #guard: (pid: number | undefined) => Pick<ChildProcess, 'kill'> | undefined;
+
+  /**
+   * @param start Starts a command: the real runner, unless a test gives another.
+   * @param guard Starts what ends a command when the engine is gone: the real guard, unless a test gives another.
+   */
+  constructor(
+    start: (run: CommandRun) => RunningCommand = startCommand,
+    guard: (pid: number | undefined) => Pick<ChildProcess, 'kill'> | undefined = startGuard,
+  ) {
     this.#start = start;
+    this.#guard = guard;
   }
 
   /** How many run now. */
@@ -143,11 +154,14 @@ export class BackgroundCommands {
       },
     });
     running.detach();
+    // Ends it should the engine be ended by force; let go first once it has ended.
+    const guard = this.#guard(running.pid);
     this.#count += 1;
     const name = `command ${String(this.#count)}`;
     const entry: Entry = { owner, running, unread, result: undefined };
     this.#all.set(name, entry);
     void running.ended.then((result) => {
+      guard?.kill();
       entry.result = result;
       ended?.();
     });

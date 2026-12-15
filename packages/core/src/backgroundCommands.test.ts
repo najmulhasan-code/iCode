@@ -57,7 +57,7 @@ describe('commands that keep running', () => {
         };
       });
       ends.push(end);
-      return { ended, detach: () => true, stop: end };
+      return { ended, detach: () => true, stop: end, pid: undefined };
     });
     const run = { command: 'x', cwd: folder, env: {}, maxOutputBytes: 64_000 };
     for (let one = 0; one < BACKGROUND.most; one += 1) {
@@ -111,6 +111,7 @@ describe('commands that keep running', () => {
         ended: new Promise<CommandResult>(() => undefined),
         detach: () => true,
         stop: () => undefined,
+        pid: undefined,
       };
     });
     const mine = {};
@@ -147,6 +148,7 @@ describe('commands that keep running', () => {
       return {
         ended,
         detach: () => true,
+        pid: undefined,
         stop: () => {
           end();
         },
@@ -164,5 +166,37 @@ describe('commands that keep running', () => {
     await commands.stop(mine);
 
     expect(await stopping).toMatchObject({ result: { ended: 'stopped' }, text: 'kept' });
+  });
+
+  it('each have a guard, started with the number of their process and ended once they ended', async () => {
+    const guards: string[] = [];
+    let end = (): void => undefined;
+    const commands = new BackgroundCommands(
+      () => {
+        const ended = new Promise<CommandResult>((resolve) => {
+          end = () => {
+            resolve({ ended: 'exited', exitCode: 0, output: '', truncated: false });
+          };
+        });
+        return { ended, detach: () => true, stop: () => undefined, pid: 4242 };
+      },
+      (pid) => {
+        guards.push(`guard of ${String(pid)}`);
+        return {
+          kill: () => {
+            guards.push('guard ended');
+            return true;
+          },
+        };
+      },
+    );
+
+    commands.start({}, { command: 'x', cwd: folder, env: {}, maxOutputBytes: 1 });
+    expect(guards).toEqual(['guard of 4242']);
+    end();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(guards).toEqual(['guard of 4242', 'guard ended']);
   });
 });
