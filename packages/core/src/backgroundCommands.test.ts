@@ -131,4 +131,38 @@ describe('commands that keep running', () => {
     expect(half).toEqual({ text: '', skipped: 0 });
     expect(whole).toEqual({ text: 'é', skipped: 0 });
   });
+
+  it('keep what is new for the next read when a read was stopped, and tell a stop that the conversation ended meanwhile', async () => {
+    let write: (chunk: Buffer) => void = () => undefined;
+    let end = (): void => undefined;
+    const commands = new BackgroundCommands((run) => {
+      write = (chunk) => run.onBytes?.(chunk);
+      const ended = new Promise<CommandResult>((resolve) => {
+        end = () => {
+          setTimeout(() => {
+            resolve({ ended: 'stopped', output: '', truncated: false });
+          }, 50);
+        };
+      });
+      return {
+        ended,
+        detach: () => true,
+        stop: () => {
+          end();
+        },
+      };
+    });
+    const mine = {};
+    const name = commands.start(mine, { command: 'x', cwd: folder, env: {}, maxOutputBytes: 1 });
+    write(Buffer.from('kept'));
+    const turn = new AbortController();
+
+    const waiting = commands.read(mine, name, 10_000, turn.signal);
+    turn.abort();
+    expect(await waiting).toEqual({ text: '', skipped: 0 });
+    const stopping = commands.stopOne(mine, name);
+    await commands.stop(mine);
+
+    expect(await stopping).toMatchObject({ result: { ended: 'stopped' }, text: 'kept' });
+  });
 });

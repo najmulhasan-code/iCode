@@ -253,18 +253,28 @@ describe('a command that keeps running', () => {
       root: folder,
       background: true,
     });
-    const started = await asked.apply(signal);
-    expect(started.content).toMatch(/^Started\. It keeps running as command 1:/);
-    const first = await named('command_output').run({ name: 'command 1', wait_seconds: 2 }, signal);
-    const seen = first.content.includes('ready')
-      ? first
-      : await named('command_output').run({ name: 'command 1', wait_seconds: 5 }, signal);
-    expect(seen.content).toMatch(/^command 1 still runs\.\n(.*\n)*ready/);
-    const stopped = await named('stop_command').run({ name: 'command 1' }, signal);
-    expect(stopped.content).toMatch(/^command 1 was stopped\./);
-    expect((await named('command_output').run({ name: 'command 1' }, signal)).failed).toBe(true);
-    await own.end?.();
-  }, 30_000);
+    try {
+      const started = await asked.apply(signal);
+      expect(started.content).toMatch(/^Started\. It keeps running as command 1:/);
+      // Read until it wrote that it is ready: a slow machine starts it late.
+      let seen = '';
+      const until = Date.now() + 20_000;
+      while (!seen.includes('ready') && Date.now() < until) {
+        const read = await named('command_output').run(
+          { name: 'command 1', wait_seconds: 1 },
+          signal,
+        );
+        expect(read.content).toMatch(/^command 1 still runs\./);
+        seen += read.content;
+      }
+      expect(seen).toContain('ready');
+      const stopped = await named('stop_command').run({ name: 'command 1' }, signal);
+      expect(stopped.content).toMatch(/^command 1 was stopped\./);
+      expect((await named('command_output').run({ name: 'command 1' }, signal)).failed).toBe(true);
+    } finally {
+      await own.end?.();
+    }
+  }, 40_000);
 
   it('may write any file while it runs, so that no turn takes back what it wrote as its own', async () => {
     const spans: string[] = [];

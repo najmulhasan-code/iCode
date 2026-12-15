@@ -184,6 +184,10 @@ export class BackgroundCommands {
       clearTimeout(timer);
       signal?.removeEventListener('abort', quit);
     }
+    // A read the turn stopped is not given to anyone: what is new stays for the next.
+    if (signal?.aborted === true) {
+      return { text: '', skipped: 0 };
+    }
     // Its end is known once its promise was settled: the last of what it wrote is in by then.
     const result = entry.result;
     if (result !== undefined) {
@@ -203,7 +207,14 @@ export class BackgroundCommands {
     }
     entry.running.stop();
     await entry.running.ended;
-    return this.read(owner, name);
+    // Ended meanwhile with its conversation, it is still told as this stop ended it.
+    if (this.#all.get(name) === entry) {
+      this.#all.delete(name);
+    }
+    return {
+      ...(entry.result === undefined ? {} : { result: entry.result }),
+      ...entry.unread.take(),
+    };
   }
 
   /**

@@ -24,11 +24,13 @@ export function backgroundOutcome(name: string, read: BackgroundRead): ToolOutco
     read.skipped > 0
       ? `\n[${String(read.skipped)} bytes it wrote before this were left out: only the newest is kept.]`
       : '';
-  const wrote = read.text === '' ? '\nIt wrote nothing new.' : `\n${read.text}`;
+  // Why a command could not start is told by the runner as its output.
+  const text = result?.ended === 'not-started' ? `${read.text}${result.output}` : read.text;
+  const wrote = text === '' ? '\nIt wrote nothing new.' : `\n${text}`;
   return {
     content: `${stands}${left}${wrote}`,
     summary: result === undefined ? 'still runs' : stands.slice(name.length + 1, -1),
-    ...(read.text === '' ? {} : { output: read.text }),
+    ...(text === '' ? {} : { output: text }),
   };
 }
 
