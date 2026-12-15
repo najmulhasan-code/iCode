@@ -407,12 +407,89 @@ function same(a: CommandWords, b: CommandWords): boolean {
  * allowed. `ask`: the person is shown it; `toAllow` holds the parts that an
  * answer of "always" would add to their list. `ask` without `toAllow`: it
  * can be run once and never be allowed for good, because the command could
- * not be read with certainty, or a part of it changes where or how the
- * other parts run.
+ * not be read with certainty, a part of it changes where or how the other
+ * parts run, or a part of it is on the danger list.
  */
 export type CommandDecision =
   | { readonly decision: 'run' }
   | { readonly decision: 'ask'; readonly toAllow?: readonly CommandWords[] };
+
+/**
+ * Programs whose every use is on the danger list: they delete, change
+ * what a computer runs as or whether it runs, end other programs, or send
+ * and fetch over the network. What they do cannot be taken back, or
+ * reaches beyond this computer.
+ */
+const DANGEROUS = new Set([
+  ...['rm', 'rmdir', 'unlink', 'shred', 'truncate', 'del', 'erase', 'rd'],
+  ...['remove-item', 'ri', 'clear-content', 'clc', 'clear-recyclebin'],
+  ...['sudo', 'su', 'doas', 'runas', 'pkexec'],
+  ...['shutdown', 'reboot', 'halt', 'poweroff', 'stop-computer', 'restart-computer'],
+  ...['format', 'format-volume', 'clear-disk', 'diskpart', 'dd', 'mkfs', 'fdisk', 'diskutil'],
+  ...['kill', 'killall', 'pkill', 'taskkill', 'stop-process', 'spps'],
+  ...['curl', 'wget', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'scp', 'ssh'],
+  ...['gh', 'crontab', 'reg', 'schtasks'],
+]);
+
+/** Commands of a program that are on the danger list, by the program. */
+const DANGEROUS_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  git: new Set(['push', 'reset', 'clean', 'rebase', 'filter-branch', 'restore', 'rm']),
+  npm: new Set(['publish', 'unpublish', 'deprecate']),
+  pnpm: new Set(['publish']),
+  yarn: new Set(['publish', 'npm']),
+  bun: new Set(['publish']),
+  cargo: new Set(['publish', 'yank']),
+  docker: new Set(['push', 'rm', 'rmi', 'prune']),
+  podman: new Set(['push', 'rm', 'rmi', 'prune']),
+};
+
+/** Options of git that take the next word as their value. */
+const GIT_VALUED = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace']);
+
+/**
+ * The name of a program as a system finds it: without its folder, without
+ * an ending that Windows runs, and in small letters, since Windows and the
+ * usual disk of a Mac find a program in any case.
+ */
+function programName(word: string): string {
+  const name = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
+  return name.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
+}
+
+/**
+ * Whether a plain command is on the danger list. Such a command is asked
+ * about every time: allowed for good once, it would run unasked in every
+ * later chat of the folder.
+ */
+export function dangerous(words: CommandWords): boolean {
+  const name = programName(words[0] ?? '');
+  if (DANGEROUS.has(name) || name.startsWith('mkfs.')) {
+    return true;
+  }
+  const rest = words.slice(1);
+  if (name === 'find') {
+    return rest.some((word) => ['-delete', '-exec', '-execdir', '-ok', '-okdir'].includes(word));
+  }
+  if (name === 'git') {
+    // The command of git is the first word after its own options.
+    let at = 0;
+    while (at < rest.length && (rest[at] ?? '').startsWith('-')) {
+      at += GIT_VALUED.has(rest[at] ?? '') ? 2 : 1;
+    }
+    const command = rest[at];
+    const after = rest.slice(at + 1);
+    return (
+      (command !== undefined && (DANGEROUS_COMMANDS.git?.has(command) ?? false)) ||
+      (command === 'branch' &&
+        after.some((word) => /^-[a-zA-Z]*D/.test(word) || word === '--delete')) ||
+      (command === 'stash' && after.some((word) => word === 'drop' || word === 'clear')) ||
+      (command === 'checkout' && after.some((word) => ['-f', '--force', '--'].includes(word)))
+    );
+  }
+  // For the others, a dangerous command anywhere among the words is enough: it asks more often, never less.
+  const commands = Object.hasOwn(DANGEROUS_COMMANDS, name) ? DANGEROUS_COMMANDS[name] : undefined;
+  return commands !== undefined && rest.some((word) => commands.has(word));
+}
 
 /** What decides whether a part that only looks counts as such, beside how it is written. */
 export interface LookingLimits {
@@ -453,7 +530,11 @@ export function decideCommand(
   if (!looking && parts.some((part) => MOVING.has(first(part)))) {
     return { decision: 'ask' };
   }
-  if (toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))) {
+  // A part on the danger list is asked about even when the person's list holds it.
+  if (
+    parts.some(dangerous) ||
+    toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))
+  ) {
     return { decision: 'ask' };
   }
   return toAllow.length === 0 ? { decision: 'run' } : { decision: 'ask', toAllow };

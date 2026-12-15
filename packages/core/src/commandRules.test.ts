@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type CommandShell,
   commandParts,
+  dangerous,
   decideCommand,
   lookedAt,
   onlyLooks,
@@ -278,11 +279,11 @@ describe('what is decided about a command', () => {
 
   it('is to ask when one part is not allowed, naming the parts an "always" would add, each once', () => {
     expect(
-      decideCommand('npm test && git push && npm run build && git push', 'posix', allowed),
+      decideCommand('npm test && git commit && npm run build && git commit', 'posix', allowed),
     ).toEqual({
       decision: 'ask',
       toAllow: [
-        ['git', 'push'],
+        ['git', 'commit'],
         ['npm', 'run', 'build'],
       ],
     });
@@ -320,6 +321,63 @@ describe('what is decided about a command', () => {
         expect(decideCommand(command, shell, allowed).decision, command).toBe('ask');
       }
     }
+  });
+});
+
+describe('the danger list', () => {
+  it.each([
+    'rm -rf build',
+    'rm notes.txt',
+    '/bin/rm x',
+    'RM x',
+    'del /q build',
+    'Remove-Item -Recurse build',
+    'ri build',
+    'sudo npm test',
+    'curl.exe -o a https://example.com',
+    'Invoke-WebRequest https://example.com',
+    'mkfs.ext4 disk',
+    'taskkill /f /im node.exe',
+    'gh pr merge 1',
+    'git push',
+    'git.exe push origin main',
+    'git -C sub push',
+    'git -c a=b reset --hard',
+    'git clean -fdx',
+    'git branch -D old',
+    'git stash drop',
+    'git checkout -- a.ts',
+    'npm publish',
+    'cargo yank 1.0.0',
+    'find . -name x -delete',
+  ])('holds %s', (command) => {
+    expect(dangerous(command.split(' '))).toBe(true);
+  });
+
+  it.each([
+    'git status',
+    'git commit -m reset',
+    'git log --grep push',
+    'git checkout main',
+    'git branch -d merged',
+    'npm test',
+    'npm run build',
+    'find . -name x',
+    'echo rm',
+  ])('leaves out %s', (command) => {
+    expect(dangerous(command.split(' '))).toBe(false);
+  });
+
+  it('is asked about every time, also when the person allowed it for good', () => {
+    const allowed = [
+      ['rm', 'build'],
+      ['npm', 'test'],
+    ];
+    for (const shell of BOTH) {
+      expect(decideCommand('rm build', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('npm test && git push', shell, allowed)).toEqual({ decision: 'ask' });
+    }
+    expect(decideCommand('Remove-Item build', 'powershell', [])).toEqual({ decision: 'ask' });
   });
 });
 
