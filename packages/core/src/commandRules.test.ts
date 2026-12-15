@@ -175,6 +175,10 @@ describe('a command that only looks', () => {
     ['names a store of PowerShell', 'powershell', 'gc env:PATH'],
     ['searches without a pattern', 'posix', 'grep -i'],
     ['writes the counts to a file', 'powershell', 'Measure-Object a.ts'],
+    // The Windows shell reads a slash inside a word as an option: this lists every folder below.
+    ['hides an option in a path for the Windows shell', 'cmd', 'dir ./s/b'],
+    ['hides an option in a folder name for the Windows shell', 'cmd', 'dir sub/s'],
+    ['names a folder in a filter', 'powershell', 'gci -Filter .git\\*'],
   ])('is not one that %s', (_, shell, command) => {
     expect(onlyLooks(command === '' ? [] : command.split(' '), shell)).toBe(false);
   });
@@ -201,6 +205,14 @@ describe('a command that only looks', () => {
     ).toEqual([['a'], ['b', 'a/b'], ['x', 'a/x', 'b/x', 'a/b/x'], undefined]);
   });
 
+  it('asks about the parts after many moves, and is quick about it', () => {
+    const moves = Array.from({ length: 40 }, (_, at) => ['cd', `d${String(at)}`]);
+    const started = Date.now();
+    const read = pathsLookedAt([...moves, ['cat', 'x']], 'posix');
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(read.at(-1)).toBeUndefined();
+  });
+
   it('counts a program found on the search path only when it is trusted', () => {
     expect(lookedAt(['cat', 'a.ts'], 'posix', () => false)).toBeUndefined();
     expect(lookedAt(['cd', 'src'], 'posix', () => false)).toEqual(['src']);
@@ -222,7 +234,8 @@ describe('what is decided about a command', () => {
       expect(decideCommand(`npm run lint && npm test | ${LIST[shell]}`, shell, allowed)).toEqual({
         decision: 'run',
       });
-      expect(decideCommand(`cd packages/core && ${LIST[shell]}`, shell, allowed)).toEqual({
+      const sub = shell === 'cmd' ? 'packages\\core' : 'packages/core';
+      expect(decideCommand(`cd ${sub} && ${LIST[shell]}`, shell, allowed)).toEqual({
         decision: 'run',
       });
     }

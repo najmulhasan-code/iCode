@@ -197,8 +197,8 @@ function inside(word: string): boolean {
   );
 }
 
-/** What the value of an option may be. */
-type Value = 'number' | 'text' | 'path';
+/** What the value of an option may be. A name is text without a folder in it. */
+type Value = 'number' | 'text' | 'name' | 'path';
 
 /**
  * How a command that only looks may be written. Any option not named here
@@ -259,7 +259,7 @@ const LOOKING: Readonly<Record<CommandShell, Readonly<Record<string, Looking>>>>
   powershell: {
     ...named(['get-childitem', 'gci', 'ls', 'dir'], {
       flags: /^-(force|name|file|directory)$/,
-      valued: { '-filter': 'text' },
+      valued: { '-filter': 'name' },
       rest: 'paths',
     }),
     ...named(['get-location', 'pwd', 'gl'], { rest: 'none' }),
@@ -333,7 +333,8 @@ export function lookedAt(
         value === undefined ||
         (kind === 'number' && !/^\+?[0-9]+$/.test(value)) ||
         (kind === 'path' && !inside(value)) ||
-        (kind === 'text' && value.startsWith('-'))
+        ((kind === 'text' || kind === 'name') && value.startsWith('-')) ||
+        (kind === 'name' && /[\\/]/.test(value))
       ) {
         return undefined;
       }
@@ -360,7 +361,11 @@ export function lookedAt(
   if (looking.rest === 'text') {
     return paths;
   }
-  if (!rest.every(inside) || (looking.exactly !== undefined && rest.length !== looking.exactly)) {
+  // The Windows shell reads a slash inside a word as the start of an option of its own command.
+  if (
+    !rest.every((word) => inside(word) && !(shell === 'cmd' && word.includes('/'))) ||
+    (looking.exactly !== undefined && rest.length !== looking.exactly)
+  ) {
     return undefined;
   }
   return [...paths, ...rest];
@@ -370,6 +375,9 @@ export function lookedAt(
 export function onlyLooks(words: CommandWords, shell: CommandShell): boolean {
   return lookedAt(words, shell) !== undefined;
 }
+
+/** The most folders a path of one command is judged from. */
+const MOST_FOLDERS = 16;
 
 /**
  * For each part of a command, the paths it reads when it only looks, or
@@ -385,7 +393,8 @@ export function pathsLookedAt(
   let folders: readonly string[] = [''];
   return parts.map((part) => {
     const paths = lookedAt(part, shell, programs);
-    if (paths === undefined) {
+    // Past a few moves the folders to judge from grow too many: the parts after them are asked about.
+    if (paths === undefined || folders.length > MOST_FOLDERS) {
       return undefined;
     }
     const from = folders.flatMap((folder) =>
