@@ -783,6 +783,33 @@ describe('a change to a file', () => {
 });
 
 describe('a command the reply asks about', () => {
+  it('is not answered by what was written before it was asked', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // Written for the next message, while the reply worked.
+    page.store.setDraft('ok');
+    page.store.receive({
+      type: 'tool',
+      id,
+      call: 2,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test',
+      always: true,
+      waiting: true,
+    });
+
+    expect(page.store.send()).toBe(false);
+    expect(page.state().draft).toBe('ok');
+    expect(page.posted.filter((message) => message.type === 'answer')).toHaveLength(0);
+
+    // Written again now that the question is read, it is the answer.
+    page.store.setDraft('ok');
+    expect(page.store.send()).toBe(true);
+    expect(page.posted.filter((message) => message.type === 'answer')).toHaveLength(1);
+  });
+
   it('is answered by the next message, which is no new request, and a message that came too late is put back', () => {
     const page = open();
     page.show(1);

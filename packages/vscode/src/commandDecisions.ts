@@ -176,7 +176,7 @@ export class TurnCommandDecisions {
 
   /** What the engine is answered about a command. */
   async decide(question: CommandQuestion): Promise<CommandDecision> {
-    const { allowed, allow, unasked, showPerson } = this.#dependencies;
+    const { allowed, allow, unasked } = this.#dependencies;
     const { root } = question.command;
     if (this.#ended) {
       return 'refuse';
@@ -196,7 +196,33 @@ export class TurnCommandDecisions {
       this.#askNext();
       return 'refuse';
     }
-    const said = await new Promise<CommandAnswer | { readonly said: string }>((resolve) => {
+    let said: CommandAnswer | { readonly said: string };
+    try {
+      said = await this.#ask(question);
+    } finally {
+      // Also when the question could not be shown: the commands behind it must not wait for ever.
+      this.#askNext();
+    }
+    if (this.#hasEnded() || said === 'refuse') {
+      return 'refuse';
+    }
+    if (typeof said === 'object') {
+      return said;
+    }
+    if (said === 'always') {
+      // A command that can never be allowed for good runs this once.
+      const parts = partsToAllow(question);
+      if (parts !== undefined && parts.length > 0) {
+        allow(root, parts);
+      }
+    }
+    return 'accept';
+  }
+
+  /** Shows one question to the person and waits for what they say, or for the end of the turn. */
+  #ask(question: CommandQuestion): Promise<CommandAnswer | { readonly said: string }> {
+    const { showPerson } = this.#dependencies;
+    return new Promise<CommandAnswer | { readonly said: string }>((resolve) => {
       let open = true;
       const taking: { stop?: () => void } = {};
       const end = (): void => {
@@ -230,21 +256,6 @@ export class TurnCommandDecisions {
         }
       });
     });
-    this.#askNext();
-    if (this.#hasEnded() || said === 'refuse') {
-      return 'refuse';
-    }
-    if (typeof said === 'object') {
-      return said;
-    }
-    if (said === 'always') {
-      // A command that can never be allowed for good runs this once.
-      const parts = partsToAllow(question);
-      if (parts !== undefined && parts.length > 0) {
-        allow(root, parts);
-      }
-    }
-    return 'accept';
   }
 
   /** The question is answered: the command that waited longest is asked about next. */
@@ -267,6 +278,10 @@ export class TurnCommandDecisions {
     this.#ended = true;
     for (const end of [...this.#waiting]) {
       end();
+    }
+    // The commands that wait for their question are let go: each finds the turn ended.
+    for (const next of this.#next.splice(0)) {
+      next();
     }
   }
 }

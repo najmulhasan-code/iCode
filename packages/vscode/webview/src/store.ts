@@ -299,6 +299,8 @@ function filterItems(items: readonly ChatListItem[], query: string): readonly Ch
  */
 export class ChatStore {
   #state: ChatState = INITIAL;
+  /** The question the draft was written under, as its reply and tool request. */
+  #writtenFor: string | undefined;
   readonly #post: (message: PageMessage) => void;
   readonly #listeners = new Set<() => void>();
   #nextId = 1;
@@ -443,6 +445,11 @@ export class ChatStore {
 
   /** The person changed the text in the composer. */
   setDraft(text: string): void {
+    // What is written while a question waits is written as its answer.
+    const { pending } = this.#state;
+    const call = pending === null ? undefined : askedCommand(pending.parts);
+    this.#writtenFor =
+      pending === null || call === undefined ? undefined : `${String(pending.id)}:${String(call)}`;
     this.#set({ draft: text });
     this.#reportDraft();
   }
@@ -459,9 +466,16 @@ export class ChatStore {
       return this.#submit(draft, undefined, true);
     }
     const text = draft.trim();
-    if (chatKey === null || text === '') {
+    // A draft from before the question was shown is no answer to it: the
+    // person has not read the command yet. It stays until they change it.
+    if (
+      chatKey === null ||
+      text === '' ||
+      this.#writtenFor !== `${String(pending.id)}:${String(call)}`
+    ) {
       return false;
     }
+    this.#writtenFor = undefined;
     this.#set({ draft: '' });
     this.#post({ type: 'answer', id: pending.id, chat: chatKey, call, text });
     this.#reportDraft();

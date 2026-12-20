@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type CommandQuestion,
   TurnCommandDecisions,
@@ -244,6 +244,37 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(1);
     shown[0]?.answer('accept');
     expect(await decided).toBe('accept');
+  });
+
+  it('let the commands behind a question that could not be shown go on, and end them with the turn', async () => {
+    const list: string[][] = [];
+    let shows = 0;
+    const answers: ((answer: unknown) => void)[] = [];
+    const made = new TurnCommandDecisions({
+      allowed: () => list,
+      allow: () => undefined,
+      unasked: () => false,
+      showPerson: (_question, answer) => {
+        shows += 1;
+        if (shows === 1) {
+          throw new Error('could not be shown');
+        }
+        answers.push(answer);
+        return () => undefined;
+      },
+    });
+
+    const first = made.decide(question([['a']]));
+    const second = made.decide(question([['b']]));
+    const third = made.decide(question([['c']]));
+    await expect(first).rejects.toThrow('could not be shown');
+    // The second is asked now, and the third still waits behind it.
+    await vi.waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+    made.end();
+    expect(await second).toBe('refuse');
+    expect(await third).toBe('refuse');
   });
 
   it('take the first answer only', async () => {
