@@ -23,6 +23,8 @@ export type ScriptedStep =
       /** Its input: a value written as JSON, or the exact text the model writes. */
       readonly input?: unknown;
       readonly raw?: string;
+      /** What the growing input tells before the request is written whole, in order. */
+      readonly told?: readonly { readonly target?: string; readonly lines?: number }[];
       /** The reply ends while this input is being written. */
       readonly cut?: true;
     };
@@ -93,6 +95,9 @@ export function createScriptedModel(
           rawInput: step.raw ?? JSON.stringify(step.input ?? {}),
         };
         yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+        for (const progress of step.told ?? []) {
+          yield { type: 'tool', key: call.key, step: 'input', name: call.name, ...progress };
+        }
         const made: ToolRequest =
           step.cut === true ? incompleteToolRequest(call) : completedToolRequest(call, tools);
         parts.push({ kind: 'tool-request', request: made });

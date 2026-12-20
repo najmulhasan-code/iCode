@@ -598,6 +598,21 @@ describe('the tools of a reply', () => {
     expect(page.state().pending?.reply).toBe('I will look.\n\nIt exports a.');
   });
 
+  it('take a request while the model writes it, and ignore a count of lines that is none', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('Make a.ts');
+    const writing = { type: 'tool', id, call: 0, step: 'writing', name: 'create_file' };
+    page.store.receive(writing);
+    page.store.receive({ ...writing, target: 'src/a.ts', lines: 12 });
+    page.store.receive({ ...writing, target: 'src/a.ts', lines: -1 });
+    page.store.receive({ ...writing, target: 7 });
+
+    expect(page.state().pending?.parts).toEqual([
+      { kind: 'tool', call: 0, name: 'create_file', target: 'src/a.ts', lines: 12 },
+    ]);
+  });
+
   it('ignore steps of another request and steps of a wrong shape', () => {
     const page = open();
     page.show(1);
