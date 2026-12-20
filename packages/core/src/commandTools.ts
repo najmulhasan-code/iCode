@@ -513,6 +513,8 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
         command,
         root: workspace.root,
         ...(toAllow === undefined ? {} : { toAllow: toAllow.map((part) => [...part]) }),
+        // Ordinary work: a client whose person lets work go on unasked runs it without a question.
+        ...(decided.decision === 'ask' && decided.ordinary ? { ordinary: true } : {}),
       };
       return {
         ask,

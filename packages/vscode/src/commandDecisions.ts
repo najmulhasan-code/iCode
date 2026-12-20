@@ -39,6 +39,15 @@ export function onTheList(question: CommandQuestion, list: readonly AllowedComma
   return parts?.every((part) => list.some((rule) => same(rule, part))) ?? false;
 }
 
+/**
+ * Whether a command is ordinary work, which runs without a question while
+ * the person lets work go on unasked. One that keeps running never is,
+ * whatever the engine says of it.
+ */
+export function ordinaryWork(question: CommandQuestion): boolean {
+  return question.command.ordinary === true && question.command.background !== true;
+}
+
 /** The commands a value of the setting holds for a folder. */
 export function allowedCommandsOf(all: unknown, root: string): readonly (readonly string[])[] {
   if (typeof all !== 'object' || all === null || Array.isArray(all) || !Object.hasOwn(all, root)) {
@@ -88,6 +97,8 @@ export interface CommandDecisionDependencies {
   readonly allowed: (root: string) => readonly AllowedCommand[];
   /** Adds commands to the person's list for a folder. */
   readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
+  /** Whether the person lets work go on unasked, as they have it set now. */
+  readonly unasked: () => boolean;
   /**
    * Shows a command to the person. `answer` is called with what they said.
    * Anything said that is none of the answers counts as a refusal. Returns
@@ -101,8 +112,9 @@ export interface CommandDecisionDependencies {
 /**
  * Decides for one turn of a chat what the engine is answered about each
  * command. Its user makes one for every turn and calls `end` on every way
- * the turn ends. A command runs without a question only when it is on the
- * person's list, which is read each time. Any other is shown to them, in
+ * the turn ends. A command runs without a question when it is on the
+ * person's list, or when it is ordinary work and the person lets work go
+ * on unasked: both are read each time. Any other is shown to them, in
  * whatever mode changes to files are made: a command is not taken back by
  * a discard.
  */
@@ -117,12 +129,12 @@ export class TurnCommandDecisions {
 
   /** What the engine is answered about a command. */
   async decide(question: CommandQuestion): Promise<'accept' | 'refuse'> {
-    const { allowed, allow, showPerson } = this.#dependencies;
+    const { allowed, allow, unasked, showPerson } = this.#dependencies;
     const { root } = question.command;
     if (this.#ended) {
       return 'refuse';
     }
-    if (onTheList(question, allowed(root))) {
+    if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';
     }
     const said = await new Promise<CommandAnswer>((resolve) => {

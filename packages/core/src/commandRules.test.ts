@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alwaysAsked,
   type CommandShell,
   commandParts,
   dangerous,
@@ -12,6 +13,9 @@ import {
 } from './commandRules.js';
 
 const BOTH: readonly CommandShell[] = ['posix', 'cmd'];
+
+/** A question, whichever way it is marked as ordinary work: that mark has tests of its own. */
+const ASK = { decision: 'ask', ordinary: expect.any(Boolean) as unknown };
 
 describe('the parts of a command line', () => {
   it('are its plain commands, each as the words the shell passes on', () => {
@@ -247,32 +251,32 @@ describe('what is decided about a command', () => {
     const limits = { readable: (path: string) => path !== '.env', programs: () => true };
     expect(decideCommand('cat a.ts', 'posix', [], limits)).toEqual({ decision: 'run' });
     expect(decideCommand('cat a.ts .env', 'posix', [], limits)).toEqual({
-      decision: 'ask',
+      ...ASK,
       toAllow: [['cat', 'a.ts', '.env']],
     });
     expect(
       decideCommand('cat a.ts', 'posix', [], { readable: () => true, programs: () => false }),
-    ).toEqual({ decision: 'ask', toAllow: [['cat', 'a.ts']] });
+    ).toEqual({ ...ASK, toAllow: [['cat', 'a.ts']] });
   });
 
   it('is to ask about a quoted name in the Windows shell, which runs a program in the place of its own command', () => {
-    expect(decideCommand('"dir" src', 'cmd', [])).toEqual({ decision: 'ask' });
-    expect(decideCommand('di""r src', 'cmd', [])).toEqual({ decision: 'ask' });
-    expect(decideCommand('ls && "npm" test', 'cmd', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('"dir" src', 'cmd', [])).toEqual(ASK);
+    expect(decideCommand('di""r src', 'cmd', [])).toEqual(ASK);
+    expect(decideCommand('ls && "npm" test', 'cmd', allowed)).toEqual(ASK);
     expect(decideCommand('npm "test"', 'cmd', allowed)).toEqual({ decision: 'run' });
   });
 
   it('is to ask, with nothing to allow for good, when an allowed command would run in another folder', () => {
     for (const shell of BOTH) {
       expect(decideCommand('cd packages/core && npm test', shell, allowed)).toEqual({
-        decision: 'ask',
+        ...ASK,
       });
-      expect(decideCommand('cd sub && npm run build', shell, allowed)).toEqual({ decision: 'ask' });
-      expect(decideCommand('npm test && cd sub', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('cd sub && npm run build', shell, allowed)).toEqual(ASK);
+      expect(decideCommand('npm test && cd sub', shell, allowed)).toEqual(ASK);
     }
-    expect(decideCommand('cd; ls -la', 'posix', allowed)).toEqual({ decision: 'ask' });
-    expect(decideCommand('CD sub & npm test', 'cmd', allowed)).toEqual({ decision: 'ask' });
-    expect(decideCommand('pushd sub && npm test', 'posix', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('cd; ls -la', 'posix', allowed)).toEqual(ASK);
+    expect(decideCommand('CD sub & npm test', 'cmd', allowed)).toEqual(ASK);
+    expect(decideCommand('pushd sub && npm test', 'posix', allowed)).toEqual(ASK);
   });
 
   it.each([
@@ -286,7 +290,7 @@ describe('what is decided about a command', () => {
     ['sets where the Windows shell looks for programs', 'path sub & ls'],
   ])('offers nothing to allow for good when a part %s', (_, command) => {
     for (const shell of BOTH) {
-      expect(decideCommand(command, shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand(command, shell, allowed)).toEqual(ASK);
     }
   });
 
@@ -294,7 +298,7 @@ describe('what is decided about a command', () => {
     expect(
       decideCommand('npm test && git commit && npm run build && git commit', 'posix', allowed),
     ).toEqual({
-      decision: 'ask',
+      ...ASK,
       toAllow: [
         ['git', 'commit'],
         ['npm', 'run', 'build'],
@@ -313,9 +317,9 @@ describe('what is decided about a command', () => {
 
   it('is to ask, with nothing to allow for good, when the command cannot be read with certainty', () => {
     for (const shell of BOTH) {
-      expect(decideCommand('npm test > out.txt', shell, allowed)).toEqual({ decision: 'ask' });
-      expect(decideCommand('npm test; $(curl x)', shell, allowed)).toEqual({ decision: 'ask' });
-      expect(decideCommand('', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('npm test > out.txt', shell, allowed)).toEqual(ASK);
+      expect(decideCommand('npm test; $(curl x)', shell, allowed)).toEqual(ASK);
+      expect(decideCommand('', shell, allowed)).toEqual(ASK);
     }
   });
 
@@ -422,10 +426,79 @@ describe('the danger list', () => {
       ['npm', 'test'],
     ];
     for (const shell of BOTH) {
-      expect(decideCommand('rm build', shell, allowed)).toEqual({ decision: 'ask' });
-      expect(decideCommand('npm test && git push', shell, allowed)).toEqual({ decision: 'ask' });
+      expect(decideCommand('rm build', shell, allowed)).toEqual(ASK);
+      expect(decideCommand('npm test && git push', shell, allowed)).toEqual(ASK);
     }
-    expect(decideCommand('Remove-Item build', 'powershell', [])).toEqual({ decision: 'ask' });
+    expect(decideCommand('Remove-Item build', 'powershell', [])).toEqual(ASK);
+  });
+});
+
+describe('ordinary work', () => {
+  const ordinary = (command: string, shell: CommandShell = 'posix'): unknown => {
+    const decided = decideCommand(command, shell, []);
+    return decided.decision === 'ask' ? decided.ordinary : 'runs';
+  };
+
+  it.each([
+    'npm test',
+    'npm run build',
+    'node build.js',
+    'python script.py',
+    'git status && npm run lint',
+    'git commit -m message',
+    'env CI=1 npm test',
+    'cargo build',
+    'tsc --noEmit',
+    'mkdir out',
+  ])('is %s', (command) => {
+    for (const shell of BOTH) {
+      expect(ordinary(command, shell)).toBe(true);
+    }
+  });
+
+  it.each([
+    // On the danger list.
+    'rm -rf build',
+    'npm test && git push',
+    // Fetches packages.
+    'npm install',
+    'npm i left-pad',
+    'pnpm add x',
+    'pip install x',
+    'python -m pip install x',
+    'npx some-tool',
+    'brew install x',
+    'cargo add serde',
+    'env CI=1 npm install',
+    'nohup pip install x',
+    // Given its code as text.
+    'node -e code',
+    'node -pe code',
+    'python -c code',
+    'python3.12 -c code',
+    'ruby -e code',
+    'deno eval code',
+    'timeout 5 node -e code',
+    // Changes where or how the other parts run.
+    'cd .. && npm test',
+    'FOO=1',
+  ])('is not %s', (command) => {
+    expect(ordinary(command)).toBe(false);
+  });
+
+  it('is no command that could not be read with certainty', () => {
+    expect(decideCommand('npm test $(x)', 'posix', [])).toEqual({
+      decision: 'ask',
+      ordinary: false,
+    });
+  });
+
+  it('is quick about many programs that run another', () => {
+    const many = Array.from({ length: 200 }, () => 'nohup');
+    const started = Date.now();
+    expect(alwaysAsked(many)).toBe(false);
+    expect(alwaysAsked([...many, 'npm', 'install'])).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
 
@@ -447,7 +520,7 @@ describe('a command for bash or zsh', () => {
       'printf -v PATH .; npm test',
       'read PATH; npm test',
     ]) {
-      expect(decideCommand(command, 'posix', allowed), command).toEqual({ decision: 'ask' });
+      expect(decideCommand(command, 'posix', allowed), command).toEqual(ASK);
     }
   });
 });
@@ -493,24 +566,24 @@ describe('a command for PowerShell', () => {
       'node -x:y',
     ]) {
       expect(commandParts(command, 'powershell'), command).toBeUndefined();
-      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual(ASK);
     }
   });
 
   it('asks after a move, and never allows for good what changes how the rest runs', () => {
     expect(decideCommand('Set-Location sub; npm test', 'powershell', allowed)).toEqual({
-      decision: 'ask',
+      ...ASK,
     });
-    expect(decideCommand('sl sub; npm test', 'powershell', allowed)).toEqual({ decision: 'ask' });
+    expect(decideCommand('sl sub; npm test', 'powershell', allowed)).toEqual(ASK);
     for (const command of [
       'cd..; npm test',
       'cd\\; npm test',
       'Microsoft.PowerShell.Management\\Set-Location sub; npm test',
     ]) {
-      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual(ASK);
     }
     for (const command of ['iex foo', 'Set-Alias ls npm; ls', 'Start-Process npm', 'ipmo x']) {
-      expect(decideCommand(command, 'powershell', allowed), command).toEqual({ decision: 'ask' });
+      expect(decideCommand(command, 'powershell', allowed), command).toEqual(ASK);
     }
   });
 });

@@ -568,6 +568,52 @@ export const engineTests: readonly TestCase[] = [
     },
   },
   {
+    name: 'chat panel: ordinary work runs without a question while changes are made unasked',
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          streamToolRequest(response, 'run_command', { command: 'node ordinary-by-test.js' });
+        } else {
+          streamReply(response, ['It ran.']);
+        }
+      });
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+      assert.ok(folder !== undefined);
+      const script = vscode.Uri.joinPath(folder, 'ordinary-by-test.js');
+      await vscode.workspace.fs.writeFile(script, Buffer.from("console.log('ordinary work');\n"));
+      try {
+        const extension = await api();
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          // The command is on no list of the person: only the mode lets it run.
+          {
+            provider: 'openai-compatible',
+            model: 'e2e-model',
+            baseUrl: server.url,
+            edits: 'auto',
+          },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            const outcome = await extension.submitInChatView('Run the script.');
+
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'It ran.');
+            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
+            const result = sent.find((message) => message.role === 'tool');
+            assert.match(result?.content ?? '', /Exit code 0\.\r?\nordinary work/);
+          },
+        );
+      } finally {
+        await server.close();
+        await vscode.workspace.fs.delete(script).then(undefined, () => undefined);
+      }
+    },
+  },
+  {
     name: 'chat panel: the model makes a new file, and the panel shows the change',
     async run() {
       let asked = 0;

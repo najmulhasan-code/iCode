@@ -69,6 +69,7 @@ describe('the tool that runs a command', () => {
       command: 'npm test && pwd',
       root: '/work',
       toAllow: [['npm', 'test']],
+      ordinary: true,
     });
     expect(runs).toEqual([]);
   });
@@ -708,7 +709,13 @@ describe('a command that waits for the person', () => {
       call: 0,
       approval: expect.stringMatching(/^[0-9a-f]{32}$/) as string,
       name: 'run_command',
-      command: { kind: 'command', command: 'npm test', root: '/work', toAllow: [['npm', 'test']] },
+      command: {
+        kind: 'command',
+        command: 'npm test',
+        root: '/work',
+        toAllow: [['npm', 'test']],
+        ordinary: true,
+      },
       mustAsk: false,
     });
     expect(isChatCommandApprovalParams(question)).toBe(true);

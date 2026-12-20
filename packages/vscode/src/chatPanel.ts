@@ -2325,6 +2325,7 @@ export class ChatPanelController {
     const commandDecisions = new TurnCommandDecisions({
       allowed: (root) => this.#changes?.commands?.allowed(root) ?? [],
       allow: (root, allowed) => this.#changes?.commands?.allow(root, allowed),
+      unasked: () => this.#mode === 'auto',
       showPerson: (question, answer) => {
         // One tool request runs one command, and is asked about once.
         if (askedCommands.has(question.call) || asked.has(question.call)) {
