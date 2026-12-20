@@ -494,7 +494,8 @@ function programName(word: string): string {
 /** Whether an option, in small letters, hands a shell a command as text. PowerShell takes the start of a name for the whole. */
 function givesCommand(shell: string, option: string): boolean {
   if (shell === 'cmd') {
-    return /^\/[ck]/.test(option);
+    // Its switches may stand together in one word: `/d/c`.
+    return /\/[ck]/.test(option);
   }
   if (shell === 'pwsh' || shell === 'powershell') {
     return (
@@ -579,55 +580,96 @@ export function dangerous(words: CommandWords, nested = false): boolean {
 const SYSTEM_INSTALLERS = new Set([
   ...['brew', 'apt', 'apt-get', 'dnf', 'yum', 'pacman', 'zypper', 'apk', 'snap', 'flatpak'],
   ...['choco', 'winget', 'scoop', 'port', 'nix-env', 'install-module', 'install-package'],
+  ...['conda', 'mamba', 'micromamba', 'pipenv', 'pdm', 'corepack', 'nvm', 'fnm', 'volta'],
+  ...['msiexec', 'install-psresource', 'install-script', 'update-module', 'save-module'],
   // These fetch a program and run it at once.
   ...['npx', 'pnpx', 'bunx', 'uvx', 'pipx'],
 ]);
 
 /** Commands of a program that fetch packages, by the program. */
 const INSTALLING: Readonly<Record<string, ReadonlySet<string>>> = {
-  npm: new Set(['install', 'i', 'add', 'ci', 'update', 'upgrade', 'exec', 'x', 'create', 'init']),
-  pnpm: new Set(['install', 'i', 'add', 'update', 'up', 'dlx', 'create']),
-  yarn: new Set(['install', 'add', 'up', 'upgrade', 'dlx', 'create']),
+  npm: new Set([
+    ...['install', 'i', 'add', 'ci', 'update', 'upgrade', 'up', 'exec', 'x', 'create', 'init'],
+    ...['it', 'ic', 'clean-install', 'install-test', 'install-ci-test', 'link', 'ln', 'rebuild'],
+  ]),
+  pnpm: new Set([
+    'install',
+    'i',
+    'add',
+    'update',
+    'up',
+    'upgrade',
+    'dlx',
+    'create',
+    'link',
+    'rebuild',
+  ]),
+  yarn: new Set(['install', 'add', 'up', 'upgrade', 'dlx', 'create', 'link']),
   bun: new Set(['install', 'i', 'add', 'update', 'x', 'create']),
   pip: new Set(['install', 'download']),
   pip3: new Set(['install', 'download']),
-  uv: new Set(['add', 'sync', 'pip', 'tool']),
+  // `uv run` fetches what the project names before it runs.
+  uv: new Set(['add', 'sync', 'pip', 'tool', 'run']),
   poetry: new Set(['install', 'add', 'update']),
-  cargo: new Set(['install', 'add', 'update']),
+  cargo: new Set(['install', 'add', 'update', 'binstall']),
   go: new Set(['install', 'get']),
   gem: new Set(['install', 'update']),
   bundle: new Set(['install', 'update', 'add']),
   composer: new Set(['install', 'require', 'update']),
   dotnet: new Set(['add', 'restore', 'tool']),
   deno: new Set(['install', 'add']),
+  // An image is fetched, and what it holds runs.
+  docker: new Set(['run', 'pull', 'exec', 'build', 'compose']),
+  podman: new Set(['run', 'pull', 'exec', 'build', 'compose']),
 };
 
-/** Options that hand a program its code as text, by the program. */
+/**
+ * Options that hand a program its code as text, by the program. The code
+ * may stand in the same word as its option: `-c'code'`, `--eval=code`.
+ */
 const CODE_AS_TEXT: Readonly<Record<string, RegExp>> = {
-  node: /^(-[a-z]*[ep]|--eval|--print)$/,
-  bun: /^(-e|--eval|-p|--print)$/,
-  python: /^-[a-zA-Z]*c$/,
-  python3: /^-[a-zA-Z]*c$/,
-  py: /^-[a-zA-Z]*c$/,
-  ruby: /^-[a-zA-Z]*e$/,
-  perl: /^-[a-zA-Z]*[eE]$/,
-  php: /^-r$/,
+  node: /^(-[a-z]*[ep]|--eval|--print)/,
+  nodejs: /^(-[a-z]*[ep]|--eval|--print)/,
+  bun: /^(-e|--eval|-p|--print)/,
+  tsx: /^(-e|--eval)/,
+  'ts-node': /^(-[a-z]*[ep]|--eval|--print)/,
+  python: /^-[a-zA-Z]*c/,
+  py: /^-[a-zA-Z]*c/,
+  pypy: /^-[a-zA-Z]*c/,
+  ruby: /^-[a-zA-Z]*e/,
+  perl: /^-[a-zA-Z]*[eE]/,
+  php: /^-r/,
+  lua: /^-e/,
+  rscript: /^-e/,
   deno: /^eval$/,
 };
 
 /** Whether a plain command fetches packages: what they bring runs code that was never looked at. */
 export function installs(words: CommandWords): boolean {
-  const name = programName(words[0] ?? '');
-  const rest = words.slice(1).map((word) => word.toLowerCase());
-  if (SYSTEM_INSTALLERS.has(name)) {
+  const whole = programName(words[0] ?? '');
+  if (SYSTEM_INSTALLERS.has(whole)) {
     return true;
   }
+  // A name may end in its version: `pip3.11`, `python3`.
+  const name = whole.replace(/[0-9.]+$/, '');
   // `python -m pip install` is pip under another name.
-  if (/^(python[0-9.]*|py)$/.test(name) && rest.includes('pip')) {
+  if (name === 'python' || name === 'py' || name === 'pypy') {
+    return words.slice(1).some((word) => /^(-m)?pip[0-9.]*$/.test(word.toLowerCase()));
+  }
+  // `go run` fetches a program named with its version, and runs it.
+  if (name === 'go' && words.slice(1).some((word) => word.includes('@'))) {
     return true;
   }
   const commands = Object.hasOwn(INSTALLING, name) ? INSTALLING[name] : undefined;
-  return commands !== undefined && rest.some((word) => commands.has(word));
+  if (commands === undefined) {
+    return false;
+  }
+  const rest = words.slice(1).map((word) => word.toLowerCase());
+  // Without a command of their own, these two fetch all the project names.
+  if ((name === 'yarn' || name === 'bundle') && rest.every((word) => word.startsWith('-'))) {
+    return true;
+  }
+  return rest.some((word) => commands.has(word));
 }
 
 /** Whether a plain command is given its code as text, which cannot be read here. */
@@ -638,19 +680,166 @@ export function codeAsText(words: CommandWords): boolean {
 }
 
 /**
- * Whether a plain command is asked about even where ordinary work runs
- * unasked: it is on the danger list, fetches packages, or is given its
- * code as text, also behind a program that runs the command after it.
+ * Programs asked about wherever they stand in a command, beside the danger
+ * list: they reach the network or other computers, change what a system
+ * runs, delete, or take code as text in a way of their own.
  */
-export function alwaysAsked(words: CommandWords): boolean {
-  const unseen = (part: CommandWords): boolean => installs(part) || codeAsText(part);
-  if (dangerous(words) || unseen(words)) {
+const ASKED_ANYWHERE = new Set([
+  ...['ftp', 'telnet', 'netcat', 'socat', 'aria2c', 'rclone', 'sshpass', 'proxychains'],
+  ...['tskill', 'wmic', 'systemctl', 'launchctl', 'setx', 'icacls', 'takeown', 'gsudo'],
+  ...['rimraf', 'cipher', 'kubectl', 'terraform', 'gcloud', 'mshta', 'rundll32', 'wscript'],
+  ...['cscript', 'awk', 'gawk', 'osascript', 'psql', 'sqlite3', 'mysql', 'mongosh', 'redis-cli'],
+  ...['invoke-item', 'send-mailmessage', 'enter-pssession', 'set-executionpolicy'],
+]);
+
+/**
+ * Programs asked about only as the program of a part: as a later word
+ * each is too often the name of a script or a plain word.
+ */
+const ASKED_FIRST = new Set([
+  ...['net', 'sc', 'http', 'https', 'service', 'az', 'aws', 'helm', 'trash', 'ii'],
+]);
+
+/** Names of the danger list that are too often a plain word, such as a script named `format`. */
+const PLAIN_WORDS = new Set(['format', 'port', 'reg', 'snap']);
+
+/** PowerShell commands that end, remove, fetch, send or start something, by how their names begin. */
+const ASKED_VERBS =
+  /^(remove|stop|clear|uninstall|install|save|invoke|start|register|unregister|restart|disable|send|enter|publish)-[a-z]/;
+
+/** Programs that read files: one that does not count as only looking reads what was not judged. */
+const READING = new Set([
+  ...['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'type', 'more', 'less'],
+  ...['findstr', 'strings', 'xxd', 'od', 'hexdump', 'nl', 'tac', 'bat', 'ls', 'dir', 'tree'],
+  ...['get-content', 'gc', 'select-string', 'sls', 'get-childitem', 'gci'],
+]);
+
+/** Programs that run code they read: without a file to run they take it from what is piped to them. */
+const INTERPRETERS = new Set([
+  ...['node', 'nodejs', 'python', 'py', 'pypy', 'ruby', 'perl', 'php', 'deno', 'bun', 'tsx'],
+  ...['ts-node', 'lua', 'rscript'],
+]);
+
+/** Options with which a program tells of itself or runs the project's tests, and reads no code. */
+const TELLING = /^(-v|-V|--version|-h|--help|--test)$/;
+
+/** Files a shell runs as a script. */
+const SCRIPT = /\.(sh|bash|zsh|ksh|fish|ps1|cmd|bat)$/i;
+
+/** Commands of git that are ordinary work. Every other is asked about. */
+const ORDINARY_GIT = new Set([
+  ...['status', 'diff', 'log', 'show', 'add', 'commit', 'blame', 'rev-parse', 'ls-files'],
+  ...['describe', 'init', 'grep', 'shortlog', 'merge', 'cherry-pick', 'revert', 'mv', 'stash'],
+  ...['branch', 'switch', 'tag', 'worktree', 'checkout'],
+]);
+
+/** Whether a word names a place outside the folder, or one on the network. */
+function reachesOut(word: string, shell: CommandShell): boolean {
+  // The value of an option counts as well: `--config=/etc/x`.
+  return word.split('=').some(
+    (one) =>
+      one.includes('://') ||
+      one.startsWith('~') ||
+      one.startsWith('\\\\') ||
+      /^[a-zA-Z]:[\\/]/.test(one) ||
+      /(^|[\\/])\.\.([\\/]|$)/.test(one) ||
+      // In the Windows shell a word that starts with a slash is a switch.
+      (shell !== 'cmd' && one.startsWith('/')),
+  );
+}
+
+/** Whether the words after `git` are ordinary work. */
+function ordinaryGit(rest: readonly string[]): boolean {
+  if (dangerousGit(rest)) {
+    return false;
+  }
+  // Before its command, git takes a folder and whether to page. Any other option there is asked about.
+  let at = 0;
+  while (at < rest.length && (rest[at] ?? '').startsWith('-')) {
+    const option = rest[at] ?? '';
+    if (option === '-C') {
+      at += 2;
+    } else if (option === '--no-pager' || option === '-P') {
+      at += 1;
+    } else {
+      return false;
+    }
+  }
+  const command = (rest[at] ?? '').toLowerCase();
+  const after = rest.slice(at + 1);
+  if (!ORDINARY_GIT.has(command)) {
+    return false;
+  }
+  const forced = after.some((word) => /^(-[a-zA-Z]*[fCB][a-zA-Z]*|--force.*)$/.test(word));
+  if (command === 'branch' || command === 'switch' || command === 'worktree') {
+    return !forced && !after.includes('remove');
+  }
+  // Only to begin a branch: any other use may throw away changes to files.
+  if (command === 'checkout') {
+    return after[0] === '-b';
+  }
+  // An option of `git grep` that opens the files it finds in a program.
+  if (command === 'grep') {
+    return !after.some((word) => /^(-O|--open-files-in-pager)/.test(word));
+  }
+  return true;
+}
+
+/** Whether the words from one start on are asked about wherever ordinary work runs unasked. */
+function askedFrom(words: CommandWords, start: boolean): boolean {
+  const name = programName(words[0] ?? '');
+  if (!start && PLAIN_WORDS.has(name)) {
+    return false;
+  }
+  return (
+    ASKED_ANYWHERE.has(name) ||
+    (start && (ASKED_FIRST.has(name) || ASKED_VERBS.test(name))) ||
+    // Programs that run another are looked through from the start alone: every later start is judged here too.
+    dangerous(words, !start) ||
+    installs(words) ||
+    codeAsText(words)
+  );
+}
+
+/**
+ * Whether a plain command is asked about even where ordinary work runs
+ * unasked. It is judged by how it is built more than by its name: every
+ * word is taken as the start of a command, also the words inside a word
+ * of several, so a program that runs another hides nothing. It asks more
+ * often than needed, never less.
+ */
+export function alwaysAsked(words: CommandWords, shell: CommandShell = 'posix'): boolean {
+  // The Windows shell lets these stand before the name of a command.
+  const program = (words[0] ?? '').replace(/^[@,;=]+/, '');
+  const part = [program, ...words.slice(1)];
+  const name = programName(program).replace(/[0-9.]+$/, '');
+  if (MOVING.has(name) || CHANGING.has(name) || program.includes('=') || READING.has(name)) {
     return true;
   }
-  const rest = words.slice(1);
-  return (
-    RUN_ANOTHER.has(programName(words[0] ?? '')) && rest.some((_, at) => unseen(rest.slice(at)))
+  if (part.some((word) => reachesOut(word, shell))) {
+    return true;
+  }
+  const given = part.slice(1).filter((word) => !word.startsWith('-'));
+  // A shell runs unasked only a script of the folder, named first.
+  if (SHELLS.has(name) && (name === 'cmd' || !SCRIPT.test(given[0] ?? ''))) {
+    return true;
+  }
+  // Without a file to run, such a program runs what is piped to it.
+  if (
+    INTERPRETERS.has(name) &&
+    given.length === 0 &&
+    !(part.length > 1 && part.slice(1).every((word) => TELLING.test(word)))
+  ) {
+    return true;
+  }
+  if (name === 'git') {
+    // What a message says is no command: the words of git are judged by its own rules.
+    return !ordinaryGit(part.slice(1));
+  }
+  const pieces = part.flatMap((word) =>
+    /[\s;|&]/.test(word) ? word.split(/[\s;|&'"()]+/).filter((one) => one !== '') : [word],
   );
+  return pieces.some((_, at) => askedFrom(pieces.slice(at), at === 0));
 }
 
 /** What decides whether a part that only looks counts as such, beside how it is written. */
@@ -683,14 +872,7 @@ export function decideCommand(
   for (const [at, part] of parts.entries()) {
     const looks = read[at]?.every(limits.readable) ?? false;
     looking &&= looks;
-    ordinary &&=
-      looks ||
-      !(
-        MOVING.has(first(part)) ||
-        CHANGING.has(first(part)) ||
-        (part[0] ?? '').includes('=') ||
-        alwaysAsked(part)
-      );
+    ordinary &&= looks || !alwaysAsked(part, shell);
     const known = looks || allowed.some((rule) => same(rule, part));
     if (!known && !toAllow.some((other) => same(other, part))) {
       toAllow.push(part);
