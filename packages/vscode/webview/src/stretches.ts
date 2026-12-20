@@ -298,3 +298,15 @@ export function liveWords(items: readonly StretchItem[], otherwise: string): str
   }
   return done === 0 ? words : `${words}, ${counted(done, 'step')} done`;
 }
+
+/**
+ * The words of the row of a stretch while a request in it waits for the
+ * person. The question says for itself what it wants, under the row: the
+ * row says that the work waits, and how many steps are done, so what was
+ * done before the question keeps its own words.
+ */
+export function waitingWords(items: readonly StretchItem[]): string {
+  const done = items.filter((item) => item.kind === 'tool' && item.state !== undefined).length;
+  const words = 'Waiting for your answer';
+  return done === 0 ? words : `${words}, ${counted(done, 'step')} done`;
+}

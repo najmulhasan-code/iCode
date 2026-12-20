@@ -16,6 +16,34 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
   });
 
+  it('says how far the content of a file is written while the model writes the request', () => {
+    const make = { call: 0, name: 'create_file', target: 'scooter.js' };
+    expect(toolLine({ ...make, lines: 240 }, true)).toEqual({
+      icon: 'new-file',
+      label: 'Writing scooter.js',
+      detail: '240 lines',
+      running: true,
+    });
+    expect(toolLine({ ...make, lines: 1 }, true).detail).toBe('1 line');
+    expect(toolLine({ call: 0, name: 'create_file', lines: 0 }, true).label).toBe('Writing');
+    // A change to a file keeps its own word.
+    expect(toolLine({ call: 0, name: 'edit_file', target: 'game.js', lines: 12 }, true)).toEqual({
+      icon: 'edit',
+      label: 'Editing game.js',
+      detail: '12 lines',
+      running: true,
+    });
+    // Before anything of its input is known, the request is named by what it does.
+    expect(toolLine({ call: 0, name: 'create_file' }, true).label).toBe('Creating');
+    // In a reply that has ended, a request that was never written whole was stopped.
+    expect(toolLine({ ...make, lines: 240 }, false)).toEqual({
+      icon: 'new-file',
+      label: 'Creating scooter.js',
+      detail: 'stopped',
+      running: false,
+    });
+  });
+
   it('says what was done and how it went once it has ended', () => {
     expect(toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 3' }, true)).toEqual({
       icon: 'file',

@@ -202,6 +202,80 @@ describe('the Escape key', () => {
 });
 
 describe('a stretch of work', () => {
+  it('shows each step on its own line as it happens, from the moment the model begins it', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Build the game');
+    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
+    // The model has begun the request, and nothing of its input is known yet.
+    store.receive({ ...make, step: 'writing' });
+    const step = page.getByRole('log').getByRole('paragraph');
+    await expect.poll(() => step.element().textContent).toBe('Creating');
+
+    // While the model writes the file, the line says how far it is.
+    store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 240 });
+    await expect.element(step).toHaveTextContent('Writing scooter.js, 240 lines');
+    store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 813 });
+    await expect.element(step).toHaveTextContent('Writing scooter.js, 813 lines');
+
+    // Written whole, the request runs, and then it is done: the line stays.
+    store.receive({ ...make, step: 'start', target: 'scooter.js' });
+    await expect.poll(() => step.element().textContent).toBe('Creating scooter.js');
+    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
+    await expect.element(step).toHaveTextContent('Created scooter.js, 813 lines');
+
+    // The next step takes its own line under it.
+    store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
+    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
+    await expect.element(page.getByText('Editing', { exact: true })).toBeVisible();
+    // The row above the steps does not say a second time what a step says.
+    await expect
+      .element(page.getByRole('button', { name: 'Working, 1 step done' }))
+      .toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('keeps the steps that are done readable while a question waits', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Build the game and test it');
+    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
+    store.receive({ ...make, step: 'start', target: 'scooter.js' });
+    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
+    store.receive({
+      type: 'tool',
+      id,
+      call: 1,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test',
+      waiting: true,
+      always: false,
+    });
+
+    // The question shows with its answers, and what was done before it keeps its line.
+    await expect.element(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
+    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
+    // The row does not take the words of the question.
+    await expect
+      .element(page.getByRole('button', { name: 'Waiting for your answer, 1 step done' }))
+      .toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('stays folded or open as the person left it, whatever happens next', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Build the game');
+    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
+    store.receive({ ...make, step: 'start', target: 'scooter.js' });
+    store.receive({ ...make, step: 'end', state: 'succeeded' });
+    const row = page.getByRole('button', { name: /1 step done$/ });
+    await row.click();
+    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
+
+    store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
+    await expect
+      .element(page.getByRole('button', { name: 'Editing, 1 step done' }))
+      .toHaveAttribute('aria-expanded', 'false');
+    await expect.element(page.getByText('Created scooter.js')).not.toBeInTheDocument();
+  });
+
   it('is one folded row that fits the width of the conversation, however much it did', async () => {
     const { ask, store } = await open();
     const id = await ask('Look around');
@@ -245,10 +319,16 @@ describe('a command that runs', () => {
 
     const live = page.getByLabelText('What the command writes');
     await expect.element(live).toBeVisible();
-    // Only the last few lines, under the row of the work, which stays folded.
+    // Only the last few lines, under the line of the command, which shows while it runs.
     expect(live.element().textContent).toBe(lines.slice(-LIVE_LINES).join('\n'));
-    const row = page.getByRole('button', { expanded: false }).first();
-    await expect.element(row).toBeVisible();
+    await expect.element(page.getByText('Running npm test', { exact: true })).toBeVisible();
+    // Folded, the row says what runs, and the lines show under the row.
+    const row = page.getByRole('button', { expanded: true }).first();
+    await row.click();
+    await expect
+      .element(page.getByRole('button', { name: 'Running npm test' }))
+      .toHaveAttribute('aria-expanded', 'false');
+    await expect.element(live).toBeVisible();
 
     store.receive({ ...run, step: 'output', output: 'line 9\n' });
     await expect.element(live).toHaveTextContent('line 9');
@@ -1687,7 +1767,8 @@ describe('a question about a command', () => {
     const id = await ask('Run the tests');
     const since = posted.length;
     store.receive({ type: 'tool', id, ...allowable });
-    const row = page.getByRole('button', { name: 'Wants to run a command' });
+    // Nothing was done before the question, so the row has no steps to show yet.
+    const row = page.getByRole('button', { name: 'Waiting for your answer' });
     const run = page.getByRole('button', { name: 'Run', exact: true });
     await expect.element(row).toHaveAttribute('aria-expanded', 'false');
     await focus(row);

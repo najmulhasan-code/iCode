@@ -80,6 +80,15 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     // Nothing runs while the person is asked.
     return { icon, label: 'Wants to run a command', running: false };
   }
+  if (note.state === undefined && live && note.lines !== undefined) {
+    // The model still writes the request: how far the content of the file is.
+    return {
+      icon,
+      label: say(note.name === 'create_file' ? 'Writing' : doing),
+      detail: note.lines === 1 ? '1 line' : `${String(note.lines)} lines`,
+      running: true,
+    };
+  }
   if (note.state === undefined) {
     return live
       ? { icon, label: say(doing), running: true }
