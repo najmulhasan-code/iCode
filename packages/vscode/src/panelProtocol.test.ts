@@ -48,10 +48,12 @@ describe('the parts of a reply', () => {
   it('hold a request while the model writes it, and let its count of lines go once it is written', () => {
     const make = { call: 0, name: 'create_file' } as const;
     let parts = withTool([], { ...make, step: 'writing' });
-    expect(parts).toEqual([{ kind: 'tool', ...make }]);
+    expect(parts).toEqual([{ kind: 'tool', ...make, draft: 'writing' }]);
     parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 2 });
     parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 40 });
-    expect(parts).toEqual([{ kind: 'tool', ...make, target: 'game.js', lines: 40 }]);
+    expect(parts).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', lines: 40, draft: 'writing' },
+    ]);
 
     // Its start tells that it is written: the target stays, the count goes.
     const started = withTool(parts, { ...make, step: 'start', target: 'game.js' });
@@ -74,6 +76,24 @@ describe('the parts of a reply', () => {
     expect(asked).toMatchObject([{ command: { waiting: true } }]);
     expect(asked[0]).not.toHaveProperty('lines');
     expect(withTool(asked, { ...make, step: 'writing', lines: 41 })).toBe(asked);
+  });
+
+  it('hold a request the model wrote whole as written, until it is looked at or run', () => {
+    const make = { call: 0, name: 'create_file' } as const;
+    const writing = withTool([], { ...make, step: 'writing', target: 'game.js', lines: 40 });
+    const written = withTool(writing, { ...make, step: 'writing', written: true });
+    // What was told of it stays.
+    expect(written).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', lines: 40, draft: 'written' },
+    ]);
+    // A step of its writing that comes late does not take it back.
+    expect(withTool(written, { ...make, step: 'writing', lines: 41 })).toBe(written);
+    expect(withTool(written, { ...make, step: 'start', target: 'game.js' })).toEqual([
+      { kind: 'tool', ...make, target: 'game.js' },
+    ]);
+    expect(withTool(written, { ...make, step: 'end', state: 'cancelled' })).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', state: 'cancelled' },
+    ]);
   });
 
   it('take a request once: a second start and an end after the end change nothing', () => {

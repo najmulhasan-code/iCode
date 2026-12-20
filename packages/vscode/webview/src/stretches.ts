@@ -270,8 +270,10 @@ function shortTarget(target: string | undefined): string {
 /**
  * The words of the live line of a stretch still at work. A request that
  * waits for the person says what it wants; else the request that started
- * last says what it does, with how many others run beside it; else
- * `otherwise` (thinking, or working). Then how many steps are done.
+ * last says what it does, with how many others run beside it; else a
+ * request that waits for its turn says so; else `otherwise` (thinking, or
+ * working). Then how many steps are done. A request that waits for its
+ * turn neither runs nor is done.
  */
 export function liveWords(items: readonly StretchItem[], otherwise: string): string {
   const steps = items.filter((item) => item.kind === 'tool');
@@ -286,15 +288,19 @@ export function liveWords(items: readonly StretchItem[], otherwise: string): str
     const verb = asking.name === 'create_file' ? 'create' : 'change';
     return `Wants to ${verb} ${shortTarget(asking.target)}`.trim();
   }
-  const running = steps.filter((step) => step.state === undefined);
-  const done = steps.length - running.length;
+  const open = steps.filter((step) => step.state === undefined);
+  const running = open.filter((step) => step.draft !== 'written');
+  const done = steps.length - open.length;
   const latest = running.at(-1);
+  const next = open.find((step) => step.draft === 'written');
   let words = otherwise;
   if (latest !== undefined) {
     words = toolLine(latest, true).label;
     if (running.length > 1) {
       words += ` and ${String(running.length - 1)} more`;
     }
+  } else if (next !== undefined) {
+    words = toolLine(next, true).label;
   }
   return done === 0 ? words : `${words}, ${counted(done, 'step')} done`;
 }

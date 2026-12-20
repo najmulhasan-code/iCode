@@ -375,7 +375,8 @@ export const MAX_LIVE_OUTPUT_CHARS = 4_000;
  * written that, and `lines` is how many lines of a file's content it has
  * written so far. The content itself is never in them. They come before
  * the start of their request, and a request the model never finishes
- * writing is told by them alone.
+ * writing is told by them alone. The last one of a request the model wrote
+ * whole has `written`: from then on the request waits for its turn to run.
  */
 export type ChatToolParams =
   | {
@@ -392,6 +393,7 @@ export type ChatToolParams =
       readonly name: string;
       readonly target?: string;
       readonly lines?: number;
+      readonly written?: true;
     }
   | {
       readonly requestId: RequestId;
@@ -686,7 +688,11 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
     return isToolWords(value.target);
   }
   if (value.step === 'writing') {
-    return isToolWords(value.target) && (value.lines === undefined || isCount(value.lines));
+    return (
+      isToolWords(value.target) &&
+      (value.lines === undefined || isCount(value.lines)) &&
+      (value.written === undefined || value.written === true)
+    );
   }
   if (value.step === 'output') {
     return typeof value.output === 'string' && value.output.length <= MAX_LIVE_OUTPUT_CHARS;

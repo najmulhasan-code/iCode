@@ -154,6 +154,19 @@ describe('the live line of a stretch at work', () => {
     expect(liveWords(items(parts), 'Working')).toBe('Searching for TODO and 1 more, 1 step done');
   });
 
+  it('leaves a request that waits for its turn out of what runs and of what is done', () => {
+    const waiting = running(2, 'create_file', { target: 'small.txt', draft: 'written' });
+    const parts = [
+      tool(0, 'read_file', { target: 'a.ts' }),
+      running(1, 'create_file', { target: 'big.txt' }),
+      waiting,
+    ];
+
+    expect(liveWords(items(parts), 'Working')).toBe('Creating big.txt, 1 step done');
+    // With nothing running, it says that it waits.
+    expect(liveWords(items([waiting]), 'Working')).toBe('Waiting to create small.txt');
+  });
+
   it('says what a waiting request wants, and falls back to the words it is given', () => {
     const asking = running(0, 'create_file', {
       target: 'docs/cover-letter.html',

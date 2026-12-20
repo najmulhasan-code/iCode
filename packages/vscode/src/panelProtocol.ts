@@ -131,6 +131,13 @@ export interface ToolNote {
    * looked at or run.
    */
   readonly lines?: number;
+  /**
+   * Set while nothing but the writing of the request was told: `writing`
+   * while the model still writes it, `written` once the model wrote it whole
+   * and it waits for its turn to run. It goes once the request is looked at
+   * or run, or has ended.
+   */
+  readonly draft?: 'writing' | 'written';
   /** The change the request would make to a file, when it is one that changes a file. */
   readonly change?: ChangeNote;
   /** The command the request would run, when the person was asked about it. */
@@ -159,7 +166,8 @@ export type ToolStep =
     }
   /**
    * The model writes the request: that it began it, then what it will work
-   * on and how many lines of a file's content are written so far.
+   * on and how many lines of a file's content are written so far. With
+   * `written`, the model wrote it whole, and it waits for its turn to run.
    */
   | {
       readonly call: number;
@@ -167,6 +175,7 @@ export type ToolStep =
       readonly name: string;
       readonly target?: string;
       readonly lines?: number;
+      readonly written?: true;
     }
   /** The end of what a running command wrote so far, in place of what came before. */
   | {
@@ -555,26 +564,24 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     const told = {
       ...(step.target === undefined ? {} : { target: step.target }),
       ...(step.lines === undefined ? {} : { lines: step.lines }),
+      draft: step.written === true ? ('written' as const) : ('writing' as const),
     };
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, ...told }];
     }
-    // Only a request that nothing else was told of yet is still being written.
-    if (
-      known.kind !== 'tool' ||
-      known.state !== undefined ||
-      known.change !== undefined ||
-      known.command !== undefined ||
-      known.output !== undefined
-    ) {
+    // Only a request that nothing else was told of yet is still being
+    // written, and one that was written whole stays so.
+    if (known.kind !== 'tool' || known.draft !== 'writing') {
       return parts;
     }
     return parts.map((part) => (part === known ? { ...known, ...told } : part));
   }
-  // Any other step tells that the request is written: its count of lines goes.
-  if (known?.kind === 'tool' && known.lines !== undefined) {
+  // Any other step tells that the request is looked at or run: it is no
+  // draft any longer, and its count of lines goes.
+  if (known?.kind === 'tool' && (known.lines !== undefined || known.draft !== undefined)) {
     const written: ReplyPart = { ...known };
     delete (written as { lines?: number }).lines;
+    delete (written as { draft?: string }).draft;
     return withTool(
       parts.map((part) => (part === known ? written : part)),
       step,

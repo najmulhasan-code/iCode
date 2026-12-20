@@ -7,14 +7,20 @@ import type { ToolNote } from '../../src/panelProtocol';
 // which hold only what was put into them: a name such as "constructor"
 // finds nothing there, as it would in an object.
 
-/** For each tool: doing it, having done it, and not having done it. */
-const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
-  ['read_file', ['Reading', 'Read', 'Could not read']],
-  ['search_text', ['Searching for', 'Searched for', 'Could not search for']],
-  ['list_files', ['Listing files', 'Listed files', 'Could not list files']],
-  ['edit_file', ['Editing', 'Edited', 'Did not edit']],
-  ['create_file', ['Creating', 'Created', 'Did not create']],
-  ['run_command', ['Running', 'Ran', 'Did not run']],
+/** For each tool: doing it, having done it, not having done it, and waiting to do it. */
+const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
+  ['read_file', ['Reading', 'Read', 'Could not read', 'Waiting to read']],
+  [
+    'search_text',
+    ['Searching for', 'Searched for', 'Could not search for', 'Waiting to search for'],
+  ],
+  [
+    'list_files',
+    ['Listing files', 'Listed files', 'Could not list files', 'Waiting to list files'],
+  ],
+  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'Waiting to edit']],
+  ['create_file', ['Creating', 'Created', 'Did not create', 'Waiting to create']],
+  ['run_command', ['Running', 'Ran', 'Did not run', 'Waiting to run']],
 ]);
 
 /**
@@ -69,7 +75,12 @@ export interface ToolLine {
  */
 export function toolLine(note: ToolNote, live: boolean): ToolLine {
   const known = VERBS.get(note.name);
-  const [doing, done, failed] = known ?? ['Running', 'Ran', 'Could not run'];
+  const [doing, done, failed, waiting] = known ?? [
+    'Running',
+    'Ran',
+    'Could not run',
+    'Waiting to run',
+  ];
   // A tool without words of its own is named as it is.
   const about = (known === undefined ? [note.name, note.target ?? ''] : [note.target ?? ''])
     .join(' ')
@@ -79,6 +90,10 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
   if (note.state === undefined && live && note.command?.waiting === true) {
     // Nothing runs while the person is asked.
     return { icon, label: 'Wants to run a command', running: false };
+  }
+  if (note.state === undefined && live && note.draft === 'written') {
+    // The model wrote the request whole, and it has not begun: others run first.
+    return { icon, label: say(waiting), running: false };
   }
   if (note.state === undefined && live && note.lines !== undefined) {
     // The model still writes the request: how far the content of the file is.

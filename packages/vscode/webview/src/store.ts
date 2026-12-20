@@ -220,6 +220,7 @@ function isToolStep(data: {
   readonly parts?: unknown;
   readonly output?: unknown;
   readonly lines?: unknown;
+  readonly written?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
   if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
@@ -234,7 +235,11 @@ function isToolStep(data: {
     );
   }
   if (data.step === 'writing') {
-    return words(data.target) && (data.lines === undefined || isCount(data.lines));
+    return (
+      words(data.target) &&
+      (data.lines === undefined || isCount(data.lines)) &&
+      (data.written === undefined || data.written === true)
+    );
   }
   if (data.step === 'output') {
     return typeof data.output === 'string';

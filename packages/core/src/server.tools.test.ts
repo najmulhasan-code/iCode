@@ -249,6 +249,8 @@ describe('the steps of tools that a client is told', () => {
       'chat/tool',
       'chat/tool',
       'chat/tool',
+      'chat/tool',
+      'chat/tool',
       'chat/delta',
     ]);
     // Nothing of what the tool gave the model is told.
@@ -256,7 +258,7 @@ describe('the steps of tools that a client is told', () => {
     await client.end();
   });
 
-  it('tells a request while the model writes it: begun, then its target and lines, before it runs', async () => {
+  it('tells a request while the model writes it: begun, its target and lines, then written whole', async () => {
     const create: Tool = {
       definition: { name: 'create_file', description: 'Makes.', inputSchema: { type: 'object' } },
       changes: false,
@@ -293,6 +295,8 @@ describe('the steps of tools that a client is told', () => {
       { ...about, step: 'writing', target: 'game.js' },
       { ...about, step: 'writing', target: 'game.js', lines: 2 },
       { ...about, step: 'writing', target: 'game .js' },
+      // Written whole: from here on it waits for its turn to run.
+      { ...about, step: 'writing', written: true },
       { ...about, step: 'start', target: 'game.js' },
       { ...about, step: 'end', state: 'succeeded', summary: '3 lines' },
     ]);
@@ -319,6 +323,8 @@ describe('the steps of tools that a client is told', () => {
       { requestId: 3, call: 0, step: 'end', name: 'no_such_tool', state: 'refused' },
       { requestId: 3, call: 1, step: 'end', name: 'read_file', state: 'refused' },
     ]);
+    // Neither was written as a request that can run: none is told as waiting for its turn.
+    expect(allToolSteps(client.received).filter((step) => step.written === true)).toEqual([]);
     await client.end();
   });
 

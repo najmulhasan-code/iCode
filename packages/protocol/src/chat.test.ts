@@ -54,6 +54,7 @@ describe('isChatToolParams', () => {
     ['what a running command wrote', { ...start, step: 'output', output: 'one\ntwo\n' }],
     ['a request the model began to write', { ...start, step: 'writing' }],
     ['a request being written', { ...start, step: 'writing', target: 'src/a.ts', lines: 240 }],
+    ['a request written whole', { ...start, step: 'writing', written: true }],
   ])('accepts %s', (_name, value) => {
     expect(isChatToolParams(value)).toBe(true);
   });
@@ -72,6 +73,7 @@ describe('isChatToolParams', () => {
     ['a summary that is too long', { ...end, summary: 'x'.repeat(MAX_TOOL_WORDS + 1) }],
     ['output so far without its text', { ...start, step: 'output' }],
     ['lines written that are no count', { ...start, step: 'writing', lines: 1.5 }],
+    ['a request said not to be written whole', { ...start, step: 'writing', written: false }],
     [
       'a request being written with a target of several lines',
       { ...start, step: 'writing', target: 'a\nb' },
