@@ -29,6 +29,7 @@ interface TestApi {
   deleteChat(key: number): Promise<boolean>;
   stopEngine(): Promise<void>;
   refreshChats(): Promise<void>;
+  sideViewVisible(): boolean;
 }
 
 interface SeenRequest {
@@ -328,9 +329,10 @@ export const engineTests: readonly TestCase[] = [
             // the side into view, also while its side bar is closed, and
             // opens no tab among the files.
             await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+            await waitFor(() => !extension.sideViewVisible());
             await vscode.commands.executeCommand('icode.open');
+            await waitFor(() => extension.sideViewVisible());
             assert.equal(chatTabs(), 0);
-            assert.notEqual(await extension.newChat(), 'closed');
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 

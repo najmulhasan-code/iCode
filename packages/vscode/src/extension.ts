@@ -72,6 +72,8 @@ export interface TestApi {
   refreshChats(): Promise<void>;
   /** Reviews the changes of the latest reply in the side view, as its Review button does. */
   reviewLatest(): Promise<void>;
+  /** Whether the side view is seen now. */
+  sideViewVisible(): boolean;
 }
 
 /** Brings the chat panel into view. An opening panel shows the current chat. */
@@ -687,6 +689,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
     reviewLatest: () => panel.reviewLatest(),
+    sideViewVisible: () => chatView.visible,
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),
     refreshChats: async () => {
