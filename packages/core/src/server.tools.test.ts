@@ -137,11 +137,14 @@ function connect(
 }
 const roles = (messages: readonly ChatMessage[] | undefined) =>
   (messages ?? []).map((message) => message.role);
-/** What a client was told about the steps of tools, in order. */
-const toolSteps = (received: readonly Message[]) =>
+/** All that a client was told about tools, in order, the writing of their requests too. */
+const allToolSteps = (received: readonly Message[]) =>
   received
     .filter((message) => 'method' in message && message.method === 'chat/tool')
     .map((message) => (message as { params: Record<string, unknown> }).params);
+/** What a client was told about the steps of tools once their requests were written, in order. */
+const toolSteps = (received: readonly Message[]) =>
+  allToolSteps(received).filter((step) => step.step !== 'writing');
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -237,8 +240,11 @@ describe('the steps of tools that a client is told', () => {
     const order = client.received
       .filter((message) => 'method' in message)
       .map((message) => (message as { method: string }).method);
+    // Each request is told first while the model writes it.
     expect(order).toEqual([
       'chat/delta',
+      'chat/tool',
+      'chat/tool',
       'chat/tool',
       'chat/tool',
       'chat/tool',
@@ -247,6 +253,51 @@ describe('the steps of tools that a client is told', () => {
     ]);
     // Nothing of what the tool gave the model is told.
     expect(JSON.stringify(toolSteps(client.received))).not.toContain('the content');
+    await client.end();
+  });
+
+  it('tells a request while the model writes it: begun, then its target and lines, before it runs', async () => {
+    const create: Tool = {
+      definition: { name: 'create_file', description: 'Makes.', inputSchema: { type: 'object' } },
+      changes: false,
+      target: (input) => String(input.path),
+      run: () => Promise.resolve({ content: 'made', summary: '3 lines' }),
+    };
+    const client = connect(
+      [
+        {
+          steps: [
+            {
+              tool: 'create_file',
+              input: { path: 'game.js', content: 'one\ntwo\nthree\n' },
+              told: [
+                { target: 'game.js' },
+                { target: 'game.js', lines: 2 },
+                // What is no count, and words of several lines, are not passed on as they are.
+                { target: 'game\n.js', lines: -1 },
+              ],
+            },
+          ],
+        },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [create],
+    );
+
+    client.send(chat(3, 'Make it'));
+    await client.response(3);
+
+    const about = { requestId: 3, call: 0, name: 'create_file' };
+    expect(allToolSteps(client.received)).toStrictEqual([
+      { ...about, step: 'writing' },
+      { ...about, step: 'writing', target: 'game.js' },
+      { ...about, step: 'writing', target: 'game.js', lines: 2 },
+      { ...about, step: 'writing', target: 'game .js' },
+      { ...about, step: 'start', target: 'game.js' },
+      { ...about, step: 'end', state: 'succeeded', summary: '3 lines' },
+    ]);
+    // Nothing of the content is told.
+    expect(JSON.stringify(allToolSteps(client.received))).not.toContain('two');
     await client.end();
   });
 

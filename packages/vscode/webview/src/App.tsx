@@ -68,6 +68,7 @@ import {
   liveWords,
   stretchWords,
   stretchesOf,
+  waitingWords,
 } from './stretches';
 import { plainOutput, toolLine } from './toolWords';
 
@@ -620,9 +621,11 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
 /**
  * One stretch of work: one row that opens onto its steps. While it is at
  * work (`startedAt` set) the row says what runs now, with the reply's
- * timer; once over, it counts what was done. A question is always shown
- * under the row, whatever is folded, and once it is answered the focus
- * goes to the row. A stretch with nothing to open is plain text.
+ * timer; once over, it counts what was done. While it is at work its
+ * steps show under the row, each on its own line as it happens, and once
+ * it is over they fold into the row. A question is always shown under the
+ * row, whatever is folded, and once it is answered the focus goes to the
+ * row. A stretch with nothing to open is plain text.
  */
 function Stretch({
   items,
@@ -639,14 +642,6 @@ function Stretch({
   onDecide: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
 }): ReactNode {
   const opensAtEnd = items.some((item) => item.kind === 'tool' && failedAtEnd.has(item.call));
-  const [open, setOpen] = useState(opensAtEnd);
-  // Once the person has opened or closed it, it stays as they left it.
-  const touched = useRef(false);
-  useEffect(() => {
-    if (opensAtEnd && !touched.current) {
-      setOpen(true);
-    }
-  }, [opensAtEnd]);
   // The steps the person opened or closed; the others follow `failedAtEnd`.
   const [chosen, setChosen] = useState<ReadonlyMap<number, boolean>>(new Map());
   const stepOpen = (call: number): boolean => chosen.get(call) ?? failedAtEnd.has(call);
@@ -655,12 +650,26 @@ function Stretch({
   const atWork = startedAt !== undefined;
   const questions = atWork ? items.filter(waitsForAnswer) : [];
   const asking = questions.length > 0;
+  // Once the person has opened or closed it, it stays as they left it.
+  // Until then the steps show while the stretch is at work, so the work is
+  // seen as it happens, and a failure opens them at the end of the reply.
+  // A question is not among them: it shows under the row by itself.
+  const [picked, setPicked] = useState<boolean>();
+  const open =
+    picked ??
+    ((atWork && items.some((item) => item.kind === 'tool' && !questions.includes(item))) ||
+      opensAtEnd);
   const active = atWork
     ? items.find((item) => item.kind === 'thinking' && item.elapsedMs === undefined)
     : undefined;
-  const words = atWork
-    ? liveWords(items, workingLabel(active?.summary))
-    : stretchWords(items, { stopped });
+  // A question says what it wants itself, under the row, and an open step
+  // says what it does: the row then says neither a second time.
+  const told = open ? items.filter((item) => item.kind !== 'tool' || !stillGoing(item)) : items;
+  const words = asking
+    ? waitingWords(items)
+    : atWork
+      ? liveWords(told, workingLabel(active?.summary))
+      : stretchWords(items, { stopped });
   const failed =
     !atWork &&
     items.some(
@@ -701,8 +710,7 @@ function Stretch({
           aria-controls={list}
           className={`thought-toggle flex max-w-full min-w-0 items-center gap-1.5 self-start rounded text-[var(--vscode-descriptionForeground)] ${atWork ? '' : 'text-[12px]'}`}
           onClick={() => {
-            touched.current = true;
-            setOpen(!open);
+            setPicked(!open);
           }}
         >
           <Icon name={open ? 'chevron-down' : 'chevron-right'} className="flex-none text-[12px]" />

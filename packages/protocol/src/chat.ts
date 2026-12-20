@@ -367,6 +367,15 @@ export const MAX_LIVE_OUTPUT_CHARS = 4_000;
  * While a command runs, `output` steps tell the end of what it wrote so
  * far, each in place of the one before, a few times a second at most. They
  * come after the start and before the end of their request.
+ *
+ * `writing` steps tell a request while the model still writes it, before
+ * anything of it runs: one as soon as the model begins it, then one as its
+ * input grows, each in place of the one before, a few times a second at
+ * most. `target` is what the request will work on, once the model has
+ * written that, and `lines` is how many lines of a file's content it has
+ * written so far. The content itself is never in them. They come before
+ * the start of their request, and a request the model never finishes
+ * writing is told by them alone.
  */
 export type ChatToolParams =
   | {
@@ -375,6 +384,14 @@ export type ChatToolParams =
       readonly step: 'start';
       readonly name: string;
       readonly target?: string;
+    }
+  | {
+      readonly requestId: RequestId;
+      readonly call: number;
+      readonly step: 'writing';
+      readonly name: string;
+      readonly target?: string;
+      readonly lines?: number;
     }
   | {
       readonly requestId: RequestId;
@@ -667,6 +684,9 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
   }
   if (value.step === 'start') {
     return isToolWords(value.target);
+  }
+  if (value.step === 'writing') {
+    return isToolWords(value.target) && (value.lines === undefined || isCount(value.lines));
   }
   if (value.step === 'output') {
     return typeof value.output === 'string' && value.output.length <= MAX_LIVE_OUTPUT_CHARS;

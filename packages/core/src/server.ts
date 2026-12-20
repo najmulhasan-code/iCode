@@ -1263,7 +1263,26 @@ export async function serve(options: ServerOptions): Promise<void> {
             cancelled,
           ]);
         }
-      } else if (event.type === 'end') {
+      } else if (event.type === 'tool') {
+        // A request is told while the model still writes it: that it was
+        // begun, then what its input tells so far. Its end is told by the
+        // loop, once it is known how the request went.
+        if (event.step === 'end') {
+          return;
+        }
+        const words = event.step === 'input' ? toolWords(event.target) : undefined;
+        const lines = event.step === 'input' && isCount(event.lines) ? event.lines : undefined;
+        const params: ChatToolParams = {
+          requestId: request.id,
+          call: callOf(event.key),
+          step: 'writing',
+          name: isToolName(event.name) ? event.name : 'unknown',
+          ...(words === undefined ? {} : { target: words }),
+          ...(lines === undefined ? {} : { lines }),
+        };
+        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
+      } else {
+        // The end of the reply.
         rerouted ||= event.rerouted === true;
         if (event.rerouted === true && event.model !== undefined) {
           stoodIn = event.model;

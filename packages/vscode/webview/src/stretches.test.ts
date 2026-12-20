@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplyPart, ToolNote } from '../../src/panelProtocol';
-import { type StretchItem, liveWords, stretchWords, stretchesOf } from './stretches';
+import { type StretchItem, liveWords, stretchWords, stretchesOf, waitingWords } from './stretches';
 
 const tool = (call: number, name: string, more: Partial<ToolNote> = {}): ReplyPart => ({
   kind: 'tool',
@@ -162,5 +162,19 @@ describe('the live line of a stretch at work', () => {
 
     expect(liveWords(items([asking]), 'Working')).toBe('Wants to create cover-letter.html');
     expect(liveWords([], 'Thinking: where to start')).toBe('Thinking: where to start');
+  });
+
+  it('says that the work waits for the person, and how many steps are done, not what is asked', () => {
+    const asking = running(2, 'run_command', {
+      command: { command: 'npm test', waiting: true, always: false },
+    });
+
+    expect(waitingWords(items([asking]))).toBe('Waiting for your answer');
+    expect(waitingWords(items([tool(0, 'create_file'), asking]))).toBe(
+      'Waiting for your answer, 1 step done',
+    );
+    expect(waitingWords(items([tool(0, 'create_file'), tool(1, 'create_file'), asking]))).toBe(
+      'Waiting for your answer, 2 steps done',
+    );
   });
 });

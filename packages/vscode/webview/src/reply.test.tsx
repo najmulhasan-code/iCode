@@ -146,9 +146,11 @@ describe('a reply in which tools were asked for', () => {
     ] as const;
     const html = draw({ text: 'I will look.', parts: running, thinking: [], startedAt: 0 });
 
-    // The live line of the stretch says what runs: there is no second working line.
-    expect(html).toContain('Reading src/a.ts');
-    expect(html).not.toContain('Working');
+    // The step says on its own line what runs, once: the row above it says
+    // only that iCode works, and there is no second working line.
+    expect(html.split('Reading src/a.ts')).toHaveLength(2);
+    expect(html.split('Working')).toHaveLength(2);
+    expect(html).toContain('aria-expanded="true"');
     // Once the model writes again, the stretch folds into what it did.
     const after = draw({ text: 'x', parts, thinking: [], startedAt: 0 });
     expect(after).toContain('Read a.ts');

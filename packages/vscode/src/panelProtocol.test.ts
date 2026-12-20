@@ -45,6 +45,37 @@ describe('the parts of a reply', () => {
     expect(told).toMatchObject([{ state: 'failed', output: 'all\n' }]);
   });
 
+  it('hold a request while the model writes it, and let its count of lines go once it is written', () => {
+    const make = { call: 0, name: 'create_file' } as const;
+    let parts = withTool([], { ...make, step: 'writing' });
+    expect(parts).toEqual([{ kind: 'tool', ...make }]);
+    parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 2 });
+    parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 40 });
+    expect(parts).toEqual([{ kind: 'tool', ...make, target: 'game.js', lines: 40 }]);
+
+    // Its start tells that it is written: the target stays, the count goes.
+    const started = withTool(parts, { ...make, step: 'start', target: 'game.js' });
+    expect(started).toEqual([{ kind: 'tool', ...make, target: 'game.js' }]);
+    // So does an end that comes without a start, as of a request that is never run.
+    expect(withTool(parts, { ...make, step: 'end', state: 'refused' })).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', state: 'refused' },
+    ]);
+    // Its writing is told no more once it has ended, or is asked about.
+    const ended = withTool(started, { ...make, step: 'end', state: 'succeeded' });
+    expect(withTool(ended, { ...make, step: 'writing', lines: 41 })).toBe(ended);
+    const asked = withTool(parts, {
+      call: 0,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test',
+      waiting: true,
+      always: false,
+    });
+    expect(asked).toMatchObject([{ command: { waiting: true } }]);
+    expect(asked[0]).not.toHaveProperty('lines');
+    expect(withTool(asked, { ...make, step: 'writing', lines: 41 })).toBe(asked);
+  });
+
   it('take a request once: a second start and an end after the end change nothing', () => {
     const started = withTool([], start);
 

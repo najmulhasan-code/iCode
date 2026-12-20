@@ -19,6 +19,7 @@ import {
   requestAddress,
 } from './endpoint.js';
 import { kindForStatus, redact } from './modelErrors.js';
+import { InputWatch } from './toolInputProgress.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   MAX_TOOL_INPUT_BYTES,
@@ -274,7 +275,14 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             // Told once its name is known. Servers send the name whole.
             if (!call.started && call.name !== '') {
               call.started = true;
+              call.watch = new InputWatch(call.name);
               yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+            }
+            // What the request works on, and how far its content is written.
+            const progress =
+              piece.arguments === undefined ? undefined : call.watch?.grown(call.rawInput);
+            if (progress !== undefined) {
+              yield { type: 'tool', key: call.key, step: 'input', name: call.name, ...progress };
             }
           }
           // A refusal is written to its own field. It is shown like any other text.
@@ -345,6 +353,11 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         // A request whose name never came is told now, with no name.
         if (!call.started) {
           yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+        }
+        // The last of what its input tells, so the count of lines ends right.
+        const progress = call.watch?.whole(call.rawInput);
+        if (progress !== undefined) {
+          yield { type: 'tool', key: call.key, step: 'input', name: call.name, ...progress };
         }
         yield {
           type: 'tool',
@@ -489,6 +502,8 @@ export interface WrittenCall {
   bytes: number;
   /** Whether its start was told. */
   started: boolean;
+  /** Says when its growing input has something new to tell, once its start was told. */
+  watch?: InputWatch;
 }
 
 /** One piece of a tool request, as far as a server sent it in a usable form. */
