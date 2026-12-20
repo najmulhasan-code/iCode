@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { type ReplyPart, isKeysNote, textOf, usedTools, withText, withTool } from './panelProtocol';
+import {
+  type ReplyPart,
+  isKeysNote,
+  textOf,
+  usedTools,
+  withText,
+  withTool,
+  withoutDrafts,
+} from './panelProtocol';
 
 const start = { call: 0, step: 'start', name: 'read_file', target: 'a.ts' } as const;
 const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: 'ok' } as const;
@@ -94,6 +102,29 @@ describe('the parts of a reply', () => {
     expect(withTool(written, { ...make, step: 'end', state: 'cancelled' })).toEqual([
       { kind: 'tool', ...make, target: 'game.js', state: 'cancelled' },
     ]);
+  });
+
+  it('lose the requests that were only ever written once the reply has ended', () => {
+    const read = { call: 0, name: 'read_file' } as const;
+    const make = { call: 1, name: 'create_file' } as const;
+    const wait = { call: 2, name: 'run_command' } as const;
+    let parts = withText([], 'I look. ');
+    parts = withTool(parts, { ...read, step: 'writing' });
+    parts = withTool(parts, { ...read, step: 'end', state: 'refused' });
+    parts = withText(parts, 'I make ');
+    parts = withTool(parts, { ...make, step: 'writing', target: 'x.txt', lines: 3 });
+    parts = withText(parts, 'it.');
+    parts = withTool(parts, { ...wait, step: 'writing', written: true });
+
+    // A request the engine ended stays, whether it ran or not.
+    expect(withoutDrafts(parts)).toEqual([
+      { kind: 'text', text: 'I look. ' },
+      { kind: 'tool', ...read, state: 'refused' },
+      { kind: 'text', text: 'I make it.' },
+    ]);
+    // Parts without such a request are given as they are.
+    const whole = withTool([], { ...read, step: 'start' });
+    expect(withoutDrafts(whole)).toBe(whole);
   });
 
   it('take a request once: a second start and an end after the end change nothing', () => {

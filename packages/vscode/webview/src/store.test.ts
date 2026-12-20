@@ -598,6 +598,20 @@ describe('the tools of a reply', () => {
     expect(page.state().pending?.reply).toBe('I will look.\n\nIt exports a.');
   });
 
+  it('keep no request that was only ever written once the reply has ended', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('Make a.ts');
+    page.store.receive({ type: 'text', id, text: 'Making ' });
+    page.store.receive({ type: 'tool', id, call: 0, step: 'writing', name: 'create_file' });
+    page.store.receive({ type: 'text', id, text: 'it.' });
+    page.store.receive({ type: 'end', id, stopReason: 'max_tokens' });
+
+    const kept = page.state().entries.at(-1);
+    expect(kept).toMatchObject({ kind: 'reply', text: 'Making it.' });
+    expect(kept).not.toHaveProperty('parts');
+  });
+
   it('take a request while the model writes it, and ignore a count of lines that is none', () => {
     const page = open();
     page.show(1);

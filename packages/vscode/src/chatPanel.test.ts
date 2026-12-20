@@ -467,6 +467,26 @@ describe('the thinking of the model', () => {
     });
   });
 
+  it('keeps no request that was only ever written once the reply has ended', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.piece('Making it.');
+    sends[0]?.tool({ call: 0, step: 'writing', name: 'create_file', target: 'x.txt', lines: 3 });
+    sends[0]?.end('max_tokens');
+    await settle();
+
+    // As a chat that is opened again shows it: the text, and no step.
+    const end = port.posted.at(-1);
+    expect(end).toMatchObject({ type: 'end', stopReason: 'max_tokens' });
+    expect(end).not.toHaveProperty('parts');
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    const kept = port.shows.at(-1)?.entries.at(-1);
+    expect(kept).toMatchObject({ kind: 'reply', text: 'Making it.' });
+    expect(kept).not.toHaveProperty('parts');
+  });
+
   it('keeps each block after the tools asked for before it, also when the core says no place', async () => {
     const { port, sends } = await setup();
     port.send(1, 'hello');

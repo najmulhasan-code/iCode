@@ -56,6 +56,7 @@ import {
   usedTools,
   withText,
   withTool,
+  withoutDrafts,
 } from './panelProtocol';
 import { KEY_PLACES, type KeyPlace, MAX_ADDRESS } from './keyRules';
 
@@ -2499,6 +2500,9 @@ export class ChatPanelController {
       } finally {
         // On every way the request ends, no change waits any longer.
         end();
+        // A request that was only ever written goes with the reply's end.
+        running.parts = withoutDrafts(running.parts);
+        reply = textOf(running.parts);
       }
       const { stopReason, context } = ended;
       record.savedId = ended.chatId ?? record.savedId;

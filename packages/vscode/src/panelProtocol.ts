@@ -662,6 +662,28 @@ export function textOf(parts: readonly ReplyPart[]): string {
   return parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])).join('\n\n');
 }
 
+/**
+ * The parts of a reply that has ended, without the requests that were only
+ * ever written: the model did not write them whole, or the reply ended
+ * before they were looked at. Nothing of them is kept with the chat, so a
+ * chat that is opened again shows the same. Text on both sides of such a
+ * request is one piece again.
+ */
+export function withoutDrafts(parts: readonly ReplyPart[]): readonly ReplyPart[] {
+  if (!parts.some((part) => part.kind === 'tool' && part.draft !== undefined)) {
+    return parts;
+  }
+  let kept: readonly ReplyPart[] = [];
+  for (const part of parts) {
+    if (part.kind === 'text') {
+      kept = withText(kept, part.text);
+    } else if (part.draft === undefined) {
+      kept = [...kept, part];
+    }
+  }
+  return kept;
+}
+
 /** Whether a tool was asked for in a reply. */
 export function usedTools(parts: readonly ReplyPart[]): boolean {
   return parts.some((part) => part.kind === 'tool');
