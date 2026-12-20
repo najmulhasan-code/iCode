@@ -39,7 +39,7 @@ export class ChatTabs {
   /**
    * Opens a new chat in a tab of its own: in the group of the iCode tab
    * opened last, or else beside the editor in front, so a file and the
-   * chats are seen side by side. Each press is one more chat.
+   * chats are seen side by side. Each call is one more chat.
    */
   show(): void {
     // A tab's group is known only once the window has told it: until then

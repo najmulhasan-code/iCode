@@ -29,6 +29,7 @@ interface TestApi {
   deleteChat(key: number): Promise<boolean>;
   stopEngine(): Promise<void>;
   refreshChats(): Promise<void>;
+  sideViewVisible(): boolean;
 }
 
 interface SeenRequest {
@@ -305,8 +306,8 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
-            // The button in the title bar of the editor opens iCode in a tab of
-            // its own, and each press opens one more, for another chat.
+            // A chat opens in a tab of its own only when asked for, and each
+            // time it is asked for opens one more, for another chat.
             const tabsOfChats = (): vscode.Tab[] =>
               vscode.window.tabGroups.all
                 .flatMap((group) => group.tabs)
@@ -318,13 +319,20 @@ export const engineTests: readonly TestCase[] = [
             const chatTabs = (): number => tabsOfChats().length;
             const before = chatTabs();
             // The window tells the extension of its tabs a moment later.
-            await vscode.commands.executeCommand('icode.open');
+            await vscode.commands.executeCommand('icode.newChatInTab');
             await waitFor(() => chatTabs() === before + 1);
-            await vscode.commands.executeCommand('icode.open');
+            await vscode.commands.executeCommand('icode.newChatInTab');
             await waitFor(() => chatTabs() === before + 2);
             await vscode.window.tabGroups.close(tabsOfChats());
             await waitFor(() => chatTabs() === 0);
-            await vscode.commands.executeCommand('icode.chat.focus');
+            // The button in the title bar of the editor brings the panel at
+            // the side into view, also while its side bar is closed, and
+            // opens no tab among the files.
+            await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+            await waitFor(() => !extension.sideViewVisible());
+            await vscode.commands.executeCommand('icode.open');
+            await waitFor(() => extension.sideViewVisible());
+            assert.equal(chatTabs(), 0);
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 

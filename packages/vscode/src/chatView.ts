@@ -27,6 +27,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.#controller = controller;
   }
 
+  /** Whether the view is seen now: its side bar is open and shows it. */
+  get visible(): boolean {
+    return this.#view?.visible ?? false;
+  }
+
   /**
    * Shows on the view's icon how many chats write a reply, so it is seen
    * while the view is hidden, with how many of them wait for the person.
