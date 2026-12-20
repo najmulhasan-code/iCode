@@ -27,6 +27,7 @@ import {
   textOf,
   withText,
   withTool,
+  withoutDrafts,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
 
@@ -220,6 +221,7 @@ function isToolStep(data: {
   readonly parts?: unknown;
   readonly output?: unknown;
   readonly lines?: unknown;
+  readonly written?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
   if (typeof data.id !== 'number' || !isCount(data.call) || typeof data.name !== 'string') {
@@ -234,7 +236,11 @@ function isToolStep(data: {
     );
   }
   if (data.step === 'writing') {
-    return words(data.target) && (data.lines === undefined || isCount(data.lines));
+    return (
+      words(data.target) &&
+      (data.lines === undefined || isCount(data.lines)) &&
+      (data.written === undefined || data.written === true)
+    );
   }
   if (data.step === 'output') {
     return typeof data.output === 'string';
@@ -793,7 +799,9 @@ export class ChatStore {
       data.parts === undefined ? {} : { parts: data.parts };
     // With them, the text is theirs too: a step that never arrived here
     // must not leave the text and the parts of one reply apart.
-    const text = data.parts === undefined ? pending.reply : textOf(data.parts);
+    // Without them no tool was used: a request that was only ever written is not kept.
+    const text =
+      data.parts === undefined ? textOf(withoutDrafts(pending.parts)) : textOf(data.parts);
     const changed: { changes?: ChangesNote } =
       data.changes === undefined ? {} : { changes: data.changes };
     // The extension's own record of the thinking, with every block ended.

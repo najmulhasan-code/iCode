@@ -16,6 +16,21 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
   });
 
+  it('says that a request written whole waits for its turn, and does not run', () => {
+    expect(
+      toolLine(
+        { call: 1, name: 'create_file', target: 'small.txt', lines: 1, draft: 'written' },
+        true,
+      ),
+    ).toEqual({ icon: 'new-file', label: 'Waiting to create small.txt', running: false });
+    expect(
+      toolLine({ call: 1, name: 'run_command', target: 'npm test', draft: 'written' }, true).label,
+    ).toBe('Waiting to run npm test');
+    expect(toolLine({ call: 1, name: 'other', draft: 'written' }, true).label).toBe(
+      'Waiting to run other',
+    );
+  });
+
   it('says how far the content of a file is written while the model writes the request', () => {
     const make = { call: 0, name: 'create_file', target: 'scooter.js' };
     expect(toolLine({ ...make, lines: 240 }, true)).toEqual({

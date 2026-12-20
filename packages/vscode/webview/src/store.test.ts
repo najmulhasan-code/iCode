@@ -598,6 +598,20 @@ describe('the tools of a reply', () => {
     expect(page.state().pending?.reply).toBe('I will look.\n\nIt exports a.');
   });
 
+  it('keep no request that was only ever written once the reply has ended', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('Make a.ts');
+    page.store.receive({ type: 'text', id, text: 'Making ' });
+    page.store.receive({ type: 'tool', id, call: 0, step: 'writing', name: 'create_file' });
+    page.store.receive({ type: 'text', id, text: 'it.' });
+    page.store.receive({ type: 'end', id, stopReason: 'max_tokens' });
+
+    const kept = page.state().entries.at(-1);
+    expect(kept).toMatchObject({ kind: 'reply', text: 'Making it.' });
+    expect(kept).not.toHaveProperty('parts');
+  });
+
   it('take a request while the model writes it, and ignore a count of lines that is none', () => {
     const page = open();
     page.show(1);
@@ -607,10 +621,21 @@ describe('the tools of a reply', () => {
     page.store.receive({ ...writing, target: 'src/a.ts', lines: 12 });
     page.store.receive({ ...writing, target: 'src/a.ts', lines: -1 });
     page.store.receive({ ...writing, target: 7 });
+    page.store.receive({ ...writing, written: 'yes' });
 
     expect(page.state().pending?.parts).toEqual([
-      { kind: 'tool', call: 0, name: 'create_file', target: 'src/a.ts', lines: 12 },
+      {
+        kind: 'tool',
+        call: 0,
+        name: 'create_file',
+        target: 'src/a.ts',
+        lines: 12,
+        draft: 'writing',
+      },
     ]);
+    // Written whole: it waits for its turn.
+    page.store.receive({ ...writing, written: true });
+    expect(page.state().pending?.parts).toMatchObject([{ draft: 'written' }]);
   });
 
   it('ignore steps of another request and steps of a wrong shape', () => {

@@ -1165,6 +1165,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       calls.set(key, calls.size);
       return calls.size - 1;
     };
+    /** The name each request was told by while the model wrote it. */
+    const writing = new Map<string, string>();
     /** Passes on what the model writes and thinks, and the steps of its tools. */
     const onEvent = async (told: LoopEvent): Promise<void> => {
       if (told.type === 'tool-output') {
@@ -1267,19 +1269,35 @@ export async function serve(options: ServerOptions): Promise<void> {
         // A request is told while the model still writes it: that it was
         // begun, then what its input tells so far. Its end is told by the
         // loop, once it is known how the request went.
+        let params: ChatToolParams;
         if (event.step === 'end') {
-          return;
+          // Only a request that was written whole waits for its turn to run,
+          // and only one that was told before can be told as written.
+          const name = writing.get(event.key);
+          if (event.state !== 'valid' || name === undefined) {
+            return;
+          }
+          params = {
+            requestId: request.id,
+            call: callOf(event.key),
+            step: 'writing',
+            name,
+            written: true,
+          };
+        } else {
+          const name = isToolName(event.name) ? event.name : 'unknown';
+          writing.set(event.key, name);
+          const words = event.step === 'input' ? toolWords(event.target) : undefined;
+          const lines = event.step === 'input' && isCount(event.lines) ? event.lines : undefined;
+          params = {
+            requestId: request.id,
+            call: callOf(event.key),
+            step: 'writing',
+            name,
+            ...(words === undefined ? {} : { target: words }),
+            ...(lines === undefined ? {} : { lines }),
+          };
         }
-        const words = event.step === 'input' ? toolWords(event.target) : undefined;
-        const lines = event.step === 'input' && isCount(event.lines) ? event.lines : undefined;
-        const params: ChatToolParams = {
-          requestId: request.id,
-          call: callOf(event.key),
-          step: 'writing',
-          name: isToolName(event.name) ? event.name : 'unknown',
-          ...(words === undefined ? {} : { target: words }),
-          ...(lines === undefined ? {} : { lines }),
-        };
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
       } else {
         // The end of the reply.

@@ -97,6 +97,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       }
       /** The tool requests of the reply being written, by the index the server gives them. */
       const calls = new Map<number, WrittenCall>();
+      /** The request that was begun last. */
+      let newest: WrittenCall | undefined;
       let written = '';
       let servedBy: string | undefined;
       let usage: ModelUsage | undefined;
@@ -249,8 +251,22 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               if (calls.size > MAX_TOOL_REQUESTS) {
                 continue;
               }
+              // Servers write one request after the other: with a new one, the
+              // one before is taken as written, and the last of what its input
+              // tells is told now, not only at the end of the reply.
+              const before = newest?.watch?.whole(newest.rawInput);
+              if (newest !== undefined && before !== undefined) {
+                yield {
+                  type: 'tool',
+                  key: newest.key,
+                  step: 'input',
+                  name: newest.name,
+                  ...before,
+                };
+              }
               call = { key: randomUUID(), name: '', rawInput: '', bytes: 0, started: false };
               calls.set(piece.index, call);
+              newest = call;
             }
             // An id or a name longer than any real one is not kept: what
             // a server sends without end must not be held without end.

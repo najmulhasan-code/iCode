@@ -764,11 +764,11 @@ describe('a command that waits for the person', () => {
     await new Promise((resolve) => setTimeout(resolve, LIVE_OUTPUT_MS * 2));
 
     const steps = client.steps().filter((one) => one.call === 0);
-    // The request is told once while the model writes it, before it starts.
-    expect(steps.map((one) => one.step)).toEqual(['writing', 'start', 'output', 'end']);
+    // The request is told while the model writes it, and as written whole, before it starts.
+    expect(steps.map((one) => one.step)).toEqual(['writing', 'writing', 'start', 'output', 'end']);
     // Two writes close together are told once, as all that was written so far.
-    expect(steps[2]?.output).toBe('one\ntwo\n');
-    expect(steps[3]?.output).toBe('one\ntwo\nthree\n');
+    expect(steps[3]?.output).toBe('one\ntwo\n');
+    expect(steps[4]?.output).toBe('one\ntwo\nthree\n');
     await client.end();
   });
 

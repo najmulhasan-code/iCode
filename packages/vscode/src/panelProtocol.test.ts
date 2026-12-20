@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { type ReplyPart, isKeysNote, textOf, usedTools, withText, withTool } from './panelProtocol';
+import {
+  type ReplyPart,
+  isKeysNote,
+  textOf,
+  usedTools,
+  withText,
+  withTool,
+  withoutDrafts,
+} from './panelProtocol';
 
 const start = { call: 0, step: 'start', name: 'read_file', target: 'a.ts' } as const;
 const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: 'ok' } as const;
@@ -48,10 +56,12 @@ describe('the parts of a reply', () => {
   it('hold a request while the model writes it, and let its count of lines go once it is written', () => {
     const make = { call: 0, name: 'create_file' } as const;
     let parts = withTool([], { ...make, step: 'writing' });
-    expect(parts).toEqual([{ kind: 'tool', ...make }]);
+    expect(parts).toEqual([{ kind: 'tool', ...make, draft: 'writing' }]);
     parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 2 });
     parts = withTool(parts, { ...make, step: 'writing', target: 'game.js', lines: 40 });
-    expect(parts).toEqual([{ kind: 'tool', ...make, target: 'game.js', lines: 40 }]);
+    expect(parts).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', lines: 40, draft: 'writing' },
+    ]);
 
     // Its start tells that it is written: the target stays, the count goes.
     const started = withTool(parts, { ...make, step: 'start', target: 'game.js' });
@@ -74,6 +84,47 @@ describe('the parts of a reply', () => {
     expect(asked).toMatchObject([{ command: { waiting: true } }]);
     expect(asked[0]).not.toHaveProperty('lines');
     expect(withTool(asked, { ...make, step: 'writing', lines: 41 })).toBe(asked);
+  });
+
+  it('hold a request the model wrote whole as written, until it is looked at or run', () => {
+    const make = { call: 0, name: 'create_file' } as const;
+    const writing = withTool([], { ...make, step: 'writing', target: 'game.js', lines: 40 });
+    const written = withTool(writing, { ...make, step: 'writing', written: true });
+    // What was told of it stays.
+    expect(written).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', lines: 40, draft: 'written' },
+    ]);
+    // A step of its writing that comes late does not take it back.
+    expect(withTool(written, { ...make, step: 'writing', lines: 41 })).toBe(written);
+    expect(withTool(written, { ...make, step: 'start', target: 'game.js' })).toEqual([
+      { kind: 'tool', ...make, target: 'game.js' },
+    ]);
+    expect(withTool(written, { ...make, step: 'end', state: 'cancelled' })).toEqual([
+      { kind: 'tool', ...make, target: 'game.js', state: 'cancelled' },
+    ]);
+  });
+
+  it('lose the requests that were only ever written once the reply has ended', () => {
+    const read = { call: 0, name: 'read_file' } as const;
+    const make = { call: 1, name: 'create_file' } as const;
+    const wait = { call: 2, name: 'run_command' } as const;
+    let parts = withText([], 'I look. ');
+    parts = withTool(parts, { ...read, step: 'writing' });
+    parts = withTool(parts, { ...read, step: 'end', state: 'refused' });
+    parts = withText(parts, 'I make ');
+    parts = withTool(parts, { ...make, step: 'writing', target: 'x.txt', lines: 3 });
+    parts = withText(parts, 'it.');
+    parts = withTool(parts, { ...wait, step: 'writing', written: true });
+
+    // A request the engine ended stays, whether it ran or not.
+    expect(withoutDrafts(parts)).toEqual([
+      { kind: 'text', text: 'I look. ' },
+      { kind: 'tool', ...read, state: 'refused' },
+      { kind: 'text', text: 'I make it.' },
+    ]);
+    // Parts without such a request are given as they are.
+    const whole = withTool([], { ...read, step: 'start' });
+    expect(withoutDrafts(whole)).toBe(whole);
   });
 
   it('take a request once: a second start and an end after the end change nothing', () => {

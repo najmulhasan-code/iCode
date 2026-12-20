@@ -178,6 +178,31 @@ describe('the OpenAI-compatible adapter and tools', () => {
     expect(JSON.stringify(steps)).not.toContain('two');
   });
 
+  it('tells the last of what a request wrote once the next request begins', async () => {
+    const api = await standIn([
+      [
+        piece(0, { id: 'call_a', name: 'create_file', args: '{"path":"a.js","con' }),
+        piece(0, { args: 'tent":"one\\ntwo\\nthree\\n"}' }),
+        piece(1, { id: 'call_b', name: 'create_file', args: '{"path":"b.js","con' }),
+        piece(1, { args: 'tent":"one\\n"}' }),
+        finish('tool_calls'),
+      ],
+    ]);
+
+    const events = await ask(api.model, [QUESTION]);
+
+    const steps = events.flatMap((event) => (event.type === 'tool' ? [event] : []));
+    const first = steps[0]?.key;
+    const second = steps.findIndex((step) => step.step === 'start' && step.key !== first);
+    // However often the first was told: the last time is whole, and before the second begins.
+    const last = steps.findLastIndex((step) => step.step === 'input' && step.key === first);
+    expect(steps[last]).toMatchObject({ target: 'a.js', lines: 3 });
+    expect(second).toBeGreaterThan(0);
+    expect(last).toBeLessThan(second);
+    // Each request still ends once.
+    expect(steps.filter((step) => step.step === 'end')).toHaveLength(2);
+  });
+
   it('assembles requests whose pieces arrive mixed, each by its index', async () => {
     const api = await standIn([
       [
