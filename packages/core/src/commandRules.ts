@@ -669,6 +669,10 @@ export function installs(words: CommandWords): boolean {
   if ((name === 'yarn' || name === 'bundle') && rest.every((word) => word.startsWith('-'))) {
     return true;
   }
+  // After these the next word names a script of the project, whatever it is called.
+  if (/^(npm|pnpm|yarn|bun)$/.test(name) && /^(run|run-script|test|t|start)$/.test(rest[0] ?? '')) {
+    return false;
+  }
   return rest.some((word) => commands.has(word));
 }
 
@@ -692,20 +696,8 @@ const ASKED_ANYWHERE = new Set([
   ...['invoke-item', 'send-mailmessage', 'enter-pssession', 'set-executionpolicy'],
 ]);
 
-/**
- * Programs asked about only as the program of a part: as a later word
- * each is too often the name of a script or a plain word.
- */
-const ASKED_FIRST = new Set([
-  ...['net', 'sc', 'http', 'https', 'service', 'az', 'aws', 'helm', 'trash', 'ii'],
-]);
-
 /** Names of the danger list that are too often a plain word, such as a script named `format`. */
 const PLAIN_WORDS = new Set(['format', 'port', 'reg', 'snap']);
-
-/** PowerShell commands that end, remove, fetch, send or start something, by how their names begin. */
-const ASKED_VERBS =
-  /^(remove|stop|clear|uninstall|install|save|invoke|start|register|unregister|restart|disable|send|enter|publish)-[a-z]/;
 
 /** Programs that read files: one that does not count as only looking reads what was not judged. */
 const READING = new Set([
@@ -716,7 +708,7 @@ const READING = new Set([
 
 /** Programs that run code they read: without a file to run they take it from what is piped to them. */
 const INTERPRETERS = new Set([
-  ...['node', 'nodejs', 'python', 'py', 'pypy', 'ruby', 'perl', 'php', 'deno', 'bun', 'tsx'],
+  ...['node', 'nodejs', 'python', 'py', 'pypy', 'ruby', 'perl', 'php', 'tsx'],
   ...['ts-node', 'lua', 'rscript'],
 ]);
 
@@ -733,19 +725,27 @@ const ORDINARY_GIT = new Set([
   ...['branch', 'switch', 'tag', 'worktree', 'checkout'],
 ]);
 
+/** Whether a piece of a word names a place outside the folder, or one on the network. */
+function outside(piece: string, shell: CommandShell): boolean {
+  return (
+    piece.includes('://') ||
+    piece.startsWith('~') ||
+    piece.startsWith('\\') ||
+    // A drive of Windows, a store of PowerShell, or a kind of address: a name, then a colon.
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(piece) ||
+    /(^|[\\/])\.\.([\\/]|$)/.test(piece) ||
+    // In the Windows shell a word that starts with one slash is a switch, unless a folder follows.
+    (shell === 'cmd' ? /^\/[^/\\]*[/\\.]/.test(piece) : piece.startsWith('/'))
+  );
+}
+
 /** Whether a word names a place outside the folder, or one on the network. */
 function reachesOut(word: string, shell: CommandShell): boolean {
-  // The value of an option counts as well: `--config=/etc/x`.
-  return word.split('=').some(
-    (one) =>
-      one.includes('://') ||
-      one.startsWith('~') ||
-      one.startsWith('\\\\') ||
-      /^[a-zA-Z]:[\\/]/.test(one) ||
-      /(^|[\\/])\.\.([\\/]|$)/.test(one) ||
-      // In the Windows shell a word that starts with a slash is a switch.
-      (shell !== 'cmd' && one.startsWith('/')),
-  );
+  // A place may stand after an option in the same word, or among several words in one: `-o/etc/x`, `--out=/etc/x`.
+  return word.split(/[=\s@,;'"]+/).some((piece) => {
+    const value = /^-[a-zA-Z]./.test(piece) ? piece.slice(2) : piece;
+    return outside(piece, shell) || outside(value, shell);
+  });
 }
 
 /** Whether the words after `git` are ordinary work. */
@@ -770,9 +770,9 @@ function ordinaryGit(rest: readonly string[]): boolean {
   if (!ORDINARY_GIT.has(command)) {
     return false;
   }
-  const forced = after.some((word) => /^(-[a-zA-Z]*[fCB][a-zA-Z]*|--force.*)$/.test(word));
-  if (command === 'branch' || command === 'switch' || command === 'worktree') {
-    return !forced && !after.includes('remove');
+  const forced = after.some((word) => /^(-[a-zA-Z]*[fCBM][a-zA-Z]*|--force.*)$/.test(word));
+  if (['branch', 'switch', 'worktree', 'tag'].includes(command)) {
+    return !forced && !after.includes('remove') && !after.includes('prune');
   }
   // Only to begin a branch: any other use may throw away changes to files.
   if (command === 'checkout') {
@@ -793,7 +793,6 @@ function askedFrom(words: CommandWords, start: boolean): boolean {
   }
   return (
     ASKED_ANYWHERE.has(name) ||
-    (start && (ASKED_FIRST.has(name) || ASKED_VERBS.test(name))) ||
     // Programs that run another are looked through from the start alone: every later start is judged here too.
     dangerous(words, !start) ||
     installs(words) ||
@@ -801,45 +800,186 @@ function askedFrom(words: CommandWords, start: boolean): boolean {
   );
 }
 
+/** Programs of everyday work that take no command of their own: they build, check, test or tidy the project. */
+const KNOWN_TOOLS = new Set([
+  ...['tsc', 'eslint', 'prettier', 'biome', 'vitest', 'jest', 'mocha', 'pytest', 'ruff', 'mypy'],
+  ...['black', 'flake8', 'pylint', 'rustfmt', 'gofmt', 'phpunit', 'rspec', 'make', 'ninja'],
+  ...['vite', 'webpack', 'rollup', 'mkdir', 'touch', 'cp', 'mv', 'sleep', 'true', 'which'],
+  ...['where', 'start-sleep', 'invoke-pester'],
+]);
+
+/** The commands of a program that are everyday work, by the program. Any other command of it is asked about. */
+const KNOWN_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(['run', 'run-script', 'test', 't', 'start', 'ls', 'list']),
+  // These also run a script of the project by its name alone.
+  pnpm: new Set([
+    'run',
+    'test',
+    't',
+    'start',
+    'build',
+    'lint',
+    'format',
+    'typecheck',
+    'check',
+    'dev',
+  ]),
+  yarn: new Set(['run', 'test', 'start', 'build', 'lint', 'format', 'typecheck', 'check', 'dev']),
+  bun: new Set(['run', 'test', 'start', 'build', 'lint', 'format', 'typecheck', 'check', 'dev']),
+  cargo: new Set(['build', 'test', 'check', 'fmt', 'clippy', 'run', 'bench', 'doc']),
+  go: new Set(['build', 'test', 'vet', 'fmt', 'run']),
+  dotnet: new Set(['build', 'test', 'run', 'format']),
+  mvn: new Set(['test', 'compile', 'package', 'verify', 'clean']),
+  mvnw: new Set(['test', 'compile', 'package', 'verify', 'clean']),
+  gradle: new Set(['test', 'build', 'check', 'assemble', 'clean']),
+  gradlew: new Set(['test', 'build', 'check', 'assemble', 'clean']),
+  deno: new Set(['test', 'fmt', 'lint', 'check', 'task', 'run']),
+  playwright: new Set(['test']),
+  cypress: new Set(['run']),
+};
+
+/** Programs that take several commands in one line: each must be known. */
+const EVERY_COMMAND = new Set(['mvn', 'mvnw', 'gradle', 'gradlew']);
+
+/** Options that hand a known program another program to run, or make it fetch. */
+const ASKED_OPTIONS = /^-{1,2}(exec|toolexec|config|install-types|eval)\b/i;
+
+/** Names of files that hold keys and passwords. */
+const SECRET =
+  /(^|[\\/])(\.env(\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials(\.json)?)$|\.(pem|key|pfx|p12)$/i;
+
+/** A word a build program takes as plain: a name, a path of the folder, or one of a few options. */
+const BUILD_WORD = /^([A-Za-z0-9_./][A-Za-z0-9_./-]*|-j[0-9]*|-k|-s|-B)$/;
+
+/** Programs that run the command after one word of their own, with nothing fetched for it. */
+const RUNS_THE_REST: Readonly<Record<string, string>> = {
+  pnpm: 'exec',
+  yarn: 'exec',
+  bundle: 'exec',
+  poetry: 'run',
+};
+
+/** Parts of Python that are everyday work when run by `python -m`. */
+const KNOWN_MODULES = new Set(['pytest', 'unittest', 'mypy', 'ruff', 'black', 'flake8', 'pylint']);
+
+/** Options of PowerShell, each with how many words it takes, that change nothing about what is run. */
+const QUIET_OPTIONS: Readonly<Record<string, number>> = {
+  '-noprofile': 1,
+  '-nologo': 1,
+  '-noninteractive': 1,
+  '-executionpolicy': 2,
+  '-file': 1,
+};
+
+/** The most words of a command that are judged one by one: a longer one is asked about. */
+const MOST_WORDS = 400;
+
+/**
+ * Whether the words after a shell name nothing but a script of the folder
+ * to run. A shell given anything else may read its commands from what is
+ * piped to it.
+ */
+function runsScript(name: string, rest: readonly string[]): boolean {
+  if (name === 'cmd') {
+    return false;
+  }
+  let at = 0;
+  if (name === 'pwsh' || name === 'powershell') {
+    for (;;) {
+      const takes = QUIET_OPTIONS[(rest[at] ?? '').toLowerCase()];
+      if (takes === undefined) {
+        break;
+      }
+      at += takes;
+    }
+  }
+  return SCRIPT.test(rest[at] ?? '');
+}
+
 /**
  * Whether a plain command is asked about even where ordinary work runs
- * unasked. It is judged by how it is built more than by its name: every
- * word is taken as the start of a command, also the words inside a word
- * of several, so a program that runs another hides nothing. It asks more
- * often than needed, never less.
+ * unasked. Ordinary work is what is known to be: a program of everyday
+ * work, a script of the folder, or a command of git that loses nothing.
+ * Any program that is not known is asked about, and so is a known one
+ * given a word that deletes, fetches, reaches out of the folder, or
+ * hands it code as text. It asks more often than needed, never less.
  */
 export function alwaysAsked(words: CommandWords, shell: CommandShell = 'posix'): boolean {
+  if (words.length > MOST_WORDS) {
+    return true;
+  }
   // The Windows shell lets these stand before the name of a command.
   const program = (words[0] ?? '').replace(/^[@,;=]+/, '');
   const part = [program, ...words.slice(1)];
-  const name = programName(program).replace(/[0-9.]+$/, '');
+  const rest = part.slice(1);
+  const whole = programName(program);
+  const name = whole.replace(/[0-9.]+$/, '');
   if (MOVING.has(name) || CHANGING.has(name) || program.includes('=') || READING.has(name)) {
     return true;
   }
-  if (part.some((word) => reachesOut(word, shell))) {
-    return true;
+  if (name === 'git') {
+    // What a message says is no command or place: the words of git are judged by its own rules.
+    if (rest.length > 0 && rest.every((word) => TELLING.test(word))) {
+      return false;
+    }
+    const said = rest.filter((word, at) => !/^(-m|--message)$/.test(rest[at - 1] ?? ''));
+    return said.some((word) => reachesOut(word, shell) || SECRET.test(word)) || !ordinaryGit(rest);
   }
-  const given = part.slice(1).filter((word) => !word.startsWith('-'));
-  // A shell runs unasked only a script of the folder, named first.
-  if (SHELLS.has(name) && (name === 'cmd' || !SCRIPT.test(given[0] ?? ''))) {
-    return true;
-  }
-  // Without a file to run, such a program runs what is piped to it.
+  // A lone dash makes a program read what is piped to it. A value given by name may name a program to run.
   if (
-    INTERPRETERS.has(name) &&
-    given.length === 0 &&
-    !(part.length > 1 && part.slice(1).every((word) => TELLING.test(word)))
+    part.some(
+      (word) =>
+        word === '-' ||
+        word.includes('=') ||
+        reachesOut(word, shell) ||
+        SECRET.test(word) ||
+        ASKED_OPTIONS.test(word),
+    )
   ) {
     return true;
   }
-  if (name === 'git') {
-    // What a message says is no command: the words of git are judged by its own rules.
-    return !ordinaryGit(part.slice(1));
+  // The programs that run the rest of the line: the rest is judged.
+  if (rest[0] !== undefined && RUNS_THE_REST[name] === rest[0].toLowerCase()) {
+    return rest.length === 1 || alwaysAsked(rest.slice(1), shell);
+  }
+  let known: boolean;
+  if (SHELLS.has(name)) {
+    known = runsScript(name, rest);
+  } else if (INTERPRETERS.has(name)) {
+    // The file to run comes first: after an option, such a program may run what is piped to it.
+    known =
+      (rest[0] !== undefined && !rest[0].startsWith('-')) ||
+      (rest.length > 0 && rest.every((word) => TELLING.test(word))) ||
+      (name === 'python' && rest[0] === '-m' && KNOWN_MODULES.has(rest[1] ?? ''));
+  } else if (rest.length > 0 && rest.every((word) => TELLING.test(word))) {
+    // Any program asked only to tell of itself.
+    known = true;
+  } else if (Object.hasOwn(KNOWN_COMMANDS, name)) {
+    const commands = KNOWN_COMMANDS[name];
+    // The command comes first: after an option, a word may be that option's value.
+    known = EVERY_COMMAND.has(name)
+      ? rest.length > 0 && rest.every((word) => commands?.has(word.toLowerCase()) ?? false)
+      : (commands?.has((rest[0] ?? '').toLowerCase()) ?? false);
+  } else if (name === 'make' || name === 'ninja') {
+    // Only targets and a few plain options: these programs take rules and programs as text.
+    known = rest.every((word) => BUILD_WORD.test(word));
+  } else if (name === 'cmake') {
+    known = rest[0] === '--build' && rest.slice(1).every((word) => BUILD_WORD.test(word));
+  } else {
+    // A program of the folder itself, named with its place, is the project's own.
+    known = KNOWN_TOOLS.has(whole) || /^\.[\\/]/.test(program);
+  }
+  if (!known) {
+    return true;
   }
   const pieces = part.flatMap((word) =>
     /[\s;|&]/.test(word) ? word.split(/[\s;|&'"()]+/).filter((one) => one !== '') : [word],
   );
-  return pieces.some((_, at) => askedFrom(pieces.slice(at), at === 0));
+  return (
+    pieces.length > MOST_WORDS ||
+    pieces.some((word) => /^(npm|jsr):/.test(word)) ||
+    pieces.some((_, at) => askedFrom(pieces.slice(at), at === 0))
+  );
 }
 
 /** What decides whether a part that only looks counts as such, beside how it is written. */
