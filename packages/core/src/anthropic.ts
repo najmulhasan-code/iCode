@@ -510,6 +510,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                       name: tool.name,
                       description: tool.description,
                       input_schema: tool.inputSchema as Anthropic.Beta.BetaTool.InputSchema,
+                      // The input arrives as the model writes it, so that a long
+                      // one shows how far it is. Without this the API holds it
+                      // back whole. It is checked here once it is complete.
+                      eager_input_streaming: true,
                     })),
                   }),
               messages,

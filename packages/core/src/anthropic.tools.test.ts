@@ -144,8 +144,18 @@ describe('the Anthropic adapter and tools', () => {
     await ask(api.model, [QUESTION]);
 
     expect(api.requests[0]?.tools).toStrictEqual([
-      { name: 'read_file', description: READ.description, input_schema: READ.inputSchema },
-      { name: 'list_files', description: LIST.description, input_schema: LIST.inputSchema },
+      {
+        name: 'read_file',
+        description: READ.description,
+        input_schema: READ.inputSchema,
+        eager_input_streaming: true,
+      },
+      {
+        name: 'list_files',
+        description: LIST.description,
+        input_schema: LIST.inputSchema,
+        eager_input_streaming: true,
+      },
     ]);
   });
 
