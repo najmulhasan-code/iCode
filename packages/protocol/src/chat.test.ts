@@ -574,6 +574,11 @@ describe('a question about a command', () => {
     ['parts that are no list', { ...command, toAllow: 'npm test' }],
     ['a background mark that is not true', { ...command, toAllow: undefined, background: false }],
     ['parts to allow for one that keeps running', { ...command, background: true }],
+    ['a mark of ordinary work that is not true', { ...command, ordinary: false }],
+    [
+      'a mark of ordinary work for one that keeps running',
+      { ...command, toAllow: undefined, background: true, ordinary: true },
+    ],
   ])('is not taken with %s', (_, broken) => {
     expect(isChatCommandApprovalParams({ ...question, command: broken })).toBe(false);
     expect(wholeCommand(broken)).toBeUndefined();
@@ -581,6 +586,22 @@ describe('a question about a command', () => {
 
   it('is copied with nothing but what a command holds', () => {
     expect(wholeCommand({ ...command, more: 'x' })).toStrictEqual(command);
+  });
+
+  it('may be marked as ordinary work, with or without parts to allow', () => {
+    const ordinary = { ...command, ordinary: true };
+    // One of too many parts to be allowed for good is still ordinary work.
+    const whole = {
+      kind: command.kind,
+      command: command.command,
+      root: command.root,
+      ordinary: true,
+    };
+
+    expect(isChatCommandApprovalParams({ ...question, command: ordinary })).toBe(true);
+    expect(wholeCommand(ordinary)).toStrictEqual(ordinary);
+    expect(isChatCommandApprovalParams({ ...question, command: whole, mustAsk: true })).toBe(true);
+    expect(wholeCommand(whole)).toStrictEqual(whole);
   });
 
   it('may keep running, and is then never allowed for good', () => {

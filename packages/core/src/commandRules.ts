@@ -421,7 +421,18 @@ function same(a: CommandWords, b: CommandWords): boolean {
  */
 export type CommandDecision =
   | { readonly decision: 'run' }
-  | { readonly decision: 'ask'; readonly toAllow?: readonly CommandWords[] };
+  | {
+      readonly decision: 'ask';
+      readonly toAllow?: readonly CommandWords[];
+      /**
+       * The command is ordinary work, such as a test or a build: a client
+       * whose person lets work go on unasked may run it without a question.
+       * Not so when it could not be read with certainty, or a part of it is
+       * on the danger list, changes how the rest runs, moves out of the
+       * folder, fetches packages, or is given its code as text.
+       */
+      readonly ordinary: boolean;
+    };
 
 /**
  * Programs whose every use is on the danger list: they delete, change
@@ -564,6 +575,84 @@ export function dangerous(words: CommandWords, nested = false): boolean {
   return commands !== undefined && rest.some((one) => commands.has(one.toLowerCase()));
 }
 
+/** Programs that fetch and set up packages for a whole system: every use is asked about. */
+const SYSTEM_INSTALLERS = new Set([
+  ...['brew', 'apt', 'apt-get', 'dnf', 'yum', 'pacman', 'zypper', 'apk', 'snap', 'flatpak'],
+  ...['choco', 'winget', 'scoop', 'port', 'nix-env', 'install-module', 'install-package'],
+  // These fetch a program and run it at once.
+  ...['npx', 'pnpx', 'bunx', 'uvx', 'pipx'],
+]);
+
+/** Commands of a program that fetch packages, by the program. */
+const INSTALLING: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(['install', 'i', 'add', 'ci', 'update', 'upgrade', 'exec', 'x', 'create', 'init']),
+  pnpm: new Set(['install', 'i', 'add', 'update', 'up', 'dlx', 'create']),
+  yarn: new Set(['install', 'add', 'up', 'upgrade', 'dlx', 'create']),
+  bun: new Set(['install', 'i', 'add', 'update', 'x', 'create']),
+  pip: new Set(['install', 'download']),
+  pip3: new Set(['install', 'download']),
+  uv: new Set(['add', 'sync', 'pip', 'tool']),
+  poetry: new Set(['install', 'add', 'update']),
+  cargo: new Set(['install', 'add', 'update']),
+  go: new Set(['install', 'get']),
+  gem: new Set(['install', 'update']),
+  bundle: new Set(['install', 'update', 'add']),
+  composer: new Set(['install', 'require', 'update']),
+  dotnet: new Set(['add', 'restore', 'tool']),
+  deno: new Set(['install', 'add']),
+};
+
+/** Options that hand a program its code as text, by the program. */
+const CODE_AS_TEXT: Readonly<Record<string, RegExp>> = {
+  node: /^(-[a-z]*[ep]|--eval|--print)$/,
+  bun: /^(-e|--eval|-p|--print)$/,
+  python: /^-[a-zA-Z]*c$/,
+  python3: /^-[a-zA-Z]*c$/,
+  py: /^-[a-zA-Z]*c$/,
+  ruby: /^-[a-zA-Z]*e$/,
+  perl: /^-[a-zA-Z]*[eE]$/,
+  php: /^-r$/,
+  deno: /^eval$/,
+};
+
+/** Whether a plain command fetches packages: what they bring runs code that was never looked at. */
+export function installs(words: CommandWords): boolean {
+  const name = programName(words[0] ?? '');
+  const rest = words.slice(1).map((word) => word.toLowerCase());
+  if (SYSTEM_INSTALLERS.has(name)) {
+    return true;
+  }
+  // `python -m pip install` is pip under another name.
+  if (/^(python[0-9.]*|py)$/.test(name) && rest.includes('pip')) {
+    return true;
+  }
+  const commands = Object.hasOwn(INSTALLING, name) ? INSTALLING[name] : undefined;
+  return commands !== undefined && rest.some((word) => commands.has(word));
+}
+
+/** Whether a plain command is given its code as text, which cannot be read here. */
+export function codeAsText(words: CommandWords): boolean {
+  const name = programName(words[0] ?? '').replace(/[0-9.]+$/, '');
+  const option = Object.hasOwn(CODE_AS_TEXT, name) ? CODE_AS_TEXT[name] : undefined;
+  return option !== undefined && words.slice(1).some((word) => option.test(word));
+}
+
+/**
+ * Whether a plain command is asked about even where ordinary work runs
+ * unasked: it is on the danger list, fetches packages, or is given its
+ * code as text, also behind a program that runs the command after it.
+ */
+export function alwaysAsked(words: CommandWords): boolean {
+  const unseen = (part: CommandWords): boolean => installs(part) || codeAsText(part);
+  if (dangerous(words) || unseen(words)) {
+    return true;
+  }
+  const rest = words.slice(1);
+  return (
+    RUN_ANOTHER.has(programName(words[0] ?? '')) && rest.some((_, at) => unseen(rest.slice(at)))
+  );
+}
+
 /** What decides whether a part that only looks counts as such, beside how it is written. */
 export interface LookingLimits {
   /** Whether a path, as a part gives it, may be read. */
@@ -585,14 +674,23 @@ export function decideCommand(
 ): CommandDecision {
   const parts = commandParts(command, shell);
   if (parts === undefined) {
-    return { decision: 'ask' };
+    return { decision: 'ask', ordinary: false };
   }
   const read = pathsLookedAt(parts, shell, limits.programs);
   const toAllow: CommandWords[] = [];
   let looking = true;
+  let ordinary = true;
   for (const [at, part] of parts.entries()) {
     const looks = read[at]?.every(limits.readable) ?? false;
     looking &&= looks;
+    ordinary &&=
+      looks ||
+      !(
+        MOVING.has(first(part)) ||
+        CHANGING.has(first(part)) ||
+        (part[0] ?? '').includes('=') ||
+        alwaysAsked(part)
+      );
     const known = looks || allowed.some((rule) => same(rule, part));
     if (!known && !toAllow.some((other) => same(other, part))) {
       toAllow.push(part);
@@ -601,14 +699,14 @@ export function decideCommand(
   // What the person allowed, they allowed for the folder of the project:
   // after a move, only a command that looks runs without a question.
   if (!looking && parts.some((part) => MOVING.has(first(part)))) {
-    return { decision: 'ask' };
+    return { decision: 'ask', ordinary };
   }
   // A part on the danger list is asked about even when the person's list holds it.
   if (
     parts.some((part) => dangerous(part)) ||
     toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))
   ) {
-    return { decision: 'ask' };
+    return { decision: 'ask', ordinary };
   }
-  return toAllow.length === 0 ? { decision: 'run' } : { decision: 'ask', toAllow };
+  return toAllow.length === 0 ? { decision: 'run' } : { decision: 'ask', toAllow, ordinary };
 }

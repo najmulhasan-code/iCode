@@ -130,10 +130,11 @@ describe('the list as the settings hold it', () => {
 });
 
 describe('the decisions about the commands of a turn', () => {
-  function decisions(list: string[][] = []) {
+  function decisions(list: string[][] = [], unasked = false) {
     const shown: { answer: (answer: unknown) => void; taken: number }[] = [];
     const made = new TurnCommandDecisions({
       allowed: () => list,
+      unasked: () => unasked,
       allow: (_root, parts) => {
         list.push(...parts.map((part) => [...part]));
       },
@@ -147,6 +148,42 @@ describe('the decisions about the commands of a turn', () => {
     });
     return { made, shown, list };
   }
+
+  it('run ordinary work without a question while the person lets work go on unasked', async () => {
+    const ordinary = (toAllow: string[][] | undefined) => {
+      const asked = question(toAllow);
+      return { ...asked, command: { ...asked.command, ordinary: true as const } };
+    };
+    const { made, shown } = decisions([], true);
+
+    expect(await made.decide(ordinary([['npm', 'test']]))).toBe('accept');
+    // Also one of too many parts to be allowed for good.
+    expect(await made.decide(ordinary(undefined))).toBe('accept');
+    expect(shown).toHaveLength(0);
+
+    // Not one the engine did not mark, and not one that keeps running.
+    const plain = made.decide(question([['npm', 'install']]));
+    const running = ordinary(undefined);
+    const kept = made.decide({
+      ...running,
+      command: { ...running.command, background: true as const },
+    });
+    expect(shown).toHaveLength(2);
+    shown[0]?.answer('refuse');
+    shown[1]?.answer('refuse');
+    expect(await plain).toBe('refuse');
+    expect(await kept).toBe('refuse');
+  });
+
+  it('ask about ordinary work while the person wants to be asked', async () => {
+    const { made, shown } = decisions([], false);
+    const asked = question([['npm', 'test']]);
+    const decided = made.decide({ ...asked, command: { ...asked.command, ordinary: true } });
+
+    expect(shown).toHaveLength(1);
+    shown[0]?.answer('accept');
+    expect(await decided).toBe('accept');
+  });
 
   it('take the first answer only', async () => {
     const { made, shown } = decisions();

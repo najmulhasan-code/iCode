@@ -498,6 +498,14 @@ export interface ProposedCommand {
    * `toAllow` is then left out, and a client never accepts it for them.
    */
   readonly background?: true;
+  /**
+   * The command is ordinary work, such as a test or a build: it was read
+   * with certainty, and no part of it is on the danger list, changes where
+   * or how the other parts run, fetches packages, or is given its code as
+   * text. A client whose person chose that work goes on unasked may accept
+   * it without a question. Never set with `background`.
+   */
+  readonly ordinary?: true;
 }
 
 /**
@@ -511,7 +519,9 @@ export interface ProposedCommand {
  * the list of commands the person allowed for this folder. That list is
  * the person's own and the client keeps it: never in a setting of the
  * workspace, which a project they open could carry. An answer of "always"
- * adds the parts of `toAllow` to it.
+ * adds the parts of `toAllow` to it. A command marked `ordinary` the
+ * client may also accept without asking while the person has chosen that
+ * work goes on unasked, whatever `mustAsk` says.
  */
 export interface ChatCommandApprovalParams {
   readonly requestId: RequestId;
@@ -860,7 +870,9 @@ export function isProposedCommand(value: unknown): value is ProposedCommand {
       (Array.isArray(value.toAllow) &&
         value.toAllow.length <= MAX_COMMAND_PARTS &&
         value.toAllow.every(isCommandPart))) &&
-    (value.background === undefined || (value.background === true && value.toAllow === undefined))
+    (value.background === undefined ||
+      (value.background === true && value.toAllow === undefined)) &&
+    (value.ordinary === undefined || (value.ordinary === true && value.background === undefined))
   );
 }
 
@@ -878,6 +890,7 @@ export function wholeCommand(value: unknown): ProposedCommand | undefined {
     root: value.root,
     ...(value.toAllow === undefined ? {} : { toAllow: value.toAllow.map((part) => [...part]) }),
     ...(value.background === true ? { background: true } : {}),
+    ...(value.ordinary === true ? { ordinary: true } : {}),
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedCommand(command) ? command : undefined;
