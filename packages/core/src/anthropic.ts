@@ -35,6 +35,7 @@ import {
   unpairedTools,
 } from './tools.js';
 import { kindForStatus } from './modelErrors.js';
+import { InputWatch } from './toolInputProgress.js';
 
 export interface AnthropicModelOptions {
   readonly apiKey: string;
@@ -551,6 +552,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                   name: event.content_block.name,
                   rawInput: '',
                   whole: false,
+                  watch: new InputWatch(event.content_block.name),
                 };
                 calls.set(event.index, call);
                 // More requests than are run at once are kept: each is a
@@ -587,6 +589,17 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                     );
                   }
                   call.rawInput += event.delta.partial_json;
+                  // What the request works on, and how far its content is written.
+                  const progress = call.watch.grown(call.rawInput);
+                  if (progress !== undefined) {
+                    yield {
+                      type: 'tool',
+                      key: call.key,
+                      step: 'input',
+                      name: call.name,
+                      ...progress,
+                    };
+                  }
                 }
               } else if (
                 event.delta.type === 'thinking_delta' &&
@@ -609,6 +622,17 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               const call = calls.get(event.index);
               if (call !== undefined) {
                 call.whole = true;
+                // The last of what its input tells, so the count of lines ends right.
+                const progress = call.watch.whole(call.rawInput);
+                if (progress !== undefined) {
+                  yield {
+                    type: 'tool',
+                    key: call.key,
+                    step: 'input',
+                    name: call.name,
+                    ...progress,
+                  };
+                }
                 yield {
                   type: 'tool',
                   key: call.key,
@@ -725,6 +749,8 @@ interface WrittenCall {
   rawInput: string;
   /** Whether the model finished writing it. */
   whole: boolean;
+  /** Says when its growing input has something new to tell. */
+  readonly watch: InputWatch;
 }
 
 /** A tool request as far as it was written. */

@@ -194,6 +194,22 @@ export type ModelEvent =
       /** The tool asked for, as far as the model has named it. */
       readonly name: string;
     }
+  /**
+   * The input of a request has grown, where the provider sends it piece by
+   * piece: what can be told of it so far, for the person, and never the
+   * input itself. Between the start and the end of its request, a few
+   * times a second at most.
+   */
+  | {
+      readonly type: 'tool';
+      readonly key: string;
+      readonly step: 'input';
+      readonly name: string;
+      /** What the request will work on, once the model has written it whole. */
+      readonly target?: string;
+      /** How many lines of a file's content the model has written so far. */
+      readonly lines?: number;
+    }
   | {
       readonly type: 'tool';
       readonly key: string;

@@ -148,6 +148,36 @@ describe('the OpenAI-compatible adapter and tools', () => {
     expect(events.at(-1)).toStrictEqual({ type: 'end', reason: 'end', model: 'stand-in' });
   });
 
+  it('tells how far the content of a file is written, the last of it before the end of its request', async () => {
+    const api = await standIn([
+      [
+        piece(0, { id: 'call_a', name: 'create_file', args: '{"path":"game.js","con' }),
+        piece(0, { args: 'tent":"one\\ntwo' }),
+        piece(0, { args: '\\nthree\\n"}' }),
+        finish('tool_calls'),
+      ],
+    ]);
+
+    const events = await ask(api.model, [QUESTION]);
+
+    const steps = events.flatMap((event) => (event.type === 'tool' ? [event] : []));
+    expect(steps.at(0)?.step).toBe('start');
+    expect(steps.at(-1)?.step).toBe('end');
+    // How often it is told depends on the time the pieces take: once or more.
+    const told = steps.flatMap((step) => (step.step === 'input' ? [step] : []));
+    expect(told.length).toBeGreaterThanOrEqual(1);
+    expect(told.at(-1)).toStrictEqual({
+      type: 'tool',
+      key: steps[0]?.key,
+      step: 'input',
+      name: 'create_file',
+      target: 'game.js',
+      lines: 3,
+    });
+    // Nothing of the content is in what is told.
+    expect(JSON.stringify(steps)).not.toContain('two');
+  });
+
   it('assembles requests whose pieces arrive mixed, each by its index', async () => {
     const api = await standIn([
       [
@@ -165,7 +195,9 @@ describe('the OpenAI-compatible adapter and tools', () => {
 
     expect(
       events.map((event) => (event.type === 'tool' ? `${event.type} ${event.step}` : event.type)),
-    ).toEqual(['text', 'tool start', 'tool start', 'tool end', 'tool end', 'end']);
+    ).toEqual(['text', 'tool start', 'tool start', 'tool input', 'tool end', 'tool end', 'end']);
+    // What a request works on is told once it is written, before its end.
+    expect(events[3]).toMatchObject({ step: 'input', name: 'read_file', target: 'a.ts' });
     expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'tool_use' });
     const parts = partsOf(events);
     expect(parts[0]).toStrictEqual({ kind: 'text', text: 'I will look.' });

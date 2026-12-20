@@ -29,6 +29,7 @@ import {
   toolCallIds,
   writtenRequest,
 } from './openai.js';
+import { InputWatch } from './toolInputProgress.js';
 import { MAX_TOOL_INPUT_BYTES, MAX_TOOL_REQUESTS, unpairedTools } from './tools.js';
 
 export interface OpenAIResponsesModelOptions {
@@ -243,6 +244,7 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
                   rawInput: '',
                   bytes: 0,
                   started: name !== '',
+                  ...(name === '' ? {} : { watch: new InputWatch(name) }),
                   ...(typeof id === 'string' && id !== '' && id.length <= MAX_ID_LENGTH
                     ? { providerId: id }
                     : {}),
@@ -259,6 +261,17 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
                 call.bytes += Buffer.byteLength(loose.delta);
                 if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
                   call.rawInput += loose.delta;
+                }
+                // What the request works on, and how far its content is written.
+                const progress = call.watch?.grown(call.rawInput);
+                if (progress !== undefined) {
+                  yield {
+                    type: 'tool',
+                    key: call.key,
+                    step: 'input',
+                    name: call.name,
+                    ...progress,
+                  };
                 }
               }
               break;
@@ -370,6 +383,11 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         // A request whose name never came is told now, with no name.
         if (!call.started) {
           yield { type: 'tool', key: call.key, step: 'start', name: call.name };
+        }
+        // The last of what its input tells, so the count of lines ends right.
+        const progress = call.watch?.whole(call.rawInput);
+        if (progress !== undefined) {
+          yield { type: 'tool', key: call.key, step: 'input', name: call.name, ...progress };
         }
         yield {
           type: 'tool',

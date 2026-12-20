@@ -214,6 +214,38 @@ describe('the OpenAI Responses adapter', () => {
     ]);
   });
 
+  it('tells how far the content of a file is written, the last of it before the end of its request', async () => {
+    const api = await standIn((response) => {
+      send(response, [
+        ...call(0, 'call_1', 'create_file', [
+          '{"path":"game.js","con',
+          'tent":"one\\ntwo',
+          '\\nthree\\n"}',
+        ]),
+        completed,
+      ]);
+    });
+
+    const events = await ask(modelFor(api.url), [QUESTION]);
+
+    const steps = events.flatMap((event) => (event.type === 'tool' ? [event] : []));
+    expect(steps.at(0)?.step).toBe('start');
+    expect(steps.at(-1)?.step).toBe('end');
+    // How often it is told depends on the time the pieces take: once or more.
+    const told = steps.flatMap((step) => (step.step === 'input' ? [step] : []));
+    expect(told.length).toBeGreaterThanOrEqual(1);
+    expect(told.at(-1)).toStrictEqual({
+      type: 'tool',
+      key: steps[0]?.key,
+      step: 'input',
+      name: 'create_file',
+      target: 'game.js',
+      lines: 3,
+    });
+    // Nothing of the content is in what is told.
+    expect(JSON.stringify(steps)).not.toContain('two');
+  });
+
   it('sends the thinking back before what it led to, each request and result naming the other, to the same model only', async () => {
     const api = await standIn((response, _request, count) => {
       send(

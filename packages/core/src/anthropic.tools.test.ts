@@ -172,9 +172,17 @@ describe('the Anthropic adapter and tools', () => {
     const started = events.find((event) => event.type === 'tool' && event.step === 'start');
     expect(started).toMatchObject({ name: 'read_file' });
     const key = started?.type === 'tool' ? started.key : '';
-    expect(events.map((event) => event.type)).toEqual(['text', 'tool', 'tool', 'end']);
-    expect(events[2]).toStrictEqual({ type: 'tool', key, step: 'end', state: 'valid' });
-    expect(events[3]).toMatchObject({ type: 'end', reason: 'tool_use' });
+    expect(events.map((event) => event.type)).toEqual(['text', 'tool', 'tool', 'tool', 'end']);
+    // What the request works on is told once it is written, before its end.
+    expect(events[2]).toStrictEqual({
+      type: 'tool',
+      key,
+      step: 'input',
+      name: 'read_file',
+      target: 'a.ts',
+    });
+    expect(events[3]).toStrictEqual({ type: 'tool', key, step: 'end', state: 'valid' });
+    expect(events[4]).toMatchObject({ type: 'end', reason: 'tool_use' });
     const parts = partsOf(events);
     expect(parts.map((part) => part.kind)).toEqual(['text', 'tool-request']);
     expect(toolRequestsOf(parts)).toStrictEqual([
@@ -189,6 +197,39 @@ describe('the Anthropic adapter and tools', () => {
     ]);
     // The provider's own block is kept, to go back unchanged.
     expect(sourceOf(parts[1])?.block).toMatchObject({ type: 'tool_use', id: 'toolu_1' });
+  });
+
+  it('tells how far the content of a file is written, the last of it before the end of its request', async () => {
+    const api = await standIn([
+      [
+        START,
+        ...tool(0, 'toolu_1', 'create_file', [
+          '{"path":"game.js","con',
+          'tent":"one\\ntwo',
+          '\\nthree\\n"}',
+        ]),
+        ...ending('tool_use'),
+      ],
+    ]);
+
+    const events = await ask(api.model, [QUESTION]);
+
+    const steps = events.flatMap((event) => (event.type === 'tool' ? [event] : []));
+    expect(steps.at(0)?.step).toBe('start');
+    expect(steps.at(-1)?.step).toBe('end');
+    // How often it is told depends on the time the pieces take: once or more.
+    const told = steps.flatMap((step) => (step.step === 'input' ? [step] : []));
+    expect(told.length).toBeGreaterThanOrEqual(1);
+    expect(told.at(-1)).toStrictEqual({
+      type: 'tool',
+      key: steps[0]?.key,
+      step: 'input',
+      name: 'create_file',
+      target: 'game.js',
+      lines: 3,
+    });
+    // Nothing of the content is in what is told.
+    expect(JSON.stringify(steps)).not.toContain('two');
   });
 
   it('gives each of several requests of one reply a key of its own', async () => {
