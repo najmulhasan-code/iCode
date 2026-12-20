@@ -17,7 +17,6 @@ import {
   type ChangeAnswer,
   type ChangeMode,
   type ChangeNote,
-  type CommandAnswer,
   type CommandNote,
   type ChangesNote,
   type DiscardQuestion,
@@ -50,7 +49,7 @@ import { CopyButton } from './copy';
 import { type LinePiece, diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import type { ChatState, ChatStore, PendingThinking } from './store';
+import { type ChatState, type ChatStore, type PendingThinking, askedCommand } from './store';
 import {
   composerTakesFocus,
   endNote,
@@ -615,8 +614,24 @@ function waitsForAnswer(item: StretchItem): boolean {
 /** What the status line says while a request waits for the person, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const items: StretchItem[] = parts.filter((part) => part.kind === 'tool');
+  const call = askedCommand(parts);
+  const asked = items.find((item) => item.kind === 'tool' && item.call === call);
+  if (asked?.kind === 'tool' && asked.command !== undefined) {
+    // The question as it stands in the chat, with the command it is about.
+    return `${COMMAND_QUESTION} ${asked.command.command} ${COMMAND_HINT}`;
+  }
   return items.some(waitsForAnswer) ? liveWords(items, '') : undefined;
 }
+
+/** What iCode asks before it runs a command the person must allow. */
+const COMMAND_QUESTION = 'Can I run this command?';
+
+/** What the person should know of a command that does not end with the reply. */
+const BACKGROUND_HINT =
+  'It keeps running after this reply, until it is stopped or this chat is closed.';
+
+/** How the person answers it: with a message, and only a plain yes runs it. */
+const COMMAND_HINT = 'Type yes to run it. Anything else, and I will not run it.';
 
 /**
  * One stretch of work: one row that opens onto its steps. While it is at
@@ -625,7 +640,9 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
  * steps show under the row, each on its own line as it happens, and once
  * it is over they fold into the row. A question is always shown under the
  * row, whatever is folded, and once it is answered the focus goes to the
- * row. A stretch with nothing to open is plain text.
+ * row. A command is asked about in words, one at a time, and the message
+ * the person answered with stays under its question. A stretch with nothing
+ * to open is plain text.
  */
 function Stretch({
   items,
@@ -639,7 +656,7 @@ function Stretch({
   stopped: boolean;
   /** Requests whose failure opens them, and this stretch, once the reply has ended. */
   failedAtEnd: ReadonlySet<number>;
-  onDecide: (call: number, answer: ChangeAnswer | CommandAnswer) => void;
+  onDecide: (call: number, answer: ChangeAnswer) => void;
 }): ReactNode {
   const opensAtEnd = items.some((item) => item.kind === 'tool' && failedAtEnd.has(item.call));
   // The steps the person opened or closed; the others follow `failedAtEnd`.
@@ -650,6 +667,8 @@ function Stretch({
   const atWork = startedAt !== undefined;
   const questions = atWork ? items.filter(waitsForAnswer) : [];
   const asking = questions.length > 0;
+  // One command is asked about at a time: the oldest that waits.
+  const asked = questions.find((item) => item.kind === 'tool' && item.command?.waiting === true);
   // Once the person has opened or closed it, it stays as they left it.
   // Until then the steps show while the stretch is at work, so the work is
   // seen as it happens, and a failure opens them at the end of the reply.
@@ -766,9 +785,27 @@ function Stretch({
                 ),
           )}
       </div>
+      {items.map(
+        (item) =>
+          item.kind === 'tool' &&
+          item.command?.said !== undefined && (
+            <Fragment key={`answered ${String(item.call)}`}>
+              <CommandQuestion command={item.command.command} />
+              <UserMessage text={item.command.said} />
+            </Fragment>
+          ),
+      )}
+      {asked?.kind === 'tool' && asked.command !== undefined && (
+        <CommandQuestion
+          command={asked.command.command}
+          background={asked.command.background === true}
+          waiting
+        />
+      )}
       {questions.map(
         (item) =>
-          item.kind === 'tool' && (
+          item.kind === 'tool' &&
+          item.change?.waiting === true && (
             <ToolStepLine
               key={`asks ${String(item.call)}`}
               note={item}
@@ -803,7 +840,7 @@ function ToolStepLine({
   live: boolean;
   open?: boolean;
   onToggle?: () => void;
-  onDecide: (answer: ChangeAnswer | CommandAnswer) => void;
+  onDecide: (answer: ChangeAnswer) => void;
 }): ReactNode {
   const line = toolLine(note, live);
   const asking =
@@ -863,9 +900,7 @@ function ToolStepLine({
       )}
       {/* Always in the page, so the line names a part that exists. */}
       <div id={body} className="flex flex-col gap-1">
-        {shown && note.command !== undefined && (
-          <Command note={note.command} asking={asking} onDecide={onDecide} />
-        )}
+        {shown && note.command !== undefined && <Command note={note.command} />}
         {shown && note.change !== undefined && (
           <Change note={note.change} asking={asking} onDecide={onDecide} />
         )}
@@ -1075,18 +1110,9 @@ function Output({ text }: { text: string }): ReactNode {
 
 /**
  * The command a tool request would run, whole, with every character that
- * would not be seen named by its number. While the person is asked about
- * it, its answers are under it. Its step's line opens and closes it.
+ * would not be seen named by its number. Its step's line opens and closes it.
  */
-function Command({
-  note,
-  asking,
-  onDecide,
-}: {
-  note: CommandNote;
-  asking: boolean;
-  onDecide: (answer: CommandAnswer) => void;
-}): ReactNode {
+function Command({ note }: { note: CommandNote }): ReactNode {
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
       <div className="diff" role="group" aria-label="Command">
@@ -1094,61 +1120,38 @@ function Command({
           <Pieces pieces={linePieces(note.command)} />
         </div>
       </div>
-      {asking && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AnswerButton
-            word="Run"
-            about="Run this command once"
-            icon="play"
-            primary
-            onClick={() => {
-              onDecide('accept');
-            }}
-          />
-          {note.always && (
-            <AnswerButton
-              word="Always allow"
-              about="Run it now, and from now on run the commands listed below without asking in this project"
-              icon="check-all"
-              onClick={() => {
-                onDecide('always');
-              }}
-            />
-          )}
-          <AnswerButton
-            word="Don't run"
-            about="Do not run this command"
-            icon="close"
-            onClick={() => {
-              onDecide('refuse');
-            }}
-          />
-          {note.background === true ? (
-            <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-              It keeps running after this reply, until it is stopped or this chat is closed. iCode
-              asks about such a command every time.
-            </div>
-          ) : (
-            !note.always && (
-              <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-                iCode asks about this command every time.
-              </div>
-            )
-          )}
-          {note.always && note.parts !== undefined && (
-            <div className="basis-full text-[var(--vscode-descriptionForeground)]">
-              <div>
-                Always allow runs it now, and from now on runs these exact commands without asking
-                in this project:
-              </div>
-              {note.parts.map((part, index) => (
-                <div key={index} className="font-mono whitespace-pre-wrap" dir="ltr">
-                  {part}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+    </div>
+  );
+}
+
+/**
+ * iCode asks the person whether it may run a command: the question in its
+ * own words, the whole command on a line under it, and, while it waits, how
+ * to answer. The person answers with a message. It is drawn by the page
+ * itself, never from text of the model.
+ */
+function CommandQuestion({
+  command,
+  background = false,
+  waiting = false,
+}: {
+  command: string;
+  /** The command keeps running after the reply. */
+  background?: boolean;
+  /** The person has not answered yet. */
+  waiting?: boolean;
+}): ReactNode {
+  return (
+    <div className="command-question flex flex-col gap-1">
+      <p>{COMMAND_QUESTION}</p>
+      <div className="command-text" dir="ltr" tabIndex={0} role="group" aria-label="Command">
+        <Pieces pieces={linePieces(command)} />
+      </div>
+      {waiting && (
+        <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">
+          {background && `${BACKGROUND_HINT} `}
+          {COMMAND_HINT}
+        </p>
       )}
     </div>
   );
@@ -2484,7 +2487,9 @@ function ModelList({
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
-  const canSend = !working && state.chatKey !== null && state.draft.trim() !== '';
+  // While the reply asks about a command, a message is the answer to it.
+  const asking = state.pending !== null && askedCommand(state.pending.parts) !== undefined;
+  const canSend = (!working || asking) && state.chatKey !== null && state.draft.trim() !== '';
   // The text area grows with its text, up to a limit, then scrolls.
   useLayoutEffect(() => {
     const element = input.current;
@@ -2510,7 +2515,11 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       input.current?.focus();
     }
   }, [state.replyEnded]);
-  const placeholder = state.entries.length === 0 ? 'What should iCode do?' : 'Reply to iCode';
+  const placeholder = asking
+    ? 'Answer iCode'
+    : state.entries.length === 0
+      ? 'What should iCode do?'
+      : 'Reply to iCode';
   const [sheet, setSheet] = useState<'mode' | 'effort' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
   const effortButton = useRef<HTMLButtonElement>(null);
@@ -2714,7 +2723,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           )}
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
-          {working ? (
+          {working && (
             // The two buttons are separate elements. Otherwise the Stop button
             // that has the focus would become the Send button and keep it,
             // and the next key press would send what is typed.
@@ -2732,7 +2741,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             >
               <Icon name="primitive-square" />
             </button>
-          ) : (
+          )}
+          {/* While the reply asks about a command, the answer is sent beside Stop. */}
+          {(!working || asking) && (
             <button
               key="send"
               type="submit"

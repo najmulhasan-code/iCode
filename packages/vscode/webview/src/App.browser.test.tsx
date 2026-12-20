@@ -250,8 +250,8 @@ describe('a stretch of work', () => {
       always: false,
     });
 
-    // The question shows with its answers, and what was done before it keeps its line.
-    await expect.element(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
+    // The question shows in words, and what was done before it keeps its line.
+    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
     // The row does not take the words of the question.
     await expect
@@ -1715,98 +1715,93 @@ describe('a question about a command', () => {
     parts: ['npm ci', 'npm test'],
   });
 
-  it('names its answers in words, with their longer meaning on hover', async () => {
+  it('is asked in words with the whole command under it, and has no buttons', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
+    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
     await expect
-      .element(page.getByRole('button', { name: 'Run', exact: true }))
-      .toHaveAttribute('title', 'Run this command once');
-    await expect
-      .element(page.getByRole('button', { name: 'Always allow' }))
-      .toHaveAttribute(
-        'title',
-        'Run it now, and from now on run the commands listed below without asking in this project',
-      );
-    await expect
-      .element(page.getByRole('button', { name: "Don't run" }))
-      .toHaveAttribute('title', 'Do not run this command');
-  });
-
-  it('says what always allowing does, and lists the commands it adds', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Run the tests');
-    store.receive({ type: 'tool', id, ...allowable });
-
+      .element(page.getByRole('group', { name: 'Command' }))
+      .toHaveTextContent('npm ci && npm test');
     await expect
       .element(
-        page.getByText(/^Always allow runs it now, and from now on runs these exact commands/),
+        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
+          exact: true,
+        }),
       )
       .toBeVisible();
-    await expect.element(page.getByText('npm ci', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('npm test', { exact: true })).toBeVisible();
-  });
-
-  it.each([
-    ['Run', 'accept'],
-    ['Always allow', 'always'],
-    ["Don't run", 'refuse'],
-  ])('sends what %s answers', async (word, answer) => {
-    const { ask, store, posted } = await open();
-    const id = await ask('Run the tests');
-    const since = posted.length;
-    store.receive({ type: 'tool', id, ...allowable });
-    await page.getByRole('button', { name: word, exact: true }).click();
-
-    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer }]);
-  });
-
-  it('is reached with Tab under its folded stretch, and gives the focus to that stretch once answered', async () => {
-    const { ask, store, posted } = await open();
-    const id = await ask('Run the tests');
-    const since = posted.length;
-    store.receive({ type: 'tool', id, ...allowable });
-    // Nothing was done before the question, so the row has no steps to show yet.
-    const row = page.getByRole('button', { name: 'Waiting for your answer' });
-    const run = page.getByRole('button', { name: 'Run', exact: true });
-    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
-    await focus(row);
-    // Past the command's text, which can be scrolled with the keyboard.
-    for (let press = 0; press < 3 && document.activeElement !== run.element(); press += 1) {
-      await userEvent.tab();
+    // The only buttons while it waits are those of the page itself.
+    const question = document.querySelector('.command-question');
+    expect(question?.querySelectorAll('button')).toHaveLength(0);
+    for (const name of ['Run', 'Always allow', "Don't run"]) {
+      expect(page.getByRole('button', { name, exact: true }).elements()).toHaveLength(0);
     }
-    await expect.element(run).toHaveFocus();
+    // The reply can still be stopped while the question waits.
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  });
+
+  it('is answered by the message the person sends while it waits, which is shown as theirs', async () => {
+    const { ask, store, posted, sends, box } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'tool', id, ...allowable });
+    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    const since = posted.length;
+
+    await box.fill('yes');
     await userEvent.keyboard('{Enter}');
 
-    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer: 'accept' }]);
-    await expect.element(row).toHaveFocus();
+    expect(sent(posted, since).filter((one) => (one as PageMessage).type === 'answer')).toEqual([
+      { type: 'answer', id, chat: 1, call: 0, text: 'yes' },
+    ]);
+    // No new request was begun, and the box is empty for what comes next.
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveValue('');
+
+    // The extension took it: their words stand under the question, which no longer waits.
+    store.receive({ type: 'tool', id, ...allowable, waiting: false, said: 'yes' });
+    await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect
+      .element(
+        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
+          exact: true,
+        }),
+      )
+      .not.toBeInTheDocument();
   });
 
-  it('is said once by the status line, which does not say that iCode works again once it is answered', async () => {
+  it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
+    const { ask, store, posted, box } = await open();
+    const id = await ask('Run the tests');
+    expect(page.getByRole('button', { name: 'Send' }).elements()).toHaveLength(0);
+    store.receive({ type: 'tool', id, ...allowable });
+    await box.fill('not now');
+    await page.getByRole('button', { name: 'Send' }).click();
+
+    expect(posted.filter((one) => one.type === 'answer')).toEqual([
+      { type: 'answer', id, chat: 1, call: 0, text: 'not now' },
+    ]);
+  });
+
+  it('is said by the status line with its command, which does not say that iCode works again once it is answered', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     const status = page.getByRole('status').first();
     await expect.element(status).toHaveTextContent('iCode is working');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect.element(status).toHaveTextContent('Wants to run a command');
+    await expect
+      .element(status)
+      .toHaveTextContent(
+        'Can I run this command? npm ci && npm test Type yes to run it. Anything else, and I will not run it.',
+      );
 
     // The command was answered and now runs.
     store.receive({ type: 'tool', id, ...allowable, waiting: false });
     await expect.poll(() => status.element().textContent).toBe('');
   });
 
-  it('offers no way to allow for good a command that is asked about every time', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Push');
-    store.receive({ type: 'tool', id, ...command({ command: 'git push --force', always: false }) });
-
-    await expect.element(page.getByText('iCode asks about this command every time.')).toBeVisible();
-    await expect.element(page.getByRole('button', { name: "Don't run" })).toBeVisible();
-    expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
-  });
-
-  it('says that a command keeps running after the reply, and offers no way to allow it for good', async () => {
+  it('says that a command keeps running after the reply', async () => {
     const { ask, store } = await open();
     const id = await ask('Serve');
     store.receive({
@@ -1819,11 +1814,10 @@ describe('a question about a command', () => {
     await expect
       .element(
         page.getByText(
-          'It keeps running after this reply, until it is stopped or this chat is closed. iCode asks about such a command every time.',
+          /^It keeps running after this reply, until it is stopped or this chat is closed\./,
         ),
       )
       .toBeVisible();
-    expect(page.getByRole('button', { name: 'Always allow' }).elements()).toHaveLength(0);
   });
 });
 

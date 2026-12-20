@@ -12,6 +12,38 @@ export interface CommandQuestion {
   readonly mustAsk: boolean;
 }
 
+/**
+ * The messages that are a yes to a command. Nothing else the person writes
+ * is one: a yes with more words behind it may hold a condition.
+ */
+export const YES_WORDS: readonly string[] = [
+  'yes',
+  'y',
+  'ok',
+  'okay',
+  'sure',
+  'run it',
+  'go ahead',
+  'do it',
+  'yes please',
+  'please do',
+];
+
+/**
+ * Whether what the person wrote is a plain yes: the whole message is one of
+ * the words above, in small or large letters, with or without one full
+ * stop or exclamation mark at its end.
+ */
+export function isYes(text: string): boolean {
+  return YES_WORDS.includes(text.trim().toLowerCase().replace(/[.!]$/, ''));
+}
+
+/**
+ * What the engine is answered about a command. With `said`, the command is
+ * not run, and the model is told what the person wrote in place of a yes.
+ */
+export type CommandDecision = 'accept' | 'refuse' | { readonly said: string };
+
 /** One plain command the person allowed, as its words. */
 export type AllowedCommand = readonly string[];
 
@@ -91,6 +123,15 @@ export function partWords(part: AllowedCommand): string {
   return part.map((word) => (/^[A-Za-z0-9_\-./:=@+,]+$/.test(word) ? word : `"${word}"`)).join(' ');
 }
 
+/** The message the person wrote as their answer, when what was said is one. */
+function typedOf(answer: unknown): string | undefined {
+  if (typeof answer !== 'object' || answer === null) {
+    return undefined;
+  }
+  const { typed } = answer as { readonly typed?: unknown };
+  return typeof typed === 'string' ? typed : undefined;
+}
+
 /** What the decisions need from the person's settings and the panel. */
 export interface CommandDecisionDependencies {
   /** The commands the person allowed for a folder, as they are now. */
@@ -100,11 +141,13 @@ export interface CommandDecisionDependencies {
   /** Whether the person lets work go on unasked, as they have it set now. */
   readonly unasked: () => boolean;
   /**
-   * Shows a command to the person. `answer` is called with what they said.
-   * Anything said that is none of the answers counts as a refusal. Returns
-   * the way to take the question away from them, which is called at most
-   * once, when the turn ended before they answered. Only the first answer
-   * to a question counts.
+   * Asks the person about a command. `answer` is called with what they
+   * said: `{ typed }` with the message they wrote, which is a yes only when
+   * it is a plain one. Anything else said that is none of the answers
+   * counts as a refusal. Returns the way to take the question away from
+   * them, which is called at most once, when the turn ended before they
+   * answered. Only the first answer to a question counts. One command is
+   * asked about at a time: the next is shown once the one before is answered.
    */
   readonly showPerson: (question: CommandQuestion, answer: (answer: unknown) => void) => () => void;
 }
@@ -121,6 +164,10 @@ export interface CommandDecisionDependencies {
 export class TurnCommandDecisions {
   readonly #dependencies: CommandDecisionDependencies;
   readonly #waiting = new Set<() => void>();
+  /** Whether the person is asked about a command now. */
+  #asking = false;
+  /** The commands that wait for their question, the oldest first. */
+  readonly #next: (() => void)[] = [];
   #ended = false;
 
   constructor(dependencies: CommandDecisionDependencies) {
@@ -128,7 +175,7 @@ export class TurnCommandDecisions {
   }
 
   /** What the engine is answered about a command. */
-  async decide(question: CommandQuestion): Promise<'accept' | 'refuse'> {
+  async decide(question: CommandQuestion): Promise<CommandDecision> {
     const { allowed, allow, unasked, showPerson } = this.#dependencies;
     const { root } = question.command;
     if (this.#ended) {
@@ -137,7 +184,19 @@ export class TurnCommandDecisions {
     if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';
     }
-    const said = await new Promise<CommandAnswer>((resolve) => {
+    // One question at a time, the oldest first: an answer the person types
+    // is then the answer to the one question they see.
+    if (this.#asking) {
+      await new Promise<void>((resolve) => {
+        this.#next.push(resolve);
+      });
+    }
+    this.#asking = true;
+    if (this.#hasEnded()) {
+      this.#askNext();
+      return 'refuse';
+    }
+    const said = await new Promise<CommandAnswer | { readonly said: string }>((resolve) => {
       let open = true;
       const taking: { stop?: () => void } = {};
       const end = (): void => {
@@ -163,11 +222,20 @@ export class TurnCommandDecisions {
         open = false;
         this.#waiting.delete(end);
         // Only a plain yes is a yes.
-        resolve(answer === 'accept' || answer === 'always' ? answer : 'refuse');
+        const typed = typedOf(answer);
+        if (typed !== undefined) {
+          resolve(isYes(typed) ? 'accept' : { said: typed });
+        } else {
+          resolve(answer === 'accept' || answer === 'always' ? answer : 'refuse');
+        }
       });
     });
+    this.#askNext();
     if (this.#hasEnded() || said === 'refuse') {
       return 'refuse';
+    }
+    if (typeof said === 'object') {
+      return said;
     }
     if (said === 'always') {
       // A command that can never be allowed for good runs this once.
@@ -177,6 +245,16 @@ export class TurnCommandDecisions {
       }
     }
     return 'accept';
+  }
+
+  /** The question is answered: the command that waited longest is asked about next. */
+  #askNext(): void {
+    const next = this.#next.shift();
+    if (next === undefined) {
+      this.#asking = false;
+    } else {
+      next();
+    }
   }
 
   /** Read through a method because it changes while `decide` waits. */

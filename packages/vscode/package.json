@@ -190,7 +190,7 @@
               }
             }
           },
-          "description": "The commands iCode may run without asking, for each project folder. Each command is a list of its words and is matched word for word. Answering a command with \"Always allow\" adds it here. iCode asks about any other command first."
+          "description": "The commands iCode may run without asking, for each project folder. Each command is a list of its words and is matched word for word. iCode asks about any other command first."
         }
       }
     }

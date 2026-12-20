@@ -33,7 +33,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
-import type { CommandQuestion } from './commandDecisions';
+import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import {
   ASKED_PATHS,
   ASKED_UNSURE_PATHS,
@@ -64,7 +64,7 @@ function fakeChat() {
     /** Asks about a change, as the engine does. Resolves with what it is answered. */
     change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
     /** Asks about a command, as the engine does. */
-    command: (question: CommandQuestion) => Promise<ApprovalAnswer>;
+    command: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>;
     /** Tells the saved chat of the turn, as the engine does when the turn begins. */
     saved: (chatId: string) => void;
     end: (
@@ -3396,8 +3396,19 @@ describe('a command the model wants to run', () => {
       message.type === 'tool' && message.step === 'command' ? [message] : [],
     );
 
+  /** The person writes a message while the command of the reply waits. */
+  const say = (context: Context, text: string, call = 0) => {
+    context.controller.handle(context.port, {
+      type: 'answer',
+      id: 1,
+      chat: context.port.key,
+      call,
+      text,
+    });
+  };
+
   it.each(['ask', 'auto'] as const)(
-    'is shown to the person in the mode %s, and runs once they say so',
+    'is asked about in the mode %s, and runs once the person writes yes',
     async (mode) => {
       const context = await setup(mode);
       const answered = begin(context).command(question());
@@ -3406,39 +3417,36 @@ describe('a command the model wants to run', () => {
       expect(steps(context)).toMatchObject([
         { id: 1, call: 0, name: 'run_command', command: 'npm test', waiting: true, always: true },
       ]);
-      context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+      say(context, ' Yes. ');
 
       expect(await answered).toBe('accept');
       expect(steps(context).map((step) => step.waiting)).toEqual([true, false]);
+      // Their message is shown as theirs, with the command it answered.
+      expect(steps(context).at(-1)).toMatchObject({ said: 'Yes.' });
       // Run once: nothing was added to the person's list.
       expect(context.editor.allowed).toEqual([]);
     },
   );
 
-  it('does not run when the person refuses it', async () => {
+  it('does not run when the person writes anything else, and their words go to the model', async () => {
     const context = await setup();
     const answered = begin(context).command(question());
     await settle();
 
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
+    say(context, 'yes, but with pnpm');
 
-    expect(await answered).toBe('refuse');
+    expect(await answered).toEqual({ said: 'yes, but with pnpm' });
+    expect(steps(context).at(-1)).toMatchObject({ waiting: false, said: 'yes, but with pnpm' });
   });
 
-  it('is added to the list of the person with "always", and then runs without a question', async () => {
+  it("runs without a question when it is on the person's list", async () => {
     const context = await setup();
-    const send = begin(context);
-    const first = send.command(question('npm test && ls', [['npm', 'test']]));
-    await settle();
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
-    // The person was told what an "always" allows: the part that does more than look.
-    expect(steps(context)[0]).toMatchObject({ always: true, parts: ['npm test'] });
-    expect(await first).toBe('accept');
-    expect(context.editor.allowed).toEqual([['npm', 'test']]);
+    context.editor.allowed.push(['npm', 'test']);
 
-    expect(await send.command({ ...question(), call: 1 })).toBe('accept');
-    // The second was never shown as waiting.
-    expect(steps(context).filter((step) => step.call === 1)).toEqual([]);
+    expect(await begin(context).command(question('npm test && ls', [['npm', 'test']]))).toBe(
+      'accept',
+    );
+    expect(steps(context)).toEqual([]);
   });
 
   it('runs without a question when every part of it only looks', async () => {
@@ -3456,8 +3464,8 @@ describe('a command the model wants to run', () => {
 
     expect(steps(context)).toMatchObject([{ waiting: true, always: false }]);
     expect(steps(context)[0]).not.toHaveProperty('parts');
-    // An "always" for it runs it this once and adds nothing.
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'always' });
+    // A yes runs it this once and adds nothing.
+    say(context, 'yes');
     expect(await answered).toBe('accept');
     expect(context.editor.allowed).toEqual([['npm', 'test']]);
   });
@@ -3471,25 +3479,57 @@ describe('a command the model wants to run', () => {
     await settle();
 
     expect(steps(context)).toMatchObject([{ waiting: true }]);
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
-    expect(await answered).toBe('refuse');
+    say(context, 'no');
+    expect(await answered).toEqual({ said: 'no' });
   });
 
   it.each([
-    ['of another request', { type: 'decide', id: 2, call: 0, answer: 'accept' }],
-    ['that is one for a change only', { type: 'decide', id: 1, call: 0, answer: 'rest' }],
-    ['that is none of the answers', { type: 'decide', id: 1, call: 0, answer: 'yes' }],
-  ])('goes on waiting after an answer %s', async (_, message) => {
+    ['a message for another request', { type: 'answer', id: 2, call: 0, text: 'yes' }, true],
+    ['a message for another tool request', { type: 'answer', id: 1, call: 1, text: 'yes' }, true],
+    [
+      'a message from another chat',
+      { type: 'answer', id: 1, call: 0, text: 'yes', chat: -1 },
+      true,
+    ],
+    ['an empty message', { type: 'answer', id: 1, call: 0, text: '  ' }, false],
+    ['a press of a button', { type: 'decide', id: 1, call: 0, answer: 'accept' }, false],
+  ])(
+    'goes on waiting after %s, which is given back when it holds text',
+    async (_, message, back) => {
+      const context = await setup();
+      const answered = begin(context).command(question());
+      await settle();
+
+      context.controller.handle(context.port, { chat: context.port.key, ...message });
+      await settle();
+      expect(steps(context).map((step) => step.waiting)).toEqual([true]);
+      // What was written is not lost: the page puts it back into the message box.
+      expect(context.port.posted.filter((one) => one.type === 'unanswered')).toEqual(
+        back ? [{ type: 'unanswered', id: message.id, text: 'yes' }] : [],
+      );
+
+      say(context, 'no');
+      expect(await answered).toEqual({ said: 'no' });
+    },
+  );
+
+  it('takes only the message sent while it waits as the answer, and gives a later one back', async () => {
     const context = await setup();
-    const answered = begin(context).command(question());
+    const send = begin(context);
+    // Before the question is asked, and through the way the tests answer.
+    expect(context.controller.answerCommand('yes')).toBe(false);
+    const answered = send.command(question());
     await settle();
 
-    context.controller.handle(context.port, message);
-    await settle();
-    expect(steps(context).map((step) => step.waiting)).toEqual([true]);
-
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
-    expect(await answered).toBe('refuse');
+    expect(context.controller.answerCommand('yes')).toBe(true);
+    expect(await answered).toBe('accept');
+    say(context, 'and one more thing');
+    expect(context.port.posted.at(-1)).toEqual({
+      type: 'unanswered',
+      id: 1,
+      text: 'and one more thing',
+    });
+    expect(steps(context).filter((step) => step.said !== undefined)).toHaveLength(1);
   });
 
   it('is refused and no longer asked about when the person stops the reply', async () => {
@@ -3510,7 +3550,7 @@ describe('a command the model wants to run', () => {
     const send = begin(context);
     const answered = send.command(question());
     await settle();
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+    say(context, 'yes');
     await answered;
     send.tool({ call: 0, step: 'start', name: 'run_command', target: 'npm test' });
     send.tool({
@@ -3533,7 +3573,7 @@ describe('a command the model wants to run', () => {
           target: 'npm test',
           state: 'succeeded',
           summary: 'exit code 0',
-          command: { command: 'npm test', waiting: false, always: true },
+          command: { command: 'npm test', waiting: false, always: true, said: 'yes' },
         },
       ],
     });

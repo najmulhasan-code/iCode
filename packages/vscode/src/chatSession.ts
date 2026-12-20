@@ -1,5 +1,6 @@
 import {
   APPROVAL_ANSWERS,
+  MAX_APPROVE_SAID,
   type ApprovalAnswer,
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
@@ -68,7 +69,7 @@ import {
   readRequestTiming,
 } from '@icode/protocol';
 import type { ChangeQuestion } from './changeDecisions';
-import type { CommandQuestion } from './commandDecisions';
+import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import type { CoreSession } from './coreProcess';
 import type { ToolStep } from './panelProtocol';
 
@@ -175,6 +176,15 @@ const NOT_SAVED: readonly NotSavedReason[] = [
 ];
 
 /** Why a conversation is not saved, as the core told it, when it is one of the reasons known. */
+/** What the person wrote in place of a yes, when what was decided holds it. */
+function saidOf(decision: unknown): string | undefined {
+  if (typeof decision !== 'object' || decision === null) {
+    return undefined;
+  }
+  const { said } = decision as { readonly said?: unknown };
+  return typeof said === 'string' ? said : undefined;
+}
+
 function readNotSaved(value: unknown): NotSavedReason | undefined {
   return NOT_SAVED.find((reason) => reason === value);
 }
@@ -236,7 +246,8 @@ interface ReplyListener {
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
   readonly onTool: ((step: ToolStep) => void) | undefined;
   readonly onChange: ((question: ChangeQuestion) => Promise<ApprovalAnswer>) | undefined;
-  readonly onCommand: ((question: CommandQuestion) => Promise<ApprovalAnswer>) | undefined;
+  readonly onCommand:
+    ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
@@ -342,7 +353,7 @@ type SendRest = [
   onThinking?: (step: ThinkingStep) => void,
   onTool?: (step: ToolStep) => void,
   onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
-  onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer>,
+  onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>,
   /** Told the saved chat the reply is kept in, once its saving began. */
   onSaved?: (chatId: string) => void,
 ];
@@ -444,7 +455,9 @@ export class ChatSession {
     if (notification.method === CHAT_APPROVAL_METHOD) {
       const asked = notification.params;
       // A change to a file, or a command: whoever decides about it is asked.
-      let decide: (listener: ReplyListener) => Promise<ApprovalAnswer> | undefined;
+      let decide: (
+        listener: ReplyListener,
+      ) => Promise<ApprovalAnswer | CommandDecision> | undefined;
       if (isChatApprovalParams(asked)) {
         const { call, name, change, mustAsk } = asked;
         decide = (listener) => listener.onChange?.({ call, name, change, mustAsk });
@@ -469,9 +482,23 @@ export class ChatSession {
         // Whatever was decided, the core is given one of its own answers:
         // any other would be turned away, and the change would go on waiting.
         // A change decided after its request ended is not made.
+        if (typeof decision === 'string') {
+          listener.answer({
+            approval,
+            decision:
+              listener.waiting() && APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
+          });
+          return;
+        }
+        // The person wrote something else than a yes: not done, and the
+        // core tells the model their words, as many as it takes.
+        const said = saidOf(decision);
         listener.answer({
           approval,
-          decision: listener.waiting() && APPROVAL_ANSWERS.includes(decision) ? decision : refuse(),
+          decision: refuse(),
+          ...(listener.waiting() && said !== undefined
+            ? { said: said.slice(0, MAX_APPROVE_SAID) }
+            : {}),
         });
       });
       return;

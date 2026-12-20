@@ -83,20 +83,22 @@ export interface ChangeNote {
   readonly must: boolean;
 }
 
-/** What the person can say about a command they are shown. */
-export const COMMAND_ANSWERS = ['accept', 'always', 'refuse'] as const;
-export type CommandAnswer = (typeof COMMAND_ANSWERS)[number];
+/** What can be said about a command: to run it once, to run it and allow it for good, or not to run it. */
+export type CommandAnswer = 'accept' | 'always' | 'refuse';
 
 /**
  * A command a tool request would run, as a chat shows it. While `waiting`,
- * the person is asked about it. `always` says that they can allow it for
- * good for this project; a command that cannot be read with certainty, or
- * that changes how its own parts run, is asked about each time.
+ * the person is asked about it, in words, and answers with a message they
+ * write. `always` says that it can be allowed for good for this project; a
+ * command that cannot be read with certainty, or that changes how its own
+ * parts run, is asked about each time.
  */
 export interface CommandNote {
   readonly command: string;
   readonly waiting: boolean;
   readonly always: boolean;
+  /** The message the person wrote as their answer, once they answered. */
+  readonly said?: string;
   /** The command keeps running after the reply, until it is stopped or its chat is closed. */
   readonly background?: true;
   /**
@@ -599,12 +601,15 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     return parts.map((part) => (part === known ? { ...known, change } : part));
   }
   if (step.step === 'command') {
+    const said = step.said ?? (known?.kind === 'tool' ? known.command?.said : undefined);
     const command: CommandNote = {
       command: step.command,
       waiting: step.waiting,
       always: step.always,
       ...(step.background === true ? { background: true } : {}),
       ...(step.parts === undefined ? {} : { parts: step.parts }),
+      // What the person answered stays with the command, whatever is told of it later.
+      ...(said === undefined ? {} : { said }),
     };
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, command }];
@@ -861,6 +866,12 @@ export type PanelMessage =
   | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
   /** Show the chat list in the panel, in place of the chat. */
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
+  /**
+   * The message the page sent as the answer to a command of request `id`
+   * was no answer: nothing waited for one any more. Its text goes back
+   * into the composer.
+   */
+  | { readonly type: 'unanswered'; readonly id: number; readonly text: string }
   /** Move the cursor to the composer. */
   | { readonly type: 'focus' }
   /** The page is a chat tab: it shows its own buttons for a new chat and the chat list. */

@@ -5,7 +5,6 @@ import {
   type Effort,
   type EffortChoices,
   type ChangeAnswer,
-  type CommandAnswer,
   type ChangeMode,
   type ChangesNote,
   type ChatEntry,
@@ -219,6 +218,7 @@ function isToolStep(data: {
   readonly always?: unknown;
   readonly background?: unknown;
   readonly parts?: unknown;
+  readonly said?: unknown;
   readonly output?: unknown;
   readonly lines?: unknown;
   readonly written?: unknown;
@@ -251,6 +251,7 @@ function isToolStep(data: {
       typeof data.always === 'boolean' &&
       (data.background === undefined || data.background === true) &&
       typeof data.command === 'string' &&
+      words(data.said) &&
       (data.parts === undefined ||
         (Array.isArray(data.parts) && data.parts.every((part) => typeof part === 'string')))
     );
@@ -261,6 +262,18 @@ function isToolStep(data: {
     words(data.summary) &&
     words(data.output)
   );
+}
+
+/**
+ * The tool request whose command a reply asks the person about now, if it
+ * asks about one: the oldest that waits. The next message they send is
+ * their answer to it.
+ */
+export function askedCommand(parts: readonly ReplyPart[]): number | undefined {
+  const asked = parts.find(
+    (part) => part.kind === 'tool' && part.state === undefined && part.command?.waiting === true,
+  );
+  return asked?.kind === 'tool' ? asked.call : undefined;
 }
 
 /** Text taken back from a request goes before what the composer already holds. */
@@ -341,6 +354,16 @@ export class ChatStore {
           this.#set({ focusComposer: this.#state.focusComposer + 1 });
         } else {
           this.closeHistory();
+        }
+        return;
+      case 'unanswered':
+        // The command no longer waited: what was written is not lost.
+        if (typeof data.text === 'string') {
+          this.#set({
+            draft: joinDraft(data.text, this.#state.draft),
+            focusComposer: this.#state.focusComposer + 1,
+          });
+          this.#reportDraft();
         }
         return;
       case 'submit':
@@ -424,9 +447,25 @@ export class ChatStore {
     this.#reportDraft();
   }
 
-  /** The person pressed Send. Returns false when nothing could be sent. */
+  /**
+   * The person pressed Send. While the reply asks about a command, what
+   * they wrote is their answer to it: the extension decides whether it is
+   * a yes. Returns false when nothing could be sent.
+   */
   send(): boolean {
-    return this.#submit(this.#state.draft, undefined, true);
+    const { pending, chatKey, draft } = this.#state;
+    const call = pending === null ? undefined : askedCommand(pending.parts);
+    if (pending === null || call === undefined) {
+      return this.#submit(draft, undefined, true);
+    }
+    const text = draft.trim();
+    if (chatKey === null || text === '') {
+      return false;
+    }
+    this.#set({ draft: '' });
+    this.#post({ type: 'answer', id: pending.id, chat: chatKey, call, text });
+    this.#reportDraft();
+    return true;
   }
 
   /** The person pressed Stop. It stops the reply of the chat shown. */
@@ -442,8 +481,8 @@ export class ChatStore {
     this.#post({ type: 'stopChat', key });
   }
 
-  /** The person answered the change or the command that a tool request of the running reply waits with. */
-  decide(call: number, answer: ChangeAnswer | CommandAnswer): void {
+  /** The person answered the change that a tool request of the running reply waits with. */
+  decide(call: number, answer: ChangeAnswer): void {
     const { pending } = this.#state;
     if (pending !== null) {
       this.#post({ type: 'decide', id: pending.id, call, answer });
