@@ -670,8 +670,7 @@ export function installs(words: CommandWords): boolean {
     return true;
   }
   // After these the next word names a script of the project, whatever it is called.
-  const first = rest.find((word) => !word.startsWith('-')) ?? '';
-  if (/^(npm|pnpm|yarn|bun)$/.test(name) && /^(run|run-script|test|t|start)$/.test(first)) {
+  if (/^(npm|pnpm|yarn|bun)$/.test(name) && /^(run|run-script|test|t|start)$/.test(rest[0] ?? '')) {
     return false;
   }
   return rest.some((word) => commands.has(word));
@@ -709,7 +708,7 @@ const READING = new Set([
 
 /** Programs that run code they read: without a file to run they take it from what is piped to them. */
 const INTERPRETERS = new Set([
-  ...['node', 'nodejs', 'python', 'py', 'pypy', 'ruby', 'perl', 'php', 'deno', 'bun', 'tsx'],
+  ...['node', 'nodejs', 'python', 'py', 'pypy', 'ruby', 'perl', 'php', 'tsx'],
   ...['ts-node', 'lua', 'rscript'],
 ]);
 
@@ -732,11 +731,11 @@ function outside(piece: string, shell: CommandShell): boolean {
     piece.includes('://') ||
     piece.startsWith('~') ||
     piece.startsWith('\\') ||
-    // A drive of Windows, with or without a folder after it.
-    /^[a-zA-Z]:/.test(piece) ||
+    // A drive of Windows, a store of PowerShell, or a kind of address: a name, then a colon.
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(piece) ||
     /(^|[\\/])\.\.([\\/]|$)/.test(piece) ||
     // In the Windows shell a word that starts with one slash is a switch, unless a folder follows.
-    (shell === 'cmd' ? /^\/[^/\\]*[/\\]/.test(piece) : piece.startsWith('/'))
+    (shell === 'cmd' ? /^\/[^/\\]*[/\\.]/.test(piece) : piece.startsWith('/'))
   );
 }
 
@@ -771,9 +770,9 @@ function ordinaryGit(rest: readonly string[]): boolean {
   if (!ORDINARY_GIT.has(command)) {
     return false;
   }
-  const forced = after.some((word) => /^(-[a-zA-Z]*[fCB][a-zA-Z]*|--force.*)$/.test(word));
-  if (command === 'branch' || command === 'switch' || command === 'worktree') {
-    return !forced && !after.includes('remove');
+  const forced = after.some((word) => /^(-[a-zA-Z]*[fCBM][a-zA-Z]*|--force.*)$/.test(word));
+  if (['branch', 'switch', 'worktree', 'tag'].includes(command)) {
+    return !forced && !after.includes('remove') && !after.includes('prune');
   }
   // Only to begin a branch: any other use may throw away changes to files.
   if (command === 'checkout') {
@@ -804,10 +803,9 @@ function askedFrom(words: CommandWords, start: boolean): boolean {
 /** Programs of everyday work that take no command of their own: they build, check, test or tidy the project. */
 const KNOWN_TOOLS = new Set([
   ...['tsc', 'eslint', 'prettier', 'biome', 'vitest', 'jest', 'mocha', 'pytest', 'ruff', 'mypy'],
-  ...['black', 'flake8', 'pylint', 'rustfmt', 'gofmt', 'phpunit', 'rspec', 'rake', 'make'],
-  ...['cmake', 'ninja', 'just', 'turbo', 'nx', 'vite', 'webpack', 'rollup', 'esbuild'],
-  ...['mkdir', 'touch', 'cp', 'mv', 'sleep', 'true', 'which', 'where', 'new-item', 'copy-item'],
-  ...['move-item', 'start-sleep', 'invoke-pester'],
+  ...['black', 'flake8', 'pylint', 'rustfmt', 'gofmt', 'phpunit', 'rspec', 'make', 'ninja'],
+  ...['vite', 'webpack', 'rollup', 'mkdir', 'touch', 'cp', 'mv', 'sleep', 'true', 'which'],
+  ...['where', 'start-sleep', 'invoke-pester'],
 ]);
 
 /** The commands of a program that are everyday work, by the program. Any other command of it is asked about. */
@@ -839,6 +837,19 @@ const KNOWN_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   playwright: new Set(['test']),
   cypress: new Set(['run']),
 };
+
+/** Programs that take several commands in one line: each must be known. */
+const EVERY_COMMAND = new Set(['mvn', 'mvnw', 'gradle', 'gradlew']);
+
+/** Options that hand a known program another program to run, or make it fetch. */
+const ASKED_OPTIONS = /^-{1,2}(exec|toolexec|config|install-types|eval)\b/i;
+
+/** Names of files that hold keys and passwords. */
+const SECRET =
+  /(^|[\\/])(\.env(\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials(\.json)?)$|\.(pem|key|pfx|p12)$/i;
+
+/** A word a build program takes as plain: a name, a path of the folder, or one of a few options. */
+const BUILD_WORD = /^([A-Za-z0-9_./][A-Za-z0-9_./-]*|-j[0-9]*|-k|-s|-B)$/;
 
 /** Programs that run the command after one word of their own, with nothing fetched for it. */
 const RUNS_THE_REST: Readonly<Record<string, string>> = {
@@ -906,21 +917,30 @@ export function alwaysAsked(words: CommandWords, shell: CommandShell = 'posix'):
   if (MOVING.has(name) || CHANGING.has(name) || program.includes('=') || READING.has(name)) {
     return true;
   }
-  // A lone dash makes a program read what is piped to it.
-  if (part.some((word) => word === '-' || reachesOut(word, shell))) {
+  if (name === 'git') {
+    // What a message says is no command or place: the words of git are judged by its own rules.
+    if (rest.length > 0 && rest.every((word) => TELLING.test(word))) {
+      return false;
+    }
+    const said = rest.filter((word, at) => !/^(-m|--message)$/.test(rest[at - 1] ?? ''));
+    return said.some((word) => reachesOut(word, shell) || SECRET.test(word)) || !ordinaryGit(rest);
+  }
+  // A lone dash makes a program read what is piped to it. A value given by name may name a program to run.
+  if (
+    part.some(
+      (word) =>
+        word === '-' ||
+        word.includes('=') ||
+        reachesOut(word, shell) ||
+        SECRET.test(word) ||
+        ASKED_OPTIONS.test(word),
+    )
+  ) {
     return true;
   }
-  // `env` with values for the command after it, and the programs that run the rest: the rest is judged.
-  if (name === 'env') {
-    const from = rest.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
-    return from === -1 || alwaysAsked(rest.slice(from), shell);
-  }
+  // The programs that run the rest of the line: the rest is judged.
   if (rest[0] !== undefined && RUNS_THE_REST[name] === rest[0].toLowerCase()) {
     return rest.length === 1 || alwaysAsked(rest.slice(1), shell);
-  }
-  if (name === 'git') {
-    // What a message says is no command: the words of git are judged by its own rules.
-    return !ordinaryGit(rest);
   }
   let known: boolean;
   if (SHELLS.has(name)) {
@@ -931,9 +951,20 @@ export function alwaysAsked(words: CommandWords, shell: CommandShell = 'posix'):
       (rest[0] !== undefined && !rest[0].startsWith('-')) ||
       (rest.length > 0 && rest.every((word) => TELLING.test(word))) ||
       (name === 'python' && rest[0] === '-m' && KNOWN_MODULES.has(rest[1] ?? ''));
+  } else if (rest.length > 0 && rest.every((word) => TELLING.test(word))) {
+    // Any program asked only to tell of itself.
+    known = true;
   } else if (Object.hasOwn(KNOWN_COMMANDS, name)) {
-    const command = rest.find((word) => !word.startsWith('-'));
-    known = command !== undefined && (KNOWN_COMMANDS[name]?.has(command.toLowerCase()) ?? false);
+    const commands = KNOWN_COMMANDS[name];
+    // The command comes first: after an option, a word may be that option's value.
+    known = EVERY_COMMAND.has(name)
+      ? rest.length > 0 && rest.every((word) => commands?.has(word.toLowerCase()) ?? false)
+      : (commands?.has((rest[0] ?? '').toLowerCase()) ?? false);
+  } else if (name === 'make' || name === 'ninja') {
+    // Only targets and a few plain options: these programs take rules and programs as text.
+    known = rest.every((word) => BUILD_WORD.test(word));
+  } else if (name === 'cmake') {
+    known = rest[0] === '--build' && rest.slice(1).every((word) => BUILD_WORD.test(word));
   } else {
     // A program of the folder itself, named with its place, is the project's own.
     known = KNOWN_TOOLS.has(whole) || /^\.[\\/]/.test(program);
