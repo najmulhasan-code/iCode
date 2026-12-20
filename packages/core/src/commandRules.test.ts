@@ -565,6 +565,48 @@ describe('ordinary work', () => {
     ['cmd', 'net stop x'],
     ['powershell', 'Stop-Service x'],
     ['powershell', 'Invoke-Item a.exe'],
+    // A shell or a program that runs code, fed through a pipe behind another program or an option.
+    ['posix', "echo 'rm -rf build' | bash -s x.sh"],
+    ['posix', "echo 'rm -rf build' | env bash"],
+    ['posix', "echo 'rm -rf build' | timeout 5 bash"],
+    ['posix', "echo 'process.exit(1)' | env node"],
+    ['posix', "echo 'process.exit(1)' | node -r ./x.js"],
+    ['posix', "echo 'import shutil' | python -W ignore"],
+    ['posix', 'echo x | bun run -'],
+    ['cmd', 'echo x | powershell - a.ps1'],
+    ['cmd', 'echo x | pwsh -File - a.ps1'],
+    // Git behind another program.
+    ['posix', 'env git pull'],
+    ['posix', 'timeout 60 git pull'],
+    ['posix', 'nice git checkout file.txt'],
+    ['posix', "hyperfine 'git pull'"],
+    // Programs that are not known as everyday work.
+    ['posix', 'twine upload dist/a.whl'],
+    ['posix', 'gem push a.gem'],
+    ['posix', 'mvn deploy'],
+    ['posix', 'gradle publish'],
+    ['posix', 'go mod download'],
+    ['posix', 'rustup update'],
+    ['posix', 'playwright install'],
+    ['posix', 'npm audit fix'],
+    ['posix', 'deno run npm:cowsay'],
+    ['posix', 'docker-compose up -d'],
+    ['posix', 'sort .env'],
+    ['posix', 'base64 .env'],
+    ['posix', "sed -n '1,50p' .env"],
+    ['posix', 'nmap x.io'],
+    ['posix', 'tmux kill-server'],
+    ['cmd', 'netsh advfirewall set allprofiles state off'],
+    ['powershell', 'Set-Service x -Status Stopped'],
+    // A place outside the folder inside a word.
+    ['posix', 'node build.js "--out /etc/x"'],
+    ['posix', 'node a.js -o/etc/x'],
+    ['posix', 'node a.js -o../x'],
+    ['posix', 'node a.js @../x'],
+    ['cmd', 'node \\tools\\a.js'],
+    ['cmd', 'node D:a.js'],
+    ['cmd', 'node /tools/bin/a.js'],
+    ['cmd', 'node //server/share/a.js'],
   ])('is not, for %s, %s', (shell, command) => {
     expect(ordinary(command, shell)).toBe(false);
   });
@@ -587,6 +629,17 @@ describe('ordinary work', () => {
     ['posix', 'node --version'],
     ['posix', 'python -m pytest'],
     ['posix', 'pnpm exec vitest run'],
+    ['posix', 'env CI=1 npm test'],
+    ['posix', 'npm run ci'],
+    ['posix', 'npm run lint -- --fix'],
+    ['posix', 'pnpm lint'],
+    ['posix', 'go test ./...'],
+    ['posix', './gradlew test'],
+    ['posix', 'make test'],
+    ['posix', 'prettier --write .'],
+    ['cmd', 'powershell -ExecutionPolicy Bypass -File build.ps1'],
+    ['cmd', 'dotnet build'],
+    ['powershell', 'Start-Sleep 2'],
     ['cmd', 'npm test'],
     ['powershell', 'npm run build'],
   ])('is still, for %s, %s', (shell, command) => {
@@ -600,14 +653,21 @@ describe('ordinary work', () => {
     });
   });
 
-  it('is quick about many programs that run another', () => {
-    const many = Array.from({ length: 200 }, () => 'nohup');
+  it('is quick about a command of many words, and asks about one too long to judge', () => {
     const started = Date.now();
-    expect(alwaysAsked(many)).toBe(false);
-    expect(alwaysAsked([...many, 'npm', 'install'])).toBe(true);
+    const words = (count: number): string[] => [
+      'npm',
+      'test',
+      ...Array.from({ length: count }, () => 'npm'),
+    ];
+    expect(alwaysAsked(words(390))).toBe(false);
+    expect(alwaysAsked([...words(390), 'install'])).toBe(true);
     // As many words as a command may hold.
-    expect(alwaysAsked(['env', ...Array.from({ length: 3998 }, () => 'a')])).toBe(false);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(alwaysAsked(words(3998))).toBe(true);
+    expect(alwaysAsked(['npm', 'test', Array.from({ length: 3998 }, () => 'npm').join(' ')])).toBe(
+      true,
+    );
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
 
