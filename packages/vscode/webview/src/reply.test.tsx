@@ -171,9 +171,9 @@ describe('a reply in which tools were asked for', () => {
 
     expect(html).not.toContain('Working');
     expect(html).not.toContain('shimmer');
-    expect(html).toContain('Wants to run a command');
+    expect(html).toContain('Can I run this command?');
     expect(html).toContain('npm test');
-    expect(html).toContain('Run');
+    expect(html).not.toContain('Always allow');
   });
 
   it('draws a reply without a tool request from its text, as before', () => {

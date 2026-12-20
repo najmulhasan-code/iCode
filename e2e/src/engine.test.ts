@@ -23,6 +23,8 @@ interface TestApi {
     /** What the page displayed for this message. */
     readonly shown?: string;
   }>;
+  /** Answers the command the chat asks about with a message. Gives whether one waited. */
+  answerCommand(text: string): boolean;
   newChat(): Promise<string>;
   chats(): { readonly key: number; readonly text: string; readonly current: boolean }[];
   openChat(key: number): Promise<string>;
@@ -618,6 +620,55 @@ export const engineTests: readonly TestCase[] = [
       } finally {
         await server.close();
         await vscode.workspace.fs.delete(script).then(undefined, () => undefined);
+      }
+    },
+  },
+  {
+    name: 'chat panel: a command that is asked about runs once the person writes yes',
+    async run() {
+      let asked = 0;
+      const server = await startModelServer((response) => {
+        asked += 1;
+        if (asked === 1) {
+          // Code given as text is asked about in every mode.
+          streamToolRequest(response, 'run_command', { command: 'node -e "console.log(1)"' });
+        } else {
+          streamReply(response, ['It printed one.']);
+        }
+      });
+      try {
+        const extension = await api();
+        extension.setApiKey('openai-compatible', 'e2e-test-key');
+        await vscode.commands.executeCommand('icode.chat.focus');
+        await withSettings(
+          { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
+          async () => {
+            assert.notEqual(await extension.newChat(), 'closed');
+            let ended = false;
+            const sending = extension.submitInChatView('Print one.').finally(() => {
+              ended = true;
+            });
+            // Nothing runs until the question is answered. It is answered once
+            // it waits, however long this machine takes to ask it.
+            let answered = false;
+            await waitFor(() => {
+              answered ||= extension.answerCommand('yes');
+              return answered || ended;
+            }, 60_000);
+            const outcome = await sending;
+
+            assert.equal(answered, true, 'the command was never asked about');
+            assert.equal(outcome.stopReason, 'end');
+            assert.equal(outcome.text, 'It printed one.');
+            // The page asked in words, and shows the answer as the person's.
+            assert.match(outcome.shown ?? '', /Can I run this command\?/);
+            const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
+            const result = sent.find((message) => message.role === 'tool');
+            assert.match(result?.content ?? '', /Exit code 0\.\r?\n1/);
+          },
+        );
+      } finally {
+        await server.close();
       }
     },
   },

@@ -58,6 +58,11 @@ export interface TestApi {
   sendMessage(text: string): Promise<{ readonly text: string; readonly stopReason: StopReason }>;
   /** Submits a message through the open chat panel, as if it had been typed there. */
   submitInChatView(text: string): Promise<SubmitResult>;
+  /**
+   * Answers the command the chat in the side view asks about with a message,
+   * as writing it into the message box does. Gives whether one waited for it.
+   */
+  answerCommand(text: string): boolean;
   /** Starts a new chat in the panel. */
   newChat(): Promise<NewChatResult>;
   /** The chats the chat list would show. */
@@ -685,6 +690,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       return { text: reply, stopReason: ended.stopReason };
     },
     submitInChatView: (text) => panel.submit(text),
+    answerCommand: (text) => panel.answerCommand(text),
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),

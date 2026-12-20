@@ -81,8 +81,12 @@ export interface Proposal {
 /** What the person decided about a change. */
 export type ApprovalDecision =
   | { readonly accept: true }
-  /** `why` is worded by whoever asked, for the model, when it is more than a refusal. */
-  | { readonly accept: false; readonly why?: string };
+  /**
+   * `why` is worded by whoever asked, for the model, when it is more than a
+   * refusal. `said` is what the person wrote in place of a yes, in their
+   * own words: the model is told it as theirs.
+   */
+  | { readonly accept: false; readonly why?: string; readonly said?: string };
 
 /** One change that waits for the person. */
 export interface ApprovalRequest {
@@ -969,13 +973,20 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return;
       }
       // Only a plain yes is a yes.
-      const answer = decision as { accept?: unknown; why?: unknown } | undefined;
+      const answer = decision as { accept?: unknown; why?: unknown; said?: unknown } | undefined;
       if (answer?.accept !== true) {
         const why = typeof answer?.why === 'string' && answer.why !== '' ? answer.why : undefined;
+        // In quotes, so that the model can tell the person's words from these.
+        const said =
+          typeof answer?.said === 'string' && answer.said.trim() !== ''
+            ? ` The person said: ${JSON.stringify(answer.said)}`
+            : '';
         await settle(
           request,
           'refused',
-          why === undefined ? PERSON_REFUSED : `Not applied: ${why}. Nothing was changed.`,
+          why === undefined
+            ? `${PERSON_REFUSED}${said}`
+            : `Not applied: ${why}. Nothing was changed.${said}`,
           why ?? 'refused',
         );
         return;

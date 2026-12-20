@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type CommandQuestion,
   TurnCommandDecisions,
+  YES_WORDS,
   allowedCommandsOf,
+  isYes,
   onTheList,
   partsToAllow,
   partWords,
@@ -129,17 +131,42 @@ describe('the list as the settings hold it', () => {
   });
 });
 
+describe('a message as the answer to a command', () => {
+  it.each([...YES_WORDS, 'YES', ' Okay ', 'go ahead.', 'Sure!', 'Yes please.'])(
+    'is a yes when it is the plain %j',
+    (text) => {
+      expect(isYes(text)).toBe(true);
+    },
+  );
+
+  it.each([
+    '',
+    '   ',
+    'no',
+    'yes but first show me',
+    'yes, always',
+    'yes!!',
+    'yes?',
+    'yes yes',
+    'k',
+  ])('is no yes when it is %j', (text) => {
+    expect(isYes(text)).toBe(false);
+  });
+});
+
 describe('the decisions about the commands of a turn', () => {
+  /** Lets every step that is ready happen. */
+  const next = () => new Promise((resolve) => setTimeout(resolve, 0));
   function decisions(list: string[][] = [], unasked = false) {
-    const shown: { answer: (answer: unknown) => void; taken: number }[] = [];
+    const shown: { call: number; answer: (answer: unknown) => void; taken: number }[] = [];
     const made = new TurnCommandDecisions({
       allowed: () => list,
       unasked: () => unasked,
       allow: (_root, parts) => {
         list.push(...parts.map((part) => [...part]));
       },
-      showPerson: (_question, answer) => {
-        const one = { answer, taken: 0 };
+      showPerson: (asked, answer) => {
+        const one = { call: asked.call, answer, taken: 0 };
         shown.push(one);
         return () => {
           one.taken += 1;
@@ -168,11 +195,45 @@ describe('the decisions about the commands of a turn', () => {
       ...running,
       command: { ...running.command, background: true as const },
     });
-    expect(shown).toHaveLength(2);
     shown[0]?.answer('refuse');
-    shown[1]?.answer('refuse');
     expect(await plain).toBe('refuse');
+    await next();
+    expect(shown).toHaveLength(2);
+    shown[1]?.answer('refuse');
     expect(await kept).toBe('refuse');
+  });
+
+  it('take a message the person wrote as a yes only when it is a plain one, and pass their other words on', async () => {
+    const { made, shown } = decisions();
+    const yes = made.decide(question([['npm', 'test']]));
+    shown[0]?.answer({ typed: 'Yes.' });
+    expect(await yes).toBe('accept');
+
+    await next();
+    const other = made.decide(question([['npm', 'test']]));
+    shown[1]?.answer({ typed: 'yes, but use pnpm' });
+    expect(await other).toEqual({ said: 'yes, but use pnpm' });
+  });
+
+  it('ask about one command at a time, the oldest first, and refuse those that still wait when the turn ends', async () => {
+    const { made, shown } = decisions();
+    const first = made.decide(question(undefined));
+    const second = made.decide({ ...question(undefined), call: 1 });
+    const third = made.decide({ ...question(undefined), call: 2 });
+    await next();
+    // An answer can only be to the one question that is shown.
+    expect(shown.map((one) => one.call)).toEqual([0]);
+
+    shown[0]?.answer({ typed: 'no' });
+    expect(await first).toEqual({ said: 'no' });
+    await next();
+    expect(shown.map((one) => one.call)).toEqual([0, 1]);
+
+    made.end();
+    expect(await second).toBe('refuse');
+    expect(await third).toBe('refuse');
+    // The third was never shown.
+    expect(shown).toHaveLength(2);
   });
 
   it('ask about ordinary work while the person wants to be asked', async () => {
@@ -183,6 +244,37 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(1);
     shown[0]?.answer('accept');
     expect(await decided).toBe('accept');
+  });
+
+  it('let the commands behind a question that could not be shown go on, and end them with the turn', async () => {
+    const list: string[][] = [];
+    let shows = 0;
+    const answers: ((answer: unknown) => void)[] = [];
+    const made = new TurnCommandDecisions({
+      allowed: () => list,
+      allow: () => undefined,
+      unasked: () => false,
+      showPerson: (_question, answer) => {
+        shows += 1;
+        if (shows === 1) {
+          throw new Error('could not be shown');
+        }
+        answers.push(answer);
+        return () => undefined;
+      },
+    });
+
+    const first = made.decide(question([['a']]));
+    const second = made.decide(question([['b']]));
+    const third = made.decide(question([['c']]));
+    await expect(first).rejects.toThrow('could not be shown');
+    // The second is asked now, and the third still waits behind it.
+    await vi.waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+    made.end();
+    expect(await second).toBe('refuse');
+    expect(await third).toBe('refuse');
   });
 
   it('take the first answer only', async () => {

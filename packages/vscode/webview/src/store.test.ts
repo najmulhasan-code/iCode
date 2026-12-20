@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ChatStore, type PageMessage } from './store';
+import { ChatStore, type PageMessage, askedCommand } from './store';
 
 function open() {
   const posted: PageMessage[] = [];
@@ -779,6 +779,75 @@ describe('a change to a file', () => {
     page.store.decide(0, 'accept');
 
     expect(page.posted).toHaveLength(before);
+  });
+});
+
+describe('a command the reply asks about', () => {
+  it('is not answered by what was written before it was asked', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    // Written for the next message, while the reply worked.
+    page.store.setDraft('ok');
+    page.store.receive({
+      type: 'tool',
+      id,
+      call: 2,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test',
+      always: true,
+      waiting: true,
+    });
+
+    expect(page.store.send()).toBe(false);
+    expect(page.state().draft).toBe('ok');
+    expect(page.posted.filter((message) => message.type === 'answer')).toHaveLength(0);
+
+    // Written again now that the question is read, it is the answer.
+    page.store.setDraft('ok');
+    expect(page.store.send()).toBe(true);
+    expect(page.posted.filter((message) => message.type === 'answer')).toHaveLength(1);
+  });
+
+  it('is answered by the next message, which is no new request, and a message that came too late is put back', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    const step = {
+      type: 'tool',
+      id,
+      call: 2,
+      step: 'command',
+      name: 'run_command',
+      command: 'npm test',
+      always: true,
+    };
+    const parts = () => page.state().pending?.parts ?? [];
+    expect(askedCommand(parts())).toBeUndefined();
+
+    page.store.receive({ ...step, waiting: true });
+    expect(askedCommand(parts())).toBe(2);
+    // An empty message answers nothing.
+    page.store.setDraft('  ');
+    expect(page.store.send()).toBe(false);
+    page.store.setDraft(' yes ');
+    expect(page.store.send()).toBe(true);
+    expect(page.posted.slice(-2)).toEqual([
+      { type: 'answer', id, chat: 1, call: 2, text: 'yes' },
+      { type: 'draft', chat: 1, text: '', returned: [] },
+    ]);
+    expect(page.posted.filter((message) => message.type === 'send')).toHaveLength(1);
+
+    // The extension says what they wrote, and it stays whatever is told of the command later.
+    page.store.receive({ ...step, waiting: false, said: 'yes' });
+    page.store.receive({ ...step, waiting: false });
+    expect(parts()).toMatchObject([{ command: { waiting: false, said: 'yes' } }]);
+    expect(askedCommand(parts())).toBeUndefined();
+
+    page.store.setDraft('typed since');
+    page.store.receive({ type: 'unanswered', id, text: 'one more thing' });
+    expect(page.state().draft).toBe('one more thing\ntyped since');
   });
 });
 

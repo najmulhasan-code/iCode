@@ -1,4 +1,4 @@
-﻿import { ClientConnection, type Message, parseMessage } from '@icode/protocol';
+﻿import { ClientConnection, MAX_APPROVE_SAID, type Message, parseMessage } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { ChatError, ChatSession, ConversationLostError } from './chatSession';
 import type { CoreSession } from './coreProcess';
@@ -607,6 +607,39 @@ describe('ChatSession.cancel', () => {
       await settle();
 
       expect(asked.map((question) => question.mustAsk)).toEqual([true]);
+      context.fromCore({ id, result: { stopReason: 'end' } });
+      await reply;
+    });
+
+    it('is refused with what the person wrote in place of a yes, cut to what the core takes', async () => {
+      const context = setup();
+      const words = 'no, '.repeat(2000);
+      const reply = context.chat.send(
+        'hi',
+        () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => Promise.resolve({ said: words }),
+      );
+      const id = await prepare(context);
+
+      context.fromCore({
+        method: 'chat/approval',
+        params: {
+          requestId: id,
+          call: 0,
+          approval: APPROVAL,
+          name: 'run_command',
+          command: { kind: 'command', command: 'npm test', root: '/work' },
+          mustAsk: true,
+        },
+      });
+      await settle();
+
+      expect(answers(context)).toEqual([
+        { approval: APPROVAL, decision: 'refuse', said: words.slice(0, MAX_APPROVE_SAID) },
+      ]);
       context.fromCore({ id, result: { stopReason: 'end' } });
       await reply;
     });

@@ -1988,7 +1988,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownApproval, 'no change waits under this approval');
       return;
     }
-    const decision = request.params.decision;
+    const { decision, said } = request.params;
     done(
       decision === 'accept'
         ? { accept: true }
@@ -1997,7 +1997,8 @@ export async function serve(options: ServerOptions): Promise<void> {
               accept: false,
               why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
             }
-          : { accept: false },
+          : // What the person wrote in place of a yes goes to the model with the refusal.
+            { accept: false, ...(said === undefined ? {} : { said }) },
     );
     void reply(request.id, {});
   };

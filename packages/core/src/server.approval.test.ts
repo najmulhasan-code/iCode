@@ -228,6 +228,30 @@ describe('a change that waits for the person', () => {
     await client.end();
   });
 
+  it('tells the model what the person wrote in place of a yes, as their words', async () => {
+    const edit = editing();
+    const client = connect(EDITS, [edit]);
+    client.chat(3);
+
+    const { approval } = await client.question();
+    client.send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'chat/approve',
+      params: { approval, decision: 'refuse', said: 'use "pnpm" for this' },
+    });
+    await client.response(3);
+
+    expect(edit.applied).toBe(0);
+    expect(lastResult(client)).toMatchObject({
+      content:
+        'Not applied: the person refused this change. Nothing was changed. The person said: "use \\"pnpm\\" for this"',
+      failed: true,
+    });
+    expect(toolEnds(client.received)).toMatchObject([{ state: 'refused', summary: 'refused' }]);
+    await client.end();
+  });
+
   it('is not made when the file has unsaved changes in the editor, and the model is told why', async () => {
     const edit = editing();
     const client = connect(EDITS, [edit]);
