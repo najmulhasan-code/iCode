@@ -9,6 +9,7 @@ import {
   isChatApprovalParams,
   isChatCommandApprovalParams,
   wholeCommand,
+  MAX_APPROVE_SAID,
   isChatApproveParams,
   isChatCloseParams,
   isChatUndoFilesParams,
@@ -285,6 +286,14 @@ describe('isProposedChange', () => {
     ['nothing', undefined],
   ])('rejects %s', (_name, value) => {
     expect(isChatApproveParams(value)).toBe(false);
+  });
+
+  it('takes what the person said with it, up to its most characters, and only as text', () => {
+    const answer = { approval: 'a'.repeat(32), decision: 'refuse' };
+    expect(isChatApproveParams({ ...answer, said: 'not now' })).toBe(true);
+    expect(isChatApproveParams({ ...answer, said: 'x'.repeat(MAX_APPROVE_SAID) })).toBe(true);
+    expect(isChatApproveParams({ ...answer, said: 'x'.repeat(MAX_APPROVE_SAID + 1) })).toBe(false);
+    expect(isChatApproveParams({ ...answer, said: 7 })).toBe(false);
   });
 });
 

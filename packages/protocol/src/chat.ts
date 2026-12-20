@@ -543,9 +543,18 @@ export type ApprovalAnswer = 'accept' | 'refuse' | 'unsaved';
 
 export const APPROVAL_ANSWERS: readonly ApprovalAnswer[] = ['accept', 'refuse', 'unsaved'];
 
+/** The most characters of what the person said with an answer. */
+export const MAX_APPROVE_SAID = 4000;
+
 export interface ChatApproveParams {
   readonly approval: string;
   readonly decision: ApprovalAnswer;
+  /**
+   * What the person wrote in place of a yes, in their own words. The core
+   * tells it to the model with the refusal. A core that does not know it
+   * leaves it out.
+   */
+  readonly said?: string;
 }
 
 export interface ChatCloseParams {
@@ -915,7 +924,9 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
   return (
     isRecord(value) &&
     isApprovalId(value.approval) &&
-    APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer)
+    APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer) &&
+    (value.said === undefined ||
+      (typeof value.said === 'string' && value.said.length <= MAX_APPROVE_SAID))
   );
 }
 
