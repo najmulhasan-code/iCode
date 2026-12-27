@@ -181,7 +181,7 @@ describe('the core process', { timeout: 30_000 }, () => {
     expect(run.exitCode).toBe(0);
     expect(response(2)).toMatchObject({ error: { code: CoreErrorCode.ModelNotSet } });
     expect(response(3)).toMatchObject({
-      error: { message: 'the openai-compatible provider needs a model name' },
+      error: { message: 'No model is chosen. Choose one before you send a message.' },
     });
   });
 });

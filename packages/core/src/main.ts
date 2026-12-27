@@ -42,7 +42,7 @@ function createModel(params: SetModelParams): Model {
     });
   }
   if (params.model === undefined) {
-    throw new ModelConfigError('the openai-compatible provider needs a model name');
+    throw new ModelConfigError('No model is chosen. Choose one before you send a message.');
   }
   // OpenAI itself is asked through its Responses API, on which its models
   // may think and ask for tools in one reply. Any other server of this

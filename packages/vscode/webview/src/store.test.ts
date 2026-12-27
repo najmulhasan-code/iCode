@@ -37,6 +37,25 @@ function open() {
   };
 }
 
+describe('a message without a model', () => {
+  it('stays in the box while the list of models opens, and is sent once one is chosen', () => {
+    const page = open();
+    page.show(1);
+    const access = { provider: 'OpenAI', hasKey: true } as const;
+    page.store.receive({ type: 'access', access: { ...access, modelNeeded: true } });
+    page.store.setDraft('hello');
+    expect(page.store.send()).toBe(false);
+    expect(page.state().draft).toBe('hello');
+    expect(page.state().models).toEqual({ state: 'loading' });
+    expect(page.posted.some((message) => message.type === 'send')).toBe(false);
+
+    page.store.pickModel('model-a');
+    page.store.receive({ type: 'access', access: { ...access, model: 'model-a' } });
+    expect(page.store.send()).toBe(true);
+    expect(page.posted.at(-1)).toMatchObject({ type: 'send', text: 'hello' });
+  });
+});
+
 describe('the cursor after a request', () => {
   it('is offered to the composer when a reply ends or fails, without being forced there', () => {
     const page = open();

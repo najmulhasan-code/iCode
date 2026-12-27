@@ -25,6 +25,7 @@ import {
   ModelChoice,
   type ModelSource,
   modelLabel,
+  needsModel,
 } from './modelPicker';
 import {
   keepAllowedCommands,
@@ -441,9 +442,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const all = await keys.list();
       const old = await keys.oldKeys();
       const found = await keys.found();
-      const servers = await localServers();
-      // A server that is saved already, with a key or without, is not offered again.
-      const local = servers.filter((one) => !all.some((saved) => saved.address === one.address));
       let model: string | undefined;
       if (now !== undefined) {
         const { provider, address } = now.connection;
@@ -457,12 +455,22 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         }
         model = modelLabel(provider, now.info.model, names);
       }
+      const access = {
+        provider: now?.info.label ?? '',
+        hasKey: now !== undefined,
+        ...(model === undefined ? {} : { model }),
+        ...(now !== undefined && needsModel(now.connection.provider, now.info.model)
+          ? { modelNeeded: true as const }
+          : {}),
+      };
+      // Told at once: looking for servers can take a second, and a message
+      // can be sent as soon as a model is chosen.
+      panel.setAccess(access);
+      const servers = await localServers();
+      // A server that is saved already, with a key or without, is not offered again.
+      const local = servers.filter((one) => !all.some((saved) => saved.address === one.address));
       return {
-        access: {
-          provider: now?.info.label ?? '',
-          hasKey: now !== undefined,
-          ...(model === undefined ? {} : { model }),
-        },
+        access,
         keys: {
           items: all.map((one) => ({
             id: one.id,

@@ -401,6 +401,7 @@ export class ChatStore {
               provider: data.access.provider,
               hasKey: data.access.hasKey,
               ...(typeof model === 'string' && model !== '' ? { model } : {}),
+              ...(data.access.modelNeeded === true ? { modelNeeded: true as const } : {}),
             },
           });
         }
@@ -463,6 +464,13 @@ export class ChatStore {
     const { pending, chatKey, draft } = this.#state;
     const call = pending === null ? undefined : askedCommand(pending.parts);
     if (pending === null || call === undefined) {
+      // Without a model the message could only fail. It stays in the box
+      // while the person chooses one.
+      if (this.#state.access?.modelNeeded === true && pending === null && draft.trim() !== '') {
+        this.closeKeys();
+        this.openModels();
+        return false;
+      }
       return this.#submit(draft, undefined, true);
     }
     const text = draft.trim();

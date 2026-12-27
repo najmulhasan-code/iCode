@@ -16,6 +16,7 @@ import {
   knownFrom,
   listModelsVia,
   modelLabel,
+  needsModel,
   modelsNote,
   nameProblem,
 } from './modelPicker';
@@ -170,6 +171,9 @@ describe('the model as the chat box names it', () => {
     expect(modelLabel('anthropic', undefined, known)).toBe('Model B');
     expect(modelLabel('anthropic', undefined)).toBe('Default model');
     expect(modelLabel('openai-compatible', undefined, known)).toBe('Choose a model');
+    expect(needsModel('openai-compatible', undefined)).toBe(true);
+    expect(needsModel('openai-compatible', 'model-a')).toBe(false);
+    expect(needsModel('anthropic', undefined)).toBe(false);
   });
 
   it('takes no name from what every object has', () => {
