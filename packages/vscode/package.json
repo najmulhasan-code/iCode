@@ -3,6 +3,7 @@
   "displayName": "iCode",
   "description": "An open-source coding agent for Visual Studio Code",
   "version": "0.1.0",
+  "private": true,
   "publisher": "najmulhasan-code",
   "license": "MIT",
   "icon": "media/brand/icon/icode-icon-dark-256.png",
