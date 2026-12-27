@@ -5,24 +5,25 @@
   </picture>
 </p>
 
-iCode is an open-source coding agent for Visual Studio Code. It reads your
-code, proposes edits as diffs for you to review, and runs commands with your
-approval, using a language model you choose.
+iCode is an open-source coding agent for Visual Studio Code. You describe a
+task in the chat. iCode reads your code, edits files, runs commands and tells
+you what it did, using a language model you choose with your own API key.
+
+What it does, how to start, what it asks before doing and what it sends where
+are in the [guide of the extension](packages/vscode/README.md).
 
 ## Status
 
-iCode is in early development and there is nothing to install yet. Work lands
-in small pull requests. Installation and usage instructions will be added here
-with the first release.
+Version 0.1.0, the first release, is being prepared. Until it is out, iCode can
+be run from source.
 
-## Planned
+## Run from source
 
-- A chat panel inside VS Code
-- File edits shown as diffs before they are applied
-- Shell commands that run only after approval
-- Your choice of model with your own API key: Anthropic, OpenAI, and any
-  hosted provider or local server that offers an OpenAI-compatible API
-- A desktop app that shares the same engine
+You need Node.js 22.13 or newer and VS Code 1.134 or newer.
+
+1. Run `npm ci` and then `npm run build`.
+2. Open this folder in VS Code and press F5. A second window opens with iCode in
+   it.
 
 ## Contributing
 
