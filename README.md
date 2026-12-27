@@ -21,9 +21,15 @@ be run from source.
 
 You need Node.js 22.13 or newer and VS Code 1.134 or newer.
 
-1. Run `npm ci` and then `npm run build`.
-2. Open this folder in VS Code and press F5. A second window opens with iCode in
-   it.
+In this folder, run:
+
+```sh
+npm ci
+npm run build
+code --extensionDevelopmentPath="$PWD/packages/vscode"
+```
+
+A second VS Code window opens with iCode in it.
 
 ## Contributing
 
