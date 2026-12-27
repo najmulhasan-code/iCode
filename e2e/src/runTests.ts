@@ -30,6 +30,7 @@ async function install(file: string, extensions: string): Promise<string> {
     '--install-extension',
     word(file),
     `--extensions-dir=${word(extensions)}`,
+    `--user-data-dir=${word(path.join(extensions, 'user-data'))}`,
   ]);
   const installed = (await readdir(extensions)).find((name) => name.includes('.icode-'));
   if (installed === undefined) {

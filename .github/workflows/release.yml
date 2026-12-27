@@ -90,6 +90,15 @@ jobs:
             inside { print }
           ' packages/vscode/CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
+      # A second draft beside an old one could be published by mistake.
+      - name: Check that this version has no release or draft yet
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "A release or draft for $GITHUB_REF_NAME exists. Delete it first."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: gh release create "$GITHUB_REF_NAME" release/icode-*.vsix --draft --verify-tag --title "iCode ${GITHUB_REF_NAME#v}" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
