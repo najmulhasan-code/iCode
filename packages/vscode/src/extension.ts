@@ -643,17 +643,16 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await focusPanel();
       void late.choice?.open();
     }),
-    // One step to the chat from the title bar of an open editor: the panel
-    // at the side comes into view, also while the side bar that holds it is
-    // closed. The files keep the whole of the editor area.
-    vscode.commands.registerCommand('icode.open', focusPanel),
+    // One step to the chat from the title bar of an open editor: iCode
+    // opens in a column of its own at the right of the files, which holds
+    // only chats. A chat tab that is open already comes to the front. The
+    // view at the side stays as a second place for the chat.
+    vscode.commands.registerCommand('icode.open', () => chatTabs.front()),
     vscode.commands.registerCommand('icode.newChat', () => newChat(panel)),
     vscode.commands.registerCommand('icode.chatHistory', () => showChatHistory(panel)),
-    // A chat in a tab of its own, for who asks for one: beside the file,
-    // never over it. Each tab holds its own chat.
-    vscode.commands.registerCommand('icode.newChatInTab', () => {
-      chatTabs.show();
-    }),
+    // One more chat in a tab of its own, in the column of the chats and
+    // never among the files. Each tab holds its own chat.
+    vscode.commands.registerCommand('icode.newChatInTab', () => chatTabs.show()),
   );
 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {

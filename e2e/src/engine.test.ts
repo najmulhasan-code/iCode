@@ -308,33 +308,72 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const commands = await vscode.commands.getCommands(true);
             assert.ok(commands.includes('icode.open'));
-            // A chat opens in a tab of its own only when asked for, and each
-            // time it is asked for opens one more, for another chat.
+            const isChat = (tab: vscode.Tab): boolean =>
+              tab.input instanceof vscode.TabInputWebview &&
+              tab.input.viewType.endsWith('icode.chatTab');
             const tabsOfChats = (): vscode.Tab[] =>
+              vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter(isChat);
+            const chatTabs = (): number => tabsOfChats().length;
+            // The groups that hold a chat tab. The window tells the
+            // extension of its tabs a moment later, so each step waits.
+            const groupsOfChats = (): vscode.TabGroup[] =>
+              vscode.window.tabGroups.all.filter((group) => group.tabs.some(isChat));
+            const chatInFront = (): boolean =>
+              tabsOfChats().some((tab) => tab.isActive && tab.group.isActive);
+            await vscode.window.tabGroups.close(tabsOfChats());
+            await waitFor(() => chatTabs() === 0);
+
+            // The button in the title bar of the editor opens one chat, in
+            // a column that holds only chats.
+            await vscode.commands.executeCommand('icode.open');
+            await waitFor(
+              () => chatTabs() === 1 && groupsOfChats().every((group) => group.tabs.every(isChat)),
+            );
+
+            // A file opened later, with the chat in front and no column
+            // named, goes to another group: the column of the chats is
+            // locked.
+            const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+            assert.ok(folder !== undefined);
+            const beside = vscode.Uri.joinPath(folder, 'beside-the-chat-by-test.txt');
+            await vscode.workspace.fs.writeFile(beside, Buffer.from('a file\n'));
+            const tabsOfFile = (): vscode.Tab[] =>
               vscode.window.tabGroups.all
                 .flatMap((group) => group.tabs)
                 .filter(
                   (tab) =>
-                    tab.input instanceof vscode.TabInputWebview &&
-                    tab.input.viewType.endsWith('icode.chatTab'),
+                    tab.input instanceof vscode.TabInputText &&
+                    tab.input.uri.toString() === beside.toString(),
                 );
-            const chatTabs = (): number => tabsOfChats().length;
-            const before = chatTabs();
-            // The window tells the extension of its tabs a moment later.
-            await vscode.commands.executeCommand('icode.newChatInTab');
-            await waitFor(() => chatTabs() === before + 1);
-            await vscode.commands.executeCommand('icode.newChatInTab');
-            await waitFor(() => chatTabs() === before + 2);
-            await vscode.window.tabGroups.close(tabsOfChats());
-            await waitFor(() => chatTabs() === 0);
-            // The button in the title bar of the editor brings the panel at
-            // the side into view, also while its side bar is closed, and
-            // opens no tab among the files.
-            await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
-            await waitFor(() => !extension.sideViewVisible());
-            await vscode.commands.executeCommand('icode.open');
-            await waitFor(() => extension.sideViewVisible());
-            assert.equal(chatTabs(), 0);
+            try {
+              await waitFor(chatInFront);
+              await vscode.window.showTextDocument(beside);
+              await waitFor(() => tabsOfFile().length === 1);
+              assert.equal(chatTabs(), 1);
+              assert.notEqual(
+                tabsOfFile()[0]?.group.viewColumn,
+                tabsOfChats()[0]?.group.viewColumn,
+              );
+              assert.ok(groupsOfChats().every((group) => group.tabs.every(isChat)));
+
+              // The button again opens no second chat: the one there comes
+              // to the front, in its own column.
+              await vscode.commands.executeCommand('icode.open');
+              await waitFor(chatInFront);
+              assert.equal(chatTabs(), 1);
+              assert.ok(groupsOfChats().every((group) => group.tabs.every(isChat)));
+
+              // One more chat, when asked for, opens in the same column.
+              await vscode.commands.executeCommand('icode.newChatInTab');
+              await waitFor(() => chatTabs() === 2);
+              assert.equal(groupsOfChats().length, 1);
+              assert.ok(groupsOfChats().every((group) => group.tabs.every(isChat)));
+            } finally {
+              // Later tests begin with no chat tab and without the file.
+              await vscode.window.tabGroups.close([...tabsOfChats(), ...tabsOfFile()]);
+              await waitFor(() => chatTabs() === 0 && tabsOfFile().length === 0);
+              await vscode.workspace.fs.delete(beside);
+            }
             assert.ok(commands.includes('icode.newChat'));
             assert.ok(commands.includes('icode.chatHistory'));
 
