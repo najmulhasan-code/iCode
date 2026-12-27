@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { mayLock, needsOwnGroup } from './chatColumn';
+import { emptyLastGroup, mayLock } from './chatColumn';
 import type { ChatPanelController, PanelPort } from './chatPanel';
 import { renderChatHtml } from './chatView';
 import { PageLoads } from './pageLoads';
@@ -97,16 +97,20 @@ export class ChatTabs {
 
   /**
    * Opens a new chat in a new editor group at the far right, and locks the
-   * group. With no tab anywhere, the empty editor area is the column.
+   * group. A last group that is empty is the column as it is: the empty
+   * editor area, or a column its chats have left.
    */
   async #openColumn(): Promise<void> {
-    if (needsOwnGroup(vscode.window.tabGroups.all)) {
+    const empty = emptyLastGroup(vscode.window.tabGroups.all);
+    if (empty === undefined) {
       // A new group is made at the right of the group in front: the last
       // group comes in front first.
       await vscode.commands.executeCommand('workbench.action.focusLastEditorGroup');
       await vscode.commands.executeCommand('workbench.action.newGroupRight');
     }
-    const { panel } = this.#create(undefined, vscode.ViewColumn.Active);
+    // The empty group is named, since it may still be locked from its last
+    // chats, and a tab opened in "the group in front" avoids a locked group.
+    const { panel } = this.#create(undefined, empty?.viewColumn ?? vscode.ViewColumn.Active);
     // The lock acts on the group in front, and the new tab's group is in
     // front only a moment later. A tab that never comes in front, or that
     // shares its group with a file, leaves its group unlocked.

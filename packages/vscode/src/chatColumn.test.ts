@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type ColumnGroup, mayLock, needsOwnGroup } from './chatColumn';
+import { type ColumnGroup, emptyLastGroup, mayLock } from './chatColumn';
 
 const TYPE = 'icode.chatTab';
 const chat = { input: { viewType: `window-prefix-${TYPE}` } };
@@ -10,11 +10,14 @@ const group = (viewColumn: number, ...tabs: { input: unknown }[]): ColumnGroup =
 });
 
 describe('the column of the chats', () => {
-  it('makes a group of its own once any group holds a tab, and uses an empty editor area as it is', () => {
-    expect(needsOwnGroup([group(1, file)])).toBe(true);
-    expect(needsOwnGroup([group(1), group(2, file)])).toBe(true);
-    expect(needsOwnGroup([group(1)])).toBe(false);
-    expect(needsOwnGroup([])).toBe(false);
+  it('uses an empty last group as it is, and never takes one that holds a tab', () => {
+    expect(emptyLastGroup([group(1)])?.viewColumn).toBe(1);
+    // A column left empty by its chats is used again: no second one is made.
+    expect(emptyLastGroup([group(1, file), group(2)])?.viewColumn).toBe(2);
+    expect(emptyLastGroup([group(1, file)])).toBeUndefined();
+    expect(emptyLastGroup([group(1), group(2, file)])).toBeUndefined();
+    expect(emptyLastGroup([group(1, file), group(2, chat)])).toBeUndefined();
+    expect(emptyLastGroup<ColumnGroup>([])).toBeUndefined();
   });
 
   it('locks only the group in front of the chat tab that holds nothing but chats', () => {

@@ -22,12 +22,16 @@ export function isChatTab(tab: ColumnTab, viewType: string): boolean {
 }
 
 /**
- * Whether the chats need a group made for them: yes once any group holds a
- * tab, so no group of files is ever taken. An empty editor area is used as
- * it is, which leaves no empty group beside the chats.
+ * The last group when it is empty: the chats open in it, so an empty
+ * editor area, or a column left empty by its chats, is used as it
+ * is and no empty group stays beside the chats. A last group that holds a
+ * tab is never taken: the chats then need a group made for them.
  */
-export function needsOwnGroup(groups: readonly ColumnGroup[]): boolean {
-  return groups.some((group) => group.tabs.length > 0);
+export function emptyLastGroup<Group extends ColumnGroup>(
+  groups: readonly Group[],
+): Group | undefined {
+  const last = groups.at(-1);
+  return last?.tabs.length === 0 ? last : undefined;
 }
 
 /**
