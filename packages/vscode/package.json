@@ -2,8 +2,7 @@
   "name": "icode",
   "displayName": "iCode",
   "description": "An open-source coding agent for Visual Studio Code",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "publisher": "najmulhasan-code",
   "license": "MIT",
   "icon": "media/brand/icon/icode-icon-dark-256.png",
@@ -24,6 +23,17 @@
     "Chat"
   ],
   "main": "./dist/bundle/extension.js",
+  "files": [
+    "dist/bundle/**/*.js",
+    "dist/bundle/**/licenses.md",
+    "dist/bundle/core/package.json",
+    "dist/webview/**",
+    "media/**",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
@@ -31,6 +41,7 @@
     }
   },
   "scripts": {
+    "package": "vsce package --no-dependencies",
     "build:bundle": "vite build --config vite.bundle.config.mjs --mode extension && vite build --config vite.bundle.config.mjs --mode core",
     "build:webview": "vite build --config vite.webview.config.mjs"
   },

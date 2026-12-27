@@ -2,20 +2,20 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { runTests } from '@vscode/test-electron';
-
-/** What an installed copy of the extension holds. */
-const SHIPPED = ['package.json', 'media', 'dist/bundle', 'dist/webview'];
+import { PackageManager, listFiles } from '@vscode/vsce';
 
 /**
- * Copies the built extension to a folder outside the project. Nothing there
- * leads to the packages of the project, so a part missing from the build
- * fails the tests, as it would fail in an installed copy.
+ * Copies the files that ship to a folder outside the project. Nothing there
+ * leads to the packages of the project, so a part missing from the build, or
+ * from the list of what ships, fails the tests, as it would fail in an
+ * installed copy.
  */
 async function copyExtension(): Promise<string> {
   const from = path.resolve(__dirname, '../../packages/vscode');
+  const files = await listFiles({ cwd: from, packageManager: PackageManager.None });
   const to = await mkdtemp(path.join(tmpdir(), 'icode-extension-'));
-  for (const part of SHIPPED) {
-    await cp(path.join(from, part), path.join(to, part), { recursive: true });
+  for (const file of files) {
+    await cp(path.join(from, file), path.join(to, file));
   }
   return to;
 }
