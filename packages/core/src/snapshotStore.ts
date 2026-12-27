@@ -141,6 +141,8 @@ export interface Snapshot {
    * since must be known again and never be removed or written over.
    */
   readonly leftOutOnDisk?: ReadonlySet<string>;
+  /** When it was begun, in milliseconds since 1970. */
+  readonly takenAt?: number;
 }
 
 /** What a snapshot holds at exactly one path. */
@@ -171,7 +173,7 @@ export interface RestoredPath {
 }
 
 const CHANGED_SINCE = 'it was changed since';
-const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
+export const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
 const NOT_A_FILE = 'it is a link or not a plain file';
 const IN_THE_WAY = 'a link or a file stands where a folder was';
 const OTHER_REPOSITORY = 'it lies in another repository';
@@ -213,6 +215,11 @@ interface RawChange extends ChangedPath {
   readonly afterMode: string;
   readonly beforeId: string;
   readonly afterId: string;
+}
+
+/** The names of the contents a change took away. */
+function removedIds(changes: readonly RawChange[]): ReadonlySet<string> {
+  return new Set(changes.flatMap((one) => (one.kind === 'removed' ? [one.beforeId] : [])));
 }
 
 /**
@@ -545,8 +552,33 @@ export class SnapshotStore {
     }
   }
 
-  /** Whether a path is, or lies in, something a snapshot left out under another name. */
-  async #wasLeftOut(path: string, before: Snapshot): Promise<boolean> {
+  /**
+   * Whether what is at a changed path was there before a snapshot that has
+   * no copy of it: it is, or lies in, something left out that has another
+   * name now, or it was moved out of a folder left out whole. Of the last
+   * only its age tells: a new path with a file made before the snapshot,
+   * whose content is not that of a file the change removed. An ordinary
+   * file that was renamed and then changed can count too, and is then left.
+   */
+  async #wasLeftOut(
+    { path, kind, afterId }: RawChange,
+    before: Snapshot,
+    removed: ReadonlySet<string>,
+  ): Promise<boolean> {
+    if (kind === 'removed') {
+      return false;
+    }
+    if (kind === 'added' && before.takenAt !== undefined && !removed.has(afterId)) {
+      try {
+        // Nothing, or the start of 1970, where the disk does not keep it.
+        const made = (await lstat(join(this.#folder, path))).birthtimeMs;
+        if (made > 0 && made < before.takenAt) {
+          return true;
+        }
+      } catch {
+        // Gone: there is nothing to lose.
+      }
+    }
     const known = before.leftOutOnDisk;
     if (known === undefined || known.size === 0) {
       return false;
@@ -560,6 +592,24 @@ export class SnapshotStore {
       }
     }
     return false;
+  }
+
+  /**
+   * The changed paths between two snapshots that hold, on the disk now,
+   * what was there before the earlier one and is not in it.
+   */
+  unseen(before: Snapshot, after: Snapshot): Promise<readonly string[]> {
+    return this.#alone(async () => {
+      const changes = await this.#changed(before.id, after.id);
+      const removed = removedIds(changes);
+      const found: string[] = [];
+      for (const change of changes) {
+        if (await this.#wasLeftOut(change, before, removed)) {
+          found.push(change.path);
+        }
+      }
+      return found;
+    });
   }
 
   async #exists(path: string): Promise<boolean> {
@@ -577,6 +627,7 @@ export class SnapshotStore {
   }
 
   async #take(): Promise<Snapshot> {
+    const takenAt = Date.now();
     // What the folder ignores, with a folder that is ignored whole named once.
     const ignored = listed(
       await this.#run([
@@ -678,7 +729,7 @@ export class SnapshotStore {
         }
       }
     }
-    return { id, tooLarge, leftOut: all, leftOutOnDisk };
+    return { id, tooLarge, leftOut: all, leftOutOnDisk, takenAt };
   }
 
   /**
@@ -938,6 +989,7 @@ export class SnapshotStore {
         done.push({ path, state: 'left', why });
       };
       const ways = new Map<string, string | undefined>();
+      const removed = removedIds(changes);
       const candidates: RawChange[] = [];
       for (const change of changes) {
         const { path } = change;
@@ -1010,7 +1062,7 @@ export class SnapshotStore {
           leave(path, CHANGED_SINCE);
           continue;
         }
-        if (await this.#wasLeftOut(path, before)) {
+        if (await this.#wasLeftOut(change, before, removed)) {
           leave(path, NOT_SEEN_BEFORE);
           continue;
         }

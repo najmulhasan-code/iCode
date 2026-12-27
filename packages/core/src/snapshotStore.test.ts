@@ -406,6 +406,26 @@ describe('what the snapshot from before could not see', SLOW, () => {
     expect(work.read('moved/x.txt')).toBe('x\n');
   });
 
+  it('is never removed: a file moved out of an ignored folder, and a renamed ordinary one is', async () => {
+    const work = await setup({
+      '.gitignore': 'data/\n',
+      'data/x.csv': 'x\n',
+      'data/y.csv': 'y\n',
+      'a.txt': 'one\n',
+    });
+    const before = await work.store.take();
+    renameSync(join(work.folder, 'data/x.csv'), join(work.folder, 'x.csv'));
+    renameSync(join(work.folder, 'a.txt'), join(work.folder, 'b.txt'));
+    const after = await work.store.take();
+
+    expect(byPath(await work.store.restore(before, after))).toEqual([
+      { path: 'a.txt', state: 'restored' },
+      { path: 'b.txt', state: 'removed' },
+      { path: 'x.csv', state: 'left', why: 'it was not part of what was kept from before' },
+    ]);
+    expect(work.read('x.csv')).toBe('x\n');
+  });
+
   it('is told from a new file made after an ignored one was removed', async () => {
     const work = await setup({ '.gitignore': '*.log\n', 'old.log': 'x\n' });
     const before = await work.store.take();
