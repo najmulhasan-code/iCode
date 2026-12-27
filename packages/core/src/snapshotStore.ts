@@ -135,6 +135,12 @@ export interface Snapshot {
    * What lies in a folder named here is left out with it.
    */
   readonly leftOut: readonly string[];
+  /**
+   * What the disk calls the files and folders left out, whatever their
+   * names. The store has no copy of them, so one that only got another name
+   * since must be known again and never be removed or written over.
+   */
+  readonly leftOutOnDisk?: ReadonlySet<string>;
 }
 
 /** What a snapshot holds at exactly one path. */
@@ -525,6 +531,37 @@ export class SnapshotStore {
     return undefined;
   }
 
+  /**
+   * What the disk calls a file or a folder: it stays the same when the name
+   * changes. The time it was made is part of it, since a disk can give the
+   * number of a removed file to a new one.
+   */
+  async #onDisk(path: string): Promise<string | undefined> {
+    try {
+      const { dev, ino, birthtimeNs } = await lstat(join(this.#folder, path), { bigint: true });
+      return `${String(dev)}:${String(ino)}:${String(birthtimeNs)}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether a path is, or lies in, something a snapshot left out under another name. */
+  async #wasLeftOut(path: string, before: Snapshot): Promise<boolean> {
+    const known = before.leftOutOnDisk;
+    if (known === undefined || known.size === 0) {
+      return false;
+    }
+    let way = '';
+    for (const name of path.split('/')) {
+      way = way === '' ? name : `${way}/${name}`;
+      const one = await this.#onDisk(way);
+      if (one !== undefined && known.has(one)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async #exists(path: string): Promise<boolean> {
     try {
       await lstat(path);
@@ -630,7 +667,18 @@ export class SnapshotStore {
     await writeFile(aside, `${id}\n`);
     await rename(aside, join(mine, id));
     await this.#used();
-    return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
+    const all = [...new Set([...ignored, ...leftOut])];
+    const leftOutOnDisk = new Set<string>();
+    // Some at a time: a folder can ignore many files one by one.
+    for (let at = 0; at < all.length; at += 64) {
+      const some = await Promise.all(all.slice(at, at + 64).map((path) => this.#onDisk(path)));
+      for (const one of some) {
+        if (one !== undefined) {
+          leftOutOnDisk.add(one);
+        }
+      }
+    }
+    return { id, tooLarge, leftOut: all, leftOutOnDisk };
   }
 
   /**
@@ -960,6 +1008,10 @@ export class SnapshotStore {
           (await way()) === undefined && (await this.#idAt(path)) === change.afterId;
         if (!(await still())) {
           leave(path, CHANGED_SINCE);
+          continue;
+        }
+        if (await this.#wasLeftOut(path, before)) {
+          leave(path, NOT_SEEN_BEFORE);
           continue;
         }
         if (change.kind === 'added') {

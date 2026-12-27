@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -371,6 +372,50 @@ describe('what the snapshot from before could not see', SLOW, () => {
     ]);
     expect(work.read('.env')).toBe('KEY=1\n');
     expect(work.read('out/x.js')).toBe('x\n');
+  });
+
+  it('is never removed or written over: an ignored file or folder that got another name', async () => {
+    const work = await setup({
+      '.gitignore': '.env\n.env.local\ndata/\n',
+      '.env': 'KEY=1\n',
+      '.env.local': 'KEY=2\n',
+      'data/x.txt': 'x\n',
+      'example.txt': 'KEY=\n',
+    });
+    const before = await work.store.take();
+    // Changed as well as renamed: its content alone would not tell.
+    work.write('.env', 'KEY=1\nMORE=1\n');
+    const rename = (from: string, to: string): void => {
+      renameSync(join(work.folder, from), join(work.folder, to));
+    };
+    rename('.env', 'settings.txt');
+    rename('.env.local', 'example.txt');
+    rename('data', 'moved');
+    work.write('made.txt', 'new\n');
+    const after = await work.store.take();
+
+    const why = 'it was not part of what was kept from before';
+    expect(byPath(await work.store.restore(before, after))).toEqual([
+      { path: 'example.txt', state: 'left', why },
+      { path: 'made.txt', state: 'removed' },
+      { path: 'moved/x.txt', state: 'left', why },
+      { path: 'settings.txt', state: 'left', why },
+    ]);
+    expect(work.read('settings.txt')).toBe('KEY=1\nMORE=1\n');
+    expect(work.read('example.txt')).toBe('KEY=2\n');
+    expect(work.read('moved/x.txt')).toBe('x\n');
+  });
+
+  it('is told from a new file made after an ignored one was removed', async () => {
+    const work = await setup({ '.gitignore': '*.log\n', 'old.log': 'x\n' });
+    const before = await work.store.take();
+    work.remove('old.log');
+    work.write('new.txt', 'new\n');
+    const after = await work.store.take();
+
+    expect(await work.store.restore(before, after)).toEqual([
+      { path: 'new.txt', state: 'removed' },
+    ]);
   });
 
   it('is never removed: the files of a repository inside the folder that lost its repository', async () => {
