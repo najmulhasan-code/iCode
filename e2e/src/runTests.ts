@@ -1,5 +1,24 @@
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { runTests } from '@vscode/test-electron';
+
+/** What an installed copy of the extension holds. */
+const SHIPPED = ['package.json', 'media', 'dist/bundle', 'dist/webview'];
+
+/**
+ * Copies the built extension to a folder outside the project. Nothing there
+ * leads to the packages of the project, so a part missing from the build
+ * fails the tests, as it would fail in an installed copy.
+ */
+async function copyExtension(): Promise<string> {
+  const from = path.resolve(__dirname, '../../packages/vscode');
+  const to = await mkdtemp(path.join(tmpdir(), 'icode-extension-'));
+  for (const part of SHIPPED) {
+    await cp(path.join(from, part), path.join(to, part), { recursive: true });
+  }
+  return to;
+}
 
 /**
  * Downloads VS Code if needed, starts it with the extension loaded and no
@@ -14,17 +33,23 @@ async function main(): Promise<void> {
     }
   }
 
-  await runTests({
-    extensionDevelopmentPath: path.resolve(__dirname, '../../packages/vscode'),
-    extensionTestsPath: path.resolve(__dirname, 'index.js'),
-    // A small folder is open, so that the tools of the engine have a
-    // workspace. It is trusted without a question, which would wait for a person.
-    launchArgs: [
-      path.resolve(__dirname, '../fixtures/workspace'),
-      '--disable-extensions',
-      '--disable-workspace-trust',
-    ],
-  });
+  const extension = await copyExtension();
+  try {
+    await runTests({
+      extensionDevelopmentPath: extension,
+      extensionTestsPath: path.resolve(__dirname, 'index.js'),
+      // A small folder is open, so that the tools of the engine have a
+      // workspace. It is trusted without a question, which would wait for a person.
+      launchArgs: [
+        path.resolve(__dirname, '../fixtures/workspace'),
+        '--disable-extensions',
+        '--disable-workspace-trust',
+      ],
+    });
+  } finally {
+    // On Windows a file can stay in use for a moment after VS Code ends.
+    await rm(extension, { recursive: true, force: true, maxRetries: 10 });
+  }
 }
 
 main().catch((error: unknown) => {
