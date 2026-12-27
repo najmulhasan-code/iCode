@@ -697,6 +697,9 @@ export class ChatPanelController {
       if (seen.access.model !== undefined) {
         this.#access = { ...this.#access, model: seen.access.model };
       }
+      if (seen.access.modelNeeded === true) {
+        this.#access = { ...this.#access, modelNeeded: true };
+      }
       this.#choices = seen.choices;
     }
     this.#side = { current: this.#create(), page: undefined, side: true };

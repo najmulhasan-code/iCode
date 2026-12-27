@@ -2388,7 +2388,8 @@ function ModelList({
           } else if (event.key === 'Enter') {
             // Never a message sent by the form around the sheet.
             event.preventDefault();
-            if (active !== undefined) {
+            // A key still held down from sending a message chooses nothing.
+            if (active !== undefined && !event.repeat) {
               onPick(active.id, active.line?.key);
             }
           }

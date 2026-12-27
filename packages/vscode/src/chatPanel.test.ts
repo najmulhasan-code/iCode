@@ -2719,6 +2719,21 @@ describe('a change to a file', () => {
       });
     });
 
+    it('says from the start that a model must be chosen, when that was so before', () => {
+      const access = {
+        provider: 'OpenAI',
+        hasKey: true,
+        model: 'Choose a model',
+        modelNeeded: true,
+      } as const;
+      const controller = new ChatPanelController(fakeChat().backend, {
+        lastSeen: { read: () => ({ access, choices: 'none' }), keep: () => undefined },
+      });
+      const port = page(controller);
+      controller.attach(port);
+      expect(port.posted).toContainEqual({ type: 'access', access });
+    });
+
     it('ignores what storage holds when it is not what was kept', () => {
       for (const stored of [
         undefined,

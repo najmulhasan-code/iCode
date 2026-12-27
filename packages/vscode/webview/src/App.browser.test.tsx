@@ -1155,6 +1155,11 @@ describe('the model, chosen above the message box', () => {
     store.receive(READY);
     await expect.element(search()).toHaveFocus();
     expect(sends()).toEqual([]);
+    // Enter still held down from the message chooses no model by itself.
+    search()
+      .element()
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }));
+    expect(posted.some((message) => message.type === 'pickModel')).toBe(false);
 
     await row(/Model B/).click();
     expect(posted.some((message) => message.type === 'pickModel')).toBe(true);
