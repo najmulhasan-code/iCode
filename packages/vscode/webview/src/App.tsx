@@ -2629,7 +2629,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             models={state.models}
             onPick={(id, key) => {
               store.pickModel(id, key);
-              modelButton.current?.focus();
+              // Back to the button that opened the list. A first choice lets
+              // a message be sent, so the cursor goes to the message.
+              (state.access?.modelNeeded === true ? input : modelButton).current?.focus();
             }}
           />
         </Sheet>
@@ -2705,8 +2707,16 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               type="button"
               aria-haspopup="listbox"
               aria-expanded={state.models !== null}
-              title={`Model: ${state.access.model}. Click to choose another.`}
-              aria-label={`Model: ${state.access.model}. Choose another.`}
+              title={
+                state.access.modelNeeded === true
+                  ? state.access.model
+                  : `Model: ${state.access.model}. Click to choose another.`
+              }
+              aria-label={
+                state.access.modelNeeded === true
+                  ? state.access.model
+                  : `Model: ${state.access.model}. Choose another.`
+              }
               onClick={() => {
                 if (state.models === null) {
                   setSheet(null);

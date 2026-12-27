@@ -262,6 +262,8 @@ export interface ModelAccess {
   readonly hasKey: boolean;
   /** The model in use as the person reads it, or words for none being chosen. */
   readonly model?: string;
+  /** Set when a model must be chosen before a message can be sent. */
+  readonly modelNeeded?: true;
 }
 
 /** The company a key is of, as far as the way it begins says. */

@@ -25,6 +25,7 @@ import {
   ModelChoice,
   type ModelSource,
   modelLabel,
+  needsModel,
 } from './modelPicker';
 import {
   keepAllowedCommands,
@@ -462,6 +463,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           provider: now?.info.label ?? '',
           hasKey: now !== undefined,
           ...(model === undefined ? {} : { model }),
+          ...(now !== undefined && needsModel(now.connection.provider, now.info.model)
+            ? { modelNeeded: true as const }
+            : {}),
         },
         keys: {
           items: all.map((one) => ({

@@ -63,6 +63,11 @@ export function isKnownModels(value: unknown): value is KnownModels {
   );
 }
 
+/** Whether a model must be chosen first: Anthropic alone has one that is used when none is. */
+export function needsModel(provider: ModelProvider, model: string | undefined): boolean {
+  return model === undefined && provider !== 'anthropic';
+}
+
 /**
  * The model as the chat box names it: by the name its provider gives it
  * when that is known, else by its id. Anthropic has a model that is used
@@ -75,7 +80,7 @@ export function modelLabel(
 ): string {
   const id = model ?? (provider === 'anthropic' ? known?.default : undefined);
   if (id === undefined) {
-    return provider === 'anthropic' ? 'Default model' : 'Choose a model';
+    return needsModel(provider, id) ? 'Choose a model' : 'Default model';
   }
   // Only a name of the list itself: a model can be named like a part of every object.
   return known !== undefined && Object.hasOwn(known.names, id) ? (known.names[id] ?? id) : id;

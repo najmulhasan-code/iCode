@@ -1143,6 +1143,27 @@ describe('the model, chosen above the message box', () => {
     await expect.element(model()).toHaveFocus();
   });
 
+  it('opens on Enter when no model is chosen, and the next Enter after the choice sends the message', async () => {
+    const { store, posted, sends, box } = await open();
+    const access = { provider: 'OpenAI', hasKey: true } as const;
+    store.receive({
+      type: 'access',
+      access: { ...access, model: 'Choose a model', modelNeeded: true },
+    });
+    await box.fill('hello');
+    await userEvent.keyboard('{Enter}');
+    store.receive(READY);
+    await expect.element(search()).toHaveFocus();
+    expect(sends()).toEqual([]);
+
+    await row(/Model B/).click();
+    expect(posted.some((message) => message.type === 'pickModel')).toBe(true);
+    await expect.element(box).toHaveFocus();
+    store.receive({ type: 'access', access: { ...access, model: 'Model B' } });
+    await userEvent.keyboard('{Enter}');
+    expect(sends()).toMatchObject([{ text: 'hello' }]);
+  });
+
   it('searches names and ids, and offers a typed name that is not listed', async () => {
     const { store, posted } = await withKey();
     await model().click();
