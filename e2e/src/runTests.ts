@@ -1,27 +1,46 @@
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { runTests } from '@vscode/test-electron';
+import { runTests, runVSCodeCommand } from '@vscode/test-electron';
 
-/** What an installed copy of the extension holds. */
-const SHIPPED = ['package.json', 'media', 'dist/bundle', 'dist/webview'];
-
-/**
- * Copies the built extension to a folder outside the project. Nothing there
- * leads to the packages of the project, so a part missing from the build
- * fails the tests, as it would fail in an installed copy.
- */
-async function copyExtension(): Promise<string> {
-  const from = path.resolve(__dirname, '../../packages/vscode');
-  const to = await mkdtemp(path.join(tmpdir(), 'icode-extension-'));
-  for (const part of SHIPPED) {
-    await cp(path.join(from, part), path.join(to, part), { recursive: true });
+/** The packed file that `npm run package` makes for the version of the extension. */
+async function packedFile(): Promise<string> {
+  const folder = path.resolve(__dirname, '../../packages/vscode');
+  const manifest = JSON.parse(await readFile(path.join(folder, 'package.json'), 'utf8')) as {
+    version: string;
+  };
+  const file = path.join(folder, `icode-${manifest.version}.vsix`);
+  if (!existsSync(file)) {
+    throw new Error('there is no packed file to test: run npm run package first');
   }
-  return to;
+  return file;
 }
 
 /**
- * Downloads VS Code if needed, starts it with the extension loaded and no
+ * Installs the packed file as a person would, into a folder outside the
+ * project, and gives the folder of the installed extension. Nothing there
+ * leads to the packages of the project, so a part missing from the file
+ * fails the tests.
+ */
+async function install(file: string, extensions: string): Promise<string> {
+  // On Windows the command goes through a shell, which splits at spaces.
+  const word = (text: string): string => (process.platform === 'win32' ? `"${text}"` : text);
+  await runVSCodeCommand([
+    '--install-extension',
+    word(file),
+    `--extensions-dir=${word(extensions)}`,
+    `--user-data-dir=${word(path.join(extensions, 'user-data'))}`,
+  ]);
+  const installed = (await readdir(extensions)).find((name) => name.includes('.icode-'));
+  if (installed === undefined) {
+    throw new Error('the packed file was not installed');
+  }
+  return path.join(extensions, installed);
+}
+
+/**
+ * Downloads VS Code if needed, starts it with the installed extension and no
  * other extensions, and runs the tests inside it.
  */
 async function main(): Promise<void> {
@@ -33,10 +52,12 @@ async function main(): Promise<void> {
     }
   }
 
-  const extension = await copyExtension();
+  const file = await packedFile();
+  const extensions = await mkdtemp(path.join(tmpdir(), 'icode-installed-'));
   try {
     await runTests({
-      extensionDevelopmentPath: extension,
+      // Loaded from where it was installed, in the mode that gives the tests their access.
+      extensionDevelopmentPath: await install(file, extensions),
       extensionTestsPath: path.resolve(__dirname, 'index.js'),
       // A small folder is open, so that the tools of the engine have a
       // workspace. It is trusted without a question, which would wait for a person.
@@ -49,9 +70,9 @@ async function main(): Promise<void> {
   } finally {
     // On Windows a file can stay in use for a moment after VS Code ends. A
     // copy left behind does not change what the tests found.
-    await rm(extension, { recursive: true, force: true, maxRetries: 10 }).catch(
+    await rm(extensions, { recursive: true, force: true, maxRetries: 10 }).catch(
       (error: unknown) => {
-        console.warn('the copy of the extension was not removed', error);
+        console.warn('the installed copy was not removed', error);
       },
     );
   }

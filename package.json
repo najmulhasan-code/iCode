@@ -19,12 +19,13 @@
   ],
   "scripts": {
     "build": "tsc --build && npm run build:bundle --workspace icode && npm run build:webview --workspace icode",
+    "package": "npm run build && npm run package --workspace icode",
     "typecheck": "tsc --build && tsc -p packages/vscode/webview",
     "lint": "eslint eslint.config.js vitest.config.js packages e2e",
     "format": "prettier --write \"*.{js,json}\" \"{README,CONTRIBUTING}.md\" .github packages \"e2e/*.json\" e2e/src",
     "format:check": "prettier --check \"*.{js,json}\" \"{README,CONTRIBUTING}.md\" .github packages \"e2e/*.json\" e2e/src",
     "test": "tsc --build && vitest run",
-    "test:e2e": "npm run build && npm run test --workspace @icode/e2e",
+    "test:e2e": "npm run package && npm run test --workspace @icode/e2e",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"
   },
   "devDependencies": {
@@ -33,6 +34,7 @@
     "@types/vscode": "1.134.0",
     "@vitest/browser-playwright": "5.1.1",
     "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
     "eslint": "10.15.0",
     "playwright": "1.65.0",
     "prettier": "3.10.1",

@@ -1,0 +1,104 @@
+# Builds the installable file when a version tag is pushed, tests that same
+# file on each system, and puts it on a draft release. A person reads the
+# draft and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the installable file
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Check that the tag names the version of the extension
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/vscode/package.json').version")"
+      - run: npm ci --ignore-scripts
+      - run: npm audit signatures
+      - run: npm run package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installable-file
+          path: packages/vscode/icode-*.vsix
+          if-no-files-found: error
+
+  test:
+    name: Test the installable file on ${{ matrix.name }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux has no screen of its own: the editor draws on a virtual one.
+          - name: Linux
+            os: ubuntu-latest
+            run: xvfb-run -a npm run test --workspace @icode/e2e
+          - name: Windows
+            os: windows-latest
+            run: npm run test --workspace @icode/e2e
+          - name: macOS
+            os: macos-latest
+            run: npm run test --workspace @icode/e2e
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npx tsc --build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installable-file
+          path: packages/vscode
+      - run: ${{ matrix.run }}
+
+  draft:
+    name: Draft the release
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installable-file
+          path: release
+      - name: Take the notes of this version from the change log
+        run: |
+          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+            /^## / { inside = ($0 == heading); next }
+            inside { print }
+          ' packages/vscode/CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+      # A second draft beside an old one could be published by mistake.
+      - name: Check that this version has no release or draft yet
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "A release or draft for $GITHUB_REF_NAME exists. Delete it first."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release create "$GITHUB_REF_NAME" release/icode-*.vsix --draft --verify-tag --title "iCode ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
