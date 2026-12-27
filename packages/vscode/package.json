@@ -23,7 +23,7 @@
     "AI",
     "Chat"
   ],
-  "main": "./dist/extension.js",
+  "main": "./dist/bundle/extension.js",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
@@ -31,6 +31,7 @@
     }
   },
   "scripts": {
+    "build:bundle": "vite build --config vite.bundle.config.mjs --mode extension && vite build --config vite.bundle.config.mjs --mode core",
     "build:webview": "vite build --config vite.webview.config.mjs"
   },
   "contributes": {

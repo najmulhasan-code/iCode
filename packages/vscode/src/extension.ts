@@ -120,7 +120,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // The same for the panel and the choice of the model.
   const late: { choice?: ModelChoice } = {};
   const core = new CoreProcess({
-    corePath: require.resolve('@icode/core'),
+    // The engine as the build puts it beside the extension.
+    corePath: context.asAbsolutePath('dist/bundle/core/main.js'),
     clientVersion: (context.extension.packageJSON as { version: string }).version,
     log: (text) => {
       log.info(text);
