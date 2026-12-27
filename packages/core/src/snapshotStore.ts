@@ -19,6 +19,7 @@ import {
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { putInPlace } from './editTools.js';
+import { isSecretPath } from './workspace.js';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -28,7 +29,8 @@ import { putInPlace } from './editTools.js';
 // or written: not its commits, its index, its configuration or its hooks.
 // A snapshot is a tree of the store, together with a list of what was left
 // out of it: what the folder ignores, a new file above a fixed size, a
-// repository inside the folder, and a folder that is a link.
+// file that usually holds secrets by its name, a repository inside the
+// folder, and a folder that is a link.
 //
 // Taking a change back is held to one rule: a path is written or removed
 // only when the disk shows, directly before that path is touched, exactly
@@ -135,6 +137,12 @@ export interface Snapshot {
    * What lies in a folder named here is left out with it.
    */
   readonly leftOut: readonly string[];
+  /**
+   * The names the store would give the contents of the files left out for
+   * their secrets. Kept in memory only. By them such a file is known again
+   * under another name: it is then the only copy, and is never removed.
+   */
+  readonly secretIds?: readonly string[];
 }
 
 /** What a snapshot holds at exactly one path. */
@@ -555,6 +563,7 @@ export class SnapshotStore {
     const fresh = listed(await this.#run(['ls-files', '--others', '--exclude-standard', '-z']));
     const tooLarge: string[] = [];
     const leftOut = new Set<string>();
+    const secretIds: string[] = [];
     /** For each folder on the way to something new: the folder to leave out, when it is a link. */
     const links = new Map<string, string | undefined>();
     for (const path of fresh) {
@@ -591,6 +600,12 @@ export class SnapshotStore {
         if (found.isFile() && found.size > this.#maxNewFileBytes) {
           tooLarge.push(path);
           leftOut.add(path);
+        } else if (isSecretPath(path.split('/'))) {
+          leftOut.add(path);
+          const id = await this.#idAt(path);
+          if (id !== undefined) {
+            secretIds.push(id);
+          }
         }
       } catch {
         // Gone again meanwhile: there is nothing to take.
@@ -630,7 +645,7 @@ export class SnapshotStore {
     await writeFile(aside, `${id}\n`);
     await rename(aside, join(mine, id));
     await this.#used();
-    return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
+    return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])], secretIds };
   }
 
   /**
@@ -647,6 +662,7 @@ export class SnapshotStore {
         path === '' ||
         /[\0\r\n\ufffd]/.test(path) ||
         isLeftOut(path, before.leftOut) ||
+        isSecretPath(path.split('/')) ||
         (await this.#wayTo(path, new Map())) !== undefined
       ) {
         return false;
@@ -896,7 +912,9 @@ export class SnapshotStore {
         const why = path.includes('\ufffd')
           ? NAME_NOT_READ
           : // What the earlier snapshot could not see may have been there all along.
-            isLeftOut(path, before.leftOut)
+            // So was a file of secrets that only has another name now.
+            isLeftOut(path, before.leftOut) ||
+              (change.kind === 'added' && before.secretIds?.includes(change.afterId) === true)
             ? NOT_SEEN_BEFORE
             : (keep(path) ?? (await this.#wayTo(path, ways)));
         if (why !== undefined) {

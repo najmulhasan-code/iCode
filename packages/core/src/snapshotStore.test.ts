@@ -93,6 +93,26 @@ describe('a snapshot of a folder', SLOW, () => {
     expect(await work.store.changed(before.id, after.id)).toEqual([]);
   });
 
+  it('leaves out a file that usually holds secrets, and keeps no copy of it', async () => {
+    const work = await setup({ 'a.txt': 'one\n', 'app/.env': 'KEY=old\n' });
+    const before = await work.store.take();
+
+    work.write('app/.env', 'KEY=new\n');
+    work.write('.env.example', 'KEY=\n');
+    const after = await work.store.take();
+
+    expect(before.leftOut).toEqual(['app/.env']);
+    expect(await work.store.changed(before.id, after.id)).toEqual([
+      { path: '.env.example', kind: 'added' },
+    ]);
+    const secrets = ['KEY=old\n', 'KEY=new\n'].map((one) => work.store.idOf(Buffer.from(one)));
+    expect([...(await work.store.contentsOf(secrets)).keys()]).toEqual([]);
+    expect(await work.store.covers(before, 'app/.env')).toBe(false);
+    expect(await work.store.covers(before, 'new.pem')).toBe(false);
+    await work.store.restore(before, after);
+    expect(work.read('app/.env')).toBe('KEY=new\n');
+  });
+
   it('leaves out a new file above the size it takes, and says which', async () => {
     const work = await setup({ 'a.txt': 'one\n' }, 100);
     const before = await work.store.take();
@@ -352,10 +372,30 @@ describe('what the snapshot from before could not see', SLOW, () => {
     expect(work.read('big.dat')).toBe('short now\n');
   });
 
+  it('is never removed: a file of secrets that has another name now', async () => {
+    const work = await setup({ 'a.txt': 'one\n', '.env': 'KEY=secret\n' });
+    const before = await work.store.take();
+
+    work.write('settings.txt', work.read('.env'));
+    work.remove('.env');
+    work.write('made.txt', 'new\n');
+    const after = await work.store.take();
+
+    expect(byPath(await work.store.restore(before, after))).toEqual([
+      { path: 'made.txt', state: 'removed' },
+      {
+        path: 'settings.txt',
+        state: 'left',
+        why: 'it was not part of what was kept from before',
+      },
+    ]);
+    expect(work.read('settings.txt')).toBe('KEY=secret\n');
+  });
+
   it('is never removed: a file that was ignored then, and is not ignored now', async () => {
     const work = await setup({
-      '.gitignore': '.env\nout/\n',
-      '.env': 'KEY=1\n',
+      '.gitignore': 'local.cfg\nout/\n',
+      'local.cfg': 'KEY=1\n',
       'out/x.js': 'x\n',
     });
     const before = await work.store.take();
@@ -365,11 +405,11 @@ describe('what the snapshot from before could not see', SLOW, () => {
     const done = byPath(await work.store.restore(before, after));
 
     expect(done).toEqual([
-      { path: '.env', state: 'left', why: 'it was not part of what was kept from before' },
       { path: '.gitignore', state: 'restored' },
+      { path: 'local.cfg', state: 'left', why: 'it was not part of what was kept from before' },
       { path: 'out/x.js', state: 'left', why: 'it was not part of what was kept from before' },
     ]);
-    expect(work.read('.env')).toBe('KEY=1\n');
+    expect(work.read('local.cfg')).toBe('KEY=1\n');
     expect(work.read('out/x.js')).toBe('x\n');
   });
 

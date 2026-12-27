@@ -157,6 +157,14 @@ export function holdsSecrets(name: string): boolean {
   return !NOT_SECRET.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
 }
 
+/** Whether the names of a path, from a folder of the workspace, are those of a file that usually holds secrets. */
+export function isSecretPath(names: readonly string[]): boolean {
+  return (
+    names.some((name) => SECRET_FOLDERS.has(name.toLowerCase())) ||
+    holdsSecrets(names[names.length - 1] ?? '')
+  );
+}
+
 /** Why the names of a path keep it from tools, or nothing. The names are from a folder of the workspace. */
 function keptFrom(names: readonly string[], access: Access): string | undefined {
   const lower = names.map((name) => name.toLowerCase());
@@ -168,10 +176,7 @@ function keptFrom(names: readonly string[], access: Access): string | undefined 
       ? 'nothing inside .git is changed by a tool'
       : 'nothing inside .git is read by a tool';
   }
-  if (
-    lower.some((name) => SECRET_FOLDERS.has(name)) ||
-    (names.length > 0 && holdsSecrets(names[names.length - 1] ?? ''))
-  ) {
+  if (isSecretPath(names)) {
     return 'the file is one that usually holds secrets, and is not used without the approval of the person';
   }
   return undefined;

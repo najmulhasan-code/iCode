@@ -80,9 +80,10 @@ iCode to work on files.
   read them, including one that Auto runs without asking, and its output goes to
   the provider.
 - Chats are saved on your computer until you delete them.
-- To make Discard work, iCode keeps copies of your project's files, except those
-  Git ignores, in VS Code's storage folder on your computer. They can stay there
-  for about 30 days after you last use the project.
+- To make Discard work, iCode keeps copies of your project's files in VS Code's
+  storage folder on your computer. Files that Git ignores, and files that
+  usually hold secrets, are left out. The copies can stay there for about 30
+  days after you last use the project.
 
 ## Requirements
 
@@ -96,8 +97,9 @@ iCode to work on files.
 ## Known limits
 
 - Discard works until VS Code is closed or reloaded. It covers the files of your
-  project. Of what a command changed, it leaves out files that Git ignores, new
-  files over 2 MB, and anything a command left running writes.
+  project. Of what a command changed, it leaves out files that Git ignores,
+  files that usually hold secrets, new files over 2 MB, and anything a command
+  left running writes.
 - The chat has no answer yet that allows a command for good. The setting
   `icode.allowedCommands` does.
 - In a remote window, model servers on your computer are not looked for.
