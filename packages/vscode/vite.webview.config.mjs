@@ -18,6 +18,8 @@ export default defineConfig({
     modulePreload: false,
     cssCodeSplit: false,
     sourcemap: false,
+    // The licences of the packages whose code is in these files.
+    license: { fileName: 'licenses.md' },
     rolldownOptions: {
       input: here('./webview/src/main.tsx'),
       output: {

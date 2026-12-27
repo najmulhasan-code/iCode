@@ -48,6 +48,8 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       minify: false,
       sourcemap: true,
+      // The licences of the packages whose code is in these files.
+      license: { fileName: 'licenses.md' },
       rolldownOptions: {
         input,
         external: ['vscode'],

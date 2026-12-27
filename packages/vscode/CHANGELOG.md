@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0
+
+The first release.
+
+- A chat in its own column beside your files, or in the secondary side bar.
+- Reading, searching, editing and creating files in the open folders.
+- Commands in PowerShell, bash or zsh, with live output, and commands that keep
+  running while the chat goes on.
+- Ask and Auto modes. Questions about commands are asked and answered in the
+  chat.
+- Review and Discard for what a reply changed.
+- Saved chats, and several chats at the same time.
+- Anthropic, OpenAI, providers with an API in OpenAI's format, and model servers
+  on your computer.
+- Project rules from `AGENTS.md`.
