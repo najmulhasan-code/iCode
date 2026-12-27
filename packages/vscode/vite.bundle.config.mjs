@@ -37,6 +37,8 @@ export default defineConfig(({ mode }) => {
     root: here('.'),
     publicDir: false,
     plugins: mode === 'core' ? [moduleType] : [],
+    // From its source, so that a breakpoint set there is found.
+    resolve: { alias: { '@icode/protocol': here('../protocol/src/index.ts') } },
     // Everything but the modules of Node.js and VS Code goes into the files.
     ssr: { noExternal: true, target: 'node' },
     build: {

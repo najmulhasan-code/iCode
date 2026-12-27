@@ -47,8 +47,13 @@ async function main(): Promise<void> {
       ],
     });
   } finally {
-    // On Windows a file can stay in use for a moment after VS Code ends.
-    await rm(extension, { recursive: true, force: true, maxRetries: 10 });
+    // On Windows a file can stay in use for a moment after VS Code ends. A
+    // copy left behind does not change what the tests found.
+    await rm(extension, { recursive: true, force: true, maxRetries: 10 }).catch(
+      (error: unknown) => {
+        console.warn('the copy of the extension was not removed', error);
+      },
+    );
   }
 }
 
