@@ -23,7 +23,9 @@ export type StretchItem =
  * A reply as it is drawn: its text, and between the pieces of text the
  * stretches of work. A stretch is the longest run of tool requests and
  * thinking with no text between them; text that is only white space does
- * not end one.
+ * not end one. A command the person is asked about, or answered about, always
+ * begins one: what came before the question is told before it, and what the
+ * command did after the answer.
  */
 export type ReplyBlock =
   | { readonly kind: 'text'; readonly text: string }
@@ -80,6 +82,7 @@ export function stretchesOf(
   thinking: readonly ThinkingBlock[] = [],
 ): ReplyBlock[] {
   const blocks: ReplyBlock[] = [];
+  const waits = parts.find((part) => part.kind === 'tool' && isAsked(part));
   // White space waits: it is kept only when text, not work, follows it.
   let space = '';
   for (const part of placed(parts, thinking)) {
@@ -99,7 +102,8 @@ export function stretchesOf(
       continue;
     }
     space = '';
-    if (last?.kind === 'stretch') {
+    const asked = part.kind === 'tool' && (part === waits || part.command?.said !== undefined);
+    if (last?.kind === 'stretch' && !asked) {
       blocks[blocks.length - 1] = { ...last, items: [...last.items, part] };
     } else {
       blocks.push({ kind: 'stretch', key: keyOf(part), items: [part] });
@@ -288,6 +292,11 @@ export function stretchWords(
   return command !== '' && line.startsWith(command)
     ? line
     : line.charAt(0).toUpperCase() + line.slice(1);
+}
+
+/** A command that waits for the person's answer. */
+export function isAsked(note: ToolNote): boolean {
+  return note.state === undefined && note.command?.waiting === true;
 }
 
 /** A request that waits for the person's answer. */

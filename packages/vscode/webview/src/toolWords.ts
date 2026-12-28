@@ -7,25 +7,32 @@ import type { ToolNote } from '../../src/panelProtocol';
 // which hold only what was put into them: a name such as "constructor"
 // finds nothing there, as it would in an object.
 
-/** For each tool: doing it, having done it, not having done it, and waiting to do it. */
+/** For each tool: doing it, having done it, not having done it, and being about to do it. */
 const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
-  ['read_file', ['Reading', 'Read', 'Could not read', 'Waiting to read']],
-  [
-    'search_text',
-    ['Searching for', 'Searched for', 'Could not search for', 'Waiting to search for'],
-  ],
+  ['read_file', ['Reading', 'Read', 'Could not read', 'About to read']],
+  ['search_text', ['Searching for', 'Searched for', 'Could not search for', 'About to search for']],
   [
     'list_files',
     [
       'Looking at the files',
       'Looked at the files',
       'Could not look at the files',
-      'Waiting to look at the files',
+      'About to look at the files',
     ],
   ],
-  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'Waiting to edit']],
-  ['create_file', ['Creating', 'Created', 'Did not create', 'Waiting to create']],
-  ['run_command', ['Running', 'Ran', 'Did not run', 'Waiting to run']],
+  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'About to edit']],
+  ['create_file', ['Creating', 'Created', 'Did not create', 'About to create']],
+  ['run_command', ['Running', 'Ran', 'Did not run', 'About to run']],
+]);
+
+/** What is said while the model writes a request and has not said yet what it works on. */
+const NOT_NAMED: ReadonlyMap<string, string> = new Map([
+  ['read_file', 'Reading a file'],
+  ['search_text', 'Searching the files'],
+  ['list_files', 'Looking at the files'],
+  ['edit_file', 'Editing a file'],
+  ['create_file', 'Creating a file'],
+  ['run_command', 'Preparing a command'],
 ]);
 
 /**
@@ -99,12 +106,7 @@ export interface ToolLine {
  */
 export function toolLine(note: ToolNote, live: boolean): ToolLine {
   const known = VERBS.get(note.name);
-  const [doing, done, failed, waiting] = known ?? [
-    'Running',
-    'Ran',
-    'Could not run',
-    'Waiting to run',
-  ];
+  const [doing, done, failed, soon] = known ?? ['Running', 'Ran', 'Could not run', 'About to run'];
   // A tool without words of its own is named as it is.
   const about = (known === undefined ? [note.name, aboutOf(note)] : [aboutOf(note)])
     .join(' ')
@@ -114,18 +116,33 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     // Nothing runs while the person is asked.
     return { label: 'Wants to run a command', running: false, failed: false };
   }
+  if (note.state === undefined && live && note.command?.reading === true) {
+    // Not said to run: that depends on what the person's words are read as.
+    return { label: 'Reading your answer', running: true, failed: false };
+  }
   if (note.state === undefined && live && note.draft === 'written') {
     // The model wrote the request whole, and it has not begun: others run first.
-    return { label: say(waiting), running: false, failed: false };
+    return { label: say(soon), running: false, failed: false };
   }
   if (note.state === undefined && live && note.lines !== undefined) {
     // The model still writes the request: how far the content of the file is.
     return {
-      label: say(note.name === 'create_file' ? 'Writing' : doing),
+      label:
+        note.name !== 'create_file' ? say(doing) : about === '' ? 'Writing a file' : say('Writing'),
       detail: note.lines === 1 ? '1 line' : `${String(note.lines)} lines`,
       running: true,
       failed: false,
     };
+  }
+  if (note.state === undefined && live && note.draft === 'writing') {
+    // A command runs only once its request is whole, and may be asked about before.
+    const label =
+      known === undefined
+        ? `Preparing ${about}`
+        : about === ''
+          ? (NOT_NAMED.get(note.name) ?? doing)
+          : say(note.name === 'run_command' ? soon : doing);
+    return { label, running: true, failed: false };
   }
   if (note.state === undefined) {
     return live

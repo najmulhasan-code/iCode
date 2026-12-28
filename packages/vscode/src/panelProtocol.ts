@@ -95,10 +95,14 @@ export type CommandAnswer = 'accept' | 'always' | 'refuse';
  */
 export interface CommandNote {
   readonly command: string;
+  /** What the model asks the person with, in its own words. They are drawn as plain text. */
+  readonly question?: string;
   readonly waiting: boolean;
   readonly always: boolean;
   /** The message the person wrote as their answer, once they answered. */
   readonly said?: string;
+  /** What they wrote is being read. The command does not run while it is. */
+  readonly reading?: true;
   /** The command keeps running after the reply, until it is stopped or its chat is closed. */
   readonly background?: true;
   /**
@@ -567,7 +571,8 @@ export function withText(parts: readonly ReplyPart[], piece: string): readonly R
 /**
  * The parts of a reply with a step of a tool taken in. A request starts at
  * most once and ends once: a second start, and an end after the end, change
- * nothing. A request that is never run is told by its end alone, or after
+ * nothing. Only a command whose answer was being read is told as started once
+ * more, when it does start. A request that is never run is told by its end alone, or after
  * the steps of its writing.
  */
 export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPart[] {
@@ -637,6 +642,8 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       command: step.command,
       waiting: step.waiting,
       always: step.always,
+      ...(step.question === undefined ? {} : { question: step.question }),
+      ...(step.reading === true ? { reading: true } : {}),
       ...(step.background === true ? { background: true } : {}),
       ...(step.parts === undefined ? {} : { parts: step.parts }),
       // What the person answered stays with the command, whatever is told of it later.
@@ -659,6 +666,15 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       return parts;
     }
     return parts.map((part) => (part === known ? { ...known, output: step.output } : part));
+  }
+  // Whatever is told next of a request, the person's answer to it was read.
+  if (known?.kind === 'tool' && known.command?.reading === true) {
+    const command: CommandNote = { ...known.command };
+    delete (command as { reading?: true }).reading;
+    return withTool(
+      parts.map((part) => (part === known ? { ...known, command } : part)),
+      step,
+    );
   }
   if (step.step === 'start') {
     const target = step.target === undefined ? {} : { target: step.target };

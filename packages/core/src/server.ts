@@ -100,6 +100,7 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
+import { isPlainYes, readAnswer } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
@@ -127,6 +128,7 @@ import {
   checkedUsage,
   isCount,
 } from './model.js';
+import { oneLine } from './oneLine.js';
 import { StorageRefused } from './storage.js';
 import { isToolName } from './tools.js';
 
@@ -359,22 +361,7 @@ function whenAborted(signal: AbortSignal): Promise<'aborted'> {
  * longer than they may be.
  */
 function toolWords(text: string | undefined): string | undefined {
-  if (text === undefined) {
-    return undefined;
-  }
-  // Control characters, line breaks among them, become spaces.
-  // eslint-disable-next-line no-control-regex
-  const line = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
-  if (line === '') {
-    return undefined;
-  }
-  if (line.length <= MAX_TOOL_WORDS) {
-    return line;
-  }
-  // Cut on a whole character, with a mark that it was cut.
-  const cut = line.slice(0, MAX_TOOL_WORDS - 1);
-  const last = cut.charCodeAt(cut.length - 1);
-  return `${last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut}\u2026`;
+  return text === undefined ? undefined : oneLine(text, MAX_TOOL_WORDS);
 }
 
 function describe(error: unknown): string {
@@ -1321,9 +1308,13 @@ export async function serve(options: ServerOptions): Promise<void> {
     /**
      * Asks the person about a change, through the client, and waits for
      * the answer. The wait ends as a refusal when the request is stopped,
-     * which a connection that fails does to every request.
+     * which a connection that fails does to every request. An answer about a
+     * command in the person's own words is read before it counts.
      */
-    const approve = (asked: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> => {
+    const approve = async (
+      asked: ApprovalRequest,
+      signal: AbortSignal,
+    ): Promise<ApprovalDecision> => {
       // A copy with nothing but what a change holds: what is checked here is
       // what the person is shown, whatever the tool does with its own value.
       let change: ProposedChange | undefined;
@@ -1347,12 +1338,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       // What cannot be shown is not approved.
       if (shown === undefined || !isToolName(asked.name)) {
         log('a change could not be shown, and was not made');
-        return Promise.resolve({
-          accept: false,
-          why: 'the change could not be shown to the person',
-        });
+        return { accept: false, why: 'the change could not be shown to the person' };
       }
-      return new Promise<ApprovalDecision>((resolve) => {
+      const decision = await new Promise<ApprovalDecision>((resolve) => {
         let approval = randomBytes(16).toString('hex');
         while (waiting.has(approval)) {
           approval = randomBytes(16).toString('hex');
@@ -1385,6 +1373,42 @@ export async function serve(options: ServerOptions): Promise<void> {
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
       });
+      if (command === undefined || decision.accept || (decision.said ?? '').trim() === '') {
+        return decision;
+      }
+      // The person answered about a command with a message: the model of this
+      // turn reads whether they agree to run exactly what they saw.
+      const { said = '' } = decision;
+      const { question } = command;
+      const meant = await readAnswer(
+        model,
+        {
+          ...(question === undefined ? {} : { question }),
+          command: command.command,
+          background: command.background === true,
+          said,
+        },
+        signal,
+        { log },
+      );
+      // Where nothing could read it, a plain yes to a question counts by itself.
+      const byItself = meant === 'unread' && question !== undefined && isPlainYes(said);
+      if (meant !== 'yes' && !byItself) {
+        return { accept: false, said, meant };
+      }
+      if (!signal.aborted) {
+        // Told as started once more: until now their answer was read, and nothing ran.
+        const target = targets.get(asked.key);
+        const params: ChatToolParams = {
+          requestId: request.id,
+          call: callOf(asked.key),
+          step: 'start',
+          name: asked.name,
+          ...(target === undefined ? {} : { target }),
+        };
+        void send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params });
+      }
+      return { accept: true, said };
     };
     askLimits(model);
     let changes: ConversationTools['changes'];
@@ -2008,7 +2032,7 @@ export async function serve(options: ServerOptions): Promise<void> {
               accept: false,
               why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
             }
-          : // What the person wrote in place of a yes goes to the model with the refusal.
+          : // What the person wrote goes on with it. About a command, it is read first.
             { accept: false, ...(said === undefined ? {} : { said }) },
     );
     void reply(request.id, {});

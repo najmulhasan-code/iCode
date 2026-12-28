@@ -219,6 +219,8 @@ function isToolStep(data: {
   readonly background?: unknown;
   readonly parts?: unknown;
   readonly said?: unknown;
+  readonly question?: unknown;
+  readonly reading?: unknown;
   readonly output?: unknown;
   readonly lines?: unknown;
   readonly tail?: unknown;
@@ -254,6 +256,8 @@ function isToolStep(data: {
       (data.background === undefined || data.background === true) &&
       typeof data.command === 'string' &&
       words(data.said) &&
+      words(data.question) &&
+      (data.reading === undefined || data.reading === true) &&
       (data.parts === undefined ||
         (Array.isArray(data.parts) && data.parts.every((part) => typeof part === 'string')))
     );
@@ -459,8 +463,8 @@ export class ChatStore {
 
   /**
    * The person pressed Send. While the reply asks about a command, what
-   * they wrote is their answer to it: the extension decides whether it is
-   * a yes. Returns false when nothing could be sent.
+   * they wrote is their answer to it: the extension and the engine decide
+   * whether it is a yes. Returns false when nothing could be sent.
    */
   send(): boolean {
     const { pending, chatKey, draft } = this.#state;

@@ -161,13 +161,18 @@ describe('a reply in which tools were asked for', () => {
         kind: 'tool',
         call: 0,
         name: 'run_command',
-        command: { command: 'npm test', waiting: true, always: false },
+        command: {
+          command: 'npm test',
+          question: 'Shall I run the tests?',
+          waiting: true,
+          always: false,
+        },
       },
     ] as const;
     const html = draw({ text: 'I will look.', parts: asking, thinking: [], startedAt: 0 });
 
     expect(html).not.toContain('shimmer');
-    expect(html).toContain('Can I run this command?');
+    expect(html).toContain('Shall I run the tests?');
     expect(html).toContain('npm test');
     expect(html).not.toContain('Always allow');
   });

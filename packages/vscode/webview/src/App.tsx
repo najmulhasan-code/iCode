@@ -70,6 +70,7 @@ import {
   atWorkParts,
   betweenWords,
   goingWords,
+  isAsked,
   seenStep,
   stretchWords,
   stretchesOf,
@@ -761,20 +762,20 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const asked = items.find((item) => item.kind === 'tool' && item.call === call);
   if (asked?.kind === 'tool' && asked.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
-    return `${COMMAND_QUESTION} ${asked.command.command} ${COMMAND_HINT}`;
+    const { question = 'Waiting for your answer:', command, background } = asked.command;
+    const words = [question, command].map((line) =>
+      linePieces(line)
+        .map((piece) => piece.text)
+        .join(''),
+    );
+    return [...words, ...(background === true ? [BACKGROUND_HINT] : [])].join(' ');
   }
   return wantsWords(items);
 }
 
-/** What iCode asks before it runs a command the person must allow. */
-const COMMAND_QUESTION = 'Can I run this command?';
-
 /** What the person should know of a command that does not end with the reply. */
 const BACKGROUND_HINT =
   'It keeps running after this reply, until it is stopped or this chat is closed.';
-
-/** How the person answers it: with a message, and only a plain yes runs it. */
-const COMMAND_HINT = 'Type yes to run it. Anything else, and I will not run it.';
 
 /**
  * One stretch of work. While it goes on, each step has a line of its own as
@@ -783,9 +784,10 @@ const COMMAND_HINT = 'Type yes to run it. Anything else, and I will not run it.'
  * sentence above them. Once the stretch is over, all of it is that one
  * sentence, which opens onto its steps.
  *
- * A question is always shown, whatever is folded, and once it is answered
- * the focus goes to the stretch. A command is asked about in words, one at a
- * time, and the message the person answered with stays under its question.
+ * A question is always shown, whatever is folded, and once a change is
+ * answered the focus goes to the stretch. A command is asked about in words,
+ * one at a time. Its question begins a stretch, with the message the person
+ * answered with under it, and then what the command did.
  */
 function Stretch({
   items,
@@ -812,8 +814,11 @@ function Stretch({
   const whole = useRef<HTMLDivElement>(null);
   const list = useId();
   const questions = atWork ? items.filter(waitsForAnswer) : [];
-  // One command is asked about at a time: the oldest that waits.
-  const asked = questions.find((item) => item.kind === 'tool' && item.command?.waiting === true);
+  // One command is asked about at a time, the oldest that waits, and its
+  // question stays with the answer once the person gave one.
+  const question = items
+    .filter((item) => item.kind === 'tool')
+    .find((item) => (atWork && isAsked(item)) || item.command?.said !== undefined)?.command;
   const { earlier, recent } = atWork ? atWorkParts(items) : { earlier: items, recent: [] };
   // Once the person has opened or closed it, it stays as they left it.
   const [picked, setPicked] = useState<boolean>();
@@ -842,17 +847,15 @@ function Stretch({
       onDecide={() => undefined}
     />
   );
-  // The question a command was asked about with, and the person's answer.
-  const answered = (item: StretchItem): ReactNode =>
-    item.kind === 'tool' &&
-    item.command?.said !== undefined && (
-      <Fragment key={`answered ${String(item.call)}`}>
-        <CommandQuestion command={item.command.command} />
-        <UserMessage text={item.command.said} />
-      </Fragment>
-    );
   return (
     <div ref={whole} tabIndex={-1} className="stretch flex flex-col gap-1">
+      {/* It begins the stretch, so the answer comes before what it led to. */}
+      {question !== undefined && (
+        <>
+          <CommandQuestion note={question} />
+          {question.said !== undefined && <UserMessage text={question.said} />}
+        </>
+      )}
       {earlier.length > 0 &&
         (opens ? (
           <button
@@ -898,25 +901,14 @@ function Stretch({
             )}
         </div>
       )}
-      {earlier.map(answered)}
       {recent.map((item) => (
-        <Fragment key={`call ${String(item.call)}`}>
-          {answered(item)}
-          {step(item)}
-        </Fragment>
+        <Fragment key={`call ${String(item.call)}`}>{step(item)}</Fragment>
       ))}
       {atWork && !going && questions.length === 0 && (
         <NowLine
           key={active?.kind === 'thinking' ? `thought ${String(active.index)}` : 'between'}
           words={active?.kind === 'thinking' ? workingLabel(active.summary) : betweenWords(items)}
           clock={last?.kind !== 'tool' || !known(last.call)}
-        />
-      )}
-      {asked?.kind === 'tool' && asked.command !== undefined && (
-        <CommandQuestion
-          command={asked.command.command}
-          background={asked.command.background === true}
-          waiting
         />
       )}
       {questions.map(
@@ -983,7 +975,10 @@ function ToolStepLine({
     <>
       <span className={line.running ? 'shimmer' : undefined}>{line.label}</span>
       {line.detail !== undefined && `, ${line.detail}`}
-      {line.running && clock && <Clock />}
+      {line.running && clock && (
+        // How long an answer was read is not how long the command runs.
+        <Clock key={note.command?.reading === true ? 'reading' : 'work'} />
+      )}
     </>
   );
   const quiet = `tool-step work break-words ${line.running ? 'work-now' : ''}`;
@@ -1213,33 +1208,38 @@ function Command({ note }: { note: CommandNote }): ReactNode {
 }
 
 /**
- * iCode asks the person whether it may run a command: the question in its
- * own words, the whole command on a line under it, and, while it waits, how
- * to answer. The person answers with a message. It is drawn by the page
- * itself, never from text of the model.
+ * The person is asked whether a command may run: the model's sentence, and
+ * the whole command in a box under it. The person answers with a message, in
+ * any words. The sentence is plain text on one line, and the box is drawn by
+ * the page from the command that would run. Its icon is one that no text of
+ * the model can draw, so a block of code in a reply never passes for it.
+ * The page adds no words of its own: without a sentence, the box stands alone.
  */
-function CommandQuestion({
-  command,
-  background = false,
-  waiting = false,
-}: {
-  command: string;
-  /** The command keeps running after the reply. */
-  background?: boolean;
-  /** The person has not answered yet. */
-  waiting?: boolean;
-}): ReactNode {
+function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
   return (
-    <div className="command-question flex flex-col gap-1">
-      <p>{COMMAND_QUESTION}</p>
-      <div className="command-text" dir="ltr" tabIndex={0} role="group" aria-label="Command">
-        <Pieces pieces={linePieces(command)} />
-      </div>
-      {waiting && (
-        <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">
-          {background && `${BACKGROUND_HINT} `}
-          {COMMAND_HINT}
+    <div className="command-question flex flex-col gap-1.5">
+      {note.question !== undefined && (
+        <p className="command-words" dir="auto">
+          <Pieces pieces={linePieces(note.question)} />
         </p>
+      )}
+      <div className="diff flex items-baseline">
+        <Icon
+          name="terminal"
+          className="flex-none translate-y-[2px] pl-2 text-[12px] text-[var(--vscode-descriptionForeground)]"
+        />
+        <div
+          className="command-text min-w-0 flex-1"
+          dir="ltr"
+          tabIndex={0}
+          role="group"
+          aria-label="Command"
+        >
+          <Pieces pieces={linePieces(note.command)} />
+        </div>
+      </div>
+      {note.waiting && note.background === true && (
+        <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{BACKGROUND_HINT}</p>
       )}
     </div>
   );

@@ -32,6 +32,26 @@ const items = (parts: ReplyPart[]): StretchItem[] => {
 };
 
 describe('the stretches of a reply', () => {
+  it('begins a stretch at the command the person is asked about, and keeps it apart once answered', () => {
+    const command = { command: 'npm test', always: false };
+    const kept = (more: object) =>
+      stretchesOf([
+        tool(0, 'read_file', { target: 'a.ts' }),
+        running(1, 'run_command', { command: { ...command, waiting: true, ...more } }),
+        running(2, 'run_command', { command: { ...command, waiting: true } }),
+      ]).map((block) =>
+        block.kind === 'stretch'
+          ? block.items.map((item) => (item.kind === 'tool' ? item.call : 'thought'))
+          : block.text,
+      );
+
+    // One is asked about at a time.
+    expect(kept({})).toEqual([[0], [1, 2]]);
+    expect(kept({ waiting: false, said: 'yes' })).toEqual([[0], [1], [2]]);
+    // Without an answer in words there is nothing to keep in its place.
+    expect(kept({ waiting: false })).toEqual([[0, 1], [2]]);
+  });
+
   it('runs requests with no text between them into one stretch, and white space does not end it', () => {
     const blocks = stretchesOf([
       text('I look first.'),

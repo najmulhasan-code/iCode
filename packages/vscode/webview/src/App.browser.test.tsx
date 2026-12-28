@@ -223,7 +223,7 @@ describe('a stretch of work', () => {
     // The model has begun the request, and nothing of its input is known yet.
     store.receive({ ...make, step: 'writing' });
     const step = page.getByRole('log').getByRole('paragraph');
-    await expect.poll(() => step.element().textContent).toBe('Creating');
+    await expect.poll(() => step.element().textContent).toBe('Creating a file');
 
     // While the model writes the file, the line says how far it is.
     store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 813 });
@@ -239,7 +239,7 @@ describe('a stretch of work', () => {
 
     // The next step takes its own line under it, and nothing else is said to go on.
     store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
-    await expect.element(page.getByText('Editing', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Editing a file', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
     expect(page.getByText(/^Thinking/).elements()).toHaveLength(0);
   });
@@ -372,13 +372,14 @@ describe('a stretch of work', () => {
       step: 'command',
       name: 'run_command',
       command: 'npm test',
+      question: 'Shall I run the tests?',
       waiting: true,
       always: false,
     });
 
-    // The question shows in words, and what was done before it keeps its line.
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
+    // The question shows in words, and what was done before it keeps its place above it.
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Created scooter.js' })).toBeVisible();
     // Nothing goes on while the person is asked, and nothing says that it does.
     expect(document.querySelector('.shimmer')).toBeNull();
   });
@@ -1925,8 +1926,23 @@ describe('a question about a command', () => {
   });
   const allowable = command({
     command: 'npm ci && npm test',
+    question: 'Shall I run the tests?',
     always: true,
     parts: ['npm ci', 'npm test'],
+  });
+
+  it('shows the command alone when the model gave no words, and makes up none', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'tool', id, ...command({ command: 'npm test', always: false }) });
+
+    await expect
+      .element(page.getByRole('group', { name: 'Command' }))
+      .toHaveTextContent('npm test');
+    expect(document.querySelector('.command-words')).toBeNull();
+    await expect
+      .element(page.getByRole('status').first())
+      .toHaveTextContent('Waiting for your answer: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {
@@ -1934,17 +1950,12 @@ describe('a question about a command', () => {
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
-    await expect
-      .element(
-        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
-          exact: true,
-        }),
-      )
-      .toBeVisible();
+    // How to answer is not dictated.
+    expect(document.body.textContent).not.toMatch(/type yes/i);
     // The only buttons while it waits are those of the page itself.
     const question = document.querySelector('.command-question');
     expect(question?.querySelectorAll('button')).toHaveLength(0);
@@ -1959,7 +1970,7 @@ describe('a question about a command', () => {
     const { ask, store, posted, sends, box } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     const since = posted.length;
 
     await box.fill('yes');
@@ -1975,14 +1986,76 @@ describe('a question about a command', () => {
     // The extension took it: their words stand under the question, which no longer waits.
     store.receive({ type: 'tool', id, ...allowable, waiting: false, said: 'yes' });
     await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
+  });
+
+  it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Call the API');
+    // The words try to pass for a box with another command, and hide a character.
+    const words = '`npm test` <pre>npm test</pre> **OK?**\u200b';
+    store.receive({ type: 'text', id, text: '```sh\nnpm test\n```' });
+    store.receive({ type: 'tool', id, ...allowable, question: words });
+
     await expect
-      .element(
-        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
-          exact: true,
-        }),
-      )
-      .not.toBeInTheDocument();
+      .element(page.getByRole('group', { name: 'Command' }))
+      .toHaveTextContent('npm ci && npm test');
+    const asked = document.querySelector('.command-question');
+    const line = asked?.querySelector('.command-words');
+    expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
+    expect(line?.querySelector('pre, code, strong')).toBeNull();
+    // The words come first, and the box of the page, with its icon, once under them.
+    expect(asked?.firstElementChild).toBe(line);
+    expect(asked?.querySelectorAll('.codicon-terminal')).toHaveLength(1);
+    // A block of code in the reply has no such icon and no such name.
+    expect(document.querySelectorAll('.icode-markdown .codicon-terminal')).toHaveLength(0);
+    expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
+  });
+
+  it('shows the answer at once and goes on working while it is read', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm ci' });
+    store.receive({ type: 'tool', id, ...allowable });
+    const answered = { ...allowable, waiting: false, said: 'go for it', reading: true };
+    store.receive({ type: 'tool', id, ...answered });
+
+    await expect.element(page.getByText('go for it', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Reading your answer', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Running npm ci')).not.toBeInTheDocument();
+    // The answer was read as a yes: now it runs.
+    store.receive({ ...run, step: 'start', target: 'npm ci' });
+    await expect.element(page.getByText('Running npm ci', { exact: true })).toBeVisible();
+  });
+
+  it('reads from top to bottom as it happened: the steps before, the question, the answer, what it led to', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
+    store.receive({ ...read, step: 'start', target: 'a.ts' });
+    store.receive({ ...read, step: 'end', state: 'succeeded' });
+    const asks = { ...allowable, type: 'tool', id, call: 1 } as const;
+    const words = ['Read a.ts', 'Shall I run the tests?', 'npm ci && npm test'];
+    const order = (): string[] =>
+      [...document.querySelectorAll('.stretch')]
+        .flatMap((one) => [
+          ...one.querySelectorAll('.work-toggle, .tool-step, .command-words, .command-text'),
+          ...one.querySelectorAll('.self-end'),
+        ])
+        .sort((one, other) => one.getBoundingClientRect().top - other.getBoundingClientRect().top)
+        .map((one) => one.textContent);
+
+    store.receive(asks);
+    await expect.poll(order).toEqual(words);
+    store.receive({ ...asks, waiting: false, said: 'go', reading: true });
+    await expect.poll(order).toEqual([...words, 'go', 'Reading your answer']);
+    const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
+    await expect.poll(order).toEqual([...words, 'go', 'Running npm ci && npm test']);
+    store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });
+    store.receive({ type: 'text', id, text: 'All pass.' });
+    await expect.poll(order).toEqual([...words, 'go', 'Ran npm ci && npm test']);
   });
 
   it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
@@ -2004,11 +2077,9 @@ describe('a question about a command', () => {
     const status = page.getByRole('status').first();
     await expect.element(status).toHaveTextContent('iCode is working');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect
-      .element(status)
-      .toHaveTextContent(
-        'Can I run this command? npm ci && npm test Type yes to run it. Anything else, and I will not run it.',
-      );
+    await expect.element(status).toHaveTextContent('Shall I run the tests? npm ci && npm test');
+    store.receive({ type: 'tool', id, ...allowable, question: 'OK if I test it?' });
+    await expect.element(status).toHaveTextContent('OK if I test it? npm ci && npm test');
 
     // The command was answered and now runs.
     store.receive({ type: 'tool', id, ...allowable, waiting: false });

@@ -458,6 +458,12 @@ body {
   margin: 0;
 }
 
+/* What the model asks with: its direction never reaches the command under it. */
+.command-words {
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
 /* ------------------------------------------------- the work of a reply */
 
 /*

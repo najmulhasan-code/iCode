@@ -251,6 +251,29 @@ describe('the command of a tool request', () => {
     // Nothing that comes late makes it wait again.
     expect(withTool(ended, asked)).toBe(ended);
   });
+
+  it('is marked as read from the answer until it starts or ends', () => {
+    const run = { call: 0, name: 'run_command' } as const;
+    const answered = withTool(withTool([], { ...run, step: 'start', target: 'npm test' }), {
+      ...asked,
+      waiting: false,
+      question: 'OK if I run the tests?',
+      said: 'go for it',
+      reading: true,
+    });
+    expect(answered).toMatchObject([
+      { command: { reading: true, said: 'go for it', question: 'OK if I run the tests?' } },
+    ]);
+    const steps = [
+      { ...run, step: 'start', target: 'npm test' },
+      { ...run, step: 'end', state: 'refused' },
+    ] as const;
+    for (const step of steps) {
+      const [part] = withTool(answered, step);
+      expect(part).toMatchObject({ command: { said: 'go for it' } });
+      expect(part).not.toHaveProperty('command.reading');
+    }
+  });
 });
 
 describe('what a command wrote', () => {

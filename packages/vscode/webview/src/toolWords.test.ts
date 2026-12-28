@@ -26,19 +26,41 @@ describe('the line of a tool request', () => {
     );
   });
 
-  it('says that a request written whole waits for its turn, and does not run', () => {
+  it('says that a request written whole is about to run, and not that it runs', () => {
     expect(
       toolLine(
         { call: 1, name: 'create_file', target: 'small.txt', lines: 1, draft: 'written' },
         true,
       ),
-    ).toEqual({ label: 'Waiting to create small.txt', running: false, failed: false });
+    ).toEqual({ label: 'About to create small.txt', running: false, failed: false });
     expect(
       toolLine({ call: 1, name: 'run_command', target: 'npm test', draft: 'written' }, true).label,
-    ).toBe('Waiting to run npm test');
+    ).toBe('About to run npm test');
     expect(toolLine({ call: 1, name: 'other', draft: 'written' }, true).label).toBe(
-      'Waiting to run other',
+      'About to run other',
     );
+  });
+
+  it.each([
+    ['read_file', 'Reading a file'],
+    ['search_text', 'Searching the files'],
+    ['list_files', 'Looking at the files'],
+    ['edit_file', 'Editing a file'],
+    ['create_file', 'Creating a file'],
+    ['run_command', 'Preparing a command'],
+    ['other', 'Preparing other'],
+  ])('has whole words for %s before it is known what it works on', (name, words) => {
+    expect(toolLine({ call: 0, name, draft: 'writing' }, true)).toEqual({
+      label: words,
+      running: true,
+      failed: false,
+    });
+  });
+
+  it('does not say that a command runs while the model still writes its request', () => {
+    const command = { call: 0, name: 'run_command', target: 'npm test' };
+    expect(toolLine({ ...command, draft: 'writing' }, true).label).toBe('About to run npm test');
+    expect(toolLine(command, true).label).toBe('Running npm test');
   });
 
   it('says how far the content of a file is written while the model writes the request', () => {
@@ -50,7 +72,7 @@ describe('the line of a tool request', () => {
       running: true,
     });
     expect(toolLine({ ...make, lines: 1 }, true).detail).toBe('1 line');
-    expect(toolLine({ call: 0, name: 'create_file', lines: 0 }, true).label).toBe('Writing');
+    expect(toolLine({ call: 0, name: 'create_file', lines: 0 }, true).label).toBe('Writing a file');
     // A change to a file keeps its own word.
     expect(toolLine({ call: 0, name: 'edit_file', target: 'game.js', lines: 12 }, true)).toEqual({
       failed: false,
@@ -158,6 +180,21 @@ describe('the line of a command', () => {
       failed: false,
       label: 'Wants to run a command',
       running: false,
+    });
+  });
+
+  it("does not say that it runs while the person's answer is read", () => {
+    const command = {
+      command: 'npm test',
+      waiting: false,
+      always: true,
+      said: 'go',
+      reading: true,
+    } as const;
+    expect(toolLine({ ...ran, command }, true)).toEqual({
+      label: 'Reading your answer',
+      running: true,
+      failed: false,
     });
   });
 
