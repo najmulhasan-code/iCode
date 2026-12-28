@@ -1359,7 +1359,7 @@ describe('a change the person approves first', () => {
     const { outcome } = await turn(ASKS, [edit], { approve });
 
     expect(edit.log).toEqual(['prepared', 'applied']);
-    expect(approve.asked).toEqual([
+    expect(approve.asked).toMatchObject([
       { key: 'r0-0', name: 'edit_file', step: 0, ask: { path: 'a.ts', input: { path: 'a.ts' } } },
     ]);
     expect(resultsOf(outcome.messages[1])).toStrictEqual([
@@ -1866,6 +1866,28 @@ describe('a change the person approves first', () => {
     expect(outcome.end).toStrictEqual(end);
   });
 
+  it('keeps what the person answered beside the result, and whether it was a yes', async () => {
+    const answers: ApprovalDecision[] = [
+      { accept: false, said: 'not that one', meant: 'no' },
+      { accept: true, said: 'go' },
+      { accept: true },
+    ];
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+
+    const { outcome } = await turn(
+      [asking, asking, asking, { steps: [{ text: 'Done.' }] }],
+      [editing()],
+      { approve: () => Promise.resolve(answers.shift() ?? { accept: false }) },
+    );
+
+    const kept = outcome.messages.flatMap(resultsOf).map(({ said, agreed }) => [said, agreed]);
+    expect(kept).toEqual([
+      ['not that one', undefined],
+      ['go', true],
+      [undefined, undefined],
+    ]);
+  });
+
   it.each(['no', 'other', 'unread'] as const)(
     'changes nothing more in a step once the person answered a command with %s, and still reads',
     async (meant) => {
@@ -1895,7 +1917,7 @@ describe('a change the person approves first', () => {
         'edit_file refused',
       ]);
       expect(resultsOf(outcome.messages[1])[2]?.content).toBe(
-        'Not run: the person answered an earlier command first. Ask again if it is still needed.',
+        'Not done: the person answered an earlier question first. Ask again if it is still needed.',
       );
     },
   );

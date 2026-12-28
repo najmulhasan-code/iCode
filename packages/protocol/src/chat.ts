@@ -430,7 +430,7 @@ export const MAX_CONTEXT_LINES = 3;
  * whether the change can be taken back afterwards. `guarded` says that the
  * file is one through which a change can become something that runs by
  * itself, such as a task of the editor or a hook of a commit: such a
- * change always waits for the person.
+ * change waits for the person, unless they asked for it.
  */
 export interface ProposedChange {
   readonly kind: 'edit' | 'create';
@@ -461,7 +461,7 @@ export interface ChatApprovalParams {
    * Whether the engine holds that the person must be asked, whatever they
    * chose: the change cannot be taken back, or it is to a file through
    * which a change runs by itself. A client never accepts such a change
-   * for the person. It may still answer that the file is not saved, or
+   * for the person, except one that is `wanted`. It may still answer that the file is not saved, or
    * refuse it without asking.
    *
    * For every other change the client decides. Whether the person wants
@@ -474,6 +474,8 @@ export interface ChatApprovalParams {
    * not saved.
    */
   readonly mustAsk: boolean;
+  /** As for a command. */
+  readonly wanted?: boolean;
 }
 
 /** The most characters a command line may have. */
@@ -499,8 +501,8 @@ export interface ProposedCommand {
   readonly toAllow?: readonly (readonly string[])[];
   /**
    * The command keeps running after the reply, until it is stopped or its
-   * chat is closed. The person is always asked about such a command:
-   * `toAllow` is then left out, and a client never accepts it for them.
+   * chat is closed. `toAllow` is then left out, and a client accepts it for
+   * the person only when it is `wanted`.
    */
   readonly background?: true;
   /**
@@ -533,6 +535,14 @@ export interface ProposedCommand {
  * adds the parts of `toAllow` to it. A command marked `ordinary` the
  * client may also accept without asking while the person has chosen that
  * work goes on unasked, whatever `mustAsk` says.
+ *
+ * Before it asks the person about any other command, a client whose person
+ * chose that work goes on unasked answers `read`. The core then reads
+ * whether the person's own messages already ask for exactly this, and asks
+ * the client once more with what it found, as `wanted`. True is the only
+ * other reason to accept a command, or a change marked `mustAsk`, for the
+ * person, and only while their choice stands. False says that they are to be
+ * asked: they did not ask for it, or want to be asked first.
  */
 export interface ChatCommandApprovalParams {
   readonly requestId: RequestId;
@@ -541,16 +551,19 @@ export interface ChatCommandApprovalParams {
   readonly name: string;
   readonly command: ProposedCommand;
   readonly mustAsk: boolean;
+  readonly wanted?: boolean;
 }
 
 /**
  * The answer to a change. `unsaved` is the client's own answer when the
  * file is open with changes that are not saved: the change is then not
- * made, whatever the person said.
+ * made, whatever the person said. `read` accepts nothing: the core reads
+ * whether the person asked for it, and asks the client once more. It counts
+ * once, and only for a question without `wanted`.
  */
-export type ApprovalAnswer = 'accept' | 'refuse' | 'unsaved';
+export type ApprovalAnswer = 'accept' | 'refuse' | 'unsaved' | 'read';
 
-export const APPROVAL_ANSWERS: readonly ApprovalAnswer[] = ['accept', 'refuse', 'unsaved'];
+export const APPROVAL_ANSWERS: readonly ApprovalAnswer[] = ['accept', 'refuse', 'unsaved', 'read'];
 
 /** The most characters of what the person said with an answer. */
 export const MAX_APPROVE_SAID = 4000;
@@ -560,10 +573,9 @@ export interface ChatApproveParams {
   readonly decision: ApprovalAnswer;
   /**
    * What the person wrote as their answer, whatever it is. Only with
-   * `refuse`: the client accepts nothing by it. About a change, the core tells
-   * it to the model with the refusal. About a command, the core first has it
-   * read: words that clearly agree to exactly this command run it, once, and
-   * any others go to the model.
+   * `refuse`: the client accepts nothing by it. The core first has it read:
+   * words that clearly agree to exactly this command or change have it done,
+   * once, and any others go to the model.
    */
   readonly said?: string;
 }
@@ -861,7 +873,8 @@ function isApprovalBase(value: unknown): value is Record<string, unknown> {
     isApprovalId(value.approval) &&
     typeof value.name === 'string' &&
     /^[A-Za-z0-9_]{1,64}$/.test(value.name) &&
-    typeof value.mustAsk === 'boolean'
+    typeof value.mustAsk === 'boolean' &&
+    (value.wanted === undefined || typeof value.wanted === 'boolean')
   );
 }
 

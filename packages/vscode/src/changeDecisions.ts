@@ -1,5 +1,6 @@
 import type { ApprovalAnswer, ProposedChange } from '@icode/protocol';
-import type { ChangeAnswer, ChangeMode } from './panelProtocol';
+import { typedOf } from './commandDecisions';
+import type { ChangeMode } from './panelProtocol';
 
 export { CHANGE_MODES, type ChangeMode } from './panelProtocol';
 
@@ -12,21 +13,24 @@ export interface ChangeQuestion {
   readonly change: ProposedChange;
   /** Whether the engine holds that the person must be asked, whatever they chose. */
   readonly mustAsk: boolean;
+  /**
+   * What the engine read in the person's own messages: that they ask for
+   * this change, or that they do not. Left out: not read yet.
+   */
+  readonly wanted?: boolean | undefined;
 }
 
 /**
- * What the person said about a change they were shown. `rest` accepts it
- * like `accept`. Said about an ordinary change whose file is saved, it
- * also accepts the ordinary changes of the same turn, those that wait and
- * those that follow, until the mode is switched or the turn ends.
+ * What the engine is answered about a change. With `said`, it is not accepted
+ * here, also not by a plain yes: the engine has the person's words read.
  */
-export type PersonAnswer = ChangeAnswer;
+export type ChangeDecision = ApprovalAnswer | { readonly said: string };
 
 /**
- * Whether a change is always the person's to accept: the engine marks it,
- * or it cannot be taken back, or it is to a file through which a change
- * runs by itself. Judged here as well, so that this does not rest on the
- * engine's word alone.
+ * Whether a change is the person's to accept unless they asked for it: the
+ * engine marks it, or it cannot be taken back, or it is to a file through
+ * which a change runs by itself. Judged here as well, so that this does not
+ * rest on the engine's word alone.
  */
 export function alwaysAsked(question: ChangeQuestion): boolean {
   return question.mustAsk || !question.change.undoable || question.change.guarded;
@@ -39,14 +43,13 @@ export interface ChangeDecisionDependencies {
   /** Whether a file is open in the editor with changes that are not saved. */
   readonly unsaved: (root: string, path: string) => boolean;
   /**
-   * Shows a change to the person. `answer` is called with what they said,
-   * in the moment they say it. Anything said that is none of the answers
-   * counts as a refusal. Returns the way to take the question away from
-   * them, which is called at most once, when the question was answered in
-   * their place: the turn ended, or the mode they switched to answers it,
-   * or they accepted the rest of the turn with another change. Only the
-   * first answer to a question counts, whoever gives it: what the person
-   * says after the question was taken away changes nothing.
+   * Shows a change to the person. `answer` is called with `{ typed }`, the
+   * message they wrote, in the moment they send it. Anything else counts as
+   * a refusal. Returns the way to take the question away from them, which is
+   * called at most once, when the question was answered in their place: the
+   * turn ended, or the mode they switched to answers it. Only the first
+   * answer to a question counts, whoever gives it: what the person says
+   * after the question was taken away changes nothing.
    */
   readonly showPerson: (question: ChangeQuestion, answer: (answer: unknown) => void) => () => void;
 }
@@ -55,7 +58,7 @@ interface Waiting {
   /** Whether the person must be asked whatever they chose. */
   readonly marked: boolean;
   /** Ends the wait with an answer. */
-  readonly settle: (answer: PersonAnswer) => void;
+  readonly settle: (answer: ChangeDecision) => void;
   /** Takes the question away from the person, once showing it has returned the way. */
   stop: (() => void) | undefined;
   /** The question was answered in the place of the person. */
@@ -74,17 +77,15 @@ interface Waiting {
  * would be asked, and again in the moment of their answer. What is typed
  * after the answer is beyond what is seen here. A change the engine marks,
  * or that cannot be taken back, or that is to a file through which a
- * change runs by itself, is always the person's to accept. Any other
- * change is accepted at once in the mode `auto`, and in the mode `ask`
- * once the person has accepted the rest of the turn. A switch of mode
- * that is told with `modeChanged` counts for every change that is not
- * answered yet: to `auto`, the ordinary changes that wait are let through;
- * to anything, an acceptance of the rest of the turn ends.
+ * change runs by itself, is the person's to accept: in the mode `auto` the
+ * engine first reads whether they asked for it, and then it is accepted, as
+ * long as the mode stays. Any other change is accepted at once in the mode
+ * `auto`. A switch to it that is told with `modeChanged` lets the ordinary
+ * changes that wait through.
  */
 export class TurnChangeDecisions {
   readonly #dependencies: ChangeDecisionDependencies;
   readonly #waiting = new Set<Waiting>();
-  #rest = false;
   #ended = false;
 
   constructor(dependencies: ChangeDecisionDependencies) {
@@ -92,7 +93,7 @@ export class TurnChangeDecisions {
   }
 
   /** What the engine is answered about a change. */
-  async decide(question: ChangeQuestion): Promise<ApprovalAnswer> {
+  async decide(question: ChangeQuestion): Promise<ChangeDecision> {
     const { mode, unsaved, showPerson } = this.#dependencies;
     const { root, path } = question.change;
     if (this.#ended) {
@@ -102,33 +103,25 @@ export class TurnChangeDecisions {
       return 'unsaved';
     }
     const marked = alwaysAsked(question);
-    if (!marked && (mode() === 'auto' || this.#rest)) {
-      return 'accept';
+    if (mode() === 'auto' && (!marked || question.wanted !== false)) {
+      return marked && question.wanted === undefined ? 'read' : 'accept';
     }
-    let settle!: (answer: PersonAnswer) => void;
-    const settled = new Promise<PersonAnswer>((resolve) => {
+    let settle!: (answer: ChangeDecision) => void;
+    const settled = new Promise<ChangeDecision>((resolve) => {
       settle = resolve;
     });
     const waiting: Waiting = { marked, settle, stop: undefined, taken: false };
     this.#waiting.add(waiting);
-    let answer: PersonAnswer;
+    let answer: ChangeDecision;
     try {
       const stop = showPerson(question, (said) => {
         // Only the first answer counts, and it counts in this very moment.
         if (!this.#waiting.delete(waiting)) {
           return;
         }
-        // Only a plain yes is a yes.
-        const heard = said === 'accept' || said === 'rest' ? said : 'refuse';
-        settle(heard);
-        // The rest of the turn is accepted only with an ordinary change
-        // that is itself made: a change that is always theirs to accept
-        // is answered for itself alone. Given now, so that a switch of
-        // mode that follows the answer ends it.
-        if (heard === 'rest' && !marked && !this.#ended && !unsaved(root, path)) {
-          this.#rest = true;
-          this.#letOrdinaryThrough();
-        }
+        // What they wrote is the engine's to read, whatever it is.
+        const typed = typedOf(said);
+        settle(typed === undefined ? 'refuse' : { said: typed });
       });
       if (waiting.taken) {
         // Answered in their place while it was being shown: taken away now.
@@ -151,7 +144,7 @@ export class TurnChangeDecisions {
     if (unsaved(root, path)) {
       return 'unsaved';
     }
-    return 'accept';
+    return answer;
   }
 
   /**
@@ -164,19 +157,9 @@ export class TurnChangeDecisions {
 
   /** Says that the person switched the mode. To be said on every switch. */
   modeChanged(): void {
-    this.#rest = false;
     if (this.#dependencies.mode() === 'auto') {
       this.#letOrdinaryThrough();
     }
-  }
-
-  /**
-   * Says that the mode was switched for another chat or by the settings:
-   * an acceptance of the rest of the turn ends, and nothing that waits is
-   * let through.
-   */
-  restEnded(): void {
-    this.#rest = false;
   }
 
   /** Says that the turn has ended or was stopped: nothing more is accepted for it. */

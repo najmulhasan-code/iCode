@@ -546,30 +546,6 @@ body {
   font-size: 0.85em;
 }
 
-.answer-button {
-  border: 1px solid var(--vscode-button-border, var(--vscode-widget-border, transparent));
-  color: var(--vscode-button-secondaryForeground);
-  background: var(--vscode-button-secondaryBackground);
-}
-
-.answer-button:hover {
-  background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.answer-button.primary {
-  color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
-}
-
-.answer-button.primary:hover {
-  background: var(--vscode-button-hoverBackground);
-}
-
-.answer-button:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
-}
-
 /* ------------------------------------------------------------ the logo */
 
 /* The colours of the brand: deep mint on a white tile for light themes,

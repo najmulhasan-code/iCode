@@ -10,14 +10,20 @@ export interface CommandQuestion {
   readonly command: ProposedCommand;
   /** Whether the engine holds that the person must be asked each time. */
   readonly mustAsk: boolean;
+  /**
+   * What the engine read in the person's own messages: that they ask for
+   * exactly this, or that they are to be asked. Left out: not read yet.
+   */
+  readonly wanted?: boolean | undefined;
 }
 
 /**
- * What the engine is answered about a command. With `said`, it is not
+ * What the engine is answered about a command. `read` has it read whether
+ * the person asked for this, and ask here once more. With `said`, it is not
  * accepted here, also not by a plain yes: the engine has the person's words
  * read, and runs the command only when they clearly agree to it.
  */
-export type CommandDecision = 'accept' | 'refuse' | { readonly said: string };
+export type CommandDecision = 'accept' | 'refuse' | 'read' | { readonly said: string };
 
 /** One plain command the person allowed, as its words. */
 export type AllowedCommand = readonly string[];
@@ -99,7 +105,7 @@ export function partWords(part: AllowedCommand): string {
 }
 
 /** The message the person wrote as their answer, when what was said is one. */
-function typedOf(answer: unknown): string | undefined {
+export function typedOf(answer: unknown): string | undefined {
   if (typeof answer !== 'object' || answer === null) {
     return undefined;
   }
@@ -132,9 +138,9 @@ export interface CommandDecisionDependencies {
  * command. Its user makes one for every turn and calls `end` on every way
  * the turn ends. A command runs without a question when it is on the
  * person's list, or when it is ordinary work and the person lets work go
- * on unasked: both are read each time. Any other is shown to them, in
- * whatever mode changes to files are made: a command is not taken back by
- * a discard.
+ * on unasked: both are read each time. While work goes on unasked, one that
+ * the engine read in their own messages runs too: what they asked for is not
+ * asked about again. Any other is shown to them.
  */
 export class TurnCommandDecisions {
   readonly #dependencies: CommandDecisionDependencies;
@@ -158,6 +164,9 @@ export class TurnCommandDecisions {
     }
     if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';
+    }
+    if (question.wanted !== false && unasked()) {
+      return question.wanted === true ? 'accept' : 'read';
     }
     // One question at a time, the oldest first: an answer the person types
     // is then the answer to the one question they see.

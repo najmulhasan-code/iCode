@@ -1890,12 +1890,11 @@ describe('a question about a command', () => {
 });
 
 describe('a question about a change', () => {
-  const change = (must: boolean, undoable = true, guarded = false) => ({
+  const change = {
     call: 0,
     step: 'change',
     name: 'edit_file',
     waiting: true,
-    must,
     change: {
       kind: 'edit',
       root: '/work',
@@ -1905,65 +1904,55 @@ describe('a question about a change', () => {
       removed: ['one'],
       added: ['two'],
       after: [],
-      undoable,
-      guarded,
+      undoable: true,
+      guarded: false,
     },
-  });
+  };
 
-  it('names its answers in words, with their longer meaning on hover', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Edit');
-    store.receive({ type: 'tool', id, ...change(false) });
-
-    await expect
-      .element(page.getByRole('button', { name: 'Accept', exact: true }))
-      .toHaveAttribute('title', 'Accept this change');
-    await expect
-      .element(page.getByRole('button', { name: 'Accept all' }))
-      .toHaveAttribute(
-        'title',
-        "Accept this change, and make the rest of this reply's changes without asking. iCode still asks about some, such as a change it cannot undo.",
-      );
-    await expect
-      .element(page.getByRole('button', { name: 'Reject' }))
-      .toHaveAttribute('title', 'Do not make this change');
-  });
-
-  it.each([
-    ['Accept', 'accept'],
-    ['Accept all', 'rest'],
-    ['Reject', 'refuse'],
-  ])('sends what %s answers', async (word, answer) => {
+  it('has no buttons: it is answered with a message, which stays in the chat', async () => {
     const { ask, store, posted } = await open();
     const id = await ask('Edit');
-    const since = posted.length;
-    store.receive({ type: 'tool', id, ...change(false) });
-    await page.getByRole('button', { name: word, exact: true }).click();
+    store.receive({ type: 'tool', id, ...change });
+    await expect.element(page.getByRole('group', { name: 'Change to a.ts' })).toBeVisible();
+    expect(page.getByRole('button', { name: /Accept|Reject/ }).elements()).toHaveLength(0);
 
-    expect(sent(posted, since)).toEqual([{ type: 'decide', id, call: 0, answer }]);
+    const since = posted.length;
+    await page.getByPlaceholder('Answer iCode').fill('sure, do it');
+    await userEvent.keyboard('{Enter}');
+    expect(sent(posted, since)).toContainEqual({
+      type: 'answer',
+      id,
+      chat: 1,
+      call: 0,
+      text: 'sure, do it',
+    });
+
+    const answered = { waiting: false, said: 'sure, do it', reading: true };
+    store.receive({ type: 'tool', id, ...change, ...answered });
+    await expect.element(page.getByText('sure, do it')).toBeVisible();
+    await expect.element(page.getByText('Reading your answer').first()).toBeVisible();
   });
 
   it.each([
+    [{}, []],
+    [{ undoable: false }, ["iCode can't undo this change."]],
+    [{ guarded: true }, ['This file can make code run on your computer.']],
     [
-      'cannot be undone',
-      false,
-      false,
-      "iCode can't undo this change, so it asks about it every time.",
+      { undoable: false, guarded: true, path: 'web/AGENTS.md' },
+      ["iCode can't undo this change.", 'Later chats in this folder follow what this file says.'],
     ],
-    [
-      'can make code run',
-      true,
-      true,
-      'A change to this file can make code run, so iCode asks about it every time.',
-    ],
-    ['is asked about for another reason', true, false, 'iCode asks about this change every time.'],
-  ])('says so when a change %s, and offers no Accept all', async (_, undoable, guarded, words) => {
+  ])('says in plain lines what the person should know of it: %o', async (more, lines) => {
     const { ask, store } = await open();
     const id = await ask('Edit');
-    store.receive({ type: 'tool', id, ...change(true, undoable, guarded) });
+    const asked = { ...change, change: { ...change.change, ...more } };
+    store.receive({ type: 'tool', id, ...asked });
 
-    await expect.element(page.getByText(words)).toBeVisible();
-    expect(page.getByRole('button', { name: 'Accept all' }).elements()).toHaveLength(0);
+    const hints = page.getByText(/undo this change|make code run|Later chats/);
+    await expect.element(page.getByRole('group', { name: /^Change to/ })).toBeVisible();
+    expect(hints.elements().map((hint) => hint.textContent)).toEqual(lines);
+    // Of a change that is decided, they say nothing.
+    store.receive({ type: 'tool', id, ...asked, waiting: false });
+    await expect.poll(() => hints.elements().length).toBe(0);
   });
 });
 

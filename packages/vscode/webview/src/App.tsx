@@ -14,7 +14,6 @@ import {
   CHANGE_MODES,
   EFFORTS,
   type Effort,
-  type ChangeAnswer,
   type ChangeMode,
   type ChangeNote,
   type CommandNote,
@@ -49,7 +48,7 @@ import { CopyButton } from './copy';
 import { type LinePiece, diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import { type ChatState, type ChatStore, type PendingThinking, askedCommand } from './store';
+import { type ChatState, type ChatStore, type PendingThinking, askedAbout } from './store';
 import {
   composerTakesFocus,
   endNote,
@@ -525,9 +524,6 @@ export function Reply({
               startedAt={atWork[index] === true ? startedAt : undefined}
               stopped={stopped}
               failedAtEnd={failedAtEnd}
-              onDecide={(call, answer) => {
-                store.decide(call, answer);
-              }}
             />
           );
         })}
@@ -614,7 +610,7 @@ function waitsForAnswer(item: StretchItem): boolean {
 /** What the status line says while a request waits for the person, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const items: StretchItem[] = parts.filter((part) => part.kind === 'tool');
-  const call = askedCommand(parts);
+  const call = askedAbout(parts);
   const asked = items.find((item) => item.kind === 'tool' && item.call === call);
   if (asked?.kind === 'tool' && asked.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
@@ -639,30 +635,27 @@ const BACKGROUND_HINT =
  * timer; once over, it counts what was done. While it is at work its
  * steps show under the row, each on its own line as it happens, and once
  * it is over they fold into the row. A question is always shown under the
- * row, whatever is folded, and once it is answered the focus goes to the
- * row. A command is asked about in words, one at a time, and the message
- * the person answered with stays under its question. A stretch with nothing
- * to open is plain text.
+ * row, whatever is folded. The person answers one question at a time with a
+ * message, which stays in the chat: under the question about a command, and
+ * under the steps for a change, whose step opens onto it. A stretch with
+ * nothing to open is plain text.
  */
 function Stretch({
   items,
   startedAt,
   stopped,
   failedAtEnd,
-  onDecide,
 }: {
   items: readonly StretchItem[];
   startedAt?: number | undefined;
   stopped: boolean;
   /** Requests whose failure opens them, and this stretch, once the reply has ended. */
   failedAtEnd: ReadonlySet<number>;
-  onDecide: (call: number, answer: ChangeAnswer) => void;
 }): ReactNode {
   const opensAtEnd = items.some((item) => item.kind === 'tool' && failedAtEnd.has(item.call));
   // The steps the person opened or closed; the others follow `failedAtEnd`.
   const [chosen, setChosen] = useState<ReadonlyMap<number, boolean>>(new Map());
   const stepOpen = (call: number): boolean => chosen.get(call) ?? failedAtEnd.has(call);
-  const row = useRef<HTMLButtonElement>(null);
   const list = useId();
   const atWork = startedAt !== undefined;
   const questions = atWork ? items.filter(waitsForAnswer) : [];
@@ -723,7 +716,6 @@ function Stretch({
     <div className="flex flex-col gap-1">
       {opens ? (
         <button
-          ref={row}
           type="button"
           aria-expanded={open}
           aria-controls={list}
@@ -780,7 +772,6 @@ function Stretch({
                     onToggle={() => {
                       setChosen(new Map(chosen).set(item.call, !stepOpen(item.call)));
                     }}
-                    onDecide={() => undefined}
                   />
                 ),
           )}
@@ -795,6 +786,13 @@ function Stretch({
             </Fragment>
           ),
       )}
+      {items.map(
+        (item) =>
+          item.kind === 'tool' &&
+          item.change?.said !== undefined && (
+            <UserMessage key={`answered ${String(item.call)}`} text={item.change.said} />
+          ),
+      )}
       {asked?.kind === 'tool' && asked.command !== undefined && (
         <CommandQuestion note={asked.command} />
       )}
@@ -802,16 +800,7 @@ function Stretch({
         (item) =>
           item.kind === 'tool' &&
           item.change?.waiting === true && (
-            <ToolStepLine
-              key={`asks ${String(item.call)}`}
-              note={item}
-              live
-              onDecide={(answer) => {
-                onDecide(item.call, answer);
-                // The question goes with its buttons: the focus stays on this stretch.
-                row.current?.focus();
-              }}
-            />
+            <ToolStepLine key={`asks ${String(item.call)}`} note={item} live />
           ),
       )}
     </div>
@@ -822,21 +811,19 @@ function Stretch({
  * One tool request of a reply: a quiet line with what was done and how it
  * went. A change or a command opens from the line itself onto the diff, or
  * the command and what it wrote. While the person is asked about it, it is
- * open with its answers. Its stretch keeps whether it is open, so folding
- * the stretch forgets nothing.
+ * open. Its stretch keeps whether it is open, so folding the stretch forgets
+ * nothing.
  */
 function ToolStepLine({
   note,
   live,
   open = false,
   onToggle,
-  onDecide,
 }: {
   note: ToolNote;
   live: boolean;
   open?: boolean;
   onToggle?: () => void;
-  onDecide: (answer: ChangeAnswer) => void;
 }): ReactNode {
   const line = toolLine(note, live);
   const asking =
@@ -897,9 +884,7 @@ function ToolStepLine({
       {/* Always in the page, so the line names a part that exists. */}
       <div id={body} className="flex flex-col gap-1">
         {shown && note.command !== undefined && <Command note={note.command} />}
-        {shown && note.change !== undefined && (
-          <Change note={note.change} asking={asking} onDecide={onDecide} />
-        )}
+        {shown && note.change !== undefined && <Change note={note.change} />}
         {/* Before its end, output is only the last of it: never shown as all it wrote. */}
         {open && note.state !== undefined && note.output !== undefined && (
           <Output text={note.output} />
@@ -1158,35 +1143,25 @@ function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
   );
 }
 
-/** Why a change is shown to the person whatever they chose. */
-function mustWords(note: ChangeNote): string | undefined {
-  if (!note.must) {
-    return undefined;
-  }
-  if (note.change.guarded) {
-    return 'A change to this file can make code run, so iCode asks about it every time.';
-  }
-  return note.change.undoable
-    ? 'iCode asks about this change every time.'
-    : "iCode can't undo this change, so it asks about it every time.";
+/** What the person should know of a change before they agree, each on a line of its own. */
+function changeHints({ undoable, guarded, path }: ChangeNote['change']): readonly string[] {
+  return [
+    ...(undoable ? [] : ["iCode can't undo this change."]),
+    ...(!guarded
+      ? []
+      : /(^|\/)agents\.md$/i.test(path)
+        ? ['Later chats in this folder follow what this file says.']
+        : ['This file can make code run on your computer.']),
+  ];
 }
 
 /**
  * The change a tool request makes to a file: the lines it takes away and
- * puts in, with the lines around them. While the person is asked about it,
- * its answers are under it. Its step's line opens and closes it.
+ * puts in, with the lines around them. Its step's line opens and closes it.
+ * While the person is asked about it, what they should know stands under it.
  */
-function Change({
-  note,
-  asking,
-  onDecide,
-}: {
-  note: ChangeNote;
-  asking: boolean;
-  onDecide: (answer: ChangeAnswer) => void;
-}): ReactNode {
+function Change({ note }: { note: ChangeNote }): ReactNode {
   const { change } = note;
-  const must = mustWords(note);
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
       <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
@@ -1209,41 +1184,12 @@ function Change({
           ))}
         </div>
       </div>
-      {asking && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AnswerButton
-            word="Accept"
-            about="Accept this change"
-            icon="check"
-            primary
-            onClick={() => {
-              onDecide('accept');
-            }}
-          />
-          {/* The rest of a turn is never accepted with a change that is asked about every time. */}
-          {!note.must && (
-            <AnswerButton
-              word="Accept all"
-              about="Accept this change, and make the rest of this reply's changes without asking. iCode still asks about some, such as a change it cannot undo."
-              icon="check-all"
-              onClick={() => {
-                onDecide('rest');
-              }}
-            />
-          )}
-          <AnswerButton
-            word="Reject"
-            about="Do not make this change"
-            icon="close"
-            onClick={() => {
-              onDecide('refuse');
-            }}
-          />
-          {must !== undefined && (
-            <div className="basis-full text-[var(--vscode-descriptionForeground)]">{must}</div>
-          )}
-        </div>
-      )}
+      {note.waiting &&
+        changeHints(change).map((hint) => (
+          <p key={hint} className="text-[var(--vscode-descriptionForeground)]">
+            {hint}
+          </p>
+        ))}
     </div>
   );
 }
@@ -1258,37 +1204,6 @@ function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {
     ) : (
       piece.text
     ),
-  );
-}
-
-/**
- * An answer to a question: an icon and a short word, which is also its name
- * for a screen reader. The longer meaning shows on hover and is read as its
- * description.
- */
-function AnswerButton({
-  word,
-  about,
-  icon,
-  primary = false,
-  onClick,
-}: {
-  word: string;
-  about?: string;
-  icon: string;
-  primary?: boolean;
-  onClick: () => void;
-}): ReactNode {
-  return (
-    <button
-      type="button"
-      title={about ?? word}
-      onClick={onClick}
-      className={`answer-button flex h-6 shrink-0 items-center gap-1 rounded-md px-2 whitespace-nowrap ${primary ? 'primary' : ''}`}
-    >
-      <Icon name={icon} />
-      {word}
-    </button>
   );
 }
 
@@ -1445,7 +1360,7 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   auto: {
     name: 'Auto',
     icon: 'zap',
-    says: 'Changes to files are made at once. iCode still asks about a change it cannot undo, or one that can make code run.',
+    says: 'Changes to files are made at once. Unless you asked for it, iCode still asks about a change it cannot undo, or one that can make code run.',
   },
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
@@ -2488,8 +2403,8 @@ function ModelList({
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
-  // While the reply asks about a command, a message is the answer to it.
-  const asking = state.pending !== null && askedCommand(state.pending.parts) !== undefined;
+  // While the reply asks about something, a message is the answer to it.
+  const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
   const canSend = (!working || asking) && state.chatKey !== null && state.draft.trim() !== '';
   // The text area grows with its text, up to a limit, then scrolls.
   useLayoutEffect(() => {
@@ -2753,7 +2668,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               <Icon name="primitive-square" />
             </button>
           )}
-          {/* While the reply asks about a command, the answer is sent beside Stop. */}
+          {/* While the reply asks about something, the answer is sent beside Stop. */}
           {(!working || asking) && (
             <button
               key="send"

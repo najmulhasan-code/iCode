@@ -38,22 +38,32 @@ side bar, if you prefer it there.
 
 The button under the message box sets how much iCode asks.
 
-|                                                                                  | Ask                             | Auto (the default)                                                                                                            |
-| -------------------------------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Changes to files                                                                 | Made only after you accept them | Made at once, except changes that cannot be undone and files that can make code run, such as those in `.vscode` and `.github` |
-| Commands that only look                                                          | Run                             | Run                                                                                                                           |
-| Known everyday commands, such as tests, builds, `git add` and `git commit`       | Asked about                     | Run                                                                                                                           |
-| Installs, commands left running, and commands that are risky or unknown to iCode | Asked about                     | Asked about                                                                                                                   |
+|                                                                                  | Ask         | Auto (the default)                                                                                                                                                       |
+| -------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Changes to files                                                                 | Asked about | Made at once, except changes that cannot be undone and files that can make code run on your computer, such as those in `.vscode`: asked about, unless you asked for them |
+| Commands that only look                                                          | Run         | Run                                                                                                                                                                      |
+| Known everyday commands, such as tests, builds, `git add` and `git commit`       | Asked about | Run                                                                                                                                                                      |
+| Installs, commands left running, and commands that are risky or unknown to iCode | Asked about | Asked about, unless you asked for exactly this                                                                                                                           |
 
-iCode asks in the chat, with the exact command in a box under the question.
+When you tell iCode to do something, it does it. If you write "delete
+`old-notes.txt`", Auto deletes that file without asking you again. Before it
+would ask, the model you use reads whether your own messages already ask for
+exactly this command, or for exactly this change to a file, with the lines it
+takes out and puts in. This takes a moment and a small request. Anything wider
+than you asked for, or that was only the model's idea, is still asked about, and
+so is anything it is not sure of, a command that already ran well in the same
+reply, and a change or a chat too long to be read whole. You can also write "ask
+me before you run anything".
+
+iCode asks in the chat, and shows the exact command in a box, or the change.
 Answer in your own words. The model you use reads your answer together with the
-question, and only a clear yes runs the command, as shown. You can also say no,
-ask what the command does, or say what to do instead. When it is not clear that
-you agreed, the command does not run. If your answer cannot be read, for example
-because the model takes too long, a plain `yes` or `ok` still runs it.
+question, and only a clear yes runs the command or makes the change, as shown. You can also say no,
+ask what it does, or say what to do instead. When it is not clear that you
+agreed, nothing is done. If your answer cannot be read, for example
+because the model takes too long, a plain `yes` or `ok` still counts.
 
-**The limits of Auto.** iCode decides by reading the words of a command. That
-helps against accidents. It is no security barrier: a project's own scripts can
+**The limits of Auto.** iCode decides by reading the words of a command, and a
+model reads yours. Both can be wrong. That helps against accidents. It is no security barrier: a project's own scripts can
 do anything your account can do, and iCode does not see inside them. Ask shows
 you more commands before they run, but a command you approve has the same
 access. Open code you do not trust only in a virtual machine or container.

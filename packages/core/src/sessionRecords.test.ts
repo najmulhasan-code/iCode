@@ -2162,6 +2162,18 @@ describe("a step of results with iCode's notes", () => {
   const step = (role: string, parts: unknown[]) =>
     readStep({ turn: 0, index: 1, message: { role, parts } });
 
+  it('keeps what the person answered with a result, and reads one that holds no answer', () => {
+    const said = (more: object) => ({ ...result, result: { ...result.result, ...more } });
+    for (const one of [result, said({ said: 'no' }), said({ said: 'yes', agreed: true })]) {
+      expect(step('user', [one])).toMatchObject({ message: { parts: [one] } });
+    }
+    for (const wrong of [{ said: 7 }, { agreed: true }, { said: 'yes', agreed: 'yes' }]) {
+      expect(step('user', [said(wrong)])).toBe(
+        'what the person said about a tool request is no text',
+      );
+    }
+  });
+
   it('keeps the notes after the results, marked as notes', () => {
     expect(step('user', [result, note])).toMatchObject({
       message: { role: 'user', parts: [result, note] },
