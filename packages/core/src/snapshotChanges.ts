@@ -8,7 +8,13 @@ import { randomBytes } from 'node:crypto';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
-import { LEFT_FOR_NOW, type Snapshot, type SnapshotStore, isLeftOut } from './snapshotStore.js';
+import {
+  LEFT_FOR_NOW,
+  NOT_SEEN_BEFORE,
+  type Snapshot,
+  type SnapshotStore,
+  isLeftOut,
+} from './snapshotStore.js';
 import { TurnChanges, type UndoneFile } from './turnChanges.js';
 import {
   type BeforeBytes,
@@ -61,7 +67,15 @@ export interface SnapshotFolder {
   readonly folder: string;
   readonly store: Pick<
     SnapshotStore,
-    'take' | 'changed' | 'restore' | 'covers' | 'holds' | 'idOf' | 'entriesAt' | 'contentsOf'
+    | 'take'
+    | 'changed'
+    | 'restore'
+    | 'covers'
+    | 'holds'
+    | 'idOf'
+    | 'entriesAt'
+    | 'contentsOf'
+    | 'unseen'
   >;
 }
 
@@ -118,6 +132,8 @@ interface RunningTurn {
   }[];
   /** For each folder, the paths something else changed as well. */
   readonly foreign: readonly Set<string>[];
+  /** Paths a command filled with something the snapshot from before has no copy of. */
+  readonly unseen: readonly Set<string>[];
   /** For each folder, the paths that changed while a command ran. */
   readonly uncertain: readonly Set<string>[];
 }
@@ -130,6 +146,8 @@ interface KeptTurn {
   /** For each folder, the paths that can still be asked for. */
   readonly paths: readonly Set<string>[];
   readonly foreign: readonly Set<string>[];
+  /** Paths a command filled with something the snapshot from before has no copy of. */
+  readonly unseen: readonly Set<string>[];
   readonly uncertain: readonly Set<string>[];
   /** A name for the paths kept as they are now: a new one whenever one leaves. */
   stamp: string;
@@ -195,6 +213,7 @@ export class SnapshotChanges implements ChangeRecorder {
       byCommand: this.#folders.map(() => new Map<string, Snapshot>()),
       found: [],
       foreign: this.#folders.map(() => new Set<string>()),
+      unseen: this.#folders.map(() => new Set<string>()),
       uncertain: this.#folders.map(() => new Set<string>()),
     };
   }
@@ -370,6 +389,7 @@ export class SnapshotChanges implements ChangeRecorder {
         after,
         paths,
         foreign: running.foreign,
+        unseen: running.unseen,
         uncertain: running.uncertain,
         stamp: newStamp(),
       });
@@ -487,6 +507,15 @@ export class SnapshotChanges implements ChangeRecorder {
             // What cannot be looked up is not taken back.
             for (const { path } of changed) {
               running.foreign[at]?.add(path);
+            }
+          }
+          // Looked at now: a tool that writes such a file later puts a new
+          // one in its place, which no longer tells where it came from.
+          const [from, to] = [before?.[at], end[at]];
+          if (from !== undefined && to !== undefined && changed.length > 0) {
+            const unseen = await store.unseen(from, to).catch(() => changed.map((one) => one.path));
+            for (const path of unseen) {
+              running.unseen[at]?.add(path);
             }
           }
           for (const { path } of changed) {
@@ -855,13 +884,15 @@ export class SnapshotChanges implements ChangeRecorder {
           const why = (path: string): string | undefined =>
             !paths.has(path)
               ? NOT_ASKED
-              : kept.foreign[at]?.has(path) === true
-                ? CHANGED_DURING
-                : open[at]?.has(path) === true
-                  ? UNSAVED
-                  : !uncertain && kept.uncertain[at]?.has(path) === true
-                    ? UNCERTAIN
-                    : undefined;
+              : kept.unseen[at]?.has(path) === true
+                ? NOT_SEEN_BEFORE
+                : kept.foreign[at]?.has(path) === true
+                  ? CHANGED_DURING
+                  : open[at]?.has(path) === true
+                    ? UNSAVED
+                    : !uncertain && kept.uncertain[at]?.has(path) === true
+                      ? UNCERTAIN
+                      : undefined;
           try {
             for (const result of await store.restore(before, after, why)) {
               const { path, state } = result;
