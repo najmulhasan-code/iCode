@@ -1,6 +1,5 @@
 import { MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ModelListError, listModels } from './modelList.js';
 
 interface Answer {
@@ -131,7 +130,7 @@ describe('where a listed model stands', () => {
 });
 
 describe('the models a key can use', () => {
-  it('are the ones Anthropic lists, with the names it gives them and the model used when none is set', async () => {
+  it('are the ones Anthropic lists, with the names it gives them, and none is marked to be used', async () => {
     const { fake, asked } = network(() => ({
       body: {
         data: [
@@ -161,7 +160,6 @@ describe('the models a key can use', () => {
         { id: 'model-b', name: 'Model B' },
         { id: 'model-a', name: 'Model A' },
       ],
-      default: DEFAULT_ANTHROPIC_MODEL,
     });
     expect(asked).toEqual([
       {
@@ -234,6 +232,42 @@ describe('the models a key can use', () => {
     expect(listed).toEqual({ models: [{ id: 'new' }, { id: 'old' }] });
     expect(asked).toEqual([{ url: 'https://models.example/v1/models', key: 'Bearer k-2' }]);
   });
+
+  it.each([
+    ['anthropic', ANTHROPIC],
+    ['openai-compatible', COMPATIBLE],
+  ])(
+    'are the newest first for %s, by either kind of date, and else as the provider has them',
+    async (_provider, params) => {
+      const written = (id: string, day: string) => ({ id, created_at: `${day}T00:00:00Z` });
+      const { fake } = network(() => ({
+        body: {
+          data: [
+            { id: 'undated' },
+            made('second', Date.parse('2026-02-01T00:00:00Z') / 1000),
+            written('oldest', '2025-01-01'),
+            written('z-same-day', '2026-01-01'),
+            written('a-same-day', '2026-01-01'),
+            written('newest', '2026-03-01'),
+            written('unreadable', 'some day'),
+          ],
+          has_more: false,
+        },
+      }));
+
+      const listed = await listModels(params, { fetch: fake });
+
+      expect(listed.models.map((one) => one.id)).toEqual([
+        'newest',
+        'second',
+        'z-same-day',
+        'a-same-day',
+        'oldest',
+        'undated',
+        'unreadable',
+      ]);
+    },
+  );
 
   it('are not more than the most an answer names, and then the newest', async () => {
     const { fake } = network(() => ({

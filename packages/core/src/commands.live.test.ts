@@ -56,7 +56,7 @@ describe.skipIf(!enabled)('the model with the tool that runs a command', () => {
       };
 
       const outcome = await runTurn({
-        model: createAnthropicModel({ apiKey }),
+        model: createAnthropicModel({ apiKey, model: 'claude-opus-5-6' }),
         tools: set.forConversation().tools,
         ...(set.system === undefined ? {} : { system: set.system }),
         messages: [

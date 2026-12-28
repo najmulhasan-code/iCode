@@ -9,7 +9,7 @@ import {
   isModelDay,
 } from '@icode/protocol';
 import OpenAI from 'openai';
-import { DEFAULT_ANTHROPIC_MODEL, anthropicEndpoint } from './anthropic.js';
+import { anthropicEndpoint } from './anthropic.js';
 import {
   OPENAI_ADDRESS,
   REQUEST_OPTIONS,
@@ -95,7 +95,7 @@ function entry(value: unknown): Entry | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { id, display_name: name, created } = value as Record<string, unknown>;
+  const { id, display_name: name } = value as Record<string, unknown>;
   const said = value as Record<string, unknown>;
   const retires = day(said.shutdown_date) ?? day(said.retires_at);
   // An id is given back to the provider as it is, so one that would not be
@@ -111,7 +111,7 @@ function entry(value: unknown): Entry | undefined {
     typeof name === 'string' ? name.replace(UNSEEN_RUNS, ' ').replace(/ {2,}/g, ' ').trim() : '';
   return {
     id,
-    created: typeof created === 'number' && Number.isFinite(created) ? created : 0,
+    created: createdAt(said),
     ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
     // OpenAI names the day a model is shut down. Anthropic says where a
     // model is in its life, and the day it retires.
@@ -130,10 +130,25 @@ function entry(value: unknown): Entry | undefined {
 interface Entry {
   readonly id: string;
   readonly name?: string;
+  /** When the model was made, in seconds since 1970. Zero when the provider does not say. */
   readonly created: number;
   /** Whether the provider says that it takes the model away. */
   readonly retiring: boolean;
   readonly retires?: string | undefined;
+}
+
+/**
+ * When a model was made. OpenAI and the servers of its format give `created`
+ * in seconds, Anthropic gives `created_at` as a date in words.
+ */
+function createdAt({ created, created_at: written }: Record<string, unknown>): number {
+  const seconds =
+    typeof created === 'number'
+      ? created
+      : typeof written === 'string'
+        ? Date.parse(written) / 1000
+        : 0;
+  return Number.isFinite(seconds) ? seconds : 0;
 }
 
 /** The day at the start of a date a provider wrote, when it is one. */
@@ -329,10 +344,9 @@ export async function listModels(
       valid.push(one);
     }
   }
-  if (params.provider !== 'anthropic') {
-    // The newest first, as the other provider lists them.
-    valid.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  }
+  // The newest first, whoever the provider is. Models without a date come
+  // after, and those with the same date or none stay as the provider has them.
+  valid.sort((a, b) => b.created - a.created);
   // OpenAI's own list says less of a model than its naming does.
   const ownOpenAI =
     params.provider !== 'anthropic' &&
@@ -357,7 +371,6 @@ export async function listModels(
   });
   return {
     models,
-    ...(params.provider === 'anthropic' ? { default: DEFAULT_ANTHROPIC_MODEL } : {}),
     ...(answer.more || valid.length > MAX_LISTED_MODELS ? { more: true as const } : {}),
   };
 }

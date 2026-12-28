@@ -2372,7 +2372,6 @@ function ModelList({
                           ? ['older']
                           : []),
                       ...(row.line.name === undefined ? [] : [row.line.id]),
-                      ...(row.line.standard === true ? ['default'] : []),
                     ].join(', ')}
                   </span>
                 </>

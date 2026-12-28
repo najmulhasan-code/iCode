@@ -11,7 +11,7 @@ const enabled = process.env.ICODE_LIVE_TESTS === '1' && apiKey !== '';
 
 describe.skipIf(!enabled)('the Anthropic API', () => {
   it('streams a reply to a one-line question', { timeout: 120_000 }, async () => {
-    const model = createAnthropicModel({ apiKey, maxTokens: 2000 });
+    const model = createAnthropicModel({ apiKey, model: 'claude-opus-5-6', maxTokens: 2000 });
     const events: ModelEvent[] = [];
     const request = {
       messages: [
