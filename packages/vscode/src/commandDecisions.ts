@@ -13,37 +13,9 @@ export interface CommandQuestion {
 }
 
 /**
- * The messages that are a yes to a command at once. They are a shortcut, so
- * that an ordinary yes needs no request to the model. Anything else is
- * passed on, and the engine has it read: a yes with more words behind it may
- * hold a condition.
- */
-export const YES_WORDS: readonly string[] = [
-  'yes',
-  'y',
-  'ok',
-  'okay',
-  'sure',
-  'run it',
-  'go ahead',
-  'do it',
-  'yes please',
-  'please do',
-];
-
-/**
- * Whether what the person wrote is a plain yes: the whole message is one of
- * the words above, in small or large letters, with or without one full
- * stop or exclamation mark at its end.
- */
-export function isYes(text: string): boolean {
-  return YES_WORDS.includes(text.trim().toLowerCase().replace(/[.!]$/, ''));
-}
-
-/**
  * What the engine is answered about a command. With `said`, it is not
- * accepted here: the engine reads the person's words, and runs the command
- * only when they clearly agree to it.
+ * accepted here, also not by a plain yes: the engine has the person's words
+ * read, and runs the command only when they clearly agree to it.
  */
 export type CommandDecision = 'accept' | 'refuse' | { readonly said: string };
 
@@ -145,8 +117,8 @@ export interface CommandDecisionDependencies {
   readonly unasked: () => boolean;
   /**
    * Asks the person about a command. `answer` is called with what they
-   * said: `{ typed }` with the message they wrote, which is a yes here only
-   * when it is a plain one. Anything else said that is none of the answers
+   * said: `{ typed }` with the message they wrote, which goes to the engine
+   * as it is. Anything else said that is none of the answers
    * counts as a refusal. Returns the way to take the question away from
    * them, which is called at most once, when the turn ended before they
    * answered. Only the first answer to a question counts. One command is
@@ -250,10 +222,10 @@ export class TurnCommandDecisions {
         }
         open = false;
         this.#waiting.delete(end);
-        // Only a plain yes is a yes here. Other words are the engine's to read.
+        // What they wrote is the engine's to read, whatever it is.
         const typed = typedOf(answer);
         if (typed !== undefined) {
-          resolve(isYes(typed) ? 'accept' : { said: typed });
+          resolve({ said: typed });
         } else {
           resolve(answer === 'accept' || answer === 'always' ? answer : 'refuse');
         }

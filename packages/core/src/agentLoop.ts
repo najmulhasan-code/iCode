@@ -80,7 +80,8 @@ export interface Proposal {
 
 /** What the person decided about a change. */
 export type ApprovalDecision =
-  | { readonly accept: true }
+  /** `said` is what the person agreed with, when they wrote it. The model is told it with the result. */
+  | { readonly accept: true; readonly said?: string }
   /**
    * `why` is worded by whoever asked, for the model, when it is more than a
    * refusal. `said` is what the person wrote in place of a yes, in their
@@ -92,9 +93,10 @@ export type ApprovalDecision =
       readonly said?: string;
       /**
        * Set when `said` answers a question about a command: whether it was
-       * read as a clear no, or as something else, such as a question.
+       * read as a clear no, or as something else, such as a question, or
+       * could not be read.
        */
-      readonly meant?: 'no' | 'other';
+      readonly meant?: 'no' | 'other' | 'unread';
     };
 
 /** One change that waits for the person. */
@@ -369,7 +371,11 @@ const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was
 const SAID_NO =
   'Do not run it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
 const SAID_OTHER =
-  'That is no clear yes or no to this exact command. Answer what they ask, or do what they say. When the command is still needed after that, or in another form, ask for it with the tool again.';
+  'That is no clear yes or no to this exact command. Answer what they ask, or do what they say. When the command is still needed after that, or in another form, ask for it with the tool again, with a question to which yes means run it.';
+const SAID_UNREAD =
+  'Their answer could not be read, so it is not known what they decided. Ask with the tool again when the command is still needed, and tell them in the question that a plain "yes" works.';
+const ANSWERED_FIRST =
+  'Not run: the person answered an earlier command first. Ask again if it is still needed.';
 const BROKE_APPLYING =
   'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
@@ -468,7 +474,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   /** The bytes of the results that were added since those counts. */
   let since = 0;
   let failedSteps = 0;
-  /** Whether the person answered a question about a command with something else than yes or no in this step. */
+  /** Whether the person answered a question about a command with neither yes nor no in this step. */
   let talked = false;
   const outcome = (end: TurnEnd): TurnOutcome => {
     // Whatever happened, what is given back can be sent to a model again.
@@ -916,15 +922,17 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         signal.removeEventListener('abort', stop);
       }
     };
-    const settleOutcome = (request: ToolRequest, got: ToolOutcome): Promise<void> =>
+    const settleOutcome = (request: ToolRequest, got: ToolOutcome, before = ''): Promise<void> =>
       settle(
         request,
         got.failed === true ? 'failed' : 'succeeded',
-        typeof got.content === 'string' ? got.content : 'The tool gave no text.',
+        `${before}${typeof got.content === 'string' ? got.content : 'The tool gave no text.'}`,
         got.summary,
         got.delivered,
         got.output,
       );
+    /** Whether the person answered a command of this step with anything but a yes. In an object: it is set from a function. */
+    const answered = { first: false };
     /**
      * A change the person approves first: worked out, shown, and made only
      * after their yes. Every way out before the change is begun leaves
@@ -950,17 +958,17 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return;
       }
       // A tool is code like any other, and may answer with anything.
-      const answered: unknown = prepared.got;
-      if (typeof answered !== 'object' || answered === null) {
+      const given: unknown = prepared.got;
+      if (typeof given !== 'object' || given === null) {
         await settle(request, 'failed', 'The tool failed. Nothing was changed.');
         return;
       }
-      if (!Object.hasOwn(answered, 'apply')) {
+      if (!Object.hasOwn(given, 'apply')) {
         // No proposal: the tool says why, as any tool says what it did.
-        await settleOutcome(request, answered as ToolOutcome);
+        await settleOutcome(request, given as ToolOutcome);
         return;
       }
-      const proposal = answered as Proposal;
+      const proposal = given as Proposal;
       if (typeof proposal.apply !== 'function') {
         await settle(request, 'failed', 'The tool failed. Nothing was changed.');
         return;
@@ -989,7 +997,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
         return;
       }
-      // Only a plain yes is a yes.
+      // Only exactly true is a yes.
       const answer = decision as
         { accept?: unknown; why?: unknown; said?: unknown; meant?: unknown } | undefined;
       if (answer?.accept !== true) {
@@ -999,11 +1007,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           typeof answer?.said === 'string' && answer.said.trim() !== ''
             ? ` The person said: ${JSON.stringify(answer.said)}`
             : '';
-        if (said !== '' && (answer?.meant === 'no' || answer?.meant === 'other')) {
-          talked ||= answer.meant === 'other';
-          await (answer.meant === 'no'
-            ? settle(request, 'refused', `Not run.${said}. ${SAID_NO}`, 'refused')
-            : settle(request, 'refused', `Not run yet.${said}. ${SAID_OTHER}`, 'not yet'));
+        const meant = answer?.meant;
+        if (said !== '' && (meant === 'no' || meant === 'other' || meant === 'unread')) {
+          answered.first = true;
+          talked ||= meant !== 'no';
+          const [short, then] =
+            meant === 'no'
+              ? ['refused', SAID_NO]
+              : ['not yet', meant === 'other' ? SAID_OTHER : SAID_UNREAD];
+          const not = meant === 'no' ? 'Not run' : 'Not run yet';
+          await settle(request, 'refused', `${not}.${said}. ${then}`, short);
           return;
         }
         await settle(
@@ -1025,6 +1038,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'refused', `Not applied: ${refused}. Nothing was changed.`);
         return;
       }
+      // What they agreed with goes to the model too: it may hold more than a yes.
+      const agreed =
+        typeof answer.said === 'string' ? `The person said: ${JSON.stringify(answer.said)}\n` : '';
       // From here it is not left behind: a stop waits for what really happened.
       const apply = proposal.apply.bind(proposal);
       const begun = { yes: false, over: false };
@@ -1047,12 +1063,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       if (!begun.yes) {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
       } else if (applied === 'late' || applied === 'stopped') {
-        await settle(request, 'interrupted', TIMED_OUT);
+        await settle(request, 'interrupted', `${agreed}${TIMED_OUT}`);
       } else if (applied === 'threw' || typeof applied.got !== 'object' || applied.got === null) {
         // It began, so nothing is said about it that is not known.
-        await settle(request, 'failed', BROKE_APPLYING);
+        await settle(request, 'failed', `${agreed}${BROKE_APPLYING}`);
       } else {
-        await settleOutcome(request, applied.got as ToolOutcome);
+        await settleOutcome(request, applied.got as ToolOutcome, agreed);
       }
     };
 
@@ -1090,7 +1106,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           );
         } else if (tool.changes || tool.prepare !== undefined) {
           await drain();
-          await runOne(request, tool);
+          // The model asked for this before it heard the person.
+          await (answered.first
+            ? settle(request, 'refused', ANSWERED_FIRST)
+            : runOne(request, tool));
         } else {
           if (batch.length >= bounds.maxParallel) {
             await drain();

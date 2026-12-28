@@ -1849,6 +1849,7 @@ describe('a change the person approves first', () => {
   it.each([
     // A talk about a command is no row of failures. A model that goes on after a no is.
     ['other', { kind: 'reply', reason: 'end' }],
+    ['unread', { kind: 'reply', reason: 'end' }],
     ['no', { kind: 'bound', bound: 'failed-steps' }],
   ] as const)('goes on or ends after answers in words that mean %s', async (meant, end) => {
     const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
@@ -1864,6 +1865,40 @@ describe('a change the person approves first', () => {
 
     expect(outcome.end).toStrictEqual(end);
   });
+
+  it.each(['no', 'other', 'unread'] as const)(
+    'changes nothing more in a step once the person answered a command with %s, and still reads',
+    async (meant) => {
+      const edit = editing();
+      const read = tool('read_file');
+      let asked = 0;
+
+      const { outcome } = await turn(
+        [
+          { steps: [{ tool: 'edit_file' }, { tool: 'read_file' }, { tool: 'edit_file' }] },
+          { steps: [{ text: 'Done.' }] },
+        ],
+        [edit, read],
+        {
+          approve: () => {
+            asked += 1;
+            return Promise.resolve({ accept: false, said: 'wait', meant });
+          },
+        },
+      );
+
+      expect(asked).toBe(1);
+      expect(edit.log).toEqual(['prepared']);
+      expect(states(outcome.invocations)).toEqual([
+        'edit_file refused',
+        'read_file succeeded',
+        'edit_file refused',
+      ]);
+      expect(resultsOf(outcome.messages[1])[2]?.content).toBe(
+        'Not run: the person answered an earlier command first. Ask again if it is still needed.',
+      );
+    },
+  );
 });
 
 describe('the hooks of a turn', () => {

@@ -3423,7 +3423,7 @@ describe('a command the model wants to run', () => {
   };
 
   it.each(['ask', 'auto'] as const)(
-    'is asked about in the mode %s, and runs once the person writes yes',
+    'is asked about in the mode %s, and the yes the person writes goes to the engine',
     async (mode) => {
       const context = await setup(mode);
       const answered = begin(context).command(question());
@@ -3434,11 +3434,11 @@ describe('a command the model wants to run', () => {
       ]);
       say(context, ' Yes. ');
 
-      expect(await answered).toBe('accept');
+      expect(await answered).toEqual({ said: 'Yes.' });
       expect(steps(context).map((step) => step.waiting)).toEqual([true, false]);
       // Their message is shown as theirs, with the command it answered.
-      expect(steps(context).at(-1)).toMatchObject({ said: 'Yes.' });
-      // Run once: nothing was added to the person's list.
+      expect(steps(context).at(-1)).toMatchObject({ said: 'Yes.', reading: true });
+      // Nothing was added to the person's list.
       expect(context.editor.allowed).toEqual([]);
     },
   );
@@ -3472,7 +3472,6 @@ describe('a command the model wants to run', () => {
     await answered;
 
     expect(steps(context).map((step) => step.question)).toEqual([words, words]);
-    expect(steps(context).at(-1)).not.toHaveProperty('reading');
   });
 
   it("runs without a question when it is on the person's list", async () => {
@@ -3500,9 +3499,9 @@ describe('a command the model wants to run', () => {
 
     expect(steps(context)).toMatchObject([{ waiting: true, always: false }]);
     expect(steps(context)[0]).not.toHaveProperty('parts');
-    // A yes runs it this once and adds nothing.
+    // A yes adds nothing.
     say(context, 'yes');
-    expect(await answered).toBe('accept');
+    expect(await answered).toEqual({ said: 'yes' });
     expect(context.editor.allowed).toEqual([['npm', 'test']]);
   });
 
@@ -3558,7 +3557,7 @@ describe('a command the model wants to run', () => {
     await settle();
 
     expect(context.controller.answerCommand('yes')).toBe(true);
-    expect(await answered).toBe('accept');
+    expect(await answered).toEqual({ said: 'yes' });
     say(context, 'and one more thing');
     expect(context.port.posted.at(-1)).toEqual({
       type: 'unanswered',

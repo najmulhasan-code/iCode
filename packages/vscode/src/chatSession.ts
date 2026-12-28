@@ -490,8 +490,8 @@ export class ChatSession {
           });
           return;
         }
-        // The person wrote something else than a plain yes. Nothing is
-        // accepted here: the core has their words read, as many as it takes.
+        // The person answered with a message. Nothing is accepted here: the
+        // core has their words read, as many as it takes.
         const said = saidOf(decision);
         listener.answer({
           approval,

@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   type CommandQuestion,
   TurnCommandDecisions,
-  YES_WORDS,
   allowedCommandsOf,
-  isYes,
   onTheList,
   partsToAllow,
   partWords,
@@ -131,29 +129,6 @@ describe('the list as the settings hold it', () => {
   });
 });
 
-describe('a message as the answer to a command', () => {
-  it.each([...YES_WORDS, 'YES', ' Okay ', 'go ahead.', 'Sure!', 'Yes please.'])(
-    'is a yes when it is the plain %j',
-    (text) => {
-      expect(isYes(text)).toBe(true);
-    },
-  );
-
-  it.each([
-    '',
-    '   ',
-    'no',
-    'yes but first show me',
-    'yes, always',
-    'yes!!',
-    'yes?',
-    'yes yes',
-    'k',
-  ])('is no yes when it is %j', (text) => {
-    expect(isYes(text)).toBe(false);
-  });
-});
-
 describe('the decisions about the commands of a turn', () => {
   /** Lets every step that is ready happen. */
   const next = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -203,11 +178,11 @@ describe('the decisions about the commands of a turn', () => {
     expect(await kept).toBe('refuse');
   });
 
-  it('take a message the person wrote as a yes only when it is a plain one, and pass their other words on', async () => {
+  it('pass on every message the person wrote, also a plain yes', async () => {
     const { made, shown } = decisions();
     const yes = made.decide(question([['npm', 'test']]));
     shown[0]?.answer({ typed: 'Yes.' });
-    expect(await yes).toBe('accept');
+    expect(await yes).toEqual({ said: 'Yes.' });
 
     await next();
     const other = made.decide(question([['npm', 'test']]));

@@ -46,10 +46,11 @@ The button under the message box sets how much iCode asks.
 | Installs, commands left running, and commands that are risky or unknown to iCode | Asked about                     | Asked about                                                                                                                   |
 
 iCode asks in the chat, with the exact command in a box under the question.
-Answer in your own words. The model you use reads your answer, and only a clear
-yes runs the command, as shown. You can also say no, ask what the command does,
-or say what to do instead. When iCode is not sure you agreed, it does not run
-the command. A plain `yes` or `ok` runs it at once.
+Answer in your own words. The model you use reads your answer together with the
+question, and only a clear yes runs the command, as shown. You can also say no,
+ask what the command does, or say what to do instead. When it is not clear that
+you agreed, the command does not run. If your answer cannot be read, for example
+because the model takes too long, a plain `yes` or `ok` still runs it.
 
 **The limits of Auto.** iCode decides by reading the words of a command. That
 helps against accidents. It is no security barrier: a project's own scripts can

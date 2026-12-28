@@ -18,7 +18,6 @@ import { chatListItems } from './chatList';
 import {
   type AllowedCommand,
   type CommandQuestion,
-  isYes,
   partsToAllow,
   partWords,
   TurnCommandDecisions,
@@ -2362,8 +2361,8 @@ export class ChatPanelController {
         waiting,
         always: allowing.length > 0,
         ...(question.command.question === undefined ? {} : { question: question.command.question }),
-        // A plain yes runs at once. Other words are read by the engine first.
-        ...(said === undefined || isYes(said) ? {} : { reading: true }),
+        // The engine has their words read before anything runs.
+        ...(said === undefined ? {} : { reading: true }),
         ...(question.command.background === true ? { background: true } : {}),
         ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
         ...(said === undefined ? {} : { said }),
@@ -2422,7 +2421,7 @@ export class ChatPanelController {
           return false;
         }
         askedCommands.delete(call);
-        // Whether it is a yes is decided where the command is decided about, or by the engine.
+        // Whether it is a yes is for the engine to have read.
         command.give({ typed: said });
         // Their message is shown as theirs, with the command it answered.
         noteCommand(command.question, false, said);

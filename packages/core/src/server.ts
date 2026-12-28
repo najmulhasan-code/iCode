@@ -99,7 +99,7 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
-import { readAnswer } from './answerReader.js';
+import { isPlainYes, readAnswer } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
@@ -1365,15 +1365,24 @@ export async function serve(options: ServerOptions): Promise<void> {
       if (command === undefined || decision.accept || (decision.said ?? '').trim() === '') {
         return decision;
       }
-      // The person answered about a command in words of their own: the model
-      // of this turn reads whether they agree to run exactly what they saw.
+      // The person answered about a command with a message: the model of this
+      // turn reads whether they agree to run exactly what they saw.
       const { said = '' } = decision;
+      const { question } = command;
       const meant = await readAnswer(
         model,
-        { command: command.command, background: command.background === true, said },
+        {
+          ...(question === undefined ? {} : { question }),
+          command: command.command,
+          background: command.background === true,
+          said,
+        },
         signal,
+        { log },
       );
-      if (meant !== 'yes') {
+      // Where nothing could read it, a plain yes to a question counts by itself.
+      const byItself = meant === 'unread' && question !== undefined && isPlainYes(said);
+      if (meant !== 'yes' && !byItself) {
         return { accept: false, said, meant };
       }
       if (!signal.aborted) {
@@ -1388,7 +1397,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         };
         void send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params });
       }
-      return { accept: true };
+      return { accept: true, said };
     };
     askLimits(model);
     let changes: ConversationTools['changes'];

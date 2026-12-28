@@ -88,6 +88,11 @@ describe('the tool that runs a command', () => {
     // Without words in it, the client asks with its own.
     expect(await ask(' \n ')).not.toHaveProperty('question');
     expect(made.check?.({ command: 'npm ci', question: 7 })).toContain('question must be');
+    // Some models write a field they leave out as null.
+    expect(made.check?.({ command: 'npm ci', question: null })).toBeUndefined();
+    expect((await proposal(made, { command: 'npm ci', question: null })).ask).not.toHaveProperty(
+      'question',
+    );
   });
 
   it('names nothing to allow for a command that only looks, and leaves the list out for one that can never be allowed for good', async () => {
@@ -598,15 +603,18 @@ describe('the tools of a workspace', () => {
 });
 
 /** A reply that asks for a command. */
-const wants = (command: string): ScriptedReply => ({
-  steps: [{ tool: 'run_command', input: { command } }],
+const wants = (command: string, question = 'OK if I run this?'): ScriptedReply => ({
+  steps: [{ tool: 'run_command', input: { command, question } }],
 });
 
 /** A client of a core in this process, whose model asks for one command. */
 function connect(
   made: Tool,
   command: string,
-  model = createScriptedModel([wants(command), { steps: [{ text: 'Done.' }] }]),
+  model = createScriptedModel([
+    { steps: [{ tool: 'run_command', input: { command } }] },
+    { steps: [{ text: 'Done.' }] },
+  ]),
 ) {
   const received: Message[] = [];
   const waiters: (() => void)[] = [];
@@ -682,7 +690,7 @@ function connect(
       await until(() => asked().length > number);
       return (asked()[number] as unknown as { params: { approval: string } }).params;
     },
-    /** The person answers with a message that is no plain yes. */
+    /** The person answers with a message, which the core has read. */
     say: (id: number, approval: string, said: string) => {
       send({
         jsonrpc: '2.0',
@@ -853,7 +861,11 @@ describe('a command that waits for the person', () => {
     await client.ended();
 
     expect(runs.map((run) => run.command)).toEqual(['npm ci']);
-    expect(client.result()).toMatchObject({ content: 'Exit code 0.\nfine\n', failed: false });
+    // The words they agreed with go to the model with the result.
+    expect(client.result()).toMatchObject({
+      content: 'The person said: "yeah go for it"\nExit code 0.\nfine\n',
+      failed: false,
+    });
     // The words were read in a request apart from the conversation.
     expect(model.asked).toHaveLength(3);
     expect(model.asked[1]?.tools).toEqual([]);
@@ -869,20 +881,53 @@ describe('a command that waits for the person', () => {
     await client.end();
   });
 
-  it('needs no reading for a plain yes', async () => {
+  it('has a plain yes read with its question, and does not run when that means something else', async () => {
     const { made, runs } = tool();
-    const model = createScriptedModel([wants('npm ci'), { steps: [{ text: 'Done.' }] }]);
+    const question = 'Shall I leave the old data alone?';
+    const model = createScriptedModel([
+      wants('rm -rf data', question),
+      { steps: [{ text: 'other' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
     const client = connect(made, '', model);
-    client.send({
-      jsonrpc: '2.0',
-      id: 4,
-      method: 'chat/approve',
-      params: { approval: (await client.question()).approval, decision: 'accept' },
-    });
+
+    client.say(4, (await client.question()).approval, 'yes');
     await client.ended();
 
-    expect(runs).toHaveLength(1);
-    expect(model.asked).toHaveLength(2);
+    const read = model.asked[1]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toEqual({
+      question,
+      command: 'rm -rf data',
+      keeps_running: false,
+      message: 'yes',
+    });
+    expect(runs).toEqual([]);
+    await client.end();
+  });
+
+  it.each([
+    ['a plain yes runs the command', 'Yes.', 'OK if I run this?', 1],
+    ['other words do not', 'go for it', 'OK if I run this?', 0],
+    ['a plain yes to no question does not', 'yes', undefined, 0],
+  ])('that nothing could read: %s', async (_, said, question, times) => {
+    const { made, runs } = tool();
+    const input = { command: 'npm ci', ...(question === undefined ? {} : { question }) };
+    const model = createScriptedModel([
+      { steps: [{ tool: 'run_command', input }] },
+      { steps: [], fail: new Error('gone') },
+      { steps: [{ text: 'Done.' }] },
+    ]);
+    const client = connect(made, '', model);
+
+    client.say(4, (await client.question()).approval, said);
+    await client.ended();
+
+    expect(runs).toHaveLength(times);
+    if (times === 0) {
+      expect(client.result()?.content).toBe(
+        `Not run yet. The person said: "${said}". Their answer could not be read, so it is not known what they decided. Ask with the tool again when the command is still needed, and tell them in the question that a plain "yes" works.`,
+      );
+    }
     await client.end();
   });
 
@@ -893,13 +938,6 @@ describe('a command that waits for the person', () => {
       'other',
       'yes, but with pnpm',
       'Not run yet. The person said: "yes, but with pnpm". That is no clear yes or no',
-      'not yet',
-    ],
-    [
-      'a reading that is no answer',
-      'I think they agree',
-      'go',
-      'Not run yet. The person said: "go"',
       'not yet',
     ],
   ])('does not run after %s, and the model hears the words', async (_, read, said, told, short) => {
