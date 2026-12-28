@@ -147,6 +147,21 @@ describe('the line of a command', () => {
     });
   });
 
+  it("does not say that it runs while the person's answer is read", () => {
+    const command = {
+      command: 'npm test',
+      waiting: false,
+      always: true,
+      said: 'go',
+      reading: true,
+    } as const;
+    expect(toolLine({ ...ran, command }, true)).toEqual({
+      icon: 'terminal',
+      label: 'Reading your answer',
+      running: true,
+    });
+  });
+
   it('names the command while it runs and once it ran, with how it exited', () => {
     expect(toolLine(ran, true)).toEqual({
       icon: 'terminal',

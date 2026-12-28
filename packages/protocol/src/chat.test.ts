@@ -595,6 +595,15 @@ describe('a question about a command', () => {
     expect(wholeCommand(broken)).toBeUndefined();
   });
 
+  it('may hold what the model asks with: one line of a bounded length, and only text', () => {
+    const asked = { ...command, question: 'OK if I run the tests?' };
+    expect(isChatCommandApprovalParams({ ...question, command: asked })).toBe(true);
+    expect(wholeCommand({ ...asked, more: 'x' })).toStrictEqual(asked);
+    for (const broken of ['', ' ', 'one\ntwo', 'one\u2028two', 'a'.repeat(301), 7, null]) {
+      expect(wholeCommand({ ...command, question: broken })).toBeUndefined();
+    }
+  });
+
   it('is copied with nothing but what a command holds', () => {
     expect(wholeCommand({ ...command, more: 'x' })).toStrictEqual(command);
   });
