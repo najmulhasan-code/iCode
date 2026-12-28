@@ -1,11 +1,7 @@
 import {
-  CoreErrorCode,
-  ErrorCode,
   type Message,
   type ProposedCommand,
   PROTOCOL_VERSION,
-  isChatShowParams,
-  isChatTurnFileResult,
   isResponse,
   parseMessage,
 } from '@icode/protocol';
@@ -333,13 +329,15 @@ describe('getting back what files held before an earlier reply', () => {
 
   it('puts nothing back when the client says that a file is not saved', async () => {
     const client = await connect([...CHANGES, undo({ replies: [1] }), ENDS], {
-      answers: () => ({ decision: 'unsaved' }),
+      answers: (asked) => ({ decision: 'unsaved', unsaved: asked.restores }),
     });
     await client.chat(3);
 
     await client.chat(4, 'undo that');
 
-    expect(client.told()).toContain('open in the editor with changes that are not saved');
+    expect(client.told()).toContain(
+      'src/a.ts is open in the editor with changes that are not saved',
+    );
     expect(await client.text()).toBe('two\n');
     await client.end();
   });
@@ -444,53 +442,6 @@ describe('a file that may hold work of the person', { timeout: 60_000 }, () => {
     expect(await readFile(join(client.root, 'gone.ts'), 'utf8')).toBe('old\n');
     expect(await client.text()).toBe('one\n');
     expect(await readFile(join(client.root, 'ignored.log'), 'utf8')).toBe('two\n');
-    await client.end();
-  });
-});
-
-describe('showing what a reply changed', () => {
-  it('has the client open it, which reads what the files held while the reply runs', async () => {
-    const client = await connect([...CHANGES, undo({ show: 1 }), undo({ show: 9 }), ENDS]);
-    await client.chat(3);
-    client.begin(4);
-
-    const shown = await client.until(
-      (message) => 'method' in message && message.method === 'chat/show',
-    );
-    const file = { conversationId: 'c1', requestId: 3, root: client.root, path: 'src/a.ts' };
-    const before = await client.ask(5, 'chat/turnFile', file);
-
-    const text = { state: 'file', size: 4, text: true };
-    expect('params' in shown && isChatShowParams(shown.params)).toBe(true);
-    expect(shown).toMatchObject({
-      params: {
-        requestId: 4,
-        turn: 3,
-        review: {
-          files: [{ root: client.root, path: 'src/a.ts', before: text, now: text }],
-          more: 0,
-        },
-      },
-    });
-    expect(isChatTurnFileResult(before.result)).toBe(true);
-    expect(Buffer.from(String(before.result?.content), 'base64').toString()).toBe('one\n');
-    await client.response(4);
-    expect(client.told()).toContain('No changes of reply 9 are kept.');
-    expect(await client.text()).toBe('two\n');
-    await client.end();
-  });
-
-  it('gives nothing of another file, a path outside, or a turn that is not kept', async () => {
-    const client = await connect(CHANGES);
-    await client.chat(3);
-    const file = { conversationId: 'c1', requestId: 3, root: client.root, path: 'src/a.ts' };
-    const code = async (id: number, changed: object) =>
-      (await client.ask(id, 'chat/turnFile', { ...file, ...changed })).error?.code;
-
-    expect(await code(5, { path: 'src/other.ts' })).toBe(CoreErrorCode.FileNotKept);
-    expect(await code(6, { path: '../outside.ts' })).toBe(ErrorCode.InvalidParams);
-    expect(await code(7, { requestId: 9 })).toBe(CoreErrorCode.NothingToUndo);
-    expect(await code(8, { conversationId: 'c9' })).toBe(CoreErrorCode.UnknownConversation);
     await client.end();
   });
 });

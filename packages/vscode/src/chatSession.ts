@@ -12,11 +12,6 @@ import {
   CHAT_TOOL_METHOD,
   isChatSavedParams,
   CHAT_CLOSE_METHOD,
-  CHAT_TURN_FILE_METHOD,
-  CHAT_SHOW_METHOD,
-  type ChatTurnFileParams,
-  isChatShowParams,
-  isChatTurnFileResult,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChangedByTurn,
@@ -53,7 +48,6 @@ import {
   isEffortChoicesResult,
   type SetModelParams,
   type StopReason,
-  type TurnReview,
   isChatThinkingParams,
   isChatToolParams,
   isConversationCreateResult,
@@ -69,8 +63,6 @@ import type { ToolStep } from './panelProtocol';
 export class ChatError extends Error {
   /** What the core measured about the request, when the failure came from it. */
   readonly timing: Partial<RequestTiming>;
-  /** The turn the request was in the core, when it had reached the core. */
-  turn: TurnRef | undefined;
   /** What the core said the turn changed in the files, when it said so. */
   changes: ChangedByTurn | undefined;
   /** The saved chat the conversation is kept in, when the core said so. */
@@ -114,16 +106,6 @@ export class ConversationLostError extends ChatError {
     );
     this.name = 'ConversationLostError';
   }
-}
-
-/**
- * One turn of a conversation in the core: what is needed to ask the core
- * what a file held before the turn.
- */
-export interface TurnRef {
-  readonly generation: number;
-  readonly conversationId: string;
-  readonly requestId: string | number;
 }
 
 /** A conversation in the core: the id the core gave it, and the core process that holds it. */
@@ -241,7 +223,6 @@ interface ReplyListener {
   readonly onCommand:
     ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
-  readonly onShow: ((turn: TurnRef['requestId'], review: TurnReview) => void) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -252,8 +233,6 @@ interface ReplyListener {
 export interface ReplyEnd extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
   readonly context?: ContextSize;
-  /** The turn in the core. Left out when the message never reached it. */
-  readonly turn?: TurnRef;
   /** What the turn changed in the files that the core can put back. */
   readonly changes?: ChangedByTurn;
   /** The saved chat the conversation is kept in, once it has one. */
@@ -349,8 +328,6 @@ type SendRest = [
   onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>,
   /** Told the saved chat the reply is kept in, once its saving began. */
   onSaved?: (chatId: string) => void,
-  /** Shows what the turn of an earlier request of this conversation changed. */
-  onShow?: (turn: TurnRef, review: TurnReview) => void,
 ];
 
 /**
@@ -485,6 +462,10 @@ export class ChatSession {
           });
           return;
         }
+        if ('unsaved' in decision) {
+          listener.answer({ approval, decision: 'unsaved', unsaved: decision.unsaved });
+          return;
+        }
         // The person answered with a message. Nothing is accepted here: the
         // core has their words read, as many as it takes.
         const said = saidOf(decision);
@@ -496,13 +477,6 @@ export class ChatSession {
             : {}),
         });
       });
-      return;
-    }
-    if (notification.method === CHAT_SHOW_METHOD) {
-      const shown = notification.params;
-      if (isChatShowParams(shown) && shown.turn !== null) {
-        this.#listenerOf(shown.requestId)?.onShow?.(shown.turn, shown.review);
-      }
       return;
     }
     if (notification.method !== CHAT_DELTA_METHOD) {
@@ -580,7 +554,7 @@ export class ChatSession {
   async #sendOn(
     line: LineState,
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onShow]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
   ): Promise<ReplyEnd> {
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
@@ -601,7 +575,6 @@ export class ChatSession {
     line.sendDone = new Promise((resolve) => {
       ended = resolve;
     });
-    let turn: TurnRef | undefined;
     try {
       const { core, readModel } = this.#dependencies;
       const params = await readModel();
@@ -657,14 +630,13 @@ export class ChatSession {
           waitedMs: Math.max(0, Math.floor(clock() - accepted)),
           ...(effort === undefined ? {} : { effort }),
         };
-        return { conversation, sent: session.connection.send(CHAT_SEND_METHOD, chat) };
+        return session.connection.send(CHAT_SEND_METHOD, chat);
       });
       this.#handing = handed.catch(() => undefined);
-      const handedOver = await handed;
-      if (handedOver === undefined) {
+      const sent = await handed;
+      if (sent === undefined) {
         return { stopReason: 'cancelled' };
       }
-      const { conversation, sent } = handedOver;
       this.#listeners.set(sent.id, {
         onText,
         onThinking,
@@ -672,15 +644,6 @@ export class ChatSession {
         onChange,
         onCommand,
         onSaved,
-        onShow: (turn, review) =>
-          onShow?.(
-            {
-              generation: conversation.generation,
-              conversationId: conversation.id,
-              requestId: turn,
-            },
-            review,
-          ),
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.
@@ -693,15 +656,6 @@ export class ChatSession {
       if (cancelled()) {
         this.#cancelLine(line);
       }
-      const made: TurnRef | undefined =
-        sent.id === null
-          ? undefined
-          : {
-              generation: session.generation,
-              conversationId: conversation.id,
-              requestId: sent.id,
-            };
-      turn = made;
       try {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
@@ -717,16 +671,13 @@ export class ChatSession {
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),
-          ...(made === undefined ? {} : { turn: made }),
         };
       } finally {
         this.#listeners.delete(sent.id);
         line.active = undefined;
       }
     } catch (error) {
-      const failure = toChatError(error);
-      failure.turn = turn;
-      throw failure;
+      throw toChatError(error);
     } finally {
       line.sending = false;
       this.#sendingLines.delete(line);
@@ -840,37 +791,6 @@ export class ChatSession {
       }
       const params: ChatCloseParams = { conversationId: conversation.id };
       await session.connection.request(CHAT_CLOSE_METHOD, params);
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core what one file of a turn held before it, as a review named
-   * it. A reply that is being written does not matter to it.
-   *
-   * @throws ChatError when the core that knew the turn has stopped since,
-   *   or the file is not given.
-   */
-  async turnFile(turn: TurnRef, root: string, path: string): Promise<Uint8Array> {
-    try {
-      const session = await this.#dependencies.core.session();
-      if (session.generation !== turn.generation) {
-        throw new ChatError(
-          "iCode's engine restarted since, and no longer knows what this reply changed.",
-        );
-      }
-      const params: ChatTurnFileParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-        root,
-        path,
-      };
-      const file = await session.connection.request(CHAT_TURN_FILE_METHOD, params);
-      if (!isChatTurnFileResult(file)) {
-        throw new ChatError('The core did not give what the file held before.');
-      }
-      return Buffer.from(file.content, 'base64');
     } catch (error) {
       throw toChatError(error);
     }

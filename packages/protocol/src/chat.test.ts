@@ -13,9 +13,6 @@ import {
   MAX_APPROVE_SAID,
   isChatApproveParams,
   isChatCloseParams,
-  isChatShowParams,
-  isChatTurnFileParams,
-  isChatTurnFileResult,
   isChatThinkingParams,
   isChatSavedParams,
   isChatToolParams,
@@ -292,6 +289,16 @@ describe('isProposedChange', () => {
     expect(isChatApproveParams({ ...answer, said: 'x'.repeat(MAX_APPROVE_SAID + 1) })).toBe(false);
     expect(isChatApproveParams({ ...answer, said: 7 })).toBe(false);
   });
+
+  it('takes the files that are not saved, only with the answer that says so', () => {
+    const unsaved = [{ root: '/work', path: 'src/a.ts' }];
+    const answer = { approval: 'a'.repeat(32), decision: 'unsaved' };
+    expect(isChatApproveParams({ ...answer, unsaved })).toBe(true);
+    expect(isChatApproveParams({ ...answer, unsaved: [{ root: '/work', path: '../a' }] })).toBe(
+      false,
+    );
+    expect(isChatApproveParams({ ...answer, decision: 'accept', unsaved })).toBe(false);
+  });
 });
 
 describe('a change as it is sent on', () => {
@@ -371,48 +378,6 @@ describe('closing a conversation', () => {
     expect(isChatCloseParams({ conversationId: '' })).toBe(false);
     expect(isChatCloseParams({})).toBe(false);
     expect(isChatCloseParams(undefined)).toBe(false);
-  });
-});
-
-describe('showing what a turn changed', () => {
-  const file = { root: '/work', path: 'src/a.ts' };
-
-  it('gives each file as it was before and is now', () => {
-    const show = (changed: object, more = 0): object => ({
-      requestId: 4,
-      turn: 3,
-      review: {
-        files: [
-          {
-            ...file,
-            before: { state: 'file', size: 4, text: true },
-            now: { state: 'absent' },
-            ...changed,
-          },
-        ],
-        more,
-      },
-    });
-    expect(isChatShowParams(show({}))).toBe(true);
-    expect(isChatShowParams({ ...show({}), turn: undefined })).toBe(false);
-    expect(isChatShowParams(undefined)).toBe(false);
-    expect(isChatShowParams(show({ before: { state: 'unavailable', why: 'too large' } }))).toBe(
-      true,
-    );
-    // Each side has only its own way of being missing.
-    expect(isChatShowParams(show({ now: { state: 'unavailable', why: 'x' } }))).toBe(false);
-    expect(isChatShowParams(show({ before: { state: 'file' } }))).toBe(false);
-    expect(isChatShowParams(show({}, -1))).toBe(false);
-  });
-
-  it('has the content of one file asked for by its turn, folder and path', () => {
-    const turn = { conversationId: 'c1', requestId: 3 };
-    expect(isChatTurnFileParams({ ...turn, ...file })).toBe(true);
-    expect(isChatTurnFileParams({ ...turn, root: '/work', path: '../a.ts' })).toBe(false);
-    expect(isChatTurnFileParams({ ...turn, path: 'src/a.ts' })).toBe(false);
-    expect(isChatTurnFileParams({ conversationId: 'c1', ...file })).toBe(false);
-    expect(isChatTurnFileResult({ content: 'b25lCg==' })).toBe(true);
-    expect(isChatTurnFileResult({ content: 'not base64!' })).toBe(false);
   });
 });
 

@@ -3,11 +3,6 @@ import {
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
   CHAT_CLOSE_METHOD,
-  CHAT_TURN_FILE_METHOD,
-  CHAT_SHOW_METHOD,
-  type ChatTurnFileResult,
-  isChatShowParams,
-  isChatTurnFileParams,
   isChatCloseParams,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
@@ -39,6 +34,7 @@ import {
   type InitializeResult,
   LineDecoder,
   MAX_LIVE_OUTPUT_CHARS,
+  MAX_CHANGE_PATH,
   MAX_NAMED_FILES,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
@@ -110,8 +106,6 @@ import {
 import { ModelListError } from './modelList.js';
 import { shownReason } from './modelErrors.js';
 import type { KeptReply, TurnChanges } from './turnChanges.js';
-import { type BeforeBytes, nowAt } from './turnReview.js';
-import type { Shows } from './undoTool.js';
 import {
   type ChatMessage,
   type Effort,
@@ -192,8 +186,6 @@ export interface ConversationTools {
   readonly changes?: Pick<TurnChanges, 'begin' | 'end'> & {
     /** The files a turn changed, once it has ended. */
     files(turn: string): KeptReply['files'] | Promise<KeptReply['files']>;
-    /** The bytes one file kept of a turn held before it. */
-    beforeOf?(turn: string, folder: string, path: string): BeforeBytes | Promise<BeforeBytes>;
   };
 }
 
@@ -1132,11 +1124,6 @@ export async function serve(options: ServerOptions): Promise<void> {
                 : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
             };
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
-        if (!started && told.shows !== undefined) {
-          await show(request.id, told.shows).catch(() => {
-            log('what a turn changed could not be shown');
-          });
-        }
         return;
       }
       const event = told.event;
@@ -1631,63 +1618,6 @@ export async function serve(options: ServerOptions): Promise<void> {
     await reply(request.id, {});
   };
 
-  /** Answers what one file kept of a turn held before it. */
-  const turnFile = async (request: RequestMessage): Promise<void> => {
-    if (!isChatTurnFileParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        'chat/turnFile needs a conversation, a turn and a file',
-      );
-      return;
-    }
-    const { conversationId, requestId, root, path } = request.params;
-    const conversation = conversations.get(conversationId);
-    if (conversation === undefined || deleting.has(conversation)) {
-      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return;
-    }
-    let bytes: BeforeBytes | undefined;
-    try {
-      bytes = await toolsOf.get(conversation)?.changes?.beforeOf?.(turnKey(requestId), root, path);
-    } catch {
-      // Nothing of the failure is told: it could hold a path.
-      log('a file of a turn could not be read');
-      await fail(request.id, ErrorCode.InternalError, 'the file could not be read');
-      return;
-    }
-    if (bytes === undefined || bytes === 'nothing-kept') {
-      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
-      return;
-    }
-    if (!(bytes instanceof Uint8Array)) {
-      await fail(request.id, CoreErrorCode.FileNotKept, bytes.why);
-      return;
-    }
-    const result: ChatTurnFileResult = { content: Buffer.from(bytes).toString('base64') };
-    await reply(request.id, result);
-  };
-
-  /** Has the client show the person what a turn changed, each file beside what it is now. */
-  const show = async (requestId: RequestId, shows: unknown): Promise<void> => {
-    const { turn, review } = shows as Shows;
-    const files = review.files.map(async ({ folder, path, before }) => ({
-      root: folder,
-      path,
-      before,
-      now: await nowAt(folder, path),
-    }));
-    const params = {
-      requestId,
-      turn: JSON.parse(turn) as unknown,
-      review: { files: await Promise.all(files), more: review.more },
-    };
-    // A tool is code like any other, and may give anything to be shown.
-    if (isChatShowParams(params)) {
-      await send({ jsonrpc: '2.0', method: CHAT_SHOW_METHOD, params });
-    }
-  };
-
   /** Takes what the person decided about a change that waits. */
   const answerApproval = (request: RequestMessage): void => {
     if (!isChatApproveParams(request.params)) {
@@ -1703,14 +1633,16 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownApproval, 'no change waits under this approval');
       return;
     }
-    const { decision, said } = request.params;
+    const { decision, said, unsaved = [] } = request.params;
     done(
       decision === 'accept'
         ? { accept: true }
         : decision === 'unsaved'
           ? {
               accept: false,
-              why: 'a file is open in the editor with changes that are not saved, and the person must save or discard them first',
+              why: `${
+                oneLine(unsaved.map(({ path }) => path).join(', '), MAX_CHANGE_PATH) ?? 'a file'
+              } ${unsaved.length > 1 ? 'are' : 'is'} open in the editor with changes that are not saved, and the person must save or discard them first`,
             }
           : // What the person wrote goes on with it. About a command, it is read first.
             { accept: false, ...(said === undefined ? {} : { said }) },
@@ -1844,15 +1776,6 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CHAT_CLOSE_METHOD) {
       const task = close(request)
-        .catch((error: unknown) => {
-          closeConnection(error);
-        })
-        .finally(() => tasks.delete(task));
-      tasks.add(task);
-      return;
-    }
-    if (request.method === CHAT_TURN_FILE_METHOD) {
-      const task = turnFile(request)
         .catch((error: unknown) => {
           closeConnection(error);
         })

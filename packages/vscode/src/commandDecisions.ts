@@ -1,4 +1,4 @@
-import type { ProposedCommand } from '@icode/protocol';
+import type { ProposedCommand, TurnFile } from '@icode/protocol';
 import type { CommandAnswer } from './panelProtocol';
 
 /** A command the engine wants to run, as it asks the client about it. */
@@ -17,7 +17,12 @@ export interface CommandQuestion {
  * accepted here, also not by a plain yes: the engine has the person's words
  * read, and runs the command only when they clearly agree to it.
  */
-export type CommandDecision = 'accept' | 'refuse' | 'unsaved' | { readonly said: string };
+export type CommandDecision =
+  | 'accept'
+  | 'refuse'
+  | { readonly said: string }
+  /** Of the files that would be put back, those with changes that are not saved. */
+  | { readonly unsaved: readonly TurnFile[] };
 
 /** One plain command the person allowed, as its words. */
 export type AllowedCommand = readonly string[];
@@ -158,9 +163,10 @@ export class TurnCommandDecisions {
     if (this.#ended) {
       return 'refuse';
     }
-    if (restores?.some((file) => unsaved(file.root, file.path)) === true) {
+    const open = restores?.filter((file) => unsaved(file.root, file.path)) ?? [];
+    if (open.length > 0) {
       // The editor would go on showing what is not saved, over what was put back.
-      return 'unsaved';
+      return { unsaved: open };
     }
     if (restores !== undefined && ordinaryWork(question)) {
       // The person asked for it in the chat, and nothing of theirs can be lost.

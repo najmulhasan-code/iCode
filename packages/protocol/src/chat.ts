@@ -57,21 +57,6 @@ export const CHAT_APPROVAL_METHOD = 'chat/approval';
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
 /**
- * Notification from the core: the person asked to see what a reply changed.
- * The client opens each file as it was before that reply beside what it is
- * now, and reads what was before with `chat/turnFile`.
- */
-export const CHAT_SHOW_METHOD = 'chat/show';
-
-/**
- * Request from a client: what one file kept of a turn held before the
- * turn. Only a file that `chat/show` named as there before is
- * read. It is answered while a reply runs as well: what was there before a
- * turn that has ended does not change.
- */
-export const CHAT_TURN_FILE_METHOD = 'chat/turnFile';
-
-/**
  * Request from a client: let go of a conversation, its messages and what
  * its tools keep, when the client no longer needs it. A saved chat stays
  * saved and can be opened again. A conversation that is writing a reply,
@@ -568,6 +553,8 @@ export interface ChatApproveParams {
    * any others go to the model.
    */
   readonly said?: string;
+  /** Which files are not saved, of those a command would put back. Only with `unsaved`. */
+  readonly unsaved?: readonly TurnFile[];
 }
 
 export interface ChatCloseParams {
@@ -879,7 +866,8 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
     isApprovalId(value.approval) &&
     APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer) &&
     (value.said === undefined ||
-      (typeof value.said === 'string' && value.said.length <= MAX_APPROVE_SAID))
+      (typeof value.said === 'string' && value.said.length <= MAX_APPROVE_SAID)) &&
+    (value.unsaved === undefined || (value.decision === 'unsaved' && isTurnFiles(value.unsaved)))
   );
 }
 
@@ -929,138 +917,6 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
     (value.nested === undefined || few(value.nested)) &&
     (value.cut === undefined || value.cut === true) &&
     (value.changed === undefined || value.changed === true)
-  );
-}
-
-/** The most files one review names. */
-export const MAX_REVIEW_FILES = 200;
-
-/**
- * The most bytes of one side of a file that are shown. Sent in base64,
- * this much stays well inside one line of the connection.
- */
-export const MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024;
-
-/** The most characters of a reason a side of a file is not shown. */
-export const MAX_REVIEW_WHY = 1024;
-
-/** A plain file, with its size and whether it reads as text. */
-export interface ReviewedFile {
-  readonly state: 'file';
-  readonly size: number;
-  readonly text: boolean;
-}
-
-/** What a file held before the turn. Content that is missing is never taken for absence. */
-export type ReviewBefore =
-  | ReviewedFile
-  | { readonly state: 'absent' }
-  | { readonly state: 'unavailable'; readonly why: string };
-
-/** What is at the file's path now. A path that cannot be looked at safely is `unsafe`. */
-export type ReviewNow =
-  ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
-
-export interface ReviewFile extends TurnFile {
-  readonly before: ReviewBefore;
-  readonly now: ReviewNow;
-}
-
-/** What a turn changed, file by file. */
-export interface TurnReview {
-  /** In the order of the folders, and by path in each. */
-  readonly files: readonly ReviewFile[];
-  /** How many files of the turn are not named, past the most one review names. */
-  readonly more: number;
-}
-
-export interface ChatShowParams {
-  /** The id of the chat request that is answered now. */
-  readonly requestId: RequestId;
-  /** The id of the chat request whose turn is shown. */
-  readonly turn: RequestId;
-  readonly review: TurnReview;
-}
-
-export interface ChatTurnFileParams {
-  readonly conversationId: string;
-  /** The id of the chat request whose turn it is. */
-  readonly requestId: RequestId;
-  readonly root: string;
-  readonly path: string;
-}
-
-export interface ChatTurnFileResult {
-  /** The bytes the file held before the turn, in base64. */
-  readonly content: string;
-}
-
-const isSize = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-const isWhy = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= MAX_REVIEW_WHY;
-
-function isSide(value: unknown, missing: 'unavailable' | 'unsafe'): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (value.state === 'file') {
-    return isSize(value.size) && typeof value.text === 'boolean';
-  }
-  return value.state === 'absent' || (value.state === missing && isWhy(value.why));
-}
-
-function isTurnReview(value: unknown): value is TurnReview {
-  if (
-    !isRecord(value) ||
-    !isSize(value.more) ||
-    !Array.isArray(value.files) ||
-    value.files.length > MAX_REVIEW_FILES
-  ) {
-    return false;
-  }
-  for (const file of value.files as unknown[]) {
-    if (
-      !isTurnFile(file) ||
-      !isSide((file as { before?: unknown }).before, 'unavailable') ||
-      !isSide((file as { now?: unknown }).now, 'unsafe')
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-const isTurnId = (value: unknown): value is RequestId =>
-  typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
-
-export function isChatShowParams(value: unknown): value is ChatShowParams {
-  return (
-    isRecord(value) &&
-    isTurnId(value.requestId) &&
-    isTurnId(value.turn) &&
-    isTurnReview(value.review)
-  );
-}
-
-export function isChatTurnFileParams(value: unknown): value is ChatTurnFileParams {
-  return (
-    isRecord(value) &&
-    typeof value.conversationId === 'string' &&
-    value.conversationId !== '' &&
-    isTurnId(value.requestId) &&
-    isTurnFile({ root: value.root, path: value.path })
-  );
-}
-
-export function isChatTurnFileResult(value: unknown): value is ChatTurnFileResult {
-  return (
-    isRecord(value) &&
-    typeof value.content === 'string' &&
-    // Base64 of at most the bytes that are shown.
-    value.content.length <= Math.ceil(MAX_REVIEW_FILE_BYTES / 3) * 4 &&
-    /^[A-Za-z0-9+/]*={0,2}$/.test(value.content)
   );
 }
 
@@ -1148,8 +1004,6 @@ export const CoreErrorCode = {
   ConversationBusy: -32007,
   /** An answer named a change that does not wait: it was answered, or its request ended. */
   UnknownApproval: -32008,
-  /** A turn was asked about whose changes to files are not kept, or that made none. */
-  NothingToUndo: -32009,
   /** The provider did not say which models a key can use. The message says why, in words for the person. */
   ModelsNotListed: -32011,
   /** Saved chats were asked for, and the core keeps none: saving is off, or the store could not be opened. */
@@ -1165,12 +1019,6 @@ export const CoreErrorCode = {
    * `data.conversationId` names it.
    */
   SavedChatInUse: -32014,
-  /**
-   * A file of a turn was asked for whose content from before the turn is
-   * not given: it is not of the turn, was not there, or cannot be read or
-   * sent. The message says why, in words for the person.
-   */
-  FileNotKept: -32015,
 } as const;
 
 /**

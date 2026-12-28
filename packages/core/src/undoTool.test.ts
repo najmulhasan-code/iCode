@@ -11,17 +11,16 @@ const reply = (number: number, ...files: [folder: string, path: string][]): Kept
 });
 
 /** The tool over some replies, with what it asked of the store and what the store gives back. */
-function setup(replies: readonly KeptReply[], done: readonly UndoneFile[] = []) {
+function setup(replies: readonly KeptReply[], done: readonly UndoneFile[] = [], ofCommands = true) {
   const asked: TakeBack[] = [];
   const changes: KeptChanges = {
     replies: () => replies,
-    review: () => undefined,
     takeBack: (what) => {
       asked.push(what);
       return Promise.resolve(done);
     },
   };
-  const tool = undoTool(changes, '/work');
+  const tool = undoTool(changes, '/work', ofCommands);
   const prepare = async (input: Record<string, unknown>) => {
     const got = await tool.prepare?.(input, new AbortController().signal);
     if (got === undefined) {
@@ -49,6 +48,17 @@ describe('the tool that gets back what files held', () => {
       ].join('\n'),
       summary: '2 replies',
     });
+  });
+
+  it('says with the list, also an empty one, when what a command changed is not kept', async () => {
+    const words = 'What a command changed is not in this list';
+
+    for (const replies of [[], [reply(1, ['/work', 'a.ts'])]]) {
+      expect(await setup(replies, [], false).prepare({})).toMatchObject({
+        content: expect.stringContaining(words) as string,
+      });
+      expect(JSON.stringify(await setup(replies).prepare({}))).not.toContain(words);
+    }
   });
 
   it('has a yes count for exactly the files that were shown', async () => {
@@ -113,7 +123,6 @@ describe('the tool that gets back what files held', () => {
     { files: 'a.ts' },
     { files: [1] },
     { question: 7 },
-    { show: 'all' },
   ])('does not take %j', (input) => {
     expect(setup([]).tool.check?.(input)).toEqual(expect.any(String));
   });

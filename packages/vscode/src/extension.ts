@@ -40,7 +40,6 @@ import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
-import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 
 /** Where the model and effort choices the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
@@ -236,14 +235,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let showWorking: (count: WorkingCount) => void = () => undefined;
   // The tabs are made after the panel too.
   let tabs: ChatTabs | undefined = undefined;
-  // What files held before a reply, read-only, for the diff of a review.
-  const reviewFiles = new ReviewFiles();
-  context.subscriptions.push(
-    vscode.workspace.registerFileSystemProvider(REVIEW_SCHEME, reviewFiles, {
-      isReadonly: true,
-      isCaseSensitive: true,
-    }),
-  );
   const panel = new ChatPanelController(session, {
     // Per folder, as the key in use can be.
     lastSeen: {
@@ -326,26 +317,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
-      showChanges: async ({ title, files, failed }) => {
-        // Each entry is the file now, what it was before, and what it is now:
-        // a side that is not there is left out, and the editor shows the
-        // file as added or removed.
-        const resources = files.map((file) => {
-          const now = vscode.Uri.joinPath(vscode.Uri.file(file.root), file.path);
-          const before =
-            file.before === undefined
-              ? undefined
-              : reviewFiles.issue(now, {
-                  size: file.before.size,
-                  read: file.before.read,
-                  failed: (why) => {
-                    failed(`${file.name}: ${why}`);
-                  },
-                });
-          return [now, before, file.now ? now : undefined] as const;
-        });
-        await vscode.commands.executeCommand('vscode.changes', title, resources);
-      },
       reveal: (port) => {
         if (port === undefined || tabs?.reveal(port) !== true) {
           void vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`);

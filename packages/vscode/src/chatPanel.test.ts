@@ -7,7 +7,6 @@ import {
   type RequestTiming,
   type RulesInUse,
   type StopReason,
-  type TurnReview,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,7 +14,6 @@ import {
   ChatPanelController,
   type PanelMessage,
   type PanelPort,
-  type ShownReview,
   type WorkingCount,
 } from './chatPanel';
 import {
@@ -26,7 +24,6 @@ import {
   type ConversationRef,
   type ReplyEnd,
   type ThinkingStep,
-  type TurnRef,
 } from './chatSession';
 import type { ChangeQuestion } from './changeDecisions';
 import type { CommandDecision, CommandQuestion } from './commandDecisions';
@@ -59,8 +56,6 @@ function fakeChat() {
     change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
     /** Asks about a command, as the engine does. */
     command: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>;
-    /** Shows what an earlier turn changed, as the engine asks for it. */
-    show: (turn: TurnRef, review: TurnReview) => void;
     /** Tells the saved chat of the turn, as the engine does when the turn begins. */
     saved: (chatId: string) => void;
     end: (
@@ -73,8 +68,6 @@ function fakeChat() {
   }[] = [];
   let cancels = 0;
   let created = 0;
-  /** The files asked for as they were before a turn. */
-  const turnFiles: { turn: TurnRef; root: string; path: string }[] = [];
   const state: {
     /** Conversations the engine has lost. */
     lost: Set<string>;
@@ -102,7 +95,7 @@ function fakeChat() {
   const sendIn = (
     line: { conversation: ConversationRef | undefined; sending: boolean },
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onShow]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
   ): Promise<ReplyEnd> => {
     if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
       return Promise.reject(new ConversationLostError());
@@ -113,7 +106,6 @@ function fakeChat() {
     }
     line.sending = true;
     const conversation = line.conversation.id;
-    const number = sends.length + 1;
     const savedAs = saved.chatOf.get(conversation);
     if (savedAs !== undefined) {
       onSaved?.(savedAs);
@@ -127,7 +119,6 @@ function fakeChat() {
         tool: (step) => onTool?.(step),
         change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
         command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
-        show: (turn, review) => onShow?.(turn, review),
         saved: (chatId) => onSaved?.(chatId),
         end: (stopReason, context, timing, changes) => {
           const chatId = saved.chatOf.get(conversation);
@@ -141,7 +132,6 @@ function fakeChat() {
             ...timing,
             ...(changes === undefined ? {} : { changes }),
             ...(context === undefined ? {} : { context }),
-            turn: { generation: 1, conversationId: conversation, requestId: number },
           });
         },
         fail: (message, timing) => {
@@ -175,10 +165,6 @@ function fakeChat() {
         },
       };
     },
-    turnFile: (turn, root, path) => {
-      turnFiles.push({ turn, root, path });
-      return Promise.resolve(Buffer.from('one\n'));
-    },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
     close: (conversation) => {
       closed.push(conversation.id);
@@ -208,7 +194,7 @@ function fakeChat() {
       });
     },
   };
-  return { backend, sends, state, saved, cancels: () => cancels, turnFiles, closed };
+  return { backend, sends, state, saved, cancels: () => cancels, closed };
 }
 
 /** Lets everything that is ready to run, run. */
@@ -351,16 +337,10 @@ async function setup(mode: ChangeMode = 'ask') {
     unsaved: new Set<string>(),
     allowed: [] as (readonly string[])[],
   };
-  /** The reviews shown in the editor. */
-  const reviews: ShownReview[] = [];
   const controller = new ChatPanelController(chat.backend, {
     now: () => clock.now,
     elapsed: () => clock.elapsed,
     actions: {
-      showChanges: (review) => {
-        reviews.push(review);
-        return Promise.resolve();
-      },
       copy: () => Promise.resolve(),
       openLink: () => undefined,
       openFile: (root, path) => {
@@ -393,7 +373,7 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working, revealed, reviews };
+  return { ...chat, clock, controller, port, editor, said, opened, working, revealed };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -2874,59 +2854,6 @@ describe('what a reply changed in the files', () => {
     await exchange(context, 1, 'hello');
 
     expect(context.port.posted.at(-1)).not.toHaveProperty('changes');
-  });
-});
-
-describe('showing what an earlier reply changed', () => {
-  const REVIEW: TurnReview = {
-    files: [
-      {
-        root: '/work',
-        path: 'src/a.ts',
-        before: { state: 'file', size: 4, text: true },
-        now: { state: 'file', size: 4, text: true },
-      },
-      {
-        root: '/work',
-        path: 'logo.png',
-        before: { state: 'file', size: 9, text: false },
-        now: { state: 'file', size: 9, text: false },
-      },
-    ],
-    more: 0,
-  };
-  const turn: TurnRef = { generation: 1, conversationId: 'c1', requestId: 1 };
-
-  it('opens each file that can be shown, and says which cannot', async () => {
-    const context = await setup();
-    context.port.send(1, 'show me');
-
-    context.sends[0]?.show(turn, REVIEW);
-    await settle();
-
-    expect(context.said).toEqual(['Not shown: logo.png: it is not text']);
-    const files = context.reviews[0]?.files ?? [];
-    expect(files.map(({ path, before, now }) => ({ path, before: before?.size, now }))).toEqual([
-      { path: 'src/a.ts', before: 4, now: true },
-    ]);
-    // What it held before is read from the engine only when the editor asks for it.
-    expect(context.turnFiles).toEqual([]);
-    expect(Buffer.from((await files[0]?.before?.read()) ?? []).toString()).toBe('one\n');
-    expect(context.turnFiles).toEqual([{ turn, root: '/work', path: 'src/a.ts' }]);
-  });
-
-  it('opens nothing when no file can be shown', async () => {
-    const context = await setup();
-    context.port.send(1, 'show me');
-
-    context.sends[0]?.show(turn, { files: REVIEW.files.slice(1), more: 1 });
-    await settle();
-
-    expect(context.said).toEqual([
-      'Not shown: logo.png: it is not text',
-      'Not shown: 1 more file is not shown',
-    ]);
-    expect(context.reviews).toEqual([]);
   });
 });
 

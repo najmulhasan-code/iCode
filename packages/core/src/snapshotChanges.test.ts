@@ -437,8 +437,6 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
             covers: (before, path) => store.covers(before, path),
             holds: (snapshot, paths) => store.holds(snapshot, paths),
             idOf: (bytes) => store.idOf(bytes),
-            entriesAt: (snapshot, paths) => store.entriesAt(snapshot, paths),
-            contentsOf: (ids) => store.contentsOf(ids),
             unseen: (before, after) => store.unseen(before, after),
           },
         },
@@ -821,8 +819,6 @@ describe('when snapshots are taken', () => {
             covers: () => Promise.resolve(true),
             holds: () => Promise.resolve(new Map<string, string | undefined>()),
             idOf: () => 'b'.repeat(40),
-            entriesAt: () => Promise.resolve(new Map()),
-            contentsOf: () => Promise.resolve(new Map()),
             unseen: () => Promise.resolve([]),
           },
         },
@@ -970,8 +966,6 @@ describe('a turn for which no snapshot was there in time', SLOW, () => {
             covers: never,
             holds: never,
             idOf: () => 'b'.repeat(40),
-            entriesAt: never,
-            contentsOf: never,
             unseen: never,
           },
         },
@@ -1054,42 +1048,6 @@ describe('without a usable place for snapshots', () => {
 
     expect(set.forConversation().changes).toBeInstanceOf(TurnChanges);
     expect(existsSync(join(root, 'storage'))).toBe(false);
-  });
-});
-
-describe('what a turn changed, for a review', SLOW, () => {
-  it('gives each path as the snapshot from before holds it, by its exact name', async () => {
-    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n', 'same.txt': 'same\n' });
-    work.changes.begin('t1');
-    await work.run('node change.js');
-    work.changes.end('t1');
-
-    const review = await work.changes.review('t1');
-    expect(review?.files.map(({ path, before }) => ({ path, before }))).toStrictEqual([
-      { path: 'a.txt', before: { state: 'file', size: 4, text: true } },
-      { path: 'gone.txt', before: { state: 'file', size: 4, text: true } },
-      { path: 'made.txt', before: { state: 'absent' } },
-    ]);
-    const bytes = await work.changes.beforeOf('t1', work.root, 'gone.txt');
-    expect(Buffer.from(bytes as Uint8Array).toString()).toBe('old\n');
-    // Only a path of the turn.
-    expect(await work.changes.beforeOf('t1', work.root, 'same.txt')).toStrictEqual({
-      why: 'it is not a file this message changed',
-    });
-    expect(await work.changes.beforeOf('t2', work.root, 'a.txt')).toBe('nothing-kept');
-  });
-
-  it('gives the same while a later turn runs that takes it back', async () => {
-    const work = await project({ 'a.txt': 'one\n' });
-    work.changes.begin('t1');
-    await work.edit('a.txt', 'one', 'first');
-    work.changes.end('t1');
-    work.changes.begin('t2');
-    await work.changes.takeBack({ turns: ['t1'] });
-
-    const bytes = await work.changes.beforeOf('t1', work.root, 'a.txt');
-    expect(Buffer.from(bytes as Uint8Array).toString()).toBe('one\n');
-    expect((await work.changes.review('t1'))?.files).toHaveLength(1);
   });
 });
 

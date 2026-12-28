@@ -8,7 +8,6 @@ import {
   type RulesInUse,
   type SavedChatItem,
   type StopReason,
-  type TurnReview,
 } from '@icode/protocol';
 import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
@@ -63,10 +62,8 @@ import {
   SavedChatInUseError,
   type ReplyEnd,
   type ThinkingStep,
-  type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
-import { nameInFolder, planReview } from './reviewPlan';
 import { rulesLine } from './rulesLine';
 import { chatEntriesOf, notSavedWords } from './savedChats';
 
@@ -105,8 +102,6 @@ export interface ChatBackend {
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
   /** Lets the engine go of a conversation; its saved chat stays. */
   close?(conversation: ConversationRef): Promise<void>;
-  /** What one file of a turn held before it, as a review named it. */
-  turnFile?(turn: TurnRef, root: string, path: string): Promise<Uint8Array>;
 }
 
 /** A chat as the chat list shows it. */
@@ -164,8 +159,6 @@ export interface PanelActions {
   openFile?(root: string, path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
-  /** Shows files as they were before a reply beside what they are now, in the editor. */
-  showChanges?(review: ShownReview): Promise<void>;
   /** Brings forward the place of a page, or the side view when no page is named. */
   reveal?(port: PanelPort | undefined): void;
   /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
@@ -210,23 +203,6 @@ export interface PanelActions {
     /** The person left the list. */
     close(): void;
   };
-}
-
-/** What a review of a reply's changes shows in the editor. */
-export interface ShownReview {
-  readonly title: string;
-  readonly files: readonly {
-    readonly root: string;
-    readonly path: string;
-    readonly name: string;
-    /** What it held before the reply, when it was there. */
-    readonly before:
-      { readonly size: number; readonly read: () => Promise<Uint8Array> } | undefined;
-    /** Whether it is there now. */
-    readonly now: boolean;
-  }[];
-  /** Told when a file could not be shown after all, with a line for the person. */
-  readonly failed: (line: string) => void;
 }
 
 /**
@@ -385,7 +361,12 @@ const SAVED_LIST_WAIT_MS = 2000;
 /** What a chat says of the files a reply changed. With more than one folder, each is named with its own. */
 function changesNote({ files, named = [] }: ChangedByTurn): ChangesNote {
   const several = new Set(named.map((file) => file.root)).size > 1;
-  return { files, named: named.map((file) => nameInFolder(file, several)) };
+  return {
+    files,
+    named: named.map(({ root, path }) =>
+      several ? `${root.split(/[\\/]/).filter(Boolean).at(-1) ?? root}: ${path}` : path,
+    ),
+  };
 }
 
 /**
@@ -1198,43 +1179,6 @@ export class ChatPanelController {
       }
     }
     this.#broadcast({ type: 'mode', mode });
-  }
-
-  /**
-   * Shows what a reply changed: each file as it was before it, beside what
-   * it is now. Those that cannot be shown are named with the reason.
-   */
-  async #showTurn(turn: TurnRef, review: TurnReview): Promise<void> {
-    const actions = this.#actions;
-    const { rows, skipped } = planReview(
-      review,
-      (root, path) => this.#changes?.unsaved(root, path) ?? false,
-    );
-    const missed = (line: string): void => {
-      actions?.say?.(`Not shown: ${line}`);
-    };
-    skipped.forEach(missed);
-    if (rows.length > 0) {
-      await actions?.showChanges?.({
-        title: 'Changes made by iCode',
-        files: rows.map(({ root, path, name, now, before }) => ({
-          root,
-          path,
-          name,
-          now,
-          before:
-            before === undefined
-              ? undefined
-              : {
-                  size: before,
-                  read: () =>
-                    this.#chat.turnFile?.(turn, root, path) ??
-                    Promise.reject(new Error('it cannot be read')),
-                },
-        })),
-        failed: missed,
-      });
-    }
   }
 
   /**
@@ -2143,11 +2087,6 @@ export class ChatPanelController {
           (chatId) => {
             // Known from the start of the turn, so the list shows the chat once.
             record.savedId = chatId;
-          },
-          (turn, review) => {
-            this.#showTurn(turn, review).catch(() => {
-              this.#actions?.say?.('The changes could not be opened.');
-            });
           },
         );
       } finally {

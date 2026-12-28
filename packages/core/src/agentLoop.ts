@@ -49,8 +49,6 @@ export interface ToolOutcome {
    * tool that ran a command gives it.
    */
   readonly output?: string;
-  /** What the person is to be shown apart from the chat. The loop passes it on unread. */
-  readonly shows?: unknown;
   /**
    * Called by the loop, once, when this result goes to the model whole.
    * It is not called for a result that was cut or left out for want of
@@ -193,8 +191,6 @@ export type LoopEvent =
       readonly summary?: string;
       /** What a command wrote, for the person. */
       readonly output?: string;
-      /** What the tool gave to be shown to the person apart from the chat. */
-      readonly shows?: unknown;
     };
 
 /** The bounds of a turn. Every one is a whole number above zero. */
@@ -718,7 +714,6 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       summary?: unknown,
       delivered?: unknown,
       output?: unknown,
-      shows?: unknown,
     ): Promise<void> => {
       if (ended.has(request.key)) {
         return;
@@ -739,7 +734,6 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         invocation: { key: request.key, name: request.name, step, state },
         ...(typeof summary === 'string' ? { summary } : {}),
         ...(typeof output === 'string' && output !== '' ? { output } : {}),
-        ...(shows === undefined ? {} : { shows }),
       });
     };
     const runOne = async (request: ToolRequest, tool: Tool): Promise<void> => {
@@ -936,7 +930,6 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         got.summary,
         got.delivered,
         got.output,
-        got.shows,
       );
     /** Whether the person answered a command of this step with anything but a yes. In an object: it is set from a function. */
     const answered = { first: false };

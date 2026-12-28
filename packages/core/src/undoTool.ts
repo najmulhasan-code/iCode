@@ -11,7 +11,6 @@ import {
   type UndoneFile,
   nameOf,
 } from './turnChanges.js';
-import type { KeptReview } from './turnReview.js';
 
 // The tool by which a model gets back what files held before its earlier
 // replies: content it no longer has, such as a file a command deleted. The
@@ -25,16 +24,9 @@ import type { KeptReview } from './turnReview.js';
 /** What is kept of the changes of a conversation, as this tool needs it. */
 export interface KeptChanges {
   replies(): readonly KeptReply[] | Promise<readonly KeptReply[]>;
-  review(turn: string): KeptReview | undefined | Promise<KeptReview | undefined>;
   /** Keeps what the files hold now, before the person is asked. */
   hold?(): Promise<void>;
   takeBack(asked: TakeBack): Promise<readonly UndoneFile[] | undefined>;
-}
-
-/** The changes of a turn that the person is to be shown. */
-export interface Shows {
-  readonly turn: string;
-  readonly review: KeptReview;
 }
 
 /** The most lines a list in an answer has. */
@@ -62,8 +54,10 @@ const isCount = (value: unknown): value is number =>
 /**
  * @param first The folder of the workspace a path is given from. A file of
  *   another folder is named by its whole path.
+ * @param ofCommands Whether what a command changed is kept too, and not
+ *   only what the tools for files changed.
  */
-export function undoTool(changes: KeptChanges, first: string): Tool {
+export function undoTool(changes: KeptChanges, first: string, ofCommands: boolean): Tool {
   /** The name of a file. One with a line break is written so that it stays one name. */
   const named = ({ folder, path }: FileName): string => {
     const name =
@@ -71,9 +65,14 @@ export function undoTool(changes: KeptChanges, first: string): Tool {
     return /[\r\n]/.test(name) ? JSON.stringify(name) : name;
   };
 
+  /** Said with the list when it can be short of what a command changed, such as a deleted file. */
+  const short = ofCommands
+    ? ''
+    : '\nWhat a command changed is not in this list, since iCode could not keep copies for that here.';
+
   const list = (replies: readonly KeptReply[]): ToolOutcome =>
     replies.length === 0
-      ? answer('No changes of earlier replies are kept in this chat.', 'no changes')
+      ? answer(`No changes of earlier replies are kept in this chat.${short}`, 'no changes')
       : answer(
           lines(
             replies.flatMap(({ number, said, files, tookBack }) => [
@@ -82,7 +81,7 @@ export function undoTool(changes: KeptChanges, first: string): Tool {
               }:`,
               ...files.map((file) => `- ${named(file)}`),
             ]),
-          ),
+          ) + short,
           replies.length === 1 ? '1 reply' : `${String(replies.length)} replies`,
         );
 
@@ -145,18 +144,13 @@ export function undoTool(changes: KeptChanges, first: string): Tool {
             type: 'string',
             description: `Only for files that were left because the person's own work may be in them. What you ask the person, in your own words and their language: one short sentence, at most ${String(MAX_COMMAND_QUESTION)} characters, that says what would be lost and to which yes means put them back. They see the files right under it.`,
           },
-          show: {
-            type: 'integer',
-            description:
-              'The number of a reply whose changes are opened side by side in the editor, for when the person wants to see them.',
-          },
         },
         additionalProperties: false,
       },
     },
     changes: true,
     timeoutMs: 300_000,
-    check: ({ replies, files, question, show }) =>
+    check: ({ replies, files, question }) =>
       replies !== undefined && (!Array.isArray(replies) || !replies.every(isCount))
         ? 'replies must be a list of numbers'
         : files !== undefined &&
@@ -164,23 +158,11 @@ export function undoTool(changes: KeptChanges, first: string): Tool {
           ? 'files must be a list of names'
           : question !== undefined && typeof question !== 'string'
             ? 'question must be a sentence to the person, as text'
-            : show !== undefined && !isCount(show)
-              ? 'show must be the number of a reply'
-              : undefined,
+            : undefined,
     // Never called: what this tool does is worked out first.
     run: () => Promise.resolve(answer('Nothing was changed.', 'nothing changed', true)),
     async prepare(input) {
       const kept = await changes.replies();
-      if (isCount(input.show)) {
-        const turn = kept.find(({ number }) => number === input.show)?.turn;
-        const review = turn === undefined ? undefined : await changes.review(turn);
-        return turn === undefined || review === undefined
-          ? answer(`No changes of reply ${String(input.show)} are kept.`, 'nothing to show', true)
-          : {
-              ...answer('The editor was asked to open them side by side.', 'opened in the editor'),
-              shows: { turn, review } satisfies Shows,
-            };
-      }
       const numbers = (input.replies ?? []) as readonly number[];
       if (numbers.length === 0) {
         return list(kept);

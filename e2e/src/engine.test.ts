@@ -500,6 +500,7 @@ export const engineTests: readonly TestCase[] = [
               'create_file',
               'search_text',
               'list_files',
+              'undo_changes',
               'run_command',
               'command_output',
               'stop_command',

@@ -195,8 +195,9 @@ describe('the decisions about the commands of a turn', () => {
     const { made, shown } = decisions([], false, ['open.ts']);
 
     expect(await made.decide(back('b.ts', true))).toBe('accept');
-    expect(await made.decide(back('open.ts', true))).toBe('unsaved');
-    expect(await made.decide(back('open.ts', false))).toBe('unsaved');
+    const unsaved = [{ root: '/work', path: 'open.ts' }];
+    expect(await made.decide(back('open.ts', true))).toEqual({ unsaved });
+    expect(await made.decide(back('open.ts', false))).toEqual({ unsaved });
     expect(shown).toHaveLength(0);
 
     const asked = made.decide(back('b.ts', false));
