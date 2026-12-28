@@ -488,7 +488,7 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The word is heron.');
             // The page drew the stretch of work as one folded row, and then the answer.
-            assert.match(outcome.shown ?? '', /Read notes\.md/);
+            assert.match(outcome.shown ?? '', /Read notes\.md lines 1/);
             assert.doesNotMatch(outcome.shown ?? '', /lines 1 to 3 of 3/);
             assert.match(outcome.shown ?? '', /The word is heron\./);
             // The model was offered the tools, with the search program of the editor.
@@ -539,7 +539,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The folder holds notes.md.');
-            assert.match(outcome.shown ?? '', /Ran ls/);
+            assert.match(outcome.shown ?? '', /ls worked/);
             // The shell of this system listed the folder, and the model was told.
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
@@ -600,7 +600,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'It counted to three.');
-            assert.match(outcome.shown ?? '', /Ran node count-by-test\.js/);
+            assert.match(outcome.shown ?? '', /node count-by-test\.js/);
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(
@@ -650,7 +650,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'It ran.');
-            assert.match(outcome.shown ?? '', /Ran node ordinary-by-test\.js/);
+            assert.match(outcome.shown ?? '', /node ordinary-by-test\.js/);
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(result?.content ?? '', /Exit code 0\.\r?\nordinary work/);
@@ -756,7 +756,7 @@ export const engineTests: readonly TestCase[] = [
             const written = Buffer.from(await vscode.workspace.fs.readFile(made)).toString('utf8');
             assert.equal(written, 'first line\nsecond line\n');
             // The page drew the stretch of work as one folded row, and then the answer.
-            assert.match(outcome.shown ?? '', /Created made-by-test\.txt/);
+            assert.match(outcome.shown ?? '', /New file made-by-test\.txt/);
             assert.match(outcome.shown ?? '', /The file is made\./);
           },
         );

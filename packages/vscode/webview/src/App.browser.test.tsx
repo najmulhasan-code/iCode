@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS, TEXT_PAUSE_MS } from './App';
-import { PEEK_LINES } from './peekRows';
+import { BOX_LINES } from './boxLines';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
@@ -202,11 +202,11 @@ describe('the Escape key', () => {
   });
 });
 
-/** The lines in sight in the window onto the step at work, from its top. */
+/** The lines in sight in the last box that shows lines, from its top. */
 function seenLines(): string[] {
-  const view = document.querySelector('.peek');
+  const view = [...document.querySelectorAll('.box-window, .box-lines')].at(-1);
   const box = view?.getBoundingClientRect();
-  return [...(view?.querySelectorAll('.peek-row') ?? [])]
+  return [...(view?.querySelectorAll('.box-line') ?? [])]
     .filter((row) => {
       const at = row.getBoundingClientRect();
       const middle = (at.top + at.bottom) / 2;
@@ -215,40 +215,42 @@ function seenLines(): string[] {
     .map((row) => row.textContent);
 }
 
-describe('a stretch of work', () => {
-  it('shows each step on its own line as it happens, from the moment the model begins it', async () => {
+/** The heads of the boxes, from top to bottom. */
+const heads = (): string[] =>
+  [...document.querySelectorAll('.box-head')].map((head) => head.textContent);
+
+describe('the boxes of a reply', () => {
+  it('show each action as it happens, from the moment the model begins it, and keep their place', async () => {
     const { ask, store } = await open();
     const id = await ask('Build the game');
     const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
     // The model has begun the request, and nothing of its input is known yet.
     store.receive({ ...make, step: 'writing' });
-    const step = page.getByRole('log').getByRole('paragraph');
-    await expect.poll(() => step.element().textContent).toBe('Creating a file');
+    await expect.poll(heads).toEqual(['New file  writing']);
 
-    // While the model writes the file, the line says how far it is.
     store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 813 });
-    await expect.element(step).toHaveTextContent('Writing scooter.js, 813 lines');
+    await expect.poll(heads).toEqual(['New file scooter.js writing, 813 lines']);
+    const box = document.querySelector('.box');
+    expect(box?.classList.contains('now')).toBe(true);
 
-    // Written whole, the request runs, and then it is done: the line stays.
     store.receive({ ...make, step: 'start', target: 'scooter.js' });
-    await expect.poll(() => step.element().textContent).toBe('Creating scooter.js');
     store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
-    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
-    // Between two steps it says what the model does.
-    await expect.element(page.getByText('Thinking about the next step')).toBeVisible();
+    await expect.poll(heads).toEqual(['New file scooter.js 813 lines']);
+    // Between two steps the model thinks, and no box is at work.
+    await expect.element(page.getByText('Thinking', { exact: true })).toBeVisible();
+    expect(document.querySelector('.box.now')).toBeNull();
 
-    // The next step takes its own line under it, and nothing else is said to go on.
     store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
-    await expect.element(page.getByText('Editing a file', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
+    await expect.poll(heads).toEqual(['New file scooter.js 813 lines', 'Edit  writing']);
+    expect(document.querySelector('.box')).toBe(box);
     expect(page.getByText(/^Thinking/).elements()).toHaveLength(0);
   });
 
-  it('shows a file as it is written, its newest lines last, and what was made of it once done', async () => {
+  it('show a file as it is written, its newest lines last, and keep it open once it is done', async () => {
     const { ask, store } = await open();
     const id = await ask('Build the game');
     const make = { type: 'tool', id, call: 0, name: 'create_file', target: 'game.js' } as const;
-    const lines = Array.from({ length: 60 }, (_, at) => `let v${String(at + 1)};`);
+    const lines = Array.from({ length: 600 }, (_, at) => `let v${String(at + 1)};`);
     const write = (count: number) => {
       store.receive({
         ...make,
@@ -259,21 +261,20 @@ describe('a stretch of work', () => {
     };
     const last = (count: number) =>
       lines
-        .slice(count - PEEK_LINES, count)
-        .map((line, at) => `${String(count - PEEK_LINES + at + 1)}${line}`);
+        .slice(count - BOX_LINES, count)
+        .map((line, at) => `${String(count - BOX_LINES + at + 1)}${line}`);
 
     write(2);
     await expect.poll(seenLines).toEqual(['1let v1;', '2let v2;']);
     write(20);
     await expect.poll(seenLines).toEqual(last(20));
     // The lines move there: those that were seen already are not drawn anew.
-    const line = [...document.querySelectorAll('.peek-row')].at(-1);
+    const line = [...document.querySelectorAll('.box-line')].at(-1);
     write(32);
     await expect.poll(seenLines).toEqual(last(32));
     expect(line?.isConnected).toBe(true);
     expect(line?.textContent).toBe('20let v20;');
 
-    // Done: it can still be read until the next step runs.
     store.receive({
       ...make,
       step: 'change',
@@ -292,32 +293,89 @@ describe('a stretch of work', () => {
         guarded: false,
       },
     });
-    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '60 lines' });
-    await expect.poll(seenLines).toEqual(last(60));
-    store.receive({
-      type: 'tool',
-      id,
-      call: 1,
-      step: 'start',
-      name: 'run_command',
-      target: 'npm test',
-    });
-    await expect.poll(() => document.querySelector('.peek')).toBeNull();
+    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '600 lines' });
+    await expect.poll(seenLines).toEqual(last(600));
+    // Not all of a long file is drawn at once: the rest comes as the person moves up to it.
+    expect(document.querySelectorAll('.box-line').length).toBeLessThan(300);
+    const view = document.querySelector('.box-lines');
+    await expect
+      .poll(() => {
+        view?.scrollTo({ top: 0 });
+        return seenLines()[0];
+      })
+      .toBe('1let v1;');
+
+    // It stays open, whatever comes next.
+    store.receive({ type: 'text', id, text: 'The game is there.' });
+    store.receive({ type: 'end', id, stopReason: 'end', parts: store.getState().pending?.parts });
+    await expect.element(page.getByRole('group', { name: 'What was written' })).toBeVisible();
   });
 
-  it('keeps its text in its place when a step closes, and lets the room go at the end', async () => {
+  it('shut what only looked once something comes after it, and share one box for looks in a row', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Look around');
+    const look = (call: number): void => {
+      const read = { type: 'tool', id, call, name: 'read_file' } as const;
+      store.receive({ ...read, step: 'start', target: `src/f${String(call)}.ts` });
+      store.receive({
+        ...read,
+        step: 'end',
+        state: 'succeeded',
+        summary: 'lines 1 to 1 of 1',
+        output: `1\tline of ${String(call)}`,
+      });
+    };
+    look(0);
+    // The model reads it now, and so can the person.
+    await expect.poll(seenLines).toEqual(['1line of 0']);
+    look(1);
+    await expect.poll(seenLines).toEqual(['1line of 1']);
+    expect(document.querySelectorAll('.box')).toHaveLength(1);
+    expect(document.querySelectorAll('.box-line')).toHaveLength(1);
+
+    // What the person opened stays, whatever comes after.
+    const first = page.getByRole('button', { name: 'Read src/f0.ts, lines 1 to 1' });
+    await focus(first);
+    await userEvent.keyboard('{Enter}');
+    const lines = () => [...document.querySelectorAll('.box-line')].map((row) => row.textContent);
+    await expect.poll(lines).toEqual(['1line of 0', '1line of 1']);
+    store.receive({ type: 'text', id, text: 'I know it now.' });
+    await expect.poll(lines).toEqual(['1line of 0']);
+    store.receive({ type: 'end', id, stopReason: 'end', parts: store.getState().pending?.parts });
+    await expect.element(page.getByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
+    expect(lines()).toEqual(['1line of 0']);
+    await expect.element(first).toHaveFocus();
+  });
+
+  it('keep many looks in a row in a box of one height, at their end', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Look around');
+    for (let call = 0; call < 30; call += 1) {
+      const read = { type: 'tool', id, call, name: 'read_file' } as const;
+      store.receive({ ...read, step: 'start', target: `src/f${String(call)}.ts` });
+      store.receive({ ...read, step: 'end', state: 'succeeded' });
+    }
+    await expect.poll(() => heads().length).toBe(30);
+    const box = document.querySelector('.box');
+    await expect.poll(() => box?.clientHeight ?? 0).toBeLessThan(300);
+    const below = () => (box?.scrollHeight ?? 0) - (box?.scrollTop ?? 0) - (box?.clientHeight ?? 0);
+    await expect.poll(below).toBeLessThan(2);
+  });
+
+  it('keep what is above them in its place when one shuts, and let the room go at the end', async () => {
     const { ask, store } = await open();
     const id = await ask('Test');
     // More than fits, so that the end of the conversation is followed.
-    store.receive({ type: 'text', id, text: `${'Word. '.repeat(900)}\n\nI run the tests.` });
-    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
-    store.receive({ ...run, step: 'start', target: 'npm test' });
-    store.receive({ ...run, step: 'output', output: 'line\n'.repeat(30) });
-    await expect.poll(() => seenLines().length).toBe(PEEK_LINES);
-    const text = page.getByText('I run the tests.');
+    store.receive({ type: 'text', id, text: `${'Word. '.repeat(900)}\n\nI look at it.` });
+    const read = { type: 'tool', id, call: 0, name: 'read_file', target: 'a.ts' } as const;
+    const output = Array.from({ length: 30 }, (_, at) => `${String(at + 1)}\tline`).join('\n');
+    store.receive({ ...read, step: 'start' });
+    store.receive({ ...read, step: 'end', state: 'succeeded', output });
+    await expect.poll(() => seenLines().length).toBe(BOX_LINES);
+    const text = page.getByText('I look at it.');
     const top = (): number => text.element().getBoundingClientRect().top;
     let before = 0;
-    // Once the window has its height.
+    // Once the box has its height.
     await expect
       .poll(() => {
         const same = before === top();
@@ -326,8 +384,8 @@ describe('a stretch of work', () => {
       })
       .toBe(true);
 
-    store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });
-    await expect.poll(() => document.querySelector('.peek')).toBeNull();
+    store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'read_file' });
+    await expect.poll(() => document.querySelector('.box-lines')).toBeNull();
     expect(Math.abs(top() - before)).toBeLessThan(2);
 
     store.receive({ type: 'end', id, stopReason: 'end' });
@@ -340,199 +398,108 @@ describe('a stretch of work', () => {
     await expect.poll(spare).toBe(0);
   });
 
-  it('folds the steps further back into one sentence, however many there are', async () => {
+  it('fit the width of the conversation, and keep the end of a long path in sight', async () => {
     const { ask, store } = await open();
     const id = await ask('Look around');
-    for (let call = 0; call < 30; call += 1) {
-      const read = { type: 'tool', id, call, name: 'read_file' } as const;
-      store.receive({ ...read, step: 'start', target: `src/f${String(call)}.ts` });
-      store.receive({ ...read, step: 'end', state: 'succeeded' });
-    }
-    const row = page.getByRole('button', { name: 'Read f0.ts, f1.ts and 25 more files' });
-    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
-    expect(document.querySelectorAll('.tool-step')).toHaveLength(3);
-
-    // Opened, it stays open whatever comes next.
-    await row.click();
-    await expect.poll(() => document.querySelectorAll('.tool-step').length).toBe(30);
-    store.receive({ type: 'tool', id, call: 30, step: 'writing', name: 'edit_file' });
-    await expect.poll(() => document.querySelectorAll('.tool-step').length).toBe(31);
-  });
-
-  it('keeps the steps that are done readable while a question waits', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Build the game and test it');
-    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
-    store.receive({ ...make, step: 'start', target: 'scooter.js' });
-    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
-    store.receive({
-      type: 'tool',
-      id,
-      call: 1,
-      step: 'command',
-      name: 'run_command',
-      command: 'npm test',
-      question: 'Shall I run the tests?',
-      waiting: true,
-      always: false,
+    const folder = 'packages/a-very-long-name-of-a-folder/with/more/folders/in/it';
+    ['read_file', 'run_command', 'search_text', 'fetch_page'].forEach((name, call) => {
+      const step = { type: 'tool', id, call, name } as const;
+      store.receive({ ...step, step: 'start', target: `${folder}/file-${String(call)}.ts` });
+      store.receive({ ...step, step: 'end', state: call === 3 ? 'failed' : 'succeeded' });
     });
-
-    // The question shows in words, and what was done before it keeps its place above it.
-    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
-    await expect.element(page.getByRole('button', { name: 'Created scooter.js' })).toBeVisible();
-    // Nothing goes on while the person is asked, and nothing says that it does.
-    expect(document.querySelector('.shimmer')).toBeNull();
-  });
-
-  it('is one folded row that fits the width of the conversation, however much it did', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Look around');
-    const names = ['read_file', 'run_command', 'search_text', 'list_files', 'fetch_page'];
-    names.forEach((name, call) => {
-      store.receive({
-        type: 'tool',
-        id,
-        call,
-        step: 'start',
-        name,
-        target: `a-very-long-name-${String(call)}.ts`,
-      });
-      store.receive({
-        type: 'tool',
-        id,
-        call,
-        step: 'end',
-        name,
-        state: call === 4 ? 'failed' : 'succeeded',
-      });
-    });
-    // Text after the work folds its stretch into one row.
-    store.receive({ type: 'text', id, text: 'Done looking.' });
-
-    const row = page.getByRole('button', {
-      name: /^Read a-very-long-name-0\.ts, searched for a-very-long-name-2\.ts/,
-    });
-    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => heads().length).toBe(4);
     const log = page.getByRole('log').element();
     expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+    const end = document.querySelector('.box-tail');
+    expect(end?.textContent).toBe('file-0.ts');
+    expect(end?.scrollWidth).toBeLessThanOrEqual((end?.clientWidth ?? 0) + 1);
+  });
+
+  it('are those of their own chat: what was opened in one is not open in the next', async () => {
+    const { store } = await open();
+    const read = { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' };
+    const parts = [{ ...read, output: '1\tone' }];
+    const show = (seq: number, key: number): void => {
+      const entries = [{ kind: 'reply', text: '', stopReason: 'end', parts }];
+      store.receive({ type: 'show', seq, key, entries, draft: '', carry: false });
+    };
+    show(2, 5);
+    const head = page.getByRole('button', { name: /^Read a\.ts/ });
+    await head.click();
+    await expect.element(head).toHaveAttribute('aria-expanded', 'true');
+    show(3, 6);
+    await expect.element(head).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
-describe('a command that runs', () => {
-  it('shows the last lines it wrote under its line, also while the model reads them', async () => {
+describe('the box of a command', () => {
+  it('names the shell, shows the end of what it writes, and stays open with how it ended', async () => {
     const { ask, store } = await open();
+    store.receive({ type: 'shell', name: 'PowerShell' });
     const id = await ask('Test');
     const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm test' });
-    const lines = Array.from({ length: 12 }, (_, at) => `line ${String(at + 1)}`);
+    const lines = Array.from({ length: 40 }, (_, at) => `line ${String(at + 1)}`);
     store.receive({ ...run, step: 'output', output: `${lines.join('\n')}\n` });
 
-    await expect.element(page.getByText('Running npm test', { exact: true })).toBeVisible();
-    await expect.element(page.getByLabelText('What the command writes')).toBeVisible();
-    await expect.poll(seenLines).toEqual(lines.slice(-PEEK_LINES));
+    await expect.poll(heads).toEqual(['PowerShell npm test working']);
+    const output = page.getByRole('group', { name: 'Output of the command' });
+    const below = (): number => {
+      const box = output.element();
+      return box.scrollHeight - box.scrollTop - box.clientHeight;
+    };
+    await expect.poll(below).toBeLessThan(2);
+    expect(output.element().scrollTop).toBeGreaterThan(100);
 
-    store.receive({
-      ...run,
-      step: 'end',
-      state: 'failed',
-      summary: 'exit code 1',
-      output: `${lines.join('\n')}\nend\n`,
-    });
-    await expect
-      .element(page.getByRole('button', { name: 'Ran npm test, it failed, exit code 1' }))
-      .toHaveAttribute('aria-expanded', 'false');
-    await expect.element(page.getByText('Reading what npm test wrote')).toBeVisible();
-    await expect.poll(() => seenLines().at(-1)).toBe('end');
+    // The person moves up in it to read: what comes next does not take them back.
+    output.element().scrollTop = 0;
+    await expect.poll(below).toBeGreaterThan(100);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    store.receive({ ...run, step: 'output', output: `${lines.join('\n')}\nmore\n` });
+    await expect.poll(() => output.element().textContent).toMatch(/more$/);
+    expect(output.element().scrollTop).toBe(0);
 
-    // Once the model writes again, the stretch is one sentence.
+    store.receive({ ...run, step: 'end', state: 'failed', summary: 'exit code 1', output: 'end' });
     store.receive({ type: 'text', id, text: 'A test fails.' });
-    await expect.element(page.getByRole('button', { name: 'npm test failed' })).toBeVisible();
-    expect(document.querySelector('.peek')).toBeNull();
+    await expect.poll(heads).toEqual(['PowerShell npm test failed, exit code 1']);
+    await expect.poll(() => output.element().textContent).toBe('end');
   });
-});
 
-describe('what a command wrote so far', () => {
-  it('is never shown as all a command wrote when its request ended without telling its end', async () => {
+  it('never shows the last lines of a command as all of them when its end was not told', async () => {
     const { ask, store } = await open();
     const id = await ask('Test');
+    const run = { kind: 'tool', call: 0, name: 'run_command', target: 'npm test' } as const;
     store.receive({
       type: 'end',
       id,
       stopReason: 'error',
-      parts: [
-        {
-          kind: 'tool',
-          call: 0,
-          name: 'run_command',
-          target: 'npm test',
-          output: 'the last lines',
-        },
-      ],
+      parts: [{ ...run, output: 'the last lines' }],
     });
-    const step = page.getByRole('button', { name: /npm test/ }).first();
-    if (step.elements().length > 0) {
-      await step.click();
-    }
-    expect(page.getByLabelText('Output of the command').elements()).toHaveLength(0);
-  });
-});
-
-describe('a failed step at the end of a reply', () => {
-  it('opens by itself once, and stays closed after the person closed it and folded its stretch', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Test');
-    store.receive({
-      type: 'end',
-      id,
-      stopReason: 'end',
-      parts: [
-        {
-          kind: 'tool',
-          call: 0,
-          name: 'run_command',
-          target: 'npm test',
-          state: 'failed',
-          summary: 'exit code 1',
-          command: { command: 'npm test', waiting: false, always: false },
-          output: 'FAIL shapes.test.js',
-        },
-        { kind: 'text', text: 'The tests fail.' },
-      ],
-    });
-    const row = page.getByRole('button', { name: 'npm test failed' });
-    const step = page.getByRole('button', { name: /^Ran npm test/ });
-    await expect.element(page.getByText('FAIL shapes.test.js')).toBeVisible();
-
-    await step.click();
-    await row.click();
-    await row.click();
-
-    await expect.element(step).toHaveAttribute('aria-expanded', 'false');
-    expect(page.getByText('FAIL shapes.test.js').elements()).toHaveLength(0);
+    await expect.poll(heads).toEqual(['Command npm test stopped']);
+    expect(page.getByText('the last lines').elements()).toHaveLength(0);
   });
 
-  it('stays folded when the same command worked in the end', async () => {
+  it('is shut and opened at its head, and stays as the person left it when it ends', async () => {
     const { ask, store } = await open();
     const id = await ask('Test');
-    const run = { kind: 'tool', name: 'run_command', target: 'npm test' } as const;
+    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm test' });
+    store.receive({ ...run, step: 'output', output: 'one' });
+    const head = page.getByRole('button', { name: /^Command npm test/ });
+    await head.click();
+    await expect.element(head).toHaveAttribute('aria-expanded', 'false');
     store.receive({
-      type: 'end',
-      id,
-      stopReason: 'end',
-      parts: [
-        { ...run, call: 0, state: 'failed', summary: 'exit code 1', output: 'FAIL one' },
-        { kind: 'tool', call: 1, name: 'edit_file', target: 'a.js', state: 'succeeded' },
-        { ...run, call: 2, state: 'succeeded', summary: 'exit code 0', output: 'ok' },
-        { kind: 'text', text: 'It works now.' },
-      ],
+      ...run,
+      step: 'end',
+      state: 'succeeded',
+      summary: 'exit code 0',
+      output: 'one',
     });
-
-    await expect
-      .element(
-        page.getByRole('button', { name: 'Changed a.js, npm test failed at first, then worked' }),
-      )
-      .toHaveAttribute('aria-expanded', 'false');
-    expect(page.getByText('FAIL one').elements()).toHaveLength(0);
+    await expect.poll(heads).toEqual(['Command npm test worked']);
+    await expect.element(head).toHaveAttribute('aria-expanded', 'false');
+    await focus(head);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText('one', { exact: true })).toBeVisible();
   });
 });
 
@@ -563,6 +530,19 @@ describe('the end of the conversation', () => {
     log.scrollTop = log.scrollHeight;
     await expect.poll(below).toBeLessThan(2);
     await new Promise((resolve) => requestAnimationFrame(resolve));
+    more(id);
+    await expect.poll(below).toBeLessThan(2);
+
+    // A turn of the wheel inside a box moves the box, and the end stays followed.
+    const output = 'line\n'.repeat(60);
+    store.receive({ type: 'tool', id, call: 0, step: 'start', name: 'run_command' });
+    store.receive({ type: 'tool', id, call: 0, step: 'output', name: 'run_command', output });
+    await expect
+      .poll(() => document.querySelector('.box-lines')?.scrollTop ?? 0)
+      .toBeGreaterThan(50);
+    document
+      .querySelector('.box-lines')
+      ?.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
     more(id);
     await expect.poll(below).toBeLessThan(2);
 
@@ -602,8 +582,8 @@ describe('the step at work, for a screen reader', () => {
         },
         { timeout: SAY_STEP_AFTER_MS + 2000 },
       )
-      .toBe('Running npm test');
-    expect(said).toEqual(new Set(['', 'Running npm test']));
+      .toBe('Command npm test');
+    expect(said).toEqual(new Set(['', 'Command npm test']));
   });
 });
 
@@ -1957,8 +1937,7 @@ describe('a question about a command', () => {
     // How to answer is not dictated.
     expect(document.body.textContent).not.toMatch(/type yes/i);
     // The only buttons while it waits are those of the page itself.
-    const question = document.querySelector('.command-question');
-    expect(question?.querySelectorAll('button')).toHaveLength(0);
+    expect(document.querySelectorAll('.box button')).toHaveLength(0);
     for (const name of ['Run', 'Always allow', "Don't run"]) {
       expect(page.getByRole('button', { name, exact: true }).elements()).toHaveLength(0);
     }
@@ -2000,15 +1979,14 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
-    const asked = document.querySelector('.command-question');
-    const line = asked?.querySelector('.command-words');
+    const line = document.querySelector('.command-words');
     expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
     expect(line?.querySelector('pre, code, strong')).toBeNull();
-    // The words come first, and the box of the page, with its icon, once under them.
-    expect(asked?.firstElementChild).toBe(line);
-    expect(asked?.querySelectorAll('.codicon-terminal')).toHaveLength(1);
-    // A block of code in the reply has no such icon and no such name.
-    expect(document.querySelectorAll('.icode-markdown .codicon-terminal')).toHaveLength(0);
+    // The words come first, and under them the box of the page, once.
+    expect(line?.nextElementSibling?.classList.contains('box')).toBe(true);
+    expect(document.querySelectorAll('.box')).toHaveLength(1);
+    // A block of code in the reply has no such head and no such name.
+    expect(document.querySelectorAll('.icode-markdown .box-head')).toHaveLength(0);
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
   });
 
@@ -2022,40 +2000,58 @@ describe('a question about a command', () => {
     store.receive({ type: 'tool', id, ...answered });
 
     await expect.element(page.getByText('go for it', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Reading your answer', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Running npm ci')).not.toBeInTheDocument();
-    // The answer was read as a yes: now it runs.
+    await expect.poll(heads).toEqual(['Command npm ci && npm test reading your answer']);
+    // The answer was read as a yes: now it runs, in the same box.
+    const box = document.querySelector('.box');
     store.receive({ ...run, step: 'start', target: 'npm ci' });
-    await expect.element(page.getByText('Running npm ci', { exact: true })).toBeVisible();
+    await expect.poll(heads).toEqual(['Command npm ci && npm test working']);
+    expect(document.querySelector('.box')).toBe(box);
   });
 
-  it('reads from top to bottom as it happened: the steps before, the question, the answer, what it led to', async () => {
+  it('has one box, in its place between the question and the answer, from the question to its end', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
     store.receive({ ...read, step: 'start', target: 'a.ts' });
-    store.receive({ ...read, step: 'end', state: 'succeeded' });
+    store.receive({ ...read, step: 'end', state: 'succeeded', summary: 'lines 1 to 2 of 2' });
     const asks = { ...allowable, type: 'tool', id, call: 1 } as const;
-    const words = ['Read a.ts', 'Shall I run the tests?', 'npm ci && npm test'];
     const order = (): string[] =>
-      [...document.querySelectorAll('.stretch')]
-        .flatMap((one) => [
-          ...one.querySelectorAll('.work-toggle, .tool-step, .command-words, .command-text'),
-          ...one.querySelectorAll('.self-end'),
-        ])
+      [...document.querySelectorAll('.box-head, .command-words, .self-end')]
         .sort((one, other) => one.getBoundingClientRect().top - other.getBoundingClientRect().top)
         .map((one) => one.textContent);
+    const all = (end: string, ...more: string[]) => [
+      'Run the tests',
+      'Read a.ts lines 1 to 2',
+      'Shall I run the tests?',
+      `Command npm ci && npm test ${end}`,
+      ...more,
+    ];
 
     store.receive(asks);
-    await expect.poll(order).toEqual(words);
+    await expect.poll(order).toEqual(all('waiting for you'));
     store.receive({ ...asks, waiting: false, said: 'go', reading: true });
-    await expect.poll(order).toEqual([...words, 'go', 'Reading your answer']);
+    await expect.poll(order).toEqual(all('reading your answer', 'go'));
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
-    await expect.poll(order).toEqual([...words, 'go', 'Running npm ci && npm test']);
+    await expect.poll(order).toEqual(all('working', 'go'));
     store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });
     store.receive({ type: 'text', id, text: 'All pass.' });
-    await expect.poll(order).toEqual([...words, 'go', 'Ran npm ci && npm test']);
+    await expect.poll(order).toEqual(all('worked', 'go'));
+  });
+
+  it('shows a long command whole under the head of its box', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run it');
+    const long = `node -e "${'x'.repeat(80)}"\nnpm run clean`;
+    store.receive({ type: 'tool', id, ...allowable, command: long });
+
+    const whole = page.getByRole('group', { name: 'Command' });
+    await expect.element(whole).toBeVisible();
+    expect(whole.element().textContent).toBe(long.replace('\n', ''));
+    // Each line of it is a line, and nothing of it is out of sight.
+    expect(whole.element().children).toHaveLength(2);
+    expect(whole.element().scrollWidth).toBeLessThanOrEqual(whole.element().clientWidth);
+    expect(whole.element().scrollHeight).toBeLessThanOrEqual(whole.element().clientHeight);
   });
 
   it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {

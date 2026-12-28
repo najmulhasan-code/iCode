@@ -6,7 +6,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -20,7 +19,6 @@ import {
   type ChangeAnswer,
   type ChangeMode,
   type ChangeNote,
-  type CommandNote,
   type ChangesNote,
   type DiscardQuestion,
   type KeysNote,
@@ -30,8 +28,6 @@ import {
   type ChatEntry,
   type ReplyPart,
   type RulesLine,
-  type ThinkingNote,
-  type ToolNote,
   usedTools,
 } from '../../src/panelProtocol';
 import {
@@ -49,10 +45,10 @@ import {
   writtenAddress,
 } from '../../src/keyRules';
 import { CopyButton } from './copy';
+import { BACKGROUND_HINT, NowLine, Pieces, StepsBox, pathOf } from './boxes';
 import { diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import { peekOf } from './peekRows';
 import { type ChatState, type ChatStore, type PendingThinking, askedCommand } from './store';
 import {
   composerTakesFocus,
@@ -64,21 +60,15 @@ import {
   thoughtNote,
 } from './timing';
 import {
+  type BackgroundFacts,
   type ReplyBlock,
-  type StretchItem,
   type ThinkingBlock,
-  atWorkParts,
-  betweenWords,
-  goingWords,
-  isAsked,
-  seenStep,
-  stretchWords,
-  stretchesOf,
-  waitsForAnswer,
-  wantsWords,
-} from './stretches';
-import { plainOutput, toolLine } from './toolWords';
-import { Clock, NowLine, PeekView, Pieces } from './work';
+  backgroundFacts,
+  blocksOf,
+  isGoing,
+  partsOf,
+} from './replyBlocks';
+import { boxHead } from './toolWords';
 
 /** One of VS Code's own icons. */
 function Icon({ name, className = '' }: { name: string; className?: string }): ReactNode {
@@ -175,9 +165,7 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
             (state.pending.reply === '' && !usedTools(state.pending.parts) ? (
               'iCode is working'
             ) : (
-              <Settled
-                words={goingWords(state.pending.parts.filter((part) => part.kind === 'tool'))}
-              />
+              <Settled words={goingWords(state.pending.parts, state.shell)} />
             )))
           : ''}
       </div>
@@ -370,6 +358,7 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
             startedAt: pending.startedAt,
           },
         ];
+  const facts = backgroundFacts(shown.map(partsOf));
   return (
     <div
       ref={scroller}
@@ -381,7 +370,16 @@ function Thread({ store, state }: { store: ChatStore; state: ChatState }): React
     >
       <div ref={content} className="flex flex-col gap-3">
         {shown.map((entry, index) => (
-          <Entry key={index} index={index} entry={entry} store={store} register={register} />
+          // Of its chat as well: what the person opened stays with the reply it is in.
+          <Entry
+            key={`${String(state.chatKey)} ${String(index)}`}
+            index={index}
+            entry={entry}
+            facts={facts[index] ?? '{}'}
+            shell={state.shell}
+            store={store}
+            register={register}
+          />
         ))}
       </div>
     </div>
@@ -400,7 +398,7 @@ function useFollow(
   request: number | undefined,
 ): {
   readonly onScroll: () => void;
-  readonly onWheel: (event: { readonly deltaY: number }) => void;
+  readonly onWheel: (event: { readonly deltaY: number; readonly target: EventTarget }) => void;
 } {
   const following = useRef(true);
   const before = useRef(0);
@@ -446,13 +444,30 @@ function useFollow(
     },
     // A turn of the wheel upwards counts at once, also when text that comes
     // in the same moment would bring the end back.
-    onWheel: ({ deltaY }) => {
+    onWheel: ({ deltaY, target }) => {
       const element = scroller.current;
-      if (deltaY < 0 && element !== null && element.scrollTop > 0) {
+      if (
+        deltaY < 0 &&
+        element !== null &&
+        element.scrollTop > 0 &&
+        !movesInside(target, element)
+      ) {
         following.current = false;
       }
     },
   };
+}
+
+/** Whether a turn of the wheel upwards moves a box in the conversation, and not the conversation. */
+function movesInside(target: EventTarget, scroller: HTMLElement): boolean {
+  let at = target instanceof Element ? target : null;
+  while (at !== null && at !== scroller) {
+    if (at.scrollTop > 0) {
+      return true;
+    }
+    at = at.parentElement;
+  }
+  return false;
 }
 
 /** The reply that is being written, drawn in the place its entry will take. */
@@ -468,11 +483,17 @@ interface LiveReply {
 const Entry = memo(function Entry({
   index,
   entry,
+  facts,
+  shell,
   store,
   register,
 }: {
   index: number;
   entry: ChatEntry | LiveReply;
+  /** What is known of its commands in the background, as text, so that the same stays the same. */
+  facts: string;
+  /** The name of the shell that commands run in. */
+  shell: string | null;
   store: ChatStore;
   /** Receives the element that shows the entry's outcome. */
   register: (index: number, element: HTMLElement | null) => void;
@@ -513,6 +534,8 @@ const Entry = memo(function Entry({
         parts={entry.parts}
         thinking={entry.thinking}
         startedAt={entry.startedAt}
+        facts={facts}
+        shell={shell}
         store={store}
         shownRef={shownRef}
       />
@@ -524,8 +547,9 @@ const Entry = memo(function Entry({
       parts={entry.parts}
       thinking={entry.thinking ?? []}
       note={endNote(entry.stopReason, entry.elapsedMs)}
-      stopped={entry.stopReason === 'cancelled'}
       changes={entry.changes}
+      facts={facts}
+      shell={shell}
       store={store}
       shownRef={shownRef}
     />
@@ -554,12 +578,12 @@ const ReplyText = memo(function ReplyText({
   );
 });
 
-/** The most empty room kept under a reply being written: about a closed view of a step. */
+/** The most empty room kept under a reply being written: about what is in a box that shuts. */
 const ROOM = 200;
 
 /**
- * Keeps the text of a reply in its place when a step under it closes. The
- * room the step took stays for what comes next, and goes once the reply has
+ * Keeps what is in a reply in its place when a box in it shuts. The
+ * room the box took stays for what comes next, and goes once the reply has
  * ended. Without it, everything above would drop down and climb up again
  * with each step.
  */
@@ -597,9 +621,9 @@ function useRoom(live: boolean): {
 }
 
 /**
- * One reply: its text, with a quiet row for each stretch of work between
- * its pieces, then how it ended. `startedAt` is set while the reply is
- * being written; then the stretch at work shows its steps as they happen.
+ * One reply, in the order things happened: its text, and between the pieces
+ * of it a box for each thing that was done. Boxes keep their place, and each
+ * says how it ended. `startedAt` is set while the reply is being written.
  */
 export function Reply({
   text,
@@ -607,8 +631,9 @@ export function Reply({
   thinking,
   startedAt,
   note,
-  stopped = false,
   changes,
+  facts = '{}',
+  shell = null,
   store,
   shownRef,
 }: {
@@ -621,8 +646,9 @@ export function Reply({
   thinking: readonly ThinkingBlock[];
   startedAt?: number | undefined;
   note?: string | undefined;
-  /** The person stopped the reply. */
-  stopped?: boolean;
+  /** What is known of its commands in the background, as text. */
+  facts?: string;
+  shell?: string | null;
   store: ChatStore;
   shownRef: (element: HTMLElement | null) => void;
 }): ReactNode {
@@ -631,66 +657,95 @@ export function Reply({
   // What was there when this was first drawn, as in a chat that is shown
   // again while it works: nobody knows here how long that went on already.
   const [arrivedWith] = useState(parts);
+  const arrived = useCallback(
+    (call: number): boolean =>
+      arrivedWith?.some((part) => part.kind === 'tool' && part.call === call) === true,
+    [arrivedWith],
+  );
+  // The boxes the person opened or shut stay as they left them.
+  const [chosen, setChosen] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const toggle = useCallback((call: number, open: boolean) => {
+    setChosen((before) => new Map(before).set(call, open));
+  }, []);
   const ordered: readonly ReplyPart[] =
     parts !== undefined && usedTools(parts) ? parts : text === '' ? [] : [{ kind: 'text', text }];
-  const blocks = stretchesOf(ordered, thinking);
-  // A stretch is at work while something in it goes on, or, when it ends the
-  // reply, while the model has not written after its requests.
-  const atWork = blocks.map(
-    (block, index) =>
-      live &&
-      block.kind === 'stretch' &&
-      (block.items.some(stillGoing) ||
-        (index === blocks.length - 1 && block.items.some((item) => item.kind === 'tool'))),
-  );
-  const failedAtEnd = live ? new Set<number>() : failuresThatMatter(blocks, stopped);
-  let before = 'start';
+  const blocks = blocksOf(ordered, thinking);
+  const last = blocks.at(-1);
+  const background = useMemo(() => JSON.parse(facts) as BackgroundFacts, [facts]);
+  // Kept as it is while no other file is worked on, so that no box is drawn again for it.
+  const named = [
+    ...new Set(ordered.flatMap((part) => (part.kind === 'tool' ? [pathOf(part)] : []))),
+  ]
+    .filter((path) => path !== undefined)
+    .join('\n');
+  const paths = useMemo(() => named.split('\n'), [named]);
+  const going = live && ordered.some((part) => part.kind === 'tool' && isGoing(part));
+  const asked = live ? askedStep(ordered) : undefined;
+  const active = thinking.find((block) => block.elapsedMs === undefined);
   return (
     <div ref={room} className={live ? undefined : 'reply-room'}>
       <div ref={inside} className="group flex flex-col gap-1">
         {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
-        <div ref={shownRef} className="flex flex-col gap-2">
-          {blocks.map((block, index) => {
-            const last = index === blocks.length - 1;
-            if (block.kind === 'text') {
-              // Named by the stretch before it, so it keeps its place as the reply grows.
-              return (
-                <ReplyText
-                  key={`text after ${before}`}
-                  text={block.text}
-                  streaming={live && last}
-                  store={store}
-                />
-              );
-            }
-            before = block.key;
-            return (
-              <Stretch
+        <div ref={shownRef} className="flex flex-col gap-2.5">
+          {blocks.map((block) =>
+            block.kind === 'text' ? (
+              <ReplyText
                 key={block.key}
-                items={block.items}
-                atWork={atWork[index] === true}
-                arrivedWith={arrivedWith}
-                stopped={stopped}
-                failedAtEnd={failedAtEnd}
-                onDecide={(call, answer) => {
-                  store.decide(call, answer);
-                }}
+                text={block.text}
+                streaming={live && block === last}
+                store={store}
               />
-            );
-          })}
+            ) : block.kind === 'thought' ? (
+              <Thought key={block.key} thoughts={block.thoughts} />
+            ) : (
+              <Fragment key={block.key}>
+                <QuestionWords block={block} asked={asked} />
+                <StepsBox
+                  steps={block.steps}
+                  live={live}
+                  latest={live && block === last}
+                  asked={asked}
+                  shell={shell}
+                  facts={background}
+                  paths={paths}
+                  known={arrived}
+                  chosen={chosen}
+                  onToggle={toggle}
+                  change={(step) =>
+                    step.call === asked && step.change?.waiting === true ? (
+                      <Change
+                        note={step.change}
+                        asking
+                        onDecide={(answer) => {
+                          // The question goes with its buttons: the focus stays on this box.
+                          document.activeElement?.closest<HTMLElement>('.box')?.focus();
+                          store.decide(step.call, answer);
+                        }}
+                      />
+                    ) : undefined
+                  }
+                />
+                {block.steps.map(
+                  (step) =>
+                    step.command?.said !== undefined && (
+                      <UserMessage key={`answered ${String(step.call)}`} text={step.command.said} />
+                    ),
+                )}
+              </Fragment>
+            ),
+          )}
         </div>
-        {/* Before anything has arrived, and after thinking until the model writes. */}
-        {live && !atWork.includes(true) && blocks.at(-1)?.kind !== 'text' && (
-          <NowLine words="Thinking" startedAt={blocks.length === 0 ? startedAt : undefined} />
+        {/* Before anything has arrived, while the model thinks, and between two steps. */}
+        {live && !going && (active !== undefined || last?.kind !== 'text') && (
+          <NowLine
+            key={active === undefined ? `after ${last?.key ?? 'nothing'}` : 'thinking'}
+            words={workingLabel(active?.summary)}
+            startedAt={blocks.length === 0 ? startedAt : undefined}
+          />
         )}
         {/* After text, once it has stopped coming for a moment while the reply goes on. */}
-        {live && !atWork.includes(true) && blocks.at(-1)?.kind === 'text' && (
-          <WorkingAfterPause
-            length={(() => {
-              const end = blocks.at(-1);
-              return end?.kind === 'text' ? end.text.length : 0;
-            })()}
-          />
+        {live && !going && active === undefined && last?.kind === 'text' && (
+          <WorkingAfterPause length={last.text.length} />
         )}
         {changes !== undefined && (
           <ChangesLine
@@ -718,49 +773,23 @@ export function Reply({
 }
 
 /**
- * The requests whose failure the person should see at the end of a reply:
- * one that no later request made good. In the reply's last stretch only the
- * same request again does that, as a test that passed in the end; before it,
- * any later one of the same tool. A request the person stopped is not one.
+ * The request the person is asked about now, if there is one: one at a time,
+ * the oldest that waits.
  */
-function failuresThatMatter(blocks: readonly ReplyBlock[], stopped: boolean): Set<number> {
-  const stretches = blocks.filter((block) => block.kind === 'stretch');
-  const last = stretches.at(-1);
-  const steps = stretches.flatMap((stretch) =>
-    stretch.items.flatMap((item) => (item.kind === 'tool' ? [{ item, stretch }] : [])),
+function askedStep(parts: readonly ReplyPart[]): number | undefined {
+  return (
+    askedCommand(parts) ??
+    parts
+      .filter((part) => part.kind === 'tool')
+      .find((part) => part.state === undefined && part.change?.waiting === true)?.call
   );
-  const matter = new Set<number>();
-  steps.forEach(({ item, stretch }, at) => {
-    const failed = item.state === 'failed' || (item.state === 'interrupted' && !stopped);
-    if (!failed) {
-      return;
-    }
-    const madeGood = steps
-      .slice(at + 1)
-      .some(
-        (later) =>
-          later.item.name === item.name &&
-          later.item.state === 'succeeded' &&
-          (stretch !== last || (item.target !== undefined && later.item.target === item.target)),
-      );
-    if (!madeGood) {
-      matter.add(item.call);
-    }
-  });
-  return matter;
-}
-
-/** A request still running or waiting, or thinking not yet ended. */
-function stillGoing(item: StretchItem): boolean {
-  return item.kind === 'tool' ? item.state === undefined : item.elapsedMs === undefined;
 }
 
 /** What the status line says while a request waits for the person, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
-  const items: StretchItem[] = parts.filter((part) => part.kind === 'tool');
-  const call = askedCommand(parts);
-  const asked = items.find((item) => item.kind === 'tool' && item.call === call);
-  if (asked?.kind === 'tool' && asked.command !== undefined) {
+  const call = askedStep(parts);
+  const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
+  if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
     const { question = 'Waiting for your answer:', command, background } = asked.command;
     const words = [question, command].map((line) =>
@@ -770,256 +799,43 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
     );
     return [...words, ...(background === true ? [BACKGROUND_HINT] : [])].join(' ');
   }
-  return wantsWords(items);
+  if (asked?.change === undefined) {
+    return undefined;
+  }
+  return `Wants to ${asked.name === 'create_file' ? 'create' : 'change'} ${asked.change.change.path}`;
 }
 
-/** What the person should know of a command that does not end with the reply. */
-const BACKGROUND_HINT =
-  'It keeps running after this reply, until it is stopped or this chat is closed.';
-
-/**
- * One stretch of work. While it goes on, each step has a line of its own as
- * it happens, and the one at work is open: the file shows as it is written,
- * and what a command writes as it comes. Steps further back fold into one
- * sentence above them. Once the stretch is over, all of it is that one
- * sentence, which opens onto its steps.
- *
- * A question is always shown, whatever is folded, and once a change is
- * answered the focus goes to the stretch. A command is asked about in words,
- * one at a time. Its question begins a stretch, with the message the person
- * answered with under it, and then what the command did.
- */
-function Stretch({
-  items,
-  atWork,
-  arrivedWith,
-  stopped,
-  failedAtEnd,
-  onDecide,
-}: {
-  items: readonly StretchItem[];
-  /** Something in it goes on, or the model has not written after it yet. */
-  atWork: boolean;
-  /** The parts of the reply when it was first drawn: how long those go on is not known. */
-  arrivedWith?: readonly ReplyPart[] | undefined;
-  stopped: boolean;
-  /** Requests whose failure opens them, and this stretch, once the reply has ended. */
-  failedAtEnd: ReadonlySet<number>;
-  onDecide: (call: number, answer: ChangeAnswer) => void;
-}): ReactNode {
-  const opensAtEnd = items.some((item) => item.kind === 'tool' && failedAtEnd.has(item.call));
-  // The steps the person opened or closed; the others follow `failedAtEnd`.
-  const [chosen, setChosen] = useState<ReadonlyMap<number, boolean>>(new Map());
-  const stepOpen = (call: number): boolean => chosen.get(call) ?? failedAtEnd.has(call);
-  const whole = useRef<HTMLDivElement>(null);
-  const list = useId();
-  const questions = atWork ? items.filter(waitsForAnswer) : [];
-  // One command is asked about at a time, the oldest that waits, and its
-  // question stays with the answer once the person gave one.
-  const question = items
-    .filter((item) => item.kind === 'tool')
-    .find((item) => (atWork && isAsked(item)) || item.command?.said !== undefined)?.command;
-  const { earlier, recent } = atWork ? atWorkParts(items) : { earlier: items, recent: [] };
-  // Once the person has opened or closed it, it stays as they left it.
-  const [picked, setPicked] = useState<boolean>();
-  const open = picked ?? opensAtEnd;
-  const opens = earlier.some(
-    (item) => item.kind === 'tool' || (item.elapsedMs !== undefined && item.summary.trim() !== ''),
-  );
-  const words = stretchWords(earlier, { stopped });
-  // What the model does when no step goes on: it thinks, and about what.
-  const active = items.find((item) => item.kind === 'thinking' && item.elapsedMs === undefined);
-  const going = recent.some((step) => step.state === undefined && step.draft !== 'written');
-  const seen = seenStep(recent);
-  const known = (call: number): boolean =>
-    arrivedWith?.some((part) => part.kind === 'tool' && part.call === call) === true;
-  const last = items.findLast((item) => item.kind === 'tool');
-  const step = (item: Extract<StretchItem, { kind: 'tool' }>): ReactNode => (
-    <ToolStepLine
-      note={item}
-      live={atWork}
-      seen={item === seen}
-      clock={!known(item.call)}
-      open={stepOpen(item.call)}
-      onToggle={() => {
-        setChosen(new Map(chosen).set(item.call, !stepOpen(item.call)));
-      }}
-      onDecide={() => undefined}
-    />
-  );
-  return (
-    <div ref={whole} tabIndex={-1} className="stretch flex flex-col gap-1">
-      {/* It begins the stretch, so the answer comes before what it led to. */}
-      {question !== undefined && (
-        <>
-          <CommandQuestion note={question} />
-          {question.said !== undefined && <UserMessage text={question.said} />}
-        </>
-      )}
-      {earlier.length > 0 &&
-        (opens ? (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={list}
-            className="work thought-toggle work-toggle max-w-full self-start rounded text-left"
-            onClick={() => {
-              setPicked(!open);
-            }}
-          >
-            {words}
-            <Icon name={open ? 'chevron-down' : 'chevron-right'} className="work-chevron" />
-          </button>
-        ) : (
-          <p className="work">{words}</p>
-        ))}
-      {/* Always in the page with its row, so the row names a list that exists. */}
-      {earlier.length > 0 && (
-        <div id={list} className="work work-list flex flex-col gap-1 empty:hidden">
-          {open && !earlier.some((item) => item.kind === 'tool') && (
-            // Thinking alone opens onto its summaries, one after another, in plain text.
-            <p className="thought-summary whitespace-pre-wrap">
-              {earlier
-                .map((item) => (item.kind === 'thinking' ? item.summary.trim() : ''))
-                .filter((summary) => summary !== '')
-                .join('\n\n')}
-            </p>
-          )}
-          {open &&
-            earlier.some((item) => item.kind === 'tool') &&
-            earlier.map((item) =>
-              item.kind === 'thinking' ? (
-                item.elapsedMs !== undefined && (
-                  <Thought
-                    key={`thought ${String(item.index)}`}
-                    note={{ summary: item.summary, elapsedMs: item.elapsedMs }}
-                  />
-                )
-              ) : (
-                <Fragment key={`call ${String(item.call)}`}>{step(item)}</Fragment>
-              ),
-            )}
-        </div>
-      )}
-      {recent.map((item) => (
-        <Fragment key={`call ${String(item.call)}`}>{step(item)}</Fragment>
-      ))}
-      {atWork && !going && questions.length === 0 && (
-        <NowLine
-          key={active?.kind === 'thinking' ? `thought ${String(active.index)}` : 'between'}
-          words={active?.kind === 'thinking' ? workingLabel(active.summary) : betweenWords(items)}
-          clock={last?.kind !== 'tool' || !known(last.call)}
-        />
-      )}
-      {questions.map(
-        (item) =>
-          item.kind === 'tool' &&
-          item.change?.waiting === true && (
-            <ToolStepLine
-              key={`asks ${String(item.call)}`}
-              note={item}
-              live
-              onDecide={(answer) => {
-                onDecide(item.call, answer);
-                // The question goes with its buttons: the focus stays on this stretch.
-                whole.current?.focus();
-              }}
-            />
-          ),
-      )}
-    </div>
-  );
+/** The words of the step that goes on now, for a screen reader, or nothing between steps. */
+function goingWords(parts: readonly ReplyPart[], shell: string | null): string {
+  const step = parts.filter((part) => part.kind === 'tool').findLast(isGoing);
+  if (step === undefined) {
+    return '';
+  }
+  const { word, what } = boxHead(step, { live: true, shell });
+  return `${word} ${what}`.trim();
 }
 
 /**
- * One tool request of a reply: a line with what was done and how it went.
- * While it is the one at work, the work itself shows under it. A change or a
- * command opens from the line itself onto the diff, or the command and what
- * it wrote. While the person is asked about it, it is open with its answers.
- * Its stretch keeps whether it is open, so folding the stretch forgets
- * nothing.
+ * What the model asks with, above the box of the command it is about. It is
+ * plain text on one line, in the model's own words: the page adds none, and
+ * the command in the box is drawn from what would run. It stays with the
+ * answer once the person gave one.
  */
-function ToolStepLine({
-  note,
-  live,
-  seen = false,
-  clock = true,
-  open = false,
-  onToggle,
-  onDecide,
+function QuestionWords({
+  block,
+  asked,
 }: {
-  note: ToolNote;
-  live: boolean;
-  /** The step whose work is seen under its line. */
-  seen?: boolean;
-  /** Whether it is known when it began. */
-  clock?: boolean;
-  open?: boolean;
-  onToggle?: () => void;
-  onDecide: (answer: ChangeAnswer) => void;
+  block: Extract<ReplyBlock, { kind: 'steps' }>;
+  asked: number | undefined;
 }): ReactNode {
-  const line = toolLine(note, live);
-  const asking =
-    live &&
-    note.state === undefined &&
-    (note.command?.waiting === true || note.change?.waiting === true);
-  const opens =
-    !asking &&
-    (note.command !== undefined ||
-      (note.output !== undefined && note.state !== undefined) ||
-      note.change !== undefined);
-  const body = useId();
-  // Opened by the person, the step shows all there is: not its end once more.
-  const peek = seen && !open ? peekOf(note) : undefined;
-  const words = (
-    <>
-      <span className={line.running ? 'shimmer' : undefined}>{line.label}</span>
-      {line.detail !== undefined && `, ${line.detail}`}
-      {line.running && clock && (
-        // How long an answer was read is not how long the command runs.
-        <Clock key={note.command?.reading === true ? 'reading' : 'work'} />
-      )}
-    </>
-  );
-  const quiet = `tool-step work break-words ${line.running ? 'work-now' : ''}`;
-  const shown = asking || open;
-  return (
-    <div className="flex flex-col gap-1">
-      {opens ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={body}
-          className={`${quiet} thought-toggle work-toggle max-w-full self-start rounded text-left`}
-          onClick={onToggle}
-        >
-          {words}
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} className="work-chevron" />
-        </button>
-      ) : (
-        <p className={quiet}>{words}</p>
-      )}
-      {(opens || asking) && (
-        // Always in the page, so the line names a part that exists.
-        <div id={body} className="flex flex-col gap-1 empty:hidden">
-          {shown && note.command !== undefined && <Command note={note.command} />}
-          {shown && note.change !== undefined && (
-            <Change note={note.change} asking={asking} onDecide={onDecide} />
-          )}
-          {/* Before its end, output is only the last of it: never shown as all it wrote. */}
-          {open && note.state !== undefined && note.output !== undefined && (
-            <Output text={note.output} />
-          )}
-        </div>
-      )}
-      {peek !== undefined && (
-        // The change of an edit takes the place of the text being written for it.
-        <PeekView
-          key={note.tail === undefined && note.name === 'edit_file' ? 'change' : 'lines'}
-          peek={peek}
-        />
-      )}
-    </div>
+  return block.steps.map(
+    ({ call, command }) =>
+      command?.question !== undefined &&
+      (call === asked || command.said !== undefined) && (
+        <p key={call} className="command-words" dir="auto">
+          <Pieces pieces={linePieces(command.question)} />
+        </p>
+      ),
   );
 }
 
@@ -1180,71 +996,6 @@ function DiscardAsk({
   );
 }
 
-/** What a command wrote. Plain text, never drawn as anything else. */
-function Output({ text }: { text: string }): ReactNode {
-  return (
-    <div className="diff text-[12px]" role="group" aria-label="Output of the command">
-      <pre className="command-text" dir="ltr" tabIndex={0}>
-        {plainOutput(text)}
-      </pre>
-    </div>
-  );
-}
-
-/**
- * The command a tool request would run, whole, with every character that
- * would not be seen named by its number. Its step's line opens and closes it.
- */
-function Command({ note }: { note: CommandNote }): ReactNode {
-  return (
-    <div className="change flex flex-col gap-1 text-[12px]">
-      <div className="diff" role="group" aria-label="Command">
-        <div className="command-text" dir="ltr" tabIndex={0}>
-          <Pieces pieces={linePieces(note.command)} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/**
- * The person is asked whether a command may run: the model's sentence, and
- * the whole command in a box under it. The person answers with a message, in
- * any words. The sentence is plain text on one line, and the box is drawn by
- * the page from the command that would run. Its icon is one that no text of
- * the model can draw, so a block of code in a reply never passes for it.
- * The page adds no words of its own: without a sentence, the box stands alone.
- */
-function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
-  return (
-    <div className="command-question flex flex-col gap-1.5">
-      {note.question !== undefined && (
-        <p className="command-words" dir="auto">
-          <Pieces pieces={linePieces(note.question)} />
-        </p>
-      )}
-      <div className="diff flex items-baseline">
-        <Icon
-          name="terminal"
-          className="flex-none translate-y-[2px] pl-2 text-[12px] text-[var(--vscode-descriptionForeground)]"
-        />
-        <div
-          className="command-text min-w-0 flex-1"
-          dir="ltr"
-          tabIndex={0}
-          role="group"
-          aria-label="Command"
-        >
-          <Pieces pieces={linePieces(note.command)} />
-        </div>
-      </div>
-      {note.waiting && note.background === true && (
-        <p className="text-[12px] text-[var(--vscode-descriptionForeground)]">{BACKGROUND_HINT}</p>
-      )}
-    </div>
-  );
-}
-
 /** Why a change is shown to the person whatever they chose. */
 function mustWords(note: ChangeNote): string | undefined {
   if (!note.must) {
@@ -1259,9 +1010,9 @@ function mustWords(note: ChangeNote): string | undefined {
 }
 
 /**
- * The change a tool request makes to a file: the lines it takes away and
- * puts in, with the lines around them. While the person is asked about it,
- * its answers are under it. Its step's line opens and closes it.
+ * The change a tool request would make to a file, whole, while the person is
+ * asked about it: the lines it takes away and puts in, with the lines around
+ * them, and its answers under them.
  */
 function Change({
   note,
@@ -1276,10 +1027,7 @@ function Change({
   const must = mustWords(note);
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
-      <div className="diff" role="group" aria-label={`Change to ${change.path}`}>
-        <div className="diff-path" dir="ltr">
-          <Pieces pieces={linePieces(change.path)} />
-        </div>
+      <div role="group" aria-label={`Change to ${change.path}`}>
         <div className="diff-lines">
           {diffRows(change).map((row, index) => (
             <div key={index} className={`diff-row ${row.kind}`}>
@@ -1297,7 +1045,7 @@ function Change({
         </div>
       </div>
       {asking && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="change-answers flex flex-wrap items-center gap-1.5">
           <AnswerButton
             word="Accept"
             about="Accept this change"
@@ -1383,14 +1131,18 @@ function workingLabel(thinking: string | undefined): string {
 }
 
 /**
- * The thinking of a reply that has ended so far, folded: one quiet line with
- * its time. With a summary it opens and closes on a click or a key. Without
- * one it is plain text, so there is never a line that opens onto nothing.
+ * The thinking between two pieces of text, folded: one quiet line with the
+ * time of all of it. With a summary it opens and shuts on a click or a key.
+ * Without one it is plain text, so there is never a line that opens onto
+ * nothing.
  */
-function Thought({ note }: { note: ThinkingNote }): ReactNode {
+function Thought({ thoughts }: { thoughts: readonly ThinkingBlock[] }): ReactNode {
   const [open, setOpen] = useState(false);
-  const label = thoughtNote(note.elapsedMs);
-  const summary = note.summary.trim();
+  const label = thoughtNote(thoughts.reduce((sum, { elapsedMs = 0 }) => sum + elapsedMs, 0));
+  const summary = thoughts
+    .map((one) => one.summary.trim())
+    .filter((one) => one !== '')
+    .join('\n\n');
   if (summary === '') {
     return <p className="work">{label}</p>;
   }
@@ -1399,13 +1151,12 @@ function Thought({ note }: { note: ThinkingNote }): ReactNode {
       <button
         type="button"
         aria-expanded={open}
-        className="thought-toggle work-toggle flex items-center gap-1 self-start rounded"
+        className="thought-toggle self-start rounded"
         onClick={() => {
           setOpen(!open);
         }}
       >
         {label}
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="work-chevron" />
       </button>
       {open && (
         // Plain text: a summary is never drawn as Markdown or mistaken for the answer.

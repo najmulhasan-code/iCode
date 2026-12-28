@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { quietPipes } from './childPipes.js';
 import type { Tool, ToolOutcome } from './agentLoop.js';
+import { shownLines } from './shownLines.js';
 import { SECRET_GLOBS, type Workspace } from './workspace.js';
 
 // The tools that find things in the workspace: files by name, and lines by
@@ -50,6 +51,16 @@ function targetOf(pattern: unknown, path: unknown): string | undefined {
 /** How many there were, in words, with a plus when there are more than were taken. */
 const counted = (count: number, more: boolean, one: string, many: string): string =>
   `${String(count)}${more ? '+' : ''} ${count === 1 && !more ? one : many}`;
+
+/** What a search found, in words. With the lines around them, the files of the matches are not told apart. */
+function found({ lines, more }: Ran, context: number): string {
+  const words = counted(lines.length, more, 'line', 'lines');
+  if (context > 0 || more) {
+    return words;
+  }
+  const files = new Set(lines.map((line) => /^(.+?):\d+:/.exec(line)?.[1]));
+  return files.size < 2 || files.has(undefined) ? words : `${words} in ${String(files.size)} files`;
+}
 
 /**
  * What every search leaves out: the bookkeeping of the repository, and
@@ -390,7 +401,8 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
         : '';
       return {
         content: `${ran.lines.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
-        summary: counted(ran.lines.length, ran.more, 'line', 'lines'),
+        summary: found(ran, context),
+        output: shownLines(ran.lines.map((line) => line.replace(/^\.\//, ''))),
       };
     },
   };
@@ -474,6 +486,7 @@ export function listFilesTool(workspace: Workspace, program: string): Tool {
       return {
         content: `${names.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
         summary: counted(names.length, ran.more, 'file', 'files'),
+        output: shownLines(names),
       };
     },
   };

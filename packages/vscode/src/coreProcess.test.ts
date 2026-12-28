@@ -1,4 +1,7 @@
-import { CoreErrorCode } from '@icode/protocol';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CoreErrorCode, type InitializeResult } from '@icode/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CoreProcess } from './coreProcess';
 
@@ -48,6 +51,27 @@ describe('CoreProcess', { timeout: 30_000 }, () => {
     expect((await core.session()).generation).toBe(1);
     expect(logged.join(' ')).toContain('the core is given no storage');
     expect(logged.join(' ')).not.toContain('a-private-place');
+  });
+
+  it('hands on what the core says of itself, with the shell that commands run in', async () => {
+    const told: InitializeResult[] = [];
+    const folder = await mkdtemp(join(tmpdir(), 'icode-shell-'));
+    const core = new CoreProcess({
+      corePath: require.resolve('@icode/core'),
+      clientVersion: '0.0.0',
+      log: () => undefined,
+      onNotification: () => undefined,
+      workspace: () => ({ folders: [folder] }),
+      onReady: (result) => told.push(result),
+    });
+    cores.push(core);
+    await core.session();
+
+    expect(told).toHaveLength(1);
+    expect(told[0]?.tools).toContain('run_command');
+    expect(told[0]?.shell).toMatch(/^(PowerShell|cmd|bash|zsh|sh)$/);
+    await core.stop();
+    await rm(folder, { recursive: true, force: true });
   });
 
   it('answers requests through the connection it hands out', async () => {

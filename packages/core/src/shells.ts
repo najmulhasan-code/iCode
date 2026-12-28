@@ -32,6 +32,17 @@ export interface PosixShell {
  */
 export type ToolShell = Exclude<CommandShell, 'powershell'> | PowerShell | PosixShell;
 
+/** The name of the shell, as a person knows it. */
+export function shellName(shell: ToolShell): string {
+  if (shell === 'cmd') {
+    return 'cmd';
+  }
+  if (shell === 'posix') {
+    return 'sh';
+  }
+  return shell.kind === 'powershell' ? 'PowerShell' : shell.name;
+}
+
 /** The shell a command is read for, to decide whether it may run unasked. */
 export function readingOf(shell: ToolShell): CommandShell {
   return typeof shell === 'string' ? shell : shell.kind;

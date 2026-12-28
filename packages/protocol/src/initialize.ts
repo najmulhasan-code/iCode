@@ -89,6 +89,8 @@ export interface InitializeResult {
   readonly savedChats: SavedChats;
   /** The names of the tools a model is offered on this connection, in their order. */
   readonly tools: readonly string[];
+  /** The name of the shell that commands run in, such as "PowerShell" or "zsh". Left out when none are run. */
+  readonly shell?: string;
 }
 
 function isPeerInfo(value: unknown): value is PeerInfo {

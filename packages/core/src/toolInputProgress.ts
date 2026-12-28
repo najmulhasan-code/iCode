@@ -212,6 +212,8 @@ export function inputProgress(name: string, raw: string): InputProgress {
   }
   at += 1;
   let target: string | undefined;
+  // Named once more, as another file: which of the two counts is not known here.
+  let again = false;
   let lines: number | undefined;
   let starts: readonly number[] = [];
   for (;;) {
@@ -246,6 +248,9 @@ export function inputProgress(name: string, raw: string): InputProgress {
     if (field.text === watched.counted && lines === undefined) {
       ({ lines, starts } = value);
     }
+    if (names) {
+      again ||= target !== undefined;
+    }
     if (value.end === undefined) {
       break;
     }
@@ -261,6 +266,7 @@ export function inputProgress(name: string, raw: string): InputProgress {
     // A name that was cut is not known to its end.
     ...(starts.length === 0 ||
     target === undefined ||
+    again ||
     target.length >= MAX_TARGET_CHARS ||
     namesSecrets(target)
       ? {}

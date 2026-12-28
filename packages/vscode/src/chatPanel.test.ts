@@ -2719,6 +2719,19 @@ describe('a change to a file', () => {
       });
     });
 
+    it('tells every page the shell that commands run in, also one that opens later', () => {
+      const controller = new ChatPanelController(fakeChat().backend);
+      const first = page(controller);
+      controller.attach(first);
+      expect(first.posted).not.toContainEqual(expect.objectContaining({ type: 'shell' }));
+
+      controller.setShell('zsh');
+      expect(first.posted).toContainEqual({ type: 'shell', name: 'zsh' });
+      const later = page(controller);
+      controller.attach(later);
+      expect(later.posted).toContainEqual({ type: 'shell', name: 'zsh' });
+    });
+
     it('says from the start that a model must be chosen, when that was so before', () => {
       const access = {
         provider: 'OpenAI',

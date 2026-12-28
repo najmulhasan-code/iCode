@@ -160,11 +160,15 @@ export function holdsSecrets(name: string): boolean {
 /**
  * Whether a path, as a model wrote it, names a file that usually holds
  * secrets. Only the names are looked at, and with doubt it does: what
- * Windows drops from the end of a name is dropped here too.
+ * Windows drops from the end of a name is dropped here too, and a path that
+ * goes back up can come to a file whose name is not in it.
  */
 export function namesSecrets(path: string): boolean {
-  const names = path
-    .split(/[\\/]/)
+  const parts = path.split(/[\\/]/);
+  if (parts.some((part) => /^\s*\.\.[. ]*$/.test(part))) {
+    return true;
+  }
+  const names = parts
     .map((name) =>
       name
         .replace(/(?!^):.*$/, '')

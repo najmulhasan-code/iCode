@@ -119,7 +119,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   // Filled in below, because the core and the session refer to each other.
   const routes: { chat?: ChatSession } = {};
   // The same for the panel and the choice of the model.
-  const late: { choice?: ModelChoice } = {};
+  const late: { choice?: ModelChoice; panel?: ChatPanelController } = {};
   const core = new CoreProcess({
     // The engine as the build puts it beside the extension.
     corePath: context.asAbsolutePath('dist/bundle/core/main.js'),
@@ -128,6 +128,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
+    onReady: ({ shell }) => {
+      if (shell !== undefined) {
+        late.panel?.setShell(shell);
+      }
+    },
     // The editor's own folder for this extension, outside every project.
     // The core keeps there what it needs to put files back.
     storage: async () => {
@@ -556,6 +561,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       warn('The key was not saved. Answer the open question first, then add it again.');
     }
   };
+  late.panel = panel;
   late.choice = new ModelChoice({
     current: source,
     sources,

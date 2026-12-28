@@ -45,8 +45,8 @@ export interface ToolOutcome {
    */
   readonly summary?: string;
   /**
-   * What a command wrote, for the person to read with its end. Only a
-   * tool that ran a command gives it.
+   * What the tool got, for the person to read with its end: what a command
+   * wrote, the lines of a file that were read, or what a search found.
    */
   readonly output?: string;
   /**

@@ -127,8 +127,9 @@ export interface ToolNote {
   readonly state?: ToolState;
   readonly summary?: string;
   /**
-   * What a command wrote, when the request ran one. Before the request
-   * ended: the end of what the command wrote so far.
+   * What the request got: what a command wrote, the lines of a file that
+   * were read, or what a search found. Before the request ended: the end of
+   * what a command wrote so far.
    */
   readonly output?: string;
   /**
@@ -822,6 +823,8 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
+  /** The name of the shell that commands run in. Sent once the engine told it, and when a page opens. */
+  | { readonly type: 'shell'; readonly name: string }
   /**
    * The effort the person chose, and the choices of the model in use. Sent
    * when a page opens and when either changes.

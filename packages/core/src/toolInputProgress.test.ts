@@ -90,6 +90,23 @@ describe('what the unfinished input of a request tells', () => {
     expect(inputProgress('read_file', '{"more":{"path":"inner.ts"')).toStrictEqual({});
   });
 
+  it('shows no lines of a file that is named twice, or by a way back up', () => {
+    const lines = '"content":"KEY=1\\n"';
+    expect(inputProgress('create_file', `{"path":"a.ts",${lines},"path":".env"}`)).toStrictEqual({
+      target: 'a.ts',
+      lines: 1,
+    });
+    // From the moment the second name begins.
+    expect(inputProgress('create_file', `{"path":"a.ts",${lines},"path":".`)).toStrictEqual({
+      target: 'a.ts',
+      lines: 1,
+    });
+    expect(inputProgress('create_file', `{"path":"keys/../a.ts",${lines}}`)).toStrictEqual({
+      target: 'keys/../a.ts',
+      lines: 1,
+    });
+  });
+
   it('tells nothing of a tool that is not watched, and does not keep a long target whole', () => {
     expect(inputProgress('search_text', '{"path":"src","pattern":"x"}')).toStrictEqual({});
     expect(inputProgress('constructor', '{"path":"src"}')).toStrictEqual({});
