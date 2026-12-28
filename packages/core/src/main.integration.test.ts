@@ -163,7 +163,7 @@ describe('the core process', { timeout: 30_000 }, () => {
     expect(api.requests[0]?.body).toMatchObject({ model: 'some-model' });
   });
 
-  it('refuses a chat request before a model is chosen, and a provider without its model name', async () => {
+  it('refuses a chat request before a model is chosen, and any provider without its model name', async () => {
     const run = await runCore([
       INITIALIZE,
       CREATE,
@@ -174,14 +174,22 @@ describe('the core process', { timeout: 30_000 }, () => {
         method: 'model/set',
         params: { provider: 'openai-compatible', apiKey: 'test-key' },
       },
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'model/set',
+        params: { provider: 'anthropic', apiKey: 'test-key' },
+      },
     ]);
     const response = (id: number) =>
       run.messages.find((message) => isResponse(message) && message.id === id);
 
     expect(run.exitCode).toBe(0);
     expect(response(2)).toMatchObject({ error: { code: CoreErrorCode.ModelNotSet } });
-    expect(response(3)).toMatchObject({
-      error: { message: 'No model is chosen. Choose one before you send a message.' },
-    });
+    for (const id of [3, 4]) {
+      expect(response(id)).toMatchObject({
+        error: { message: 'No model is chosen. Choose one before you send a message.' },
+      });
+    }
   });
 });
