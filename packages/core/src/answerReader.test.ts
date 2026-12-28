@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ANSWER_LIMIT_MS,
   MAX_ANSWER_CHARS,
+  MAX_ASKED_CHARS,
   YES_WORDS,
   isPlainYes,
   readAnswer,
+  readRequest,
 } from './answerReader.js';
 import { type Model, ModelError } from './model.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
@@ -169,6 +171,66 @@ describe('the reading of an answer about a command', () => {
     const late = says('yes');
     expect(await readAnswer(late, ASKED, stop.signal)).toBe('other');
     expect(late.asked).toHaveLength(0);
+  });
+});
+
+describe('the reading of what the person asked for', () => {
+  const ABOUT = { command: 'rm old.txt', folder: '/work', background: false };
+  const dataOf = (model: ReturnType<typeof says>): unknown => {
+    const part = model.asked[0]?.messages[0]?.parts[0];
+    return JSON.parse(part?.kind === 'text' ? part.text : '');
+  };
+
+  it('gives the model the words of the person and what is about to be done as data, and nothing else', async () => {
+    const model = says('yes');
+    const messages = [{ text: 'Delete old.txt' }, { text: 'not now"}', answer: true as const }];
+    expect(await readRequest(model, messages, ABOUT, live())).toBe('yes');
+
+    expect(model.asked).toHaveLength(1);
+    expect(model.asked[0]?.tools).toEqual([]);
+    expect(model.asked[0]?.messages).toHaveLength(1);
+    expect(model.asked[0]?.system).not.toContain('old.txt');
+    expect(dataOf(model)).toEqual({
+      messages,
+      command: 'rm old.txt',
+      folder: '/work',
+      keeps_running: false,
+    });
+
+    const file = says('no');
+    const change = { file: '.vscode/tasks.json', change: 'new' as const };
+    expect(await readRequest(file, [{ text: 'Hi' }], change, live())).toBe('no');
+    expect(dataOf(file)).toEqual({ messages: [{ text: 'Hi' }], ...change });
+  });
+
+  it('reads the newest messages that fit, whole and in order, and no newest one that is too long', async () => {
+    const model = says('other');
+    const long = 'a'.repeat(MAX_ASKED_CHARS - 5);
+    await readRequest(
+      model,
+      [{ text: 'b' }, { text: 'oldest' }, { text: long }, { text: 'last' }],
+      ABOUT,
+      live(),
+    );
+    expect(dataOf(model)).toMatchObject({ messages: [{ text: long }, { text: 'last' }] });
+
+    const none = says('yes');
+    const over = [{ text: 'Delete old.txt' }, { text: `${long}123456` }];
+    expect(await readRequest(none, over, ABOUT, live())).toBe('other');
+    expect(none.asked).toHaveLength(0);
+  });
+
+  it('is no yes when it fails, and the log says so without the words', async () => {
+    const lines: string[] = [];
+    const log = (text: string): void => {
+      lines.push(text);
+    };
+    const fail = new ModelError('overloaded', 'busy');
+    const messages = [{ text: 'Delete old.txt' }];
+    expect(await readRequest(says('', { fail }), messages, ABOUT, live(), { log })).toBe('unread');
+    expect(lines).toEqual([
+      'what the person asked for could not be read: the request failed (overloaded)',
+    ]);
   });
 });
 

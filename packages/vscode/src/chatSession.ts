@@ -459,11 +459,11 @@ export class ChatSession {
         listener: ReplyListener,
       ) => Promise<ApprovalAnswer | CommandDecision> | undefined;
       if (isChatApprovalParams(asked)) {
-        const { call, name, change, mustAsk } = asked;
-        decide = (listener) => listener.onChange?.({ call, name, change, mustAsk });
+        const { call, name, change, mustAsk, wanted } = asked;
+        decide = (listener) => listener.onChange?.({ call, name, change, mustAsk, wanted });
       } else if (isChatCommandApprovalParams(asked)) {
-        const { call, name, command, mustAsk } = asked;
-        decide = (listener) => listener.onCommand?.({ call, name, command, mustAsk });
+        const { call, name, command, mustAsk, wanted } = asked;
+        decide = (listener) => listener.onCommand?.({ call, name, command, mustAsk, wanted });
       } else {
         return;
       }

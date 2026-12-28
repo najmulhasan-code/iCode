@@ -18,6 +18,18 @@ export function userMessage(
   return { role: 'user', parts: [...(joined?.parts ?? []), ...said] };
 }
 
+/**
+ * What the person wrote in the messages of a conversation, in order: the
+ * last text of a message that is no note of iCode's own, as `userMessage`
+ * puts it. A message that only holds the results of tools has none.
+ */
+export function personsWords(messages: readonly ChatMessage[]): readonly string[] {
+  return messages.flatMap((message) => {
+    const last = message.role === 'user' ? message.parts.at(-1) : undefined;
+    return last?.kind === 'text' && last.note !== true ? [last.text] : [];
+  });
+}
+
 /** One turn in progress: a message from the user that is waiting for its reply. */
 export interface Turn {
   /** What to send to the model: the kept turns followed by this message. */

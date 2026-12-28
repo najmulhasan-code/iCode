@@ -2529,7 +2529,9 @@ describe('a change to a file', () => {
 
   it('waits for the person in either mode when it is one that is always shown first', async () => {
     const context = await setup('auto');
-    const answered = begin(context).change(question({ change: { ...CHANGE, undoable: false } }));
+    const answered = begin(context).change(
+      question({ change: { ...CHANGE, undoable: false }, wanted: false }),
+    );
     await settle();
 
     expect(context.port.posted.at(-1)).toMatchObject({ step: 'change', waiting: true, must: true });
@@ -3397,6 +3399,8 @@ describe('a command the model wants to run', () => {
     name: 'run_command',
     command: { kind: 'command', command, root: '/work', ...(toAllow === null ? {} : { toAllow }) },
     mustAsk: toAllow === null,
+    // Read already, and not found in what the person wrote: they are asked.
+    wanted: false,
   });
   const begin = (context: Context) => {
     context.port.send(1, 'hi');

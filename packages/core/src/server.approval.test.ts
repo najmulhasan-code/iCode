@@ -211,6 +211,32 @@ describe('a change that waits for the person', () => {
     await client.end();
   });
 
+  it('is asked about once more, with whether the person asked for it, when the client has that read', async () => {
+    const edit = editing({ ...CHANGE, guarded: true });
+    const read: ScriptedReply = { steps: [{ text: 'yes' }] };
+    const client = connect(
+      [EDITS[0], read, EDITS[1]].flatMap((one) => one ?? []),
+      [edit],
+    );
+    client.chat(3);
+
+    client.decide(4, (await client.question()).approval, 'read');
+    const second = await client.question(1);
+
+    expect(second).toMatchObject({ call: 0, mustAsk: true, wanted: true });
+    const part = client.model.asked[1]?.messages[0]?.parts[0];
+    expect(JSON.parse(part?.kind === 'text' ? part.text : '')).toEqual({
+      messages: [{ text: 'Change it.' }],
+      file: 'src/a.ts',
+      change: 'edited',
+    });
+    expect(edit.applied).toBe(0);
+    client.decide(5, second.approval, 'accept');
+    await client.response(3);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
   it('is not made when the person refuses, and the model is told', async () => {
     const edit = editing();
     const client = connect(EDITS, [edit]);

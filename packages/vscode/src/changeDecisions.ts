@@ -12,6 +12,11 @@ export interface ChangeQuestion {
   readonly change: ProposedChange;
   /** Whether the engine holds that the person must be asked, whatever they chose. */
   readonly mustAsk: boolean;
+  /**
+   * What the engine read in the person's own messages: that they ask for
+   * this change, or that they do not. Left out: not read yet.
+   */
+  readonly wanted?: boolean | undefined;
 }
 
 /**
@@ -23,7 +28,7 @@ export interface ChangeQuestion {
 export type PersonAnswer = ChangeAnswer;
 
 /**
- * Whether a change is always the person's to accept: the engine marks it,
+ * Whether a change is the person's to accept unless they asked for it: the engine marks it,
  * or it cannot be taken back, or it is to a file through which a change
  * runs by itself. Judged here as well, so that this does not rest on the
  * engine's word alone.
@@ -74,7 +79,9 @@ interface Waiting {
  * would be asked, and again in the moment of their answer. What is typed
  * after the answer is beyond what is seen here. A change the engine marks,
  * or that cannot be taken back, or that is to a file through which a
- * change runs by itself, is always the person's to accept. Any other
+ * change runs by itself, is the person's to accept: in the mode `auto` the
+ * engine first reads whether they asked for it, and then it is accepted, as
+ * long as the mode stays. Any other
  * change is accepted at once in the mode `auto`, and in the mode `ask`
  * once the person has accepted the rest of the turn. A switch of mode
  * that is told with `modeChanged` counts for every change that is not
@@ -104,6 +111,9 @@ export class TurnChangeDecisions {
     const marked = alwaysAsked(question);
     if (!marked && (mode() === 'auto' || this.#rest)) {
       return 'accept';
+    }
+    if (marked && question.wanted !== false && mode() === 'auto') {
+      return question.wanted === true ? 'accept' : 'read';
     }
     let settle!: (answer: PersonAnswer) => void;
     const settled = new Promise<PersonAnswer>((resolve) => {

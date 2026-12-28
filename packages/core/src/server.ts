@@ -99,13 +99,13 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
-import { isPlainYes, readAnswer } from './answerReader.js';
+import { type PersonsMessage, isPlainYes, readAnswer, readRequest } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
-import { Conversation } from './conversation.js';
+import { Conversation, personsWords } from './conversation.js';
 import {
   INTERNAL_FAILURE,
   type RequestDescription,
@@ -505,7 +505,13 @@ export async function serve(options: ServerOptions): Promise<void> {
    * under. A name is taken out the moment its wait ends, whatever ended it,
    * so an answer that comes after finds nothing.
    */
-  const waiting = new Map<string, (decision: ApprovalDecision) => void>();
+  const waiting = new Map<string, (decision: ApprovalDecision | 'read') => void>();
+  /**
+   * What the person answered in place of a yes when they were asked, for each
+   * conversation, and how many messages they had written by then. Kept while
+   * the core runs.
+   */
+  const answersOf = new WeakMap<Conversation, { after: number; text: string }[]>();
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
@@ -1294,11 +1300,23 @@ export async function serve(options: ServerOptions): Promise<void> {
         }
       }
     };
+    /** What the person wrote in this chat, with their answers where they gave them. */
+    const personsMessages = (): readonly PersonsMessage[] => {
+      const answers = answersOf.get(conversation) ?? [];
+      return personsWords(turn.messages).flatMap((text, at) => [
+        { text },
+        ...answers
+          .filter(({ after }) => after === at + 1)
+          .map((given) => ({ text: given.text, answer: true as const })),
+      ]);
+    };
     /**
      * Asks the person about a change, through the client, and waits for
-     * the answer. The wait ends as a refusal when the request is stopped,
-     * which a connection that fails does to every request. An answer about a
-     * command in the person's own words is read before it counts.
+     * the answer. A client that would not ask them about work they asked for
+     * has their messages read first, and is asked again. The wait ends as a
+     * refusal when the request is stopped, which a connection that fails does
+     * to every request. An answer about a command in the person's own words is
+     * read before it counts.
      */
     const approve = async (
       asked: ApprovalRequest,
@@ -1308,9 +1326,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       // what the person is shown, whatever the tool does with its own value.
       let change: ProposedChange | undefined;
       let command: ProposedCommand | undefined;
+      /** Whether the model says that the person wants to be asked first. */
+      let asksFirst = false;
       try {
         change = wholeChange(asked.ask);
         command = change === undefined ? wholeCommand(asked.ask) : undefined;
+        asksFirst = (asked.ask as { askFirst?: unknown }).askFirst === true;
       } catch {
         // A value that breaks while it is read is no change.
       }
@@ -1329,39 +1350,61 @@ export async function serve(options: ServerOptions): Promise<void> {
         log('a change could not be shown, and was not made');
         return { accept: false, why: 'the change could not be shown to the person' };
       }
-      const decision = await new Promise<ApprovalDecision>((resolve) => {
-        let approval = randomBytes(16).toString('hex');
-        while (waiting.has(approval)) {
-          approval = randomBytes(16).toString('hex');
-        }
-        const stop = (): void => {
-          done({ accept: false });
-        };
-        const done = (decision: ApprovalDecision): void => {
-          // Once, and the name is gone in the same step.
-          if (waiting.get(approval) !== done) {
+      const askClient = (wanted?: boolean): Promise<ApprovalDecision | 'read'> =>
+        new Promise((resolve) => {
+          let approval = randomBytes(16).toString('hex');
+          while (waiting.has(approval)) {
+            approval = randomBytes(16).toString('hex');
+          }
+          const stop = (): void => {
+            done({ accept: false });
+          };
+          const done = (decision: ApprovalDecision | 'read'): void => {
+            // Once, and the name is gone in the same step.
+            if (waiting.get(approval) !== done) {
+              return;
+            }
+            waiting.delete(approval);
+            signal.removeEventListener('abort', stop);
+            resolve(decision);
+          };
+          waiting.set(approval, done);
+          signal.addEventListener('abort', stop, { once: true });
+          if (signal.aborted) {
+            stop();
             return;
           }
-          waiting.delete(approval);
-          signal.removeEventListener('abort', stop);
-          resolve(decision);
-        };
-        waiting.set(approval, done);
-        signal.addEventListener('abort', stop, { once: true });
-        if (signal.aborted) {
-          stop();
-          return;
-        }
-        const params: ChatApprovalParams | ChatCommandApprovalParams = {
-          requestId: request.id,
-          call: callOf(asked.key),
-          approval,
-          name: asked.name,
-          ...shown,
-        };
-        // A write that fails ends the connection, and with it this wait.
-        void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
-      });
+          const params: ChatApprovalParams | ChatCommandApprovalParams = {
+            requestId: request.id,
+            call: callOf(asked.key),
+            approval,
+            name: asked.name,
+            ...shown,
+            ...(wanted === undefined ? {} : { wanted }),
+          };
+          // A write that fails ends the connection, and with it this wait.
+          void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
+        });
+      // A command the model has them asked about is one they did not ask for as it stands.
+      const first = await askClient(asksFirst ? false : undefined);
+      let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
+      if (first === 'read' && !asksFirst) {
+        const meant = await readRequest(
+          model,
+          personsMessages(),
+          command === undefined
+            ? { file: change?.path ?? '', change: change?.kind === 'create' ? 'new' : 'edited' }
+            : {
+                command: command.command,
+                folder: command.root,
+                background: command.background === true,
+              },
+          signal,
+          { log },
+        );
+        const second = await askClient(meant === 'yes');
+        decision = second === 'read' ? { accept: false } : second;
+      }
       if (command === undefined || decision.accept || (decision.said ?? '').trim() === '') {
         return decision;
       }
@@ -1383,6 +1426,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       // Where nothing could read it, a plain yes to a question counts by itself.
       const byItself = meant === 'unread' && question !== undefined && isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
+        // Kept for later readings. A yes is not: it was for this command alone,
+        // and could pass for a yes to the next one.
+        const answers = answersOf.get(conversation) ?? [];
+        answersOf.set(conversation, answers);
+        answers.push({ after: personsWords(turn.messages).length, text: said });
         return { accept: false, said, meant };
       }
       if (!signal.aborted) {
@@ -2014,15 +2062,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { decision, said } = request.params;
     done(
-      decision === 'accept'
-        ? { accept: true }
-        : decision === 'unsaved'
-          ? {
-              accept: false,
-              why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
-            }
-          : // What the person wrote goes on with it. About a command, it is read first.
-            { accept: false, ...(said === undefined ? {} : { said }) },
+      decision === 'read'
+        ? 'read'
+        : decision === 'accept'
+          ? { accept: true }
+          : decision === 'unsaved'
+            ? {
+                accept: false,
+                why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
+              }
+            : // What the person wrote goes on with it. About a command, it is read first.
+              { accept: false, ...(said === undefined ? {} : { said }) },
     );
     void reply(request.id, {});
   };

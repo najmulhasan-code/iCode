@@ -2346,7 +2346,7 @@ export class ChatPanelController {
     const onChange = async (question: ChangeQuestion): Promise<ApprovalAnswer> => {
       const decision = await decisions.decide(question);
       // A change that was answered without the person is shown as well.
-      if (!shown.has(question.call) && !over) {
+      if (decision !== 'read' && !shown.has(question.call) && !over) {
         noteChange(question, false);
       }
       return decision;

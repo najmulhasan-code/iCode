@@ -77,10 +77,16 @@ describe('what the engine is answered about a change', () => {
       'is to a file through which a change runs',
       question({ change: { ...CHANGE, guarded: true } }),
     ],
-  ])('is what the person says for a change that %s, whatever the mode', async (_, asked) => {
-    const { decisions, shown } = setup('auto');
+  ])('is what the person says for a change that %s, unless they asked for it', async (_, asked) => {
+    const { decisions, shown, state } = setup('auto');
 
-    const waiting = decisions.decide(asked);
+    expect(await decisions.decide(asked)).toBe('read');
+    expect(await decisions.decide({ ...asked, wanted: true })).toBe('accept');
+    expect(shown).toEqual([]);
+
+    // Where they chose to be asked, they are, whatever was read.
+    state.mode = 'ask';
+    const waiting = decisions.decide({ ...asked, wanted: true });
     expect(shown).toHaveLength(1);
     shown[0]?.answer('refuse');
 
@@ -428,7 +434,7 @@ describe('a switch of the mode made for another chat', () => {
     await first;
 
     state.mode = 'auto';
-    const waiting = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
+    const waiting = decisions.decide(question({ mustAsk: true, wanted: false }, 'src/b.ts'));
     decisions.restEnded();
     state.mode = 'ask';
     void decisions.decide(question());

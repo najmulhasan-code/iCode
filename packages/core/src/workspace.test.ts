@@ -410,16 +410,14 @@ describe('the folders of a workspace', () => {
 describe('a path through which a change can become something that runs by itself', () => {
   it.each([
     '.vscode/settings.json',
-    'a/b/.github/x.yml',
+    'a/b/.husky/x',
     '.HUSKY/pre-push',
     '.devcontainer/x',
-    '.circleci/config.yml',
     '.devcontainer.json',
     'app.code-workspace',
     'packages/web/App.Code-Workspace',
     '.pre-commit-config.yaml',
     'lefthook.yml',
-    '.gitlab-ci.yml',
     'AGENTS.md',
     'packages/web/agents.md',
   ])('is %s', (path) => {
@@ -428,10 +426,14 @@ describe('a path through which a change can become something that runs by itself
 
   it.each([
     'src/a.ts',
+    // Run by a host after a push, never on this computer.
+    '.github/workflows/ci.yml',
+    '.circleci/config.yml',
+    '.gitlab-ci.yml',
     'vscode/settings.json',
     'docs/.vscode.md',
-    'github/x.yml',
-    'a.github',
+    'husky/x.yml',
+    'a.husky',
     'package.json',
     'Makefile',
     'lefthook.yml/notes.md',
@@ -443,20 +445,20 @@ describe('a path through which a change can become something that runs by itself
 
   it('is told of a path the workspace gives', async () => {
     const { root, workspace } = await project();
-    await mkdir(join(root, '.github'));
+    await mkdir(join(root, '.husky'));
 
-    expect(await workspace.locate('.github/ci.yml', 'write')).toMatchObject({ guarded: true });
+    expect(await workspace.locate('.husky/pre-push', 'write')).toMatchObject({ guarded: true });
     expect(await workspace.locate('src/a.ts', 'write')).toMatchObject({ guarded: false });
   });
 
   it('is every path of a workspace that is itself such a folder, or lies in one', async () => {
     const { root } = await project();
-    await mkdir(join(root, '.github', 'workflows'), { recursive: true });
-    const inside = await Workspace.open([join(root, '.github', 'workflows')]);
-    const itself = await Workspace.open([join(root, '.github')]);
+    await mkdir(join(root, '.husky', 'sub'), { recursive: true });
+    const inside = await Workspace.open([join(root, '.husky', 'sub')]);
+    const itself = await Workspace.open([join(root, '.husky')]);
 
-    expect(await inside.locate('ci.yml', 'write')).toMatchObject({ guarded: true });
-    expect(await itself.locate('workflows/ci.yml', 'write')).toMatchObject({ guarded: true });
+    expect(await inside.locate('hook', 'write')).toMatchObject({ guarded: true });
+    expect(await itself.locate('sub/hook', 'write')).toMatchObject({ guarded: true });
   });
 
   it('is a path that is reached through a link named like such a folder', async (context) => {
