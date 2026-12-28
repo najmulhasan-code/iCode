@@ -106,6 +106,11 @@ export interface ApprovalRequest {
   readonly name: string;
   readonly step: number;
   readonly ask: unknown;
+  /**
+   * Takes what the person wrote as soon as it is there, before it is read:
+   * a turn stopped while it is read keeps their words with the request.
+   */
+  heard?(said: string): void;
 }
 
 /** A tool the loop can run. */
@@ -1018,7 +1023,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       try {
         decision = await orStopped(
           Promise.resolve().then(() =>
-            approve({ key: request.key, name: request.name, step, ask: proposal.ask }, signal),
+            approve(
+              {
+                key: request.key,
+                name: request.name,
+                step,
+                ask: proposal.ask,
+                heard: (said) => answers.set(request.key, { said }),
+              },
+              signal,
+            ),
           ),
           signal,
         );
@@ -1029,7 +1043,14 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // The stop is what is asked, and not what came back: an answer and a
       // stop can come together, and then the stop counts.
       if (isStopped()) {
-        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+        const heard = answers.get(request.key)?.said;
+        await settle(
+          request,
+          'cancelled',
+          heard === undefined
+            ? NOT_APPLIED_STOPPED
+            : `${NOT_APPLIED_STOPPED} The person said: ${JSON.stringify(heard)}`,
+        );
         return;
       }
       // Only exactly true is a yes.

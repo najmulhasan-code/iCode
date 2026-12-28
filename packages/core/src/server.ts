@@ -1434,6 +1434,11 @@ export async function serve(options: ServerOptions): Promise<void> {
       // The person answered with a message: the model of this turn reads
       // whether they agree to exactly what they saw.
       const { said = '' } = decision;
+      // Kept at once, for a stop while it is read. Not a bare yes: the stop
+      // took that back, and later it could pass for a yes to something else.
+      if (!isPlainYes(said)) {
+        asked.heard?.(said);
+      }
       const question = command?.question;
       const meant = await readAnswer(
         model,
