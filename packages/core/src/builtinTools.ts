@@ -262,7 +262,11 @@ export async function openBuiltinTools(
         // only where changes are shown too.
         ...(changes !== undefined && offer.commands === true
           ? [
-              undoTool(changes, workspace.folders[0]?.folder ?? '', bySnapshots !== undefined),
+              undoTool(changes, {
+                first: workspace.folders[0]?.folder ?? '',
+                ofCommands: bySnapshots !== undefined,
+                guarded: ({ folder, path }) => workspace.guards(folder, path),
+              }),
               runCommandTool(workspace, {
                 shell: findShell(platform),
                 ...(saved === undefined ? {} : { saved }),
@@ -271,7 +275,7 @@ export async function openBuiltinTools(
                 // What a command changes is found by the snapshots around it.
                 ...(bySnapshots === undefined
                   ? {}
-                  : { around: (run) => bySnapshots.aroundCommand(run) }),
+                  : { around: (run, notKept) => bySnapshots.aroundCommand(run, notKept) }),
               }),
               commandOutputTool(mine),
               stopCommandTool(mine),

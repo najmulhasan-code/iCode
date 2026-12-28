@@ -36,6 +36,7 @@ import {
   MAX_LIVE_OUTPUT_CHARS,
   MAX_CHANGE_PATH,
   MAX_NAMED_FILES,
+  isPathFromFolder,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
@@ -1366,9 +1367,12 @@ export async function serve(options: ServerOptions): Promise<void> {
         { log },
       );
       // Where nothing could read it, a plain yes counts by itself: to a
-      // question, or to a change, which is shown whole and asks nothing else.
+      // question, to a change, which is shown whole and asks nothing else, or
+      // to files put back, which the words above them say.
       const byItself =
-        meant === 'unread' && (question !== undefined || change !== undefined) && isPlainYes(said);
+        meant === 'unread' &&
+        (question !== undefined || change !== undefined || command?.restores !== undefined) &&
+        isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
         return { accept: false, said, meant };
       }
@@ -1410,7 +1414,9 @@ export async function serve(options: ServerOptions): Promise<void> {
           : {
               changes: {
                 files: kept.length,
+                // One a client cannot read, such as a name with a line break, is counted only.
                 named: kept
+                  .filter(({ path }) => isPathFromFolder(path))
                   .slice(0, MAX_NAMED_FILES)
                   .map(({ folder, path }) => ({ root: folder, path })),
               },

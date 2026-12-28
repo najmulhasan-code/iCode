@@ -5,11 +5,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { openBuiltinTools } from './builtinTools.js';
 import { hashOf } from './editTools.js';
-import { runCommandTool } from './commandTools.js';
+import { COMMAND_NOT_KEPT, runCommandTool } from './commandTools.js';
 import { ReadLedger } from './fileTools.js';
 import { SnapshotChanges, UNCERTAIN, type SnapshotFolder } from './snapshotChanges.js';
 import { type Snapshot, SnapshotStore } from './snapshotStore.js';
-import { NOT_KEPT_NOW, TurnChanges } from './turnChanges.js';
+import { CHANGED_WHILE_ASKED, NOT_KEPT_NOW, TurnChanges } from './turnChanges.js';
 import { WriteRecord } from './writeRecord.js';
 
 // The real tools and the real git program work here, on folders of the test.
@@ -892,14 +892,54 @@ describe('when snapshots are taken', () => {
     expect(calls.take).toBe(2);
   });
 
-  it('a command runs also when no snapshot can be taken', async () => {
-    const { changes } = counting(() => Promise.reject(new Error('held')));
+  it.each([
+    ['none can be taken', () => Promise.reject(new Error('held'))],
+    ['they take too long', () => new Promise<Snapshot>(() => undefined)],
+    [
+      'the one after it fails',
+      (call: number, snapshot: Snapshot) =>
+        call === 1 ? Promise.resolve(snapshot) : Promise.reject(new Error('held')),
+    ],
+  ])('a command runs all the same, and its reply is named as short: %s', async (_, take) => {
+    const { changes, snapshot } = counting((call) => take(call, snapshot));
+    let short = 0;
 
-    changes.begin('t1');
-    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
+    changes.begin('t1', 'Delete it');
+    const ran = await changes.aroundCommand(
+      () => Promise.resolve('ran'),
+      () => {
+        short += 1;
+      },
+    );
+    // Not while it runs: its list is not known before it has ended.
+    expect(await changes.replies()).toEqual([]);
     changes.end('t1');
 
+    expect([ran, short]).toEqual(['ran', 1]);
     expect(await changes.files('t1')).toEqual([]);
+    changes.begin('t2');
+    expect(await changes.replies()).toEqual([
+      { turn: 't1', number: 1, said: 'Delete it', files: [], tookBack: [], gap: 'command' },
+    ]);
+  });
+
+  it('a turn whose last snapshot fails is named as one of which nothing is kept', async () => {
+    const { changes, snapshot } = counting((call) =>
+      call <= 2 ? Promise.resolve(snapshot) : Promise.reject(new Error('held')),
+    );
+    let short = 0;
+
+    changes.begin('t1', 'Run it');
+    await changes.aroundCommand(
+      () => Promise.resolve('ran'),
+      () => {
+        short += 1;
+      },
+    );
+    changes.end('t1');
+
+    expect(short).toBe(0);
+    expect(await changes.replies()).toMatchObject([{ number: 1, files: [], gap: 'all' }]);
   });
 
   it('a snapshot that takes long holds neither a change nor a command up for longer than the wait', async () => {
@@ -1025,6 +1065,30 @@ describe('a command that only looks', () => {
     await apply('node change.js');
     expect(around).toEqual(['around']);
   });
+
+  it('is told apart from one whose changes could not be kept, which the model is told', async () => {
+    const content = async (kept: boolean): Promise<string> => {
+      const tool = runCommandTool(
+        { root: base },
+        {
+          shell: 'posix',
+          run: () =>
+            Promise.resolve({ ended: 'exited', exitCode: 0, output: 'ran', truncated: false }),
+          around: (run, notKept) => {
+            if (!kept) {
+              notKept();
+            }
+            return run();
+          },
+        },
+      );
+      const got = await tool.prepare?.({ command: 'node x.js' }, new AbortController().signal);
+      return got !== undefined && 'apply' in got ? (await got.apply()).content : '';
+    };
+
+    expect(await content(true)).toBe('Exit code 0.\nran');
+    expect(await content(false)).toBe(`${COMMAND_NOT_KEPT}\nExit code 0.\nran`);
+  });
 });
 
 describe('without a usable place for snapshots', () => {
@@ -1091,6 +1155,34 @@ describe('taking back, as a change of the turn that does it', SLOW, () => {
 
     expect(done).toMatchObject([{ state: 'left', why: NOT_KEPT_NOW }]);
     expect(work.text('a.txt')).toBe('mine, and more\n');
+  });
+
+  it('never loses what the person saved after a command of the same turn, before or after the question', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'b.txt': 'one\n', 'c.txt': 'one\n' });
+    work.changes.begin('t1');
+    for (const path of ['a.txt', 'b.txt', 'c.txt']) {
+      await work.edit(path, 'one', 'two');
+    }
+    work.changes.end('t1');
+    work.changes.begin('t2');
+    for (const path of ['a.txt', 'b.txt', 'c.txt']) {
+      await work.run(`node append.js ${path}`);
+    }
+    work.write('a.txt', 'saved before the question\n');
+    const asked = await work.propose('undo_changes', { replies: [1], question: 'Lose it?' });
+    work.write('b.txt', 'saved while the question stood\n');
+
+    const told = await asked.apply(new AbortController().signal);
+
+    expect(told.content.split('\n')).toEqual([
+      `a.txt: left as it is, ${NOT_KEPT_NOW}`,
+      `b.txt: left as it is, ${CHANGED_WHILE_ASKED}`,
+      // What the command wrote there is known, so the yes counts for it.
+      'c.txt: restored',
+    ]);
+    expect(work.text('a.txt')).toBe('saved before the question\n');
+    expect(work.text('b.txt')).toBe('saved while the question stood\n');
+    expect(work.text('c.txt')).toBe('one\n');
   });
 
   it('is itself taken back, so that every file is again as the first turn left it', async () => {

@@ -338,6 +338,10 @@ function shellWords(shell: ToolShell): string {
   ].join(' ');
 }
 
+/** Said before what a command gave when what it changed cannot be taken back. */
+export const COMMAND_NOT_KEPT =
+  'iCode could not keep copies of the files for this command, so undo_changes cannot put back what it changed.';
+
 /** The least time between two tellings of what a running command wrote. */
 export const LIVE_OUTPUT_MS = 250;
 
@@ -402,8 +406,9 @@ export interface CommandToolOptions {
   /**
    * Runs a command that may do more than look, when given: the place to
    * find what the folder held before the command and what it holds after.
+   * `notKept` is told when that could not be found.
    */
-  readonly around?: <T>(run: () => Promise<T>) => Promise<T>;
+  readonly around?: <T>(run: () => Promise<T>, notKept: () => void) => Promise<T>;
   /** Where the whole output of a command is kept when it is long. Left out: it is not kept. */
   readonly saved?: SavedOutputs;
   /** Where commands that keep running are started. Left out: none is started. */
@@ -586,10 +591,13 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
                   }),
             });
           let result: CommandResult;
+          const copies = { kept: true };
           try {
             result = await (decided.decision === 'run' || options.around === undefined
               ? start()
-              : options.around(start));
+              : options.around(start, () => {
+                  copies.kept = false;
+                }));
           } catch (error) {
             await saving?.discard();
             throw error;
@@ -597,7 +605,10 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
             live?.end();
           }
           const file = await saving?.end();
-          return commandOutcome(result, seconds, result.truncated ? file : undefined);
+          const outcome = commandOutcome(result, seconds, result.truncated ? file : undefined);
+          return copies.kept || result.ended === 'not-started'
+            ? outcome
+            : { ...outcome, content: `${COMMAND_NOT_KEPT}\n${outcome.content}` };
         },
       };
     },

@@ -13,12 +13,15 @@ import {
 import {
   CHANGED_DURING,
   CHANGED_SINCE,
+  CHANGED_WHILE_ASKED,
   FAILED,
   type KeptReply,
   NOT_KEPT_NOW,
   type TakeBack,
   TurnChanges,
   type UndoneFile,
+  asSeen,
+  noteBack,
 } from './turnChanges.js';
 import { type WriteRecord, writeKey } from './writeRecord.js';
 
@@ -165,6 +168,11 @@ export class SnapshotChanges implements ChangeRecorder {
   #settling: Promise<void> = Promise.resolve();
   /** By the name of the turn, the oldest first. */
   readonly #kept = new Map<string, KeptTurn>();
+  /** The turns whose list of files can be short, by name, the oldest first. */
+  readonly #gaps = new Map<
+    string,
+    Pick<KeptReply, 'turn' | 'number' | 'said'> & { readonly gap: 'command' | 'all' }
+  >();
   /**
    * Keeps the changes of a turn for which no snapshot was there in time:
    * those of its tools that edit, in memory. A slow or failing store then costs what a command changed, and nothing
@@ -197,6 +205,7 @@ export class SnapshotChanges implements ChangeRecorder {
   begin(turn: string, said = ''): void {
     // A name that is used again names the new turn.
     this.#kept.delete(turn);
+    this.#gaps.delete(turn);
     this.#memory.forget(turn);
     this.#count += 1;
     this.#running = {
@@ -232,6 +241,17 @@ export class SnapshotChanges implements ChangeRecorder {
       return;
     }
     this.#settling = this.#settling.then(() => this.#settle(running));
+  }
+
+  /** Notes that not everything a turn changed is kept, so that nobody takes its list for whole. */
+  #short({ turn, number, said }: RunningTurn, gap: 'command' | 'all'): void {
+    this.#gaps.set(turn, { turn, number, said, gap });
+    for (const oldest of this.#gaps.keys()) {
+      if (this.#gaps.size <= MAX_KEPT_TURNS) {
+        break;
+      }
+      this.#gaps.delete(oldest);
+    }
   }
 
   /**
@@ -379,6 +399,7 @@ export class SnapshotChanges implements ChangeRecorder {
       }
       if (count > MAX_UNDONE_FILES) {
         this.#log('a turn changed more files than can be taken back');
+        this.#short(running, 'all');
         return;
       }
       this.#kept.set(running.turn, {
@@ -401,6 +422,7 @@ export class SnapshotChanges implements ChangeRecorder {
       }
     } catch {
       this.#log('what a turn changed could not be kept');
+      this.#short(running, 'all');
     }
   }
 
@@ -425,8 +447,10 @@ export class SnapshotChanges implements ChangeRecorder {
    * Runs a command of the turn between two snapshots, so that what changed
    * while it ran is known. The command runs also when no snapshot can be
    * taken: what it changed is then not taken back.
+   *
+   * @param notKept Told when that is so, before this gives what the command gave.
    */
-  async aroundCommand<T>(run: () => Promise<T>): Promise<T> {
+  async aroundCommand<T>(run: () => Promise<T>, notKept: () => void = () => undefined): Promise<T> {
     const running = this.#running;
     if (running === undefined) {
       return run();
@@ -435,7 +459,10 @@ export class SnapshotChanges implements ChangeRecorder {
     // anything while it is open, and this one learns what they wrote.
     const window = this.#writes?.window(this);
     try {
-      return await this.#around(running, run, window);
+      return await this.#around(running, run, window, () => {
+        this.#short(running, 'command');
+        notKept();
+      });
     } finally {
       window?.end();
     }
@@ -445,13 +472,18 @@ export class SnapshotChanges implements ChangeRecorder {
     running: RunningTurn,
     run: () => Promise<T>,
     window: ReturnType<WriteRecord['window']> | undefined,
+    notKept: () => void,
   ): Promise<T> {
     const first = running.before === undefined;
     // Not waited for longer than for a change: the command is not held up
     // by a store that is slow, and is then not taken back.
     const before = await this.#before(running);
     if (running.mode === 'memory') {
-      return run();
+      try {
+        return await run();
+      } finally {
+        notKept();
+      }
     }
     // The snapshot from before the turn is the one from before its first change.
     const start =
@@ -462,13 +494,16 @@ export class SnapshotChanges implements ChangeRecorder {
       const end = start === undefined ? undefined : await this.#takeAll().catch(() => undefined);
       if (start === undefined || end === undefined) {
         this.#log('what a command changed is not known');
+        notKept();
       } else {
         // What another conversation wrote while the command ran is theirs.
         const others = window?.others();
         for (const [at, { root, store }] of this.#folders.entries()) {
-          const changed = await store
-            .changed(start[at]?.id ?? '', end[at]?.id ?? '')
-            .catch(() => []);
+          const changed = await store.changed(start[at]?.id ?? '', end[at]?.id ?? '').catch(() => {
+            this.#log('what a command changed is not known');
+            notKept();
+            return [];
+          });
           // What a path held when the command started must be what the turn
           // last knew of it: what the last tool left, what the snapshot
           // after the command before holds, or what the one from before
@@ -637,22 +672,36 @@ export class SnapshotChanges implements ChangeRecorder {
   /** What is kept of the turns before the one that runs, the latest first. Nothing is changed. */
   async replies(): Promise<readonly KeptReply[]> {
     await this.#settling;
-    return [
-      ...[...this.#kept.values()].map((kept) => ({
-        turn: kept.turn,
-        number: kept.number,
-        said: kept.said,
-        files: this.#filesOf(kept),
-        tookBack: [...kept.tookBack],
+    const kept: KeptReply[] = [
+      ...[...this.#kept.values()].map((one) => ({
+        turn: one.turn,
+        number: one.number,
+        said: one.said,
+        files: this.#filesOf(one),
+        tookBack: [...one.tookBack],
       })),
       ...this.#memory.replies(),
+    ];
+    const known = new Set(kept.map(({ turn }) => turn));
+    return [
+      ...kept.map((one) => {
+        const gap = this.#gaps.get(one.turn)?.gap;
+        return gap === undefined ? one : { ...one, gap };
+      }),
+      // Also a reply of which nothing is kept: silence would say that it changed nothing.
+      ...[...this.#gaps.values()]
+        .filter(({ turn }) => !known.has(turn) && turn !== this.#running?.turn)
+        .map((one) => ({ ...one, files: [], tookBack: [] })),
     ].sort((one, other) => other.number - one.number);
   }
 
   /**
    * Whether the turn that runs could give back what a path holds now, were
-   * it changed: the path must hold what the turn last knew of it. The names
-   * the snapshot from before gives are looked up once, for all paths asked.
+   * it changed: the path must hold what the turn last knew of it, by its last
+   * tool, the snapshot after the last command that changed it, or the one from
+   * before. What the person saved after that command is in none of them, and
+   * would be lost. The names the snapshots give are looked up once, for all
+   * paths asked.
    */
   async #canGiveBack(
     running: RunningTurn,
@@ -661,8 +710,19 @@ export class SnapshotChanges implements ChangeRecorder {
   ): Promise<(path: string, holds: Uint8Array | undefined) => boolean> {
     const store = this.#folders[at]?.store;
     const before = (await running.before)?.[at];
-    const held =
-      store === undefined || before === undefined ? undefined : await store.holds(before, paths);
+    const held = new Map<string, string | undefined>();
+    if (store !== undefined && before !== undefined) {
+      const known = new Map<Snapshot, string[]>();
+      for (const path of paths) {
+        const from = running.byCommand[at]?.get(path) ?? before;
+        known.set(from, [...(known.get(from) ?? []), path]);
+      }
+      for (const [from, some] of known) {
+        for (const [path, id] of await store.holds(from, some)) {
+          held.set(path, id);
+        }
+      }
+    }
     return (path, holds) => {
       if (
         store === undefined ||
@@ -678,9 +738,7 @@ export class SnapshotChanges implements ChangeRecorder {
       }
       const id = holds === undefined ? undefined : store.idOf(holds);
       const last = running.lastId[at];
-      return last?.has(path) === true
-        ? last.get(path) === id
-        : running.byCommand[at]?.has(path) === true || held?.get(path) === id;
+      return (last?.has(path) === true ? last.get(path) : held.get(path)) === id;
     };
   }
 
@@ -778,6 +836,9 @@ export class SnapshotChanges implements ChangeRecorder {
             if (stopped !== undefined) {
               return stopped;
             }
+            if (!asSeen(asked, { folder, path }, holds === undefined ? undefined : hashOf(holds))) {
+              return CHANGED_WHILE_ASKED;
+            }
             // Asked last, so that the person is only ever asked about a
             // file that would be taken back on their word.
             // A file that is gone holds nothing that could be lost.
@@ -811,6 +872,7 @@ export class SnapshotChanges implements ChangeRecorder {
               mark,
               takesBack: kept.number,
             });
+            noteBack(asked, { folder, path }, holds === undefined ? undefined : hashOf(holds));
           },
         };
         results = await store.restore(

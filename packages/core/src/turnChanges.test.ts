@@ -1,12 +1,21 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
-import { createFileTool, editFileTool } from './editTools.js';
+import { createFileTool, editFileTool, hashOf } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
-import { TurnChanges } from './turnChanges.js';
+import { CHANGED_WHILE_ASKED, GONE, TurnChanges, nameOf } from './turnChanges.js';
 import { Workspace } from './workspace.js';
 
 /** Takes a turn back inside a turn of its own, as a reply does that the person asked for it. */
@@ -186,7 +195,8 @@ describe('taking the changes of a turn back', () => {
         folder: root,
         path: 'src/a.ts',
         state: 'left',
-        why: 'something else changed it during that reply',
+        // Also a yes of the person could not put it back.
+        why: 'something else changed it during that reply, and what it held before is no longer kept',
       },
     ]);
     expect(await text('src/a.ts')).toBe('ONE\nTWO\nmine\n');
@@ -290,7 +300,7 @@ describe('taking the changes of a turn back', () => {
     await mkdir(at('src/a.ts'));
 
     expect(await back(changes, 't1')).toStrictEqual([
-      { folder: root, path: 'src/a.ts', state: 'left', why: 'it cannot be read as it is now' },
+      { folder: root, path: 'src/a.ts', state: 'left', why: 'it is a link or not a plain file' },
       { folder: root, path: 'src/b.ts', state: 'restored' },
     ]);
     await rm(at('src/a.ts'), { recursive: true });
@@ -609,5 +619,111 @@ describe('taking the changes of a turn back', () => {
     expect(states(await back(changes, 'back t1'))).toEqual(['restored', 'restored', 'removed']);
     expect(await text('src/a.ts')).toBe('mine\n');
     expect(await text('src/new.ts')).toBe('mine\n');
+  });
+
+  it('leaves what was saved after the person was asked, whatever they said', async () => {
+    const { root, changes, read, edit, at, text } = await project({
+      'src/a.ts': 'one\n',
+      'src/b.ts': 'one\n',
+    });
+    changes.begin('t1');
+    for (const path of ['src/a.ts', 'src/b.ts']) {
+      await read(path);
+      await edit(path, 'one', 'two');
+    }
+    changes.end();
+    await writeFile(at('src/a.ts'), 'seen\n');
+    await writeFile(at('src/b.ts'), 'seen\n');
+    const seen = new Map(
+      ['src/a.ts', 'src/b.ts'].map((path) => [
+        nameOf({ folder: root, path }),
+        hashOf(Buffer.from('seen\n')),
+      ]),
+    );
+    await writeFile(at('src/a.ts'), 'saved while asked\n');
+
+    changes.begin('t2');
+    const done = await changes.takeBack({ turns: ['t1'], allowed: () => true, seen });
+
+    expect(done).toMatchObject([
+      { path: 'src/a.ts', state: 'left', why: CHANGED_WHILE_ASKED },
+      { path: 'src/b.ts', state: 'restored' },
+    ]);
+    expect(await text('src/a.ts')).toBe('saved while asked\n');
+    expect(await text('src/b.ts')).toBe('one\n');
+  });
+
+  it('goes back over several turns on one yes, which counts for what the file held then', async () => {
+    const { root, changes, read, edit, at, text } = await project({ 'src/a.ts': 'one\n' });
+    for (const [turn, from, to] of [
+      ['t1', 'one', 'two'],
+      ['t2', 'two', 'three'],
+    ] as const) {
+      await read('src/a.ts');
+      changes.begin(turn);
+      await edit('src/a.ts', from, to);
+      changes.end();
+    }
+    await writeFile(at('src/a.ts'), 'mine\n');
+    const seen = new Map([
+      [nameOf({ folder: root, path: 'src/a.ts' }), hashOf(Buffer.from('mine\n'))],
+    ]);
+
+    changes.begin('t3');
+    await changes.takeBack({ turns: ['t1', 't2'], allowed: () => true, seen });
+
+    expect(await text('src/a.ts')).toBe('one\n');
+  });
+
+  it.each([
+    ['the file was there', false],
+    ['the file was taken away', true],
+  ])('never writes through a folder that became a link since: %s', async (_, gone) => {
+    const { root, changes, read, edit, at } = await project({ 'src/a.ts': 'one\n' });
+    await read('src/a.ts');
+    changes.begin('t1');
+    await edit('src/a.ts', 'one', 'two');
+    changes.end();
+    const outside = await mkdtemp(join(tmpdir(), 'icode-outside-'));
+    folders.push(outside);
+    await rm(at('src'), { recursive: true });
+    await symlink(outside, join(root, 'src'), 'junction');
+    if (!gone) {
+      await writeFile(join(outside, 'a.ts'), 'two\n');
+    }
+
+    expect(await back(changes, 't1', true)).toMatchObject([
+      { state: 'left', why: 'a link or a file stands where a folder was' },
+    ]);
+    expect(await readdir(outside)).toEqual(gone ? [] : ['a.ts']);
+    if (!gone) {
+      expect(await readFile(join(outside, 'a.ts'), 'utf8')).toBe('two\n');
+    }
+  });
+
+  it.runIf(process.platform !== 'win32')('never writes to a file that became a link', async () => {
+    const { changes, read, edit, at } = await project({ 'src/a.ts': 'one\n' });
+    await read('src/a.ts');
+    changes.begin('t1');
+    await edit('src/a.ts', 'one', 'two');
+    changes.end();
+    await rename(at('src/a.ts'), at('src/real.ts'));
+    await symlink(at('src/real.ts'), at('src/a.ts'));
+
+    expect(await back(changes, 't1', true)).toMatchObject([{ state: 'left' }]);
+    expect(await readFile(at('src/real.ts'), 'utf8')).toBe('two\n');
+  });
+
+  it('makes the folder of a file again that was taken away with it', async () => {
+    const { changes, read, edit, at, text } = await project({ 'src/a.ts': 'one\n' });
+    await read('src/a.ts');
+    changes.begin('t1');
+    await edit('src/a.ts', 'one', 'two');
+    changes.end();
+    await rm(at('src'), { recursive: true });
+
+    expect(await back(changes, 't1')).toMatchObject([{ why: GONE }]);
+    expect(states(await back(changes, 't1', true))).toEqual(['restored']);
+    expect(await text('src/a.ts')).toBe('one\n');
   });
 });

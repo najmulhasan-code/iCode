@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, unlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
@@ -11,7 +11,7 @@ import {
   readForChange,
 } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
-import { ALREADY_BACK } from './snapshotStore.js';
+import { ALREADY_BACK, IN_THE_WAY, NOT_A_FILE } from './snapshotStore.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back: for each file the turn changed, what it held before the turn, and
@@ -53,6 +53,12 @@ export interface KeptReply {
   })[];
   /** The numbers of the replies whose changes it took back. */
   readonly tookBack: readonly number[];
+  /**
+   * Set when `files` can be short, since the copies were not there in time
+   * or failed: `command` of what a command changed, `all` of everything the
+   * reply changed.
+   */
+  readonly gap?: 'command' | 'all';
 }
 
 /** Which changes are to be taken back. */
@@ -67,6 +73,13 @@ export interface TakeBack {
    * turn or since. Only on their word.
    */
   readonly allowed?: (file: FileName) => boolean;
+  /**
+   * By the name of a file, the hash of what it held when the person was
+   * asked, or nothing when it was not there. Their word counts for that
+   * alone: a file that holds anything else by now is left. Kept up to date
+   * with what is put back.
+   */
+  readonly seen?: Map<string, string | undefined>;
   /** Asked before each file: why no more is taken back, such as a stop, or nothing. */
   readonly stop?: () => string | undefined;
 }
@@ -82,13 +95,23 @@ export interface UndoneFile extends FileName {
 
 export const CHANGED_DURING = 'something else changed it during that reply';
 export const CHANGED_SINCE = 'it was changed since';
+/** Said of a file that no longer holds what the person agreed to lose. */
+export const CHANGED_WHILE_ASKED = 'it was changed while the person was asked about it';
 export const FAILED = 'it could not be put back for now';
 /** Said of a file that is left because the reply that takes it back could not keep what it holds now. */
 export const NOT_KEPT_NOW = 'what it holds now could not be kept, so this could not be undone';
 const TOO_LARGE = 'what it held before was too large to keep';
 const NOT_READ = 'it cannot be read as it is now';
-const GONE = 'it is no longer there';
+export const GONE = 'it is no longer there';
 const LET_GO = 'what it held before is no longer kept';
+/** No yes puts such a file back: iCode has nothing left to put there. */
+const CHANGED_AND_LET_GO = `${CHANGED_DURING}, and ${LET_GO}`;
+
+/** Whether a file still holds what it held when the person was asked about it, where they were. */
+export function asSeen(asked: TakeBack, file: FileName, hash: string | undefined): boolean {
+  const name = nameOf(file);
+  return asked.seen?.has(name) !== true || asked.seen.get(name) === hash;
+}
 
 interface KeptFile extends FileName {
   readonly real: string;
@@ -249,7 +272,7 @@ export class TurnChanges implements ChangeRecorder {
     // When it does not, something else changed the file in between, and
     // putting back what the turn found would destroy that.
     if (file.last !== change.hashBefore && file.broken === undefined) {
-      file.broken = CHANGED_DURING;
+      file.broken = CHANGED_AND_LET_GO;
       kept.bytes -= file.before?.length ?? 0;
       file.before = undefined;
     }
@@ -344,12 +367,10 @@ export class TurnChanges implements ChangeRecorder {
           mark,
           takesBack: kept.number,
         });
+        noteBack(asked, file, after === undefined ? undefined : hashOf(after));
       };
       try {
-        why =
-          asked.stop?.() ??
-          file.broken ??
-          (await this.#back(file, asked.allowed?.(file) === true, into, made));
+        why = asked.stop?.() ?? file.broken ?? (await this.#back(file, asked, into, made));
       } catch {
         // Whatever failed, what was done to the file is told as it is.
         why = FAILED;
@@ -369,15 +390,20 @@ export class TurnChanges implements ChangeRecorder {
   /** Takes one file of a turn back. Gives why it was left, or nothing once `made` was told. */
   async #back(
     file: KeptFile,
-    anyway: boolean,
+    asked: TakeBack,
     into: ChangeRecorder,
     made: (before: Uint8Array | undefined, after: Uint8Array | undefined) => void,
   ): Promise<string | undefined> {
     const { real, path, before } = file;
+    const anyway = asked.allowed?.(file) === true;
     if (file.existed && before === undefined) {
       // Never the case for a file that was there and is not marked:
       // said all the same, so that nothing is ever put back as empty.
       return TOO_LARGE;
+    }
+    const blocked = await wayTo(real);
+    if (blocked !== undefined) {
+      return blocked;
     }
     const gone = await lstat(real).then(
       () => false,
@@ -386,6 +412,9 @@ export class TurnChanges implements ChangeRecorder {
     if (gone) {
       if (!file.existed) {
         return ALREADY_BACK;
+      }
+      if (!asSeen(asked, file, undefined)) {
+        return CHANGED_WHILE_ASKED;
       }
       if ((file.last !== undefined && !anyway) || before === undefined) {
         // A file that was there is not made anew over the person's own taking it away.
@@ -396,6 +425,11 @@ export class TurnChanges implements ChangeRecorder {
       }
       try {
         await mkdir(dirname(real), { recursive: true });
+        // Once more, now that every folder on the way is there.
+        const now = await wayTo(real);
+        if (now !== undefined) {
+          return now;
+        }
         // Made only when nothing is there: never written over what appeared meanwhile.
         await writeFile(real, before, { flag: 'wx' });
       } catch (error) {
@@ -412,11 +446,17 @@ export class TurnChanges implements ChangeRecorder {
     if (before !== undefined && hash === hashOf(before)) {
       return ALREADY_BACK;
     }
+    if (!asSeen(asked, file, hash)) {
+      return CHANGED_WHILE_ASKED;
+    }
     if (hash !== file.last && !anyway) {
       return CHANGED_SINCE;
     }
     /** What the file holds now: still what it held a moment ago, something else, or not to be read. */
     const look = async (): Promise<'same' | 'changed' | 'unread'> => {
+      if ((await wayTo(real)) !== undefined) {
+        return 'changed';
+      }
       const now = await readForChange(real, path);
       return 'content' in now ? 'unread' : hashOf(now.bytes) === hash ? 'same' : 'changed';
     };
@@ -453,6 +493,51 @@ export class TurnChanges implements ChangeRecorder {
     }
     made(first.bytes, before);
     return undefined;
+  }
+}
+
+/** Notes what a file holds once it was put back, for the turns that are taken back after it. */
+export function noteBack(asked: TakeBack, file: FileName, hash: string | undefined): void {
+  const name = nameOf(file);
+  if (asked.seen?.has(name) === true) {
+    asked.seen.set(name, hash);
+  }
+}
+
+/**
+ * Why nothing may be written or taken away at a place a file was changed
+ * at, or nothing. The place was named by the disk then, with every link
+ * followed: when the disk now gives another name for its folder, a link
+ * stands on the way since, and what lies behind it is not the file that was
+ * changed. Folders that are not there are no hindrance.
+ */
+async function wayTo(real: string): Promise<string | undefined> {
+  try {
+    if (!(await lstat(real)).isFile()) {
+      return NOT_A_FILE;
+    }
+  } catch {
+    // Nothing is there, or its folder tells more.
+  }
+  for (let folder = dirname(real); ; folder = dirname(folder)) {
+    try {
+      return (await realpath(folder)) === folder && (await lstat(folder)).isDirectory()
+        ? undefined
+        : IN_THE_WAY;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if ((code !== 'ENOENT' && code !== 'ENOTDIR') || dirname(folder) === folder) {
+        return IN_THE_WAY;
+      }
+      // Not there itself. A link that leads nowhere is there all the same.
+      const there = await lstat(folder).then(
+        () => true,
+        () => false,
+      );
+      if (there) {
+        return IN_THE_WAY;
+      }
+    }
   }
 }
 

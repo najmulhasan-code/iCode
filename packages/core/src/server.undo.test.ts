@@ -241,7 +241,7 @@ describe('getting back what files held before an earlier reply', () => {
     expect(client.asked).toEqual([
       {
         kind: 'command',
-        command: 'Put back to before reply 1',
+        command: 'Put back to before reply 1:\nsrc/a.ts',
         root: client.root,
         ordinary: true,
         restores: changes.named,
@@ -316,7 +316,7 @@ describe('getting back what files held before an earlier reply', () => {
     await client.chat(3);
     await client.chat(4);
     expect(client.told(4)).toContain('no changes of reply 7 are kept');
-    expect(client.told(5)).toContain('those replies did not change such a file');
+    expect(client.told(5)).toContain('no change of such a file is kept of those replies');
     await client.create(5);
 
     await client.chat(6, 'undo that', 'c2');
@@ -339,6 +339,22 @@ describe('getting back what files held before an earlier reply', () => {
       'src/a.ts is open in the editor with changes that are not saved',
     );
     expect(await client.text()).toBe('two\n');
+    await client.end();
+  });
+
+  it('takes a plain yes of a person who is asked first, also when nothing could read it', async () => {
+    const client = await connect(
+      [...CHANGES, undo({ replies: [1] }), says('Well, let me see'), ENDS],
+      {
+        answers: () => ({ decision: 'refuse', said: 'yes' }),
+      },
+    );
+    await client.chat(3);
+
+    await client.chat(4, 'undo that');
+
+    expect(client.told()).toContain('src/a.ts: restored');
+    expect(await client.text()).toBe('one\n');
     await client.end();
   });
 

@@ -1,11 +1,22 @@
-import { MAX_COMMAND_CHARS, MAX_COMMAND_QUESTION, type ProposedCommand } from '@icode/protocol';
+import {
+  MAX_COMMAND_CHARS,
+  MAX_COMMAND_QUESTION,
+  type ProposedCommand,
+  isPathFromFolder,
+} from '@icode/protocol';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { oneLine } from './oneLine.js';
 import { UNCERTAIN } from './snapshotChanges.js';
+import { ALREADY_BACK } from './snapshotStore.js';
 import {
   CHANGED_DURING,
   CHANGED_SINCE,
   type FileName,
+  GONE,
   type KeptReply,
   type TakeBack,
   type UndoneFile,
@@ -17,9 +28,12 @@ import {
 // model says which replies and which files. What a file held is only ever
 // read from what iCode kept.
 //
-// A file in which work of the person may be is left. The model can then ask
-// for it with a question, which goes the same way as one about a command:
-// the person sees the exact files, and nothing is done without their yes.
+// To put files back is a change like any other: the person is asked first
+// when they want to be asked before changes, and about a file that can make
+// code run. A file in which work of the person may be is left. The model can
+// then ask for it with a question: the person sees the exact files, and
+// nothing is done without their yes, which counts for what the files held
+// when they were asked.
 
 /** What is kept of the changes of a conversation, as this tool needs it. */
 export interface KeptChanges {
@@ -29,12 +43,30 @@ export interface KeptChanges {
   takeBack(asked: TakeBack): Promise<readonly UndoneFile[] | undefined>;
 }
 
-/** The most lines a list in an answer has. */
+export interface UndoToolOptions {
+  /** The folder of the workspace a path is given from. A file of another folder is named by its whole path. */
+  readonly first: string;
+  /** Whether what a command changed is kept too, and not only what the tools for files changed. */
+  readonly ofCommands: boolean;
+  /** Whether a file is one through which a change can run by itself. */
+  readonly guarded: (file: FileName) => boolean;
+}
+
+/** About how many files the list of replies names in all, and the least it names of each reply. */
+const MAX_LISTED = 200;
+const MIN_LISTED = 3;
+/** The most files an answer or a question that puts files back names. */
 const MAX_LINES = 200;
 /** The most characters of a message a reply is known by. */
 const MAX_SAID = 100;
 /** The reasons a file is left for that a yes of the person takes away. */
-const THEIRS: ReadonlySet<string | undefined> = new Set([UNCERTAIN, CHANGED_DURING, CHANGED_SINCE]);
+const THEIRS: ReadonlySet<string | undefined> = new Set([
+  UNCERTAIN,
+  CHANGED_DURING,
+  CHANGED_SINCE,
+  GONE,
+]);
+const NO_NAME = 'its name cannot be shown to the person';
 
 const answer = (content: string, summary: string, failed = false): ToolOutcome => ({
   content,
@@ -42,22 +74,38 @@ const answer = (content: string, summary: string, failed = false): ToolOutcome =
   ...(failed ? { failed } : {}),
 });
 
-const lines = (all: readonly string[]): string =>
-  [
-    ...all.slice(0, MAX_LINES),
-    ...(all.length > MAX_LINES ? [`and ${String(all.length - MAX_LINES)} more`] : []),
-  ].join('\n');
+const lines = (all: readonly string[], most: number): string[] => [
+  ...all.slice(0, most),
+  ...(all.length > most ? [`and ${String(all.length - most)} more`] : []),
+];
 
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 
 /**
- * @param first The folder of the workspace a path is given from. A file of
- *   another folder is named by its whole path.
- * @param ofCommands Whether what a command changed is kept too, and not
- *   only what the tools for files changed.
+ * The hash of what is at a place now, or nothing when nothing is there. What
+ * cannot be read gives a text that is the hash of no content.
  */
-export function undoTool(changes: KeptChanges, first: string, ofCommands: boolean): Tool {
+async function hashNow(place: string): Promise<string | undefined> {
+  try {
+    if (!(await lstat(place)).isFile()) {
+      return 'no file';
+    }
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(place)) {
+      hash.update(chunk as Buffer);
+    }
+    return hash.digest('hex');
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : 'not read';
+  }
+}
+
+export function undoTool(
+  changes: KeptChanges,
+  { first, ofCommands, guarded }: UndoToolOptions,
+): Tool {
   /** The name of a file. One with a line break is written so that it stays one name. */
   const named = ({ folder, path }: FileName): string => {
     const name =
@@ -70,49 +118,74 @@ export function undoTool(changes: KeptChanges, first: string, ofCommands: boolea
     ? ''
     : '\nWhat a command changed is not in this list, since iCode could not keep copies for that here.';
 
-  const list = (replies: readonly KeptReply[]): ToolOutcome =>
-    replies.length === 0
-      ? answer(`No changes of earlier replies are kept in this chat.${short}`, 'no changes')
+  /** Every reply is named, however many files the ones before it have. */
+  const list = (replies: readonly KeptReply[], whole: boolean): ToolOutcome => {
+    const most = Math.max(MIN_LISTED, Math.floor(MAX_LISTED / Math.max(1, replies.length)));
+    return replies.length === 0
+      ? answer(
+          `${whole ? 'No changes of earlier replies are' : 'No change of such a file is'} kept in this chat.${short}`,
+          'no changes',
+        )
       : answer(
-          lines(
-            replies.flatMap(({ number, said, files, tookBack }) => [
+          replies
+            .flatMap(({ number, said, files, tookBack, gap }) => [
               `Reply ${String(number)} to ${JSON.stringify(oneLine(said, MAX_SAID) ?? '')}${
                 tookBack.length === 0 ? '' : `, which put back reply ${tookBack.join(', ')}`
               }:`,
-              ...files.map((file) => `- ${named(file)}`),
-            ]),
-          ) + short,
+              ...lines(
+                files.map((file) => `- ${named(file)}`),
+                most,
+              ),
+              ...(gap === undefined
+                ? []
+                : [
+                    gap === 'all'
+                      ? 'It changed files, but iCode could not keep copies of them, so they cannot be put back.'
+                      : 'It ran a command while iCode could not keep copies: what that command changed can be missing here and cannot be put back.',
+                  ]),
+            ])
+            .join('\n') + short,
           replies.length === 1 ? '1 reply' : `${String(replies.length)} replies`,
         );
+  };
 
-  /** What became of the files, one line for each. */
-  const told = (done: readonly UndoneFile[]): ToolOutcome => {
-    const last = new Map<string, UndoneFile[]>();
+  /**
+   * What became of the files, one line for each.
+   *
+   * @param asked Whether the person was asked about them: asking again would change nothing.
+   */
+  const told = (done: readonly UndoneFile[], asked: boolean): ToolOutcome => {
+    const byFile = new Map<string, UndoneFile[]>();
     for (const one of done) {
-      last.set(nameOf(one), [...(last.get(nameOf(one)) ?? []), one]);
+      byFile.set(nameOf(one), [...(byFile.get(nameOf(one)) ?? []), one]);
     }
-    const all = [...last.values()].map((steps) => {
-      // The latest reply is taken back first: the first reason is what stopped the others.
-      const left = steps.find(({ state }) => state === 'left');
-      return { step: left ?? steps.at(-1), changed: steps.some(({ state }) => state !== 'left') };
+    const all = [...byFile.values()].flatMap((steps) => {
+      // The latest reply is taken back first. So the last step is about the
+      // oldest one, and says whether the file is where it was to be brought.
+      const oldest = steps.at(-1);
+      if (oldest === undefined) {
+        return [];
+      }
+      const changed = steps.findLast(({ state }) => state !== 'left');
+      if (oldest.state !== 'left' || (oldest.why === ALREADY_BACK && changed !== undefined)) {
+        return [{ file: oldest, words: (changed ?? oldest).state, changed: true, why: undefined }];
+      }
+      // The first reason is what stopped the replies before it.
+      const why =
+        steps.find(({ state, why }) => state === 'left' && why !== ALREADY_BACK)?.why ?? oldest.why;
+      const how = changed === undefined ? 'left as it is' : 'put back only part of the way';
+      return [{ file: oldest, words: `${how}, ${why ?? ''}`, changed: changed !== undefined, why }];
     });
     const put = all.filter(({ changed }) => changed).length;
     return answer(
       [
-        lines(
-          all.flatMap(({ step, changed }) =>
-            step === undefined
-              ? []
-              : `${named(step)}: ${
-                  step.state === 'left'
-                    ? `${changed ? 'put back only part of the way' : 'left as it is'}, ${step.why ?? ''}`
-                    : step.state
-                }`,
-          ),
+        ...lines(
+          all.map(({ file, words }) => `${named(file)}: ${words}`),
+          MAX_LINES,
         ),
-        ...(all.some(({ step }) => THEIRS.has(step?.why))
+        ...(!asked && all.some(({ why }) => THEIRS.has(why))
           ? [
-              "A file that something else changed may hold the person's own work. A reply after the ones you gave can be what changed it: then give its number too. Otherwise, to put it back all the same, call this tool again for those files with a question.",
+              "A file that something else changed or deleted may be the person's own work. A reply after the ones you gave can be what changed it: then give its number too. Otherwise, to put it back all the same, call this tool again for those files with a question.",
             ]
           : []),
       ].join('\n'),
@@ -121,11 +194,29 @@ export function undoTool(changes: KeptChanges, first: string, ofCommands: boolea
     );
   };
 
+  /**
+   * The files as the person reads them, one on each line, those of `whole`
+   * first and never left out. Nothing when that is more than can be shown.
+   */
+  const shown = (
+    whole: readonly FileName[],
+    others: readonly FileName[],
+    room: number,
+  ): string | undefined => {
+    const names = [...whole, ...others].map(named);
+    let most = Math.max(whole.length, Math.min(names.length, MAX_LINES));
+    let text = lines(names, most).join('\n');
+    while (text.length > room && most > whole.length) {
+      most = Math.max(whole.length, Math.floor(most / 2));
+      text = lines(names, most).join('\n');
+    }
+    return text.length > room ? undefined : text;
+  };
+
   return {
     definition: {
       name: 'undo_changes',
-      description:
-        "Gets back what files held before one of your earlier replies in this chat, from what iCode kept, also files a command deleted or overwrote. Without input it lists those replies, the latest first, with their numbers and files. With replies it puts their files back at once. That is a change of this reply, and can be undone the same way. A file that may hold the person's own work is left, and the answer says so. A deleted file that the project ignores is not kept.",
+      description: `Gets back what files held before one of your earlier replies in this chat, from what iCode kept${ofCommands ? ', also files a command deleted or overwrote' : ''}. Without replies it changes nothing and lists them, the latest first, with their numbers and files. With replies it puts their files back: do that only when the person wants a change taken back. That is a change of this reply, and can be undone the same way. A file that may hold the person's own work is left, and the answer says so.${ofCommands ? ' A file that the project ignores is not kept.' : ''}`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -138,7 +229,8 @@ export function undoTool(changes: KeptChanges, first: string, ofCommands: boolea
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Only these files or folders, as the list names them.',
+            description:
+              'Only these files or folders, as the list names them. Without replies, the list names only the replies that changed one of them.',
           },
           question: {
             type: 'string',
@@ -164,73 +256,114 @@ export function undoTool(changes: KeptChanges, first: string, ofCommands: boolea
     async prepare(input) {
       const kept = await changes.replies();
       const numbers = (input.replies ?? []) as readonly number[];
-      if (numbers.length === 0) {
-        return list(kept);
-      }
       const only = (input.files as readonly string[] | undefined)?.map((name) =>
         name.replaceAll('\\', '/').replace(/^(\.\/)+|\/+$/g, ''),
       );
-      const wanted = (file: FileName): boolean => {
+      const meant = (file: FileName): boolean => {
         const name = named(file);
         return only?.some((one) => name === one || name.startsWith(`${one}/`)) ?? true;
       };
+      if (numbers.length === 0) {
+        return list(
+          only === undefined
+            ? kept
+            : kept
+                .map((reply) => ({ ...reply, files: reply.files.filter(meant) }))
+                .filter(({ files, gap }) => files.length > 0 || gap !== undefined),
+          only === undefined,
+        );
+      }
       const replies = kept.filter(({ number }) => numbers.includes(number));
-      const files = [
+      const found = [
         ...new Map(
-          replies.flatMap((reply) =>
-            reply.files.filter(wanted).map((file) => [nameOf(file), file]),
-          ),
+          replies.flatMap((reply) => reply.files.filter(meant).map((file) => [nameOf(file), file])),
         ).values(),
       ];
       const missing = numbers.filter((number) => !replies.some((one) => one.number === number));
-      if (missing.length > 0 || files.length === 0) {
+      if (missing.length > 0 || found.length === 0) {
         return answer(
           `Nothing was changed: ${
             missing.length > 0
               ? `no changes of reply ${missing.join(', ')} are kept`
-              : 'those replies did not change such a file'
+              : replies.some(({ gap }) => gap !== undefined)
+                ? 'iCode could not keep copies of what those replies changed there'
+                : `no change of such a file is kept of those replies${ofCommands ? ', and none is ever kept of a file the project ignores' : ''}`
           }. Call this tool without input for the list.`,
           'nothing changed',
           true,
         );
       }
+      // A client is never asked about a file it could not name: such a file
+      // is left, and the others are put back all the same.
+      const canShow = ({ path }: FileName): boolean => isPathFromFolder(path);
+      const files = found.filter(canShow);
+      const unnamed = found
+        .filter((file) => !canShow(file))
+        .map(({ folder, path }): UndoneFile => ({
+          turn: '',
+          folder,
+          path,
+          state: 'left',
+          why: NO_NAME,
+        }));
+      if (files.length === 0) {
+        return told(unnamed, true);
+      }
       const question =
         typeof input.question === 'string'
           ? oneLine(input.question, MAX_COMMAND_QUESTION)
           : undefined;
-      const of = `before reply ${numbers.join(', ')}`;
-      const names = files.map(named).join('\n');
-      const ask: ProposedCommand = {
-        kind: 'command',
-        command:
-          question === undefined
-            ? `Put back to ${of}`
-            : `Put back to ${of}, and lose what is in them now:\n${names}`,
-        root: first,
-        restores: files.map(({ folder, path }) => ({ root: folder, path })),
-        ...(question === undefined ? { ordinary: true } : { question }),
-      };
-      if (ask.command.length > MAX_COMMAND_CHARS) {
+      const words = `Put back to before reply ${numbers.join(', ')}${
+        question === undefined ? '' : ', and lose what is in them now'
+      }:\n`;
+      // A yes to lose what files hold counts only for files that were all
+      // named, and so does one to files that can make code run.
+      const careful = question === undefined ? files.filter(guarded) : files;
+      const names = shown(
+        careful,
+        question === undefined ? files.filter((file) => !guarded(file)) : [],
+        MAX_COMMAND_CHARS - words.length,
+      );
+      if (names === undefined) {
         return answer(
           'Nothing was changed: these are too many files for one question. Ask about fewer of them.',
           'too many files',
           true,
         );
       }
+      const ask: ProposedCommand & { readonly askFirst?: boolean } = {
+        kind: 'command',
+        command: `${words}${names}`,
+        root: first,
+        restores: files.map(({ folder, path }) => ({ root: folder, path })),
+        ...(question === undefined
+          ? careful.length === 0
+            ? { ordinary: true }
+            : {}
+          : // Only the person can say this, whatever they wrote before.
+            { question, askFirst: true }),
+      };
       await changes.hold?.();
       const agreed = new Set(question === undefined ? [] : files.map(nameOf));
+      const seen = new Map<string, string | undefined>();
+      if (question !== undefined) {
+        for (const file of files) {
+          seen.set(nameOf(file), await hashNow(join(file.folder, file.path)));
+        }
+      }
       return {
         ask,
         apply: async (stop) => {
           const done = await changes.takeBack({
             turns: replies.map(({ turn }) => turn),
-            wanted,
+            wanted: (file) => meant(file) && canShow(file),
             allowed: (file) => agreed.has(nameOf(file)),
+            seen,
             stop: () => (stop?.aborted === true ? 'the reply was stopped first' : undefined),
           });
           return done === undefined
             ? answer('Nothing was changed: the reply has ended.', 'nothing changed', true)
-            : told(done);
+            : told([...done, ...unnamed], question !== undefined);
         },
       };
     },

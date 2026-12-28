@@ -180,8 +180,8 @@ const CHANGED_SINCE = 'it was changed since';
 /** Said of a path that needs nothing: it was taken back before, or by the person. */
 export const ALREADY_BACK = 'it already is as it was before';
 export const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
-const NOT_A_FILE = 'it is a link or not a plain file';
-const IN_THE_WAY = 'a link or a file stands where a folder was';
+export const NOT_A_FILE = 'it is a link or not a plain file';
+export const IN_THE_WAY = 'a link or a file stands where a folder was';
 const OTHER_REPOSITORY = 'it lies in another repository';
 const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
