@@ -573,10 +573,9 @@ export interface ChatApproveParams {
   readonly decision: ApprovalAnswer;
   /**
    * What the person wrote as their answer, whatever it is. Only with
-   * `refuse`: the client accepts nothing by it. About a change, the core tells
-   * it to the model with the refusal. About a command, the core first has it
-   * read: words that clearly agree to exactly this command run it, once, and
-   * any others go to the model.
+   * `refuse`: the client accepts nothing by it. The core first has it read:
+   * words that clearly agree to exactly this command or change have it done,
+   * once, and any others go to the model.
    */
   readonly said?: string;
 }

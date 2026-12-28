@@ -1025,14 +1025,14 @@ describe('a command that waits for the person', () => {
     expect(runs).toHaveLength(times);
     if (times === 0) {
       expect(client.result()?.content).toBe(
-        `Not run yet. The person said: "${said}". Their answer could not be read, so it is not known what they decided. Ask with the tool again when the command is still needed, and tell them in the question that a plain "yes" works.`,
+        `Not run yet. The person said: "${said}". Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.`,
       );
     }
     await client.end();
   });
 
   it.each([
-    ['a no', 'no', 'nah', 'Not run. The person said: "nah". Do not run it', 'refused'],
+    ['a no', 'no', 'nah', 'Not run. The person said: "nah". Do not do it', 'refused'],
     [
       'a condition',
       'other',

@@ -99,7 +99,7 @@ describe('the reading of an answer about a command', () => {
       },
     };
     expect(await readAnswer(broken, ASKED, live(), { log })).toBe('unread');
-    const line = 'an answer about a command could not be read: ';
+    const line = 'the answer of the person could not be read: ';
     expect(lines).toEqual([
       `${line}the reply was none of the words`,
       `${line}the request failed (overloaded)`,
@@ -133,6 +133,20 @@ describe('the reading of an answer about a command', () => {
     expect(asked?.system).not.toContain('agreed already');
     // One word needs no long work.
     expect(asked?.effort).toBe('medium');
+  });
+
+  it('gives the model the file of a change the person was asked about, and nothing it holds', async () => {
+    const model = says('no');
+    const asked = { file: '.vscode/tasks.json', change: 'new' as const, said: 'leave it' };
+    expect(await readAnswer(model, asked, live())).toBe('no');
+    const part = model.asked[0]?.messages[0]?.parts[0];
+    expect(JSON.parse(part?.kind === 'text' ? part.text : '')).toEqual({
+      question: null,
+      file: '.vscode/tasks.json',
+      change: 'new',
+      message: 'leave it',
+    });
+    expect(model.asked[0]?.system).toContain('asked about a change to a file');
   });
 
   it('says that there was no question when the person saw the command alone', async () => {

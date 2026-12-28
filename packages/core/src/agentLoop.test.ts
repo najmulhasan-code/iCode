@@ -1895,7 +1895,7 @@ describe('a change the person approves first', () => {
         'edit_file refused',
       ]);
       expect(resultsOf(outcome.messages[1])[2]?.content).toBe(
-        'Not run: the person answered an earlier command first. Ask again if it is still needed.',
+        'Not done: the person answered an earlier question first. Ask again if it is still needed.',
       );
     },
   );

@@ -68,7 +68,7 @@ import {
   readChangedByTurn,
   readRequestTiming,
 } from '@icode/protocol';
-import type { ChangeQuestion } from './changeDecisions';
+import type { ChangeDecision, ChangeQuestion } from './changeDecisions';
 import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import type { CoreSession } from './coreProcess';
 import type { ToolStep } from './panelProtocol';
@@ -245,7 +245,7 @@ interface ReplyListener {
   readonly onText: (text: string) => void;
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
   readonly onTool: ((step: ToolStep) => void) | undefined;
-  readonly onChange: ((question: ChangeQuestion) => Promise<ApprovalAnswer>) | undefined;
+  readonly onChange: ((question: ChangeQuestion) => Promise<ChangeDecision>) | undefined;
   readonly onCommand:
     ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
@@ -352,7 +352,7 @@ type SendRest = [
   onText: (text: string) => void,
   onThinking?: (step: ThinkingStep) => void,
   onTool?: (step: ToolStep) => void,
-  onChange?: (question: ChangeQuestion) => Promise<ApprovalAnswer>,
+  onChange?: (question: ChangeQuestion) => Promise<ChangeDecision>,
   onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>,
   /** Told the saved chat the reply is kept in, once its saving began. */
   onSaved?: (chatId: string) => void,

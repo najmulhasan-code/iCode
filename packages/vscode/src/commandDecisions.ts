@@ -105,7 +105,7 @@ export function partWords(part: AllowedCommand): string {
 }
 
 /** The message the person wrote as their answer, when what was said is one. */
-function typedOf(answer: unknown): string | undefined {
+export function typedOf(answer: unknown): string | undefined {
   if (typeof answer !== 'object' || answer === null) {
     return undefined;
   }

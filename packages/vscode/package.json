@@ -170,8 +170,8 @@
             "auto"
           ],
           "enumDescriptions": [
-            "iCode asks about each change to a file, and makes it once you accept it.",
-            "Changes to files are made at once. iCode still asks about a change it cannot undo, or one that can make code run."
+            "iCode asks about each change to a file, and makes it once you agree.",
+            "Changes to files are made at once. Unless you asked for it, iCode still asks about a change it cannot undo, or one that can make code run."
           ],
           "default": "auto",
           "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. The changes of a reply can be discarded under it."

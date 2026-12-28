@@ -1315,8 +1315,8 @@ export async function serve(options: ServerOptions): Promise<void> {
      * the answer. A client that would not ask them about work they asked for
      * has their messages read first, and is asked again. The wait ends as a
      * refusal when the request is stopped, which a connection that fails does
-     * to every request. An answer about a command in the person's own words is
-     * read before it counts.
+     * to every request. An answer in the person's own words is read before it
+     * counts.
      */
     const approve = async (
       asked: ApprovalRequest,
@@ -1386,47 +1386,49 @@ export async function serve(options: ServerOptions): Promise<void> {
           void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
         });
       // A command the model has them asked about is one they did not ask for as it stands.
+      const about =
+        command === undefined
+          ? {
+              file: change?.path ?? '',
+              change: change?.kind === 'create' ? ('new' as const) : ('edited' as const),
+            }
+          : { command: command.command, background: command.background === true };
       const first = await askClient(asksFirst ? false : undefined);
       let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
       if (first === 'read' && !asksFirst) {
         const meant = await readRequest(
           model,
           personsMessages(),
-          command === undefined
-            ? { file: change?.path ?? '', change: change?.kind === 'create' ? 'new' : 'edited' }
-            : {
-                command: command.command,
-                folder: command.root,
-                background: command.background === true,
-              },
+          'command' in about ? { ...about, folder: command?.root ?? '' } : about,
           signal,
           { log },
         );
         const second = await askClient(meant === 'yes');
         decision = second === 'read' ? { accept: false } : second;
       }
-      if (command === undefined || decision.accept || (decision.said ?? '').trim() === '') {
+      if (decision.accept || (decision.said ?? '').trim() === '') {
         return decision;
       }
-      // The person answered about a command with a message: the model of this
-      // turn reads whether they agree to run exactly what they saw.
+      // The person answered with a message: the model of this turn reads
+      // whether they agree to exactly what they saw.
       const { said = '' } = decision;
-      const { question } = command;
+      const question = command?.question;
       const meant = await readAnswer(
         model,
         {
           ...(question === undefined ? {} : { question }),
-          command: command.command,
-          background: command.background === true,
+          ...about,
           said,
         },
         signal,
         { log },
       );
-      // Where nothing could read it, a plain yes to a question counts by itself.
-      const byItself = meant === 'unread' && question !== undefined && isPlainYes(said);
+      // Where nothing could read it, a plain yes counts by itself: to a
+      // question, or to a change, which is shown whole and asks nothing else.
+      const byItself =
+        meant === 'unread' && (question !== undefined || change !== undefined) && isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
-        // Kept for later readings. A yes is not: it was for this command alone,
+        // Kept for later readings. A yes is not: it was for this alone,
         // and could pass for a yes to the next one.
         const answers = answersOf.get(conversation) ?? [];
         answersOf.set(conversation, answers);
@@ -1434,7 +1436,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         return { accept: false, said, meant };
       }
       if (!signal.aborted) {
-        // Told as started once more: until now their answer was read, and nothing ran.
+        // Told as started once more: until now their answer was read, and nothing was done.
         const target = targets.get(asked.key);
         const params: ChatToolParams = {
           requestId: request.id,

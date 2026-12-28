@@ -254,9 +254,35 @@ describe('a change that waits for the person', () => {
     await client.end();
   });
 
-  it('tells the model what the person wrote in place of a yes, as their words', async () => {
+  it.each([
+    ['yes', 'looks good', 1, 'The person said: "looks good"\nEdited src/a.ts.', 'succeeded'],
+    [
+      'no',
+      'leave it',
+      0,
+      'Not applied. The person said: "leave it". Do not do it, and do not try to reach the same end another way. Say in a few words where that leaves the task.',
+      'refused',
+    ],
+    [
+      'other',
+      'use "pnpm" for this',
+      0,
+      'Not applied yet. The person said: "use \\"pnpm\\" for this". That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.',
+      'refused',
+    ],
+    // Nothing could read it: a change is shown whole, so a plain yes is clear.
+    ['', 'ok', 1, 'The person said: "ok"\nEdited src/a.ts.', 'succeeded'],
+  ])('is made only when what the person wrote reads as a yes: %j', async (...row) => {
+    const [read, said, applied, content, state] = row;
     const edit = editing();
-    const client = connect(EDITS, [edit]);
+    const client = connect(
+      [
+        { steps: [{ tool: 'edit_file' }] },
+        { steps: [{ text: read }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [edit],
+    );
     client.chat(3);
 
     const { approval } = await client.question();
@@ -264,17 +290,13 @@ describe('a change that waits for the person', () => {
       jsonrpc: '2.0',
       id: 4,
       method: 'chat/approve',
-      params: { approval, decision: 'refuse', said: 'use "pnpm" for this' },
+      params: { approval, decision: 'refuse', said },
     });
     await client.response(3);
 
-    expect(edit.applied).toBe(0);
-    expect(lastResult(client)).toMatchObject({
-      content:
-        'Not applied: the person refused this change. Nothing was changed. The person said: "use \\"pnpm\\" for this"',
-      failed: true,
-    });
-    expect(toolEnds(client.received)).toMatchObject([{ state: 'refused', summary: 'refused' }]);
+    expect(edit.applied).toBe(applied);
+    expect(lastResult(client)).toMatchObject({ content, failed: applied === 0 });
+    expect(toolEnds(client.received)).toMatchObject([{ state }]);
     await client.end();
   });
 
