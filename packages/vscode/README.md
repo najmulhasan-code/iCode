@@ -48,11 +48,12 @@ The button under the message box sets how much iCode asks.
 When you tell iCode to do something, it does it. If you write "delete
 `old-notes.txt`", Auto deletes that file without asking you again. Before it
 would ask, the model you use reads whether your own messages already ask for
-exactly this command, or for a change to this file. Of a file it reads only the
-name, not what the change holds. This takes a moment and a small request.
-Anything wider than you asked for, or that was only the model's idea, is still
-asked about, and so is anything it is not sure of. You can also write "ask me
-before you run anything".
+exactly this command, or for exactly this change to a file, with the lines it
+takes out and puts in. This takes a moment and a small request. Anything wider
+than you asked for, or that was only the model's idea, is still asked about, and
+so is anything it is not sure of, a command that already ran well in the same
+reply, and a change or a chat too long to be read whole. You can also write "ask
+me before you run anything".
 
 iCode asks in the chat, and shows the exact command in a box, or the change.
 Answer in your own words. The model you use reads your answer together with the

@@ -181,6 +181,16 @@ export type ToolStep =
       readonly lines?: number;
       readonly written?: true;
     }
+  /**
+   * The engine reads whether the person asked for what the request would do.
+   * Nothing is done until it is told as started once more, and the person
+   * may be asked first.
+   */
+  | {
+      readonly call: number;
+      readonly step: 'soon';
+      readonly name: string;
+    }
   /** The end of what a running command wrote so far, in place of what came before. */
   | {
       readonly call: number;
@@ -582,6 +592,15 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       return parts;
     }
     return parts.map((part) => (part === known ? { ...known, ...told } : part));
+  }
+  if (step.step === 'soon') {
+    // Like a request that was written whole and has not begun.
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, draft: 'written' }];
+    }
+    return known.kind !== 'tool' || known.state !== undefined
+      ? parts
+      : parts.map((part) => (part === known ? { ...known, draft: 'written' } : part));
   }
   // Any other step tells that the request is looked at or run: it is no
   // draft any longer, and its count of lines goes.

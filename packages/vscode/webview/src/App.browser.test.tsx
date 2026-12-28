@@ -1932,6 +1932,28 @@ describe('a question about a change', () => {
     await expect.element(page.getByText('sure, do it')).toBeVisible();
     await expect.element(page.getByText('Reading your answer').first()).toBeVisible();
   });
+
+  it.each([
+    [{}, []],
+    [{ undoable: false }, ["iCode can't undo this change."]],
+    [{ guarded: true }, ['This file can make code run on your computer.']],
+    [
+      { undoable: false, guarded: true, path: 'web/AGENTS.md' },
+      ["iCode can't undo this change.", 'Later chats in this folder follow what this file says.'],
+    ],
+  ])('says in plain lines what the person should know of it: %o', async (more, lines) => {
+    const { ask, store } = await open();
+    const id = await ask('Edit');
+    const asked = { ...change, change: { ...change.change, ...more } };
+    store.receive({ type: 'tool', id, ...asked });
+
+    const hints = page.getByText(/undo this change|make code run|Later chats/);
+    await expect.element(page.getByRole('group', { name: /^Change to/ })).toBeVisible();
+    expect(hints.elements().map((hint) => hint.textContent)).toEqual(lines);
+    // Of a change that is decided, they say nothing.
+    store.receive({ type: 'tool', id, ...asked, waiting: false });
+    await expect.poll(() => hints.elements().length).toBe(0);
+  });
 });
 
 describe('the changes of a reply', () => {

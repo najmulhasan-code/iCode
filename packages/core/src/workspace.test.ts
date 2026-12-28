@@ -411,6 +411,15 @@ describe('a path through which a change can become something that runs by itself
   it.each([
     '.vscode/settings.json',
     'a/b/.husky/x',
+    // Read for agents of an editor on this computer, unlike the pipelines beside them.
+    '.github/hooks/check.json',
+    '.github/agents/helper.md',
+    '.GitHub/copy.yml',
+    // Any folder in which a program keeps its settings.
+    '.tool/settings.json',
+    'packages/web/.Tool/Settings.local.json',
+    '.tool/hooks.json',
+    '.tool/more/hooks/start.sh',
     '.HUSKY/pre-push',
     '.devcontainer/x',
     '.devcontainer.json',
@@ -430,6 +439,10 @@ describe('a path through which a change can become something that runs by itself
     '.github/workflows/ci.yml',
     '.circleci/config.yml',
     '.gitlab-ci.yml',
+    '.tool/notes.md',
+    '.tool/hooks',
+    'settings.json',
+    'src/hooks/use-cart.ts',
     'vscode/settings.json',
     'docs/.vscode.md',
     'husky/x.yml',
@@ -454,11 +467,15 @@ describe('a path through which a change can become something that runs by itself
   it('is every path of a workspace that is itself such a folder, or lies in one', async () => {
     const { root } = await project();
     await mkdir(join(root, '.husky', 'sub'), { recursive: true });
+    await mkdir(join(root, '.tool'));
     const inside = await Workspace.open([join(root, '.husky', 'sub')]);
     const itself = await Workspace.open([join(root, '.husky')]);
+    const settings = await Workspace.open([join(root, '.tool')]);
 
     expect(await inside.locate('hook', 'write')).toMatchObject({ guarded: true });
     expect(await itself.locate('sub/hook', 'write')).toMatchObject({ guarded: true });
+    expect(await settings.locate('settings.json', 'write')).toMatchObject({ guarded: true });
+    expect(await settings.locate('notes.md', 'write')).toMatchObject({ guarded: false });
   });
 
   it('is a path that is reached through a link named like such a folder', async (context) => {
