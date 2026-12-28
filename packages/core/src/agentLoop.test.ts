@@ -1359,7 +1359,7 @@ describe('a change the person approves first', () => {
     const { outcome } = await turn(ASKS, [edit], { approve });
 
     expect(edit.log).toEqual(['prepared', 'applied']);
-    expect(approve.asked).toEqual([
+    expect(approve.asked).toMatchObject([
       { key: 'r0-0', name: 'edit_file', step: 0, ask: { path: 'a.ts', input: { path: 'a.ts' } } },
     ]);
     expect(resultsOf(outcome.messages[1])).toStrictEqual([

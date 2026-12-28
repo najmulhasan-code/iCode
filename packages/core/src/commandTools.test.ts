@@ -964,6 +964,67 @@ describe('a command that waits for the person', () => {
   });
 
   it.each([
+    ['keeps a refusal', 'no, never delete that file', true],
+    ['forgets a bare yes', 'yes', false],
+  ])('stopped while the answer is read %s for the next message', async (_, said, kept) => {
+    const { made, runs } = tool();
+    const base = createScriptedModel([
+      wants('rm old.txt'),
+      { steps: [{ text: 'no' }] },
+      wants('rm old.txt'),
+      { steps: [{ text: 'no' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    let reading: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    let requests = 0;
+    const model: typeof base = {
+      ...base,
+      asked: base.asked,
+      async *stream(...given) {
+        requests += 1;
+        // The second request reads the answer: it is taken and never finished.
+        const hangs = requests === 2;
+        for await (const event of base.stream(...given)) {
+          if (hangs) {
+            reading?.();
+            await new Promise(() => undefined);
+          }
+          yield event;
+        }
+      },
+    };
+    const client = connect(made, '', model);
+    client.say(4, (await client.question()).approval, said);
+    await started;
+    client.send({ jsonrpc: '2.0', method: '$/cancel', params: { id: 3 } });
+    await client.ended();
+    client.send({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'chat/send',
+      params: { conversationId: 'c1', text: 'Go on.' },
+    });
+    client.read(6, (await client.question(1)).approval);
+    const last = await client.question(2);
+
+    const read = base.asked[3]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
+      messages: [
+        { text: 'Go.' },
+        ...(kept ? [{ text: said, answer: true }] : []),
+        { text: 'Go on.' },
+      ],
+    });
+    expect(JSON.stringify(base.asked[2]?.messages).includes(said)).toBe(kept);
+    expect(runs).toEqual([]);
+    client.say(7, last.approval, '');
+    await client.end();
+  });
+
+  it.each([
     ['is asked about again once it ran well, without a reading', 0, 'npm publish', 2],
     ['is read again after it failed', 1, 'npm publish', 3],
     ['is read when it is another one', 0, 'npm publish --tag next', 3],
