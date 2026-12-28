@@ -245,6 +245,9 @@ function isToolStep(data: {
       (data.written === undefined || data.written === true)
     );
   }
+  if (data.step === 'soon') {
+    return true;
+  }
   if (data.step === 'output') {
     return typeof data.output === 'string';
   }

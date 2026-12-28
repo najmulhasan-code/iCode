@@ -2289,6 +2289,12 @@ export class ChatPanelController {
     /** Whether a change was shown as one that waits. */
     const shown = new Set<number>();
     let over = false;
+    /** Says that a request is about to run: the engine reads first whether the person asked for it. */
+    const noteSoon = ({ call, name }: ChangeQuestion | CommandQuestion): void => {
+      const step: ToolStep = { call, step: 'soon', name };
+      running.parts = withTool(running.parts, step);
+      post({ type: 'tool', id, ...step });
+    };
     const noteChange = (question: ChangeQuestion, waiting: boolean, said?: string): void => {
       const step: ToolStep = {
         call: question.call,
@@ -2321,6 +2327,9 @@ export class ChatPanelController {
     });
     const onChange = async (question: ChangeQuestion): Promise<ChangeDecision> => {
       const decision = await decisions.decide(question);
+      if (decision === 'read') {
+        noteSoon(question);
+      }
       // A change that was answered without the person is shown as well.
       if (decision !== 'read' && !shown.has(question.call) && !over) {
         noteChange(question, false);
@@ -2364,8 +2373,13 @@ export class ChatPanelController {
         };
       },
     });
-    const onCommand = (question: CommandQuestion): Promise<CommandDecision> =>
-      commandDecisions.decide(question);
+    const onCommand = async (question: CommandQuestion): Promise<CommandDecision> => {
+      const decision = await commandDecisions.decide(question);
+      if (decision === 'read') {
+        noteSoon(question);
+      }
+      return decision;
+    };
     const end = (): void => {
       over = true;
       decisions.end();

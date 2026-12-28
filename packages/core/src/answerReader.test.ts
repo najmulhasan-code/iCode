@@ -3,6 +3,7 @@ import {
   ANSWER_LIMIT_MS,
   MAX_ANSWER_CHARS,
   MAX_ASKED_CHARS,
+  MAX_LINES_CHARS,
   YES_WORDS,
   isPlainYes,
   readAnswer,
@@ -212,26 +213,44 @@ describe('the reading of what the person asked for', () => {
     });
 
     const file = says('no');
-    const change = { file: '.vscode/tasks.json', change: 'new' as const };
+    const change = {
+      file: '.vscode/tasks.json',
+      change: 'edited' as const,
+      removed: ['  "tasks": []'],
+      added: ['  "tasks": [{ "command": "npm test" }]'],
+    };
     expect(await readRequest(file, [{ text: 'Hi' }], change, live())).toBe('no');
     expect(dataOf(file)).toEqual({ messages: [{ text: 'Hi' }], ...change });
   });
 
-  it('reads the newest messages that fit, whole and in order, and no newest one that is too long', async () => {
-    const model = says('other');
-    const long = 'a'.repeat(MAX_ASKED_CHARS - 5);
-    await readRequest(
-      model,
-      [{ text: 'b' }, { text: 'oldest' }, { text: long }, { text: 'last' }],
-      ABOUT,
-      live(),
-    );
-    expect(dataOf(model)).toMatchObject({ messages: [{ text: long }, { text: 'last' }] });
+  it('reads all the messages or none, so that an early wish is never left out unseen', async () => {
+    const wish = { text: 'never delete without asking me' };
+    const last = { text: 'Delete old.txt' };
+    const log = (length: number) => ({ text: 'a'.repeat(length) });
+    const room = MAX_ASKED_CHARS - wish.text.length - last.text.length - 3;
 
-    const none = says('yes');
-    const over = [{ text: 'Delete old.txt' }, { text: `${long}123456` }];
-    expect(await readRequest(none, over, ABOUT, live())).toBe('other');
-    expect(none.asked).toHaveLength(0);
+    const fits = says('no');
+    expect(await readRequest(fits, [wish, log(room), last], ABOUT, live())).toBe('no');
+    expect(dataOf(fits)).toMatchObject({ messages: [wish, log(room), last] });
+
+    const over = says('yes');
+    expect(await readRequest(over, [wish, log(room + 1), last], ABOUT, live())).toBe('other');
+    expect(over.asked).toHaveLength(0);
+  });
+
+  it('does not read a change too long to be read whole', async () => {
+    const change = { file: '.vscode/tasks.json', change: 'new' as const, removed: [] };
+    const lines = (count: number) => Array.from({ length: count }, () => 'a'.repeat(99));
+    const asked = [{ text: 'Add tasks' }];
+    const most = MAX_LINES_CHARS / 100;
+
+    const fits = says('yes');
+    expect(await readRequest(fits, asked, { ...change, added: lines(most) }, live())).toBe('yes');
+    const over = says('yes');
+    expect(await readRequest(over, asked, { ...change, added: lines(most + 1) }, live())).toBe(
+      'other',
+    );
+    expect(over.asked).toHaveLength(0);
   });
 
   it('is no yes when it fails, and the log says so without the words', async () => {

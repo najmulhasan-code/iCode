@@ -1143,9 +1143,22 @@ function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
   );
 }
 
+/** What the person should know of a change before they agree, each on a line of its own. */
+function changeHints({ undoable, guarded, path }: ChangeNote['change']): readonly string[] {
+  return [
+    ...(undoable ? [] : ["iCode can't undo this change."]),
+    ...(!guarded
+      ? []
+      : /(^|\/)agents\.md$/i.test(path)
+        ? ['Later chats in this folder follow what this file says.']
+        : ['This file can make code run on your computer.']),
+  ];
+}
+
 /**
  * The change a tool request makes to a file: the lines it takes away and
  * puts in, with the lines around them. Its step's line opens and closes it.
+ * While the person is asked about it, what they should know stands under it.
  */
 function Change({ note }: { note: ChangeNote }): ReactNode {
   const { change } = note;
@@ -1171,6 +1184,12 @@ function Change({ note }: { note: ChangeNote }): ReactNode {
           ))}
         </div>
       </div>
+      {note.waiting &&
+        changeHints(change).map((hint) => (
+          <p key={hint} className="text-[var(--vscode-descriptionForeground)]">
+            {hint}
+          </p>
+        ))}
     </div>
   );
 }

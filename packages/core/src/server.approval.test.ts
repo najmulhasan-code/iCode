@@ -229,6 +229,8 @@ describe('a change that waits for the person', () => {
       messages: [{ text: 'Change it.' }],
       file: 'src/a.ts',
       change: 'edited',
+      removed: ['two'],
+      added: ['2', 'two and a half'],
     });
     expect(edit.applied).toBe(0);
     client.decide(5, second.approval, 'accept');

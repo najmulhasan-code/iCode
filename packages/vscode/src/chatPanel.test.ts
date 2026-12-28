@@ -3399,6 +3399,21 @@ describe('a command the model wants to run', () => {
       message.type === 'tool' && message.step === 'command' ? [message] : [],
     );
 
+  it('is told as about to run while the engine reads whether the person asked for it', async () => {
+    const context = await setup('auto');
+    const send = begin(context);
+
+    expect(await send.command({ ...question(), wanted: undefined })).toBe('read');
+
+    expect(context.port.posted.at(-1)).toEqual({
+      type: 'tool',
+      id: 1,
+      call: 0,
+      step: 'soon',
+      name: 'run_command',
+    });
+  });
+
   /** The person writes a message while the command of the reply waits. */
   const say = (context: Context, text: string, call = 0) => {
     context.controller.handle(context.port, {

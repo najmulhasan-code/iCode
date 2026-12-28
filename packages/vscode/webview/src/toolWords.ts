@@ -7,20 +7,14 @@ import type { ToolNote } from '../../src/panelProtocol';
 // which hold only what was put into them: a name such as "constructor"
 // finds nothing there, as it would in an object.
 
-/** For each tool: doing it, having done it, not having done it, and waiting to do it. */
+/** For each tool: doing it, having done it, not having done it, and being about to do it. */
 const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
-  ['read_file', ['Reading', 'Read', 'Could not read', 'Waiting to read']],
-  [
-    'search_text',
-    ['Searching for', 'Searched for', 'Could not search for', 'Waiting to search for'],
-  ],
-  [
-    'list_files',
-    ['Listing files', 'Listed files', 'Could not list files', 'Waiting to list files'],
-  ],
-  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'Waiting to edit']],
-  ['create_file', ['Creating', 'Created', 'Did not create', 'Waiting to create']],
-  ['run_command', ['Running', 'Ran', 'Did not run', 'Waiting to run']],
+  ['read_file', ['Reading', 'Read', 'Could not read', 'About to read']],
+  ['search_text', ['Searching for', 'Searched for', 'Could not search for', 'About to search for']],
+  ['list_files', ['Listing files', 'Listed files', 'Could not list files', 'About to list files']],
+  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'About to edit']],
+  ['create_file', ['Creating', 'Created', 'Did not create', 'About to create']],
+  ['run_command', ['Running', 'Ran', 'Did not run', 'About to run']],
   // No tool of the model: iCode does it when the chat has grown long.
   [
     'shorten_chat',
@@ -28,7 +22,7 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
       'Summarizing the chat to make room',
       'Summarized the chat to make room',
       'Could not summarize the chat',
-      'Waiting to summarize the chat',
+      'About to summarize the chat',
     ],
   ],
 ]);
@@ -86,12 +80,7 @@ export interface ToolLine {
  */
 export function toolLine(note: ToolNote, live: boolean): ToolLine {
   const known = VERBS.get(note.name);
-  const [doing, done, failed, waiting] = known ?? [
-    'Running',
-    'Ran',
-    'Could not run',
-    'Waiting to run',
-  ];
+  const [doing, done, failed, soon] = known ?? ['Running', 'Ran', 'Could not run', 'About to run'];
   // A tool without words of its own is named as it is.
   const about = (known === undefined ? [note.name, note.target ?? ''] : [note.target ?? ''])
     .join(' ')
@@ -112,7 +101,7 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
   }
   if (note.state === undefined && live && note.draft === 'written') {
     // The model wrote the request whole, and it has not begun: others run first.
-    return { icon, label: say(waiting), running: false };
+    return { icon, label: say(soon), running: false };
   }
   if (note.state === undefined && live && note.lines !== undefined) {
     // The model still writes the request: how far the content of the file is.

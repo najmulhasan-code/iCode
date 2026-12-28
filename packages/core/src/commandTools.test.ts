@@ -963,6 +963,40 @@ describe('a command that waits for the person', () => {
     await client.end();
   });
 
+  it.each([
+    ['is asked about again once it ran well, without a reading', 0, 'npm publish', 2],
+    ['is read again after it failed', 1, 'npm publish', 3],
+    ['is read when it is another one', 0, 'npm publish --tag next', 3],
+  ])('that was asked for in the messages: %s', async (_, exitCode, second, times) => {
+    const { made, runs } = tool({ ended: 'exited', exitCode, output: '', truncated: false });
+    const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
+    const read: readonly ScriptedReply[] = times === 2 ? [] : [yes];
+    const done: ScriptedReply = { steps: [{ text: 'Done.' }] };
+    const model = createScriptedModel([wants('npm publish'), yes, wants(second), ...read, done]);
+    const client = connect(made, '', model);
+    const accept = (id: number, approval: string): void => {
+      client.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'chat/approve',
+        params: { approval, decision: 'accept' },
+      });
+    };
+    client.read(4, (await client.question()).approval);
+    accept(5, (await client.question(1)).approval);
+    client.read(6, (await client.question(2)).approval);
+
+    const last = await client.question(3);
+    expect(last.wanted).toBe(times === 3);
+    expect(model.asked).toHaveLength(times + 1);
+    // Told as started when it does run, and not while it was read.
+    expect(runs).toHaveLength(1);
+    const steps = client.steps().filter((one) => one.call === 0);
+    expect(steps.map((one) => one.step).slice(-3)).toEqual(['start', 'start', 'end']);
+    client.say(7, last.approval, '');
+    await client.end();
+  });
+
   it('goes to the person without a reading when the model says that they want to be asked', async () => {
     const { made, runs } = tool();
     const model = createScriptedModel([

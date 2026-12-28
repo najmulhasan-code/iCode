@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { type ReplyPart, withTool } from '../../src/panelProtocol';
 import { plainOutput, toolLine } from './toolWords';
 
 const read = { call: 0, name: 'read_file', target: 'src/a.ts' };
@@ -33,18 +34,18 @@ describe('the line of a tool request', () => {
     });
   });
 
-  it('says that a request written whole waits for its turn, and does not run', () => {
+  it('says that a request written whole is about to run, and not that it runs', () => {
     expect(
       toolLine(
         { call: 1, name: 'create_file', target: 'small.txt', lines: 1, draft: 'written' },
         true,
       ),
-    ).toEqual({ icon: 'new-file', label: 'Waiting to create small.txt', running: false });
+    ).toEqual({ icon: 'new-file', label: 'About to create small.txt', running: false });
     expect(
       toolLine({ call: 1, name: 'run_command', target: 'npm test', draft: 'written' }, true).label,
-    ).toBe('Waiting to run npm test');
+    ).toBe('About to run npm test');
     expect(toolLine({ call: 1, name: 'other', draft: 'written' }, true).label).toBe(
-      'Waiting to run other',
+      'About to run other',
     );
   });
 
@@ -162,6 +163,16 @@ describe('the line of a command', () => {
       label: 'Wants to run a command',
       running: false,
     });
+  });
+
+  it('is said to be about to run while it is read whether the person asked for it', () => {
+    const start = { call: 0, step: 'start', name: 'run_command', target: 'npm publish' } as const;
+    const label = (parts: readonly ReplyPart[]) =>
+      parts.map((part) => part.kind === 'tool' && toolLine(part, true).label);
+
+    const read = withTool(withTool([], start), { call: 0, step: 'soon', name: 'run_command' });
+    expect(label(read)).toEqual(['About to run npm publish']);
+    expect(label(withTool(read, start))).toEqual(['Running npm publish']);
   });
 
   it("does not say that it runs while the person's answer is read", () => {

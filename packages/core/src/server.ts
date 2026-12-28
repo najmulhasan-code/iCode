@@ -99,7 +99,7 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
-import { isPlainYes, readAnswer, readRequest } from './answerReader.js';
+import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
@@ -1299,6 +1299,23 @@ export async function serve(options: ServerOptions): Promise<void> {
     };
     /** The replies and results this turn added so far, which hold the answers of the person in it. */
     const steps: ChatMessage[] = [];
+    /** The commands of this turn for which the person's messages were read, by the key of their request. */
+    const readBefore = new Map<string, string>();
+    /** Tells a request as started once more: until now words of the person were read, and nothing was done. */
+    const startsNow = (asked: ApprovalRequest): void => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const target = targets.get(asked.key);
+      const params: ChatToolParams = {
+        requestId: request.id,
+        call: callOf(asked.key),
+        step: 'start',
+        name: asked.name,
+        ...(target === undefined ? {} : { target }),
+      };
+      void send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params });
+    };
     /**
      * Asks the person about a change, through the client, and waits for
      * the answer. A client that would not ask them about work they asked for
@@ -1374,26 +1391,42 @@ export async function serve(options: ServerOptions): Promise<void> {
           // A write that fails ends the connection, and with it this wait.
           void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
         });
-      // A command the model has them asked about is one they did not ask for as it stands.
-      const about =
+      const about: AboutToDo =
         command === undefined
           ? {
               file: change?.path ?? '',
-              change: change?.kind === 'create' ? ('new' as const) : ('edited' as const),
+              change: change?.kind === 'create' ? 'new' : 'edited',
+              removed: change?.removed ?? [],
+              added: change?.added ?? [],
             }
-          : { command: command.command, background: command.background === true };
+          : {
+              command: command.command,
+              folder: command.root,
+              background: command.background === true,
+            };
+      // A command the model has them asked about is one they did not ask for as it stands.
       const first = await askClient(asksFirst ? false : undefined);
       let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
       if (first === 'read' && !asksFirst) {
-        const meant = await readRequest(
-          model,
-          personsWords([...turn.whole, ...steps]),
-          'command' in about ? { ...about, folder: command?.root ?? '' } : about,
-          signal,
-          { log },
+        const line = command?.command.trim();
+        // They asked for it once, and it is done: a second time, such as
+        // to publish again, is for them to say. One that failed is tried again.
+        const done = [...readBefore].some(
+          ([key, before]) => before === line && facts.get(key)?.state === 'succeeded',
         );
+        if (line !== undefined) {
+          readBefore.set(asked.key, line);
+        }
+        const meant = done
+          ? 'other'
+          : await readRequest(model, personsWords([...turn.whole, ...steps]), about, signal, {
+              log,
+            });
         const second = await askClient(meant === 'yes');
         decision = second === 'read' ? { accept: false } : second;
+        if (decision.accept) {
+          startsNow(asked);
+        }
       }
       if (decision.accept || (decision.said ?? '').trim() === '') {
         return decision;
@@ -1419,18 +1452,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       if (meant !== 'yes' && !byItself) {
         return { accept: false, said, meant };
       }
-      if (!signal.aborted) {
-        // Told as started once more: until now their answer was read, and nothing was done.
-        const target = targets.get(asked.key);
-        const params: ChatToolParams = {
-          requestId: request.id,
-          call: callOf(asked.key),
-          step: 'start',
-          name: asked.name,
-          ...(target === undefined ? {} : { target }),
-        };
-        void send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params });
-      }
+      startsNow(asked);
       return { accept: true, said };
     };
     askLimits(model);
