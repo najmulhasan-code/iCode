@@ -618,7 +618,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const asked = items.find((item) => item.kind === 'tool' && item.call === call);
   if (asked?.kind === 'tool' && asked.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
-    const { question = COMMAND_QUESTION, command, background } = asked.command;
+    const { question = 'Waiting for your answer:', command, background } = asked.command;
     const words = [question, command].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
@@ -628,9 +628,6 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   }
   return items.some(waitsForAnswer) ? liveWords(items, '') : undefined;
 }
-
-/** What iCode asks before it runs a command the person must allow, when the model gave no words. */
-const COMMAND_QUESTION = 'Can I run this command?';
 
 /** What the person should know of a command that does not end with the reply. */
 const BACKGROUND_HINT =
@@ -1129,13 +1126,16 @@ function Command({ note }: { note: CommandNote }): ReactNode {
  * any words. The sentence is plain text on one line, and the box is drawn by
  * the page from the command that would run. Its icon is one that no text of
  * the model can draw, so a block of code in a reply never passes for it.
+ * The page adds no words of its own: without a sentence, the box stands alone.
  */
 function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
   return (
     <div className="command-question flex flex-col gap-1.5">
-      <p className="command-words" dir="auto">
-        <Pieces pieces={linePieces(note.question ?? COMMAND_QUESTION)} />
-      </p>
+      {note.question !== undefined && (
+        <p className="command-words" dir="auto">
+          <Pieces pieces={linePieces(note.question)} />
+        </p>
+      )}
       <div className="diff flex items-baseline">
         <Icon
           name="terminal"

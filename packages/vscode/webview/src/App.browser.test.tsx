@@ -246,12 +246,13 @@ describe('a stretch of work', () => {
       step: 'command',
       name: 'run_command',
       command: 'npm test',
+      question: 'Shall I run the tests?',
       waiting: true,
       always: false,
     });
 
     // The question shows in words, and what was done before it keeps its line.
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
     // The row does not take the words of the question.
     await expect
@@ -1737,8 +1738,23 @@ describe('a question about a command', () => {
   });
   const allowable = command({
     command: 'npm ci && npm test',
+    question: 'Shall I run the tests?',
     always: true,
     parts: ['npm ci', 'npm test'],
+  });
+
+  it('shows the command alone when the model gave no words, and makes up none', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'tool', id, ...command({ command: 'npm test', always: false }) });
+
+    await expect
+      .element(page.getByRole('group', { name: 'Command' }))
+      .toHaveTextContent('npm test');
+    expect(document.querySelector('.command-words')).toBeNull();
+    await expect
+      .element(page.getByRole('status').first())
+      .toHaveTextContent('Waiting for your answer: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {
@@ -1746,7 +1762,7 @@ describe('a question about a command', () => {
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -1766,7 +1782,7 @@ describe('a question about a command', () => {
     const { ask, store, posted, sends, box } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     const since = posted.length;
 
     await box.fill('yes');
@@ -1782,7 +1798,7 @@ describe('a question about a command', () => {
     // The extension took it: their words stand under the question, which no longer waits.
     store.receive({ type: 'tool', id, ...allowable, waiting: false, said: 'yes' });
     await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
   });
 
   it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
@@ -1844,7 +1860,7 @@ describe('a question about a command', () => {
     const status = page.getByRole('status').first();
     await expect.element(status).toHaveTextContent('iCode is working');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect.element(status).toHaveTextContent('Can I run this command? npm ci && npm test');
+    await expect.element(status).toHaveTextContent('Shall I run the tests? npm ci && npm test');
     store.receive({ type: 'tool', id, ...allowable, question: 'OK if I test it?' });
     await expect.element(status).toHaveTextContent('OK if I test it? npm ci && npm test');
 

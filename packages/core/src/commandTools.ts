@@ -436,7 +436,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           question: {
             type: 'string',
             description:
-              'What you say to the person in case they are asked first: one short sentence in your own words and in the language they write in, telling what you would like to do and why, and asking if it is fine. For example: I need the requests package to call the API, is it OK if I install it? Plain text. They see the exact command right under it, so do not repeat it. Give it with every command that does more than look.',
+              'What you say to the person in case they are asked first: one short sentence in your own words and in the language they write in, telling what you would like to do and why, and asking if it is fine. For example: I need the requests package to call the API, is it OK if I install it? Word it so that yes means run it and no means do not: never ask whether they mind, or whether to leave it. Plain text. They see the exact command right under it, so do not repeat it. Give it with every command that does more than look.',
           },
           timeout_seconds: {
             type: 'integer',
