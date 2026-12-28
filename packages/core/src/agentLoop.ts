@@ -86,7 +86,16 @@ export type ApprovalDecision =
    * refusal. `said` is what the person wrote in place of a yes, in their
    * own words: the model is told it as theirs.
    */
-  | { readonly accept: false; readonly why?: string; readonly said?: string };
+  | {
+      readonly accept: false;
+      readonly why?: string;
+      readonly said?: string;
+      /**
+       * Set when `said` answers a question about a command: whether it was
+       * read as a clear no, or as something else, such as a question.
+       */
+      readonly meant?: 'no' | 'other';
+    };
 
 /** One change that waits for the person. */
 export interface ApprovalRequest {
@@ -357,6 +366,10 @@ const NOBODY_TO_ASK =
   'Not applied: a change needs the approval of the person, and nobody can be asked here.';
 const NOT_ASKED = 'Not applied: the person could not be asked. Nothing was changed.';
 const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was changed.';
+const SAID_NO =
+  'Do not run it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
+const SAID_OTHER =
+  'That is no clear yes or no to this exact command. Answer what they ask, or do what they say. When the command is still needed after that, or in another form, ask for it with the tool again.';
 const BROKE_APPLYING =
   'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
@@ -455,6 +468,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   /** The bytes of the results that were added since those counts. */
   let since = 0;
   let failedSteps = 0;
+  /** Whether the person answered a question about a command with something else than yes or no in this step. */
+  let talked = false;
   const outcome = (end: TurnEnd): TurnOutcome => {
     // Whatever happened, what is given back can be sent to a model again.
     while (added.length > 0 && unpairedTools([...options.messages, ...added]) !== undefined) {
@@ -665,7 +680,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       if (isStopped()) {
         return outcome({ kind: 'stopped' });
       }
-      failedSteps = results.some((result) => !result.failed) ? 0 : failedSteps + 1;
+      // A step the person answered with a question or a wish is a talk with them, and no failure.
+      failedSteps = talked || results.some((result) => !result.failed) ? 0 : failedSteps + 1;
+      talked = false;
       if (failedSteps >= bounds.maxFailedSteps) {
         return outcome({ kind: 'bound', bound: 'failed-steps' });
       }
@@ -973,7 +990,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return;
       }
       // Only a plain yes is a yes.
-      const answer = decision as { accept?: unknown; why?: unknown; said?: unknown } | undefined;
+      const answer = decision as
+        { accept?: unknown; why?: unknown; said?: unknown; meant?: unknown } | undefined;
       if (answer?.accept !== true) {
         const why = typeof answer?.why === 'string' && answer.why !== '' ? answer.why : undefined;
         // In quotes, so that the model can tell the person's words from these.
@@ -981,6 +999,13 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           typeof answer?.said === 'string' && answer.said.trim() !== ''
             ? ` The person said: ${JSON.stringify(answer.said)}`
             : '';
+        if (said !== '' && (answer?.meant === 'no' || answer?.meant === 'other')) {
+          talked ||= answer.meant === 'other';
+          await (answer.meant === 'no'
+            ? settle(request, 'refused', `Not run.${said}. ${SAID_NO}`, 'refused')
+            : settle(request, 'refused', `Not run yet.${said}. ${SAID_OTHER}`, 'not yet'));
+          return;
+        }
         await settle(
           request,
           'refused',

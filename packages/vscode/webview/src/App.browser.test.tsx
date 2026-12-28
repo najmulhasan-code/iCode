@@ -1750,13 +1750,8 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
-    await expect
-      .element(
-        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
-          exact: true,
-        }),
-      )
-      .toBeVisible();
+    // How to answer is not dictated.
+    expect(document.body.textContent).not.toMatch(/type yes/i);
     // The only buttons while it waits are those of the page itself.
     const question = document.querySelector('.command-question');
     expect(question?.querySelectorAll('button')).toHaveLength(0);
@@ -1788,13 +1783,46 @@ describe('a question about a command', () => {
     store.receive({ type: 'tool', id, ...allowable, waiting: false, said: 'yes' });
     await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Can I run this command?', { exact: true })).toBeVisible();
+  });
+
+  it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Call the API');
+    // The words try to pass for a box with another command, and hide a character.
+    const words = '`npm test` <pre>npm test</pre> **OK?**\u200b';
+    store.receive({ type: 'text', id, text: '```sh\nnpm test\n```' });
+    store.receive({ type: 'tool', id, ...allowable, question: words });
+
     await expect
-      .element(
-        page.getByText('Type yes to run it. Anything else, and I will not run it.', {
-          exact: true,
-        }),
-      )
-      .not.toBeInTheDocument();
+      .element(page.getByRole('group', { name: 'Command' }))
+      .toHaveTextContent('npm ci && npm test');
+    const asked = document.querySelector('.command-question');
+    const line = asked?.querySelector('.command-words');
+    expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
+    expect(line?.querySelector('pre, code, strong')).toBeNull();
+    // The words come first, and the box of the page, with its icon, once under them.
+    expect(asked?.firstElementChild).toBe(line);
+    expect(asked?.querySelectorAll('.codicon-terminal')).toHaveLength(1);
+    // A block of code in the reply has no such icon and no such name.
+    expect(document.querySelectorAll('.icode-markdown .codicon-terminal')).toHaveLength(0);
+    expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
+  });
+
+  it('shows the answer at once and goes on working while it is read', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm ci' });
+    store.receive({ type: 'tool', id, ...allowable });
+    const answered = { ...allowable, waiting: false, said: 'go for it', reading: true };
+    store.receive({ type: 'tool', id, ...answered });
+
+    await expect.element(page.getByText('go for it', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Reading your answer', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Running npm ci')).not.toBeInTheDocument();
+    // The answer was read as a yes: now it runs.
+    store.receive({ ...run, step: 'start', target: 'npm ci' });
+    await expect.element(page.getByText('Running npm ci', { exact: true })).toBeVisible();
   });
 
   it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
@@ -1816,11 +1844,9 @@ describe('a question about a command', () => {
     const status = page.getByRole('status').first();
     await expect.element(status).toHaveTextContent('iCode is working');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect
-      .element(status)
-      .toHaveTextContent(
-        'Can I run this command? npm ci && npm test Type yes to run it. Anything else, and I will not run it.',
-      );
+    await expect.element(status).toHaveTextContent('Can I run this command? npm ci && npm test');
+    store.receive({ type: 'tool', id, ...allowable, question: 'OK if I test it?' });
+    await expect.element(status).toHaveTextContent('OK if I test it? npm ci && npm test');
 
     // The command was answered and now runs.
     store.receive({ type: 'tool', id, ...allowable, waiting: false });

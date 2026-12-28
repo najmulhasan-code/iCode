@@ -3451,7 +3451,28 @@ describe('a command the model wants to run', () => {
     say(context, 'yes, but with pnpm');
 
     expect(await answered).toEqual({ said: 'yes, but with pnpm' });
-    expect(steps(context).at(-1)).toMatchObject({ waiting: false, said: 'yes, but with pnpm' });
+    // Their words show at once, and the command is not said to run while they are read.
+    expect(steps(context).at(-1)).toMatchObject({
+      waiting: false,
+      said: 'yes, but with pnpm',
+      reading: true,
+    });
+  });
+
+  it('is asked about with the words of the model, when it gave some', async () => {
+    const context = await setup();
+    const asked = question();
+    const words = 'I want to see if the tests pass. OK to run them?';
+    const answered = begin(context).command({
+      ...asked,
+      command: { ...asked.command, question: words },
+    });
+    await settle();
+    say(context, 'yes');
+    await answered;
+
+    expect(steps(context).map((step) => step.question)).toEqual([words, words]);
+    expect(steps(context).at(-1)).not.toHaveProperty('reading');
   });
 
   it("runs without a question when it is on the person's list", async () => {

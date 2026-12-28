@@ -13,8 +13,10 @@ export interface CommandQuestion {
 }
 
 /**
- * The messages that are a yes to a command. Nothing else the person writes
- * is one: a yes with more words behind it may hold a condition.
+ * The messages that are a yes to a command at once. They are a shortcut, so
+ * that an ordinary yes needs no request to the model. Anything else is
+ * passed on, and the engine has it read: a yes with more words behind it may
+ * hold a condition.
  */
 export const YES_WORDS: readonly string[] = [
   'yes',
@@ -39,8 +41,9 @@ export function isYes(text: string): boolean {
 }
 
 /**
- * What the engine is answered about a command. With `said`, the command is
- * not run, and the model is told what the person wrote in place of a yes.
+ * What the engine is answered about a command. With `said`, it is not
+ * accepted here: the engine reads the person's words, and runs the command
+ * only when they clearly agree to it.
  */
 export type CommandDecision = 'accept' | 'refuse' | { readonly said: string };
 
@@ -142,8 +145,8 @@ export interface CommandDecisionDependencies {
   readonly unasked: () => boolean;
   /**
    * Asks the person about a command. `answer` is called with what they
-   * said: `{ typed }` with the message they wrote, which is a yes only when
-   * it is a plain one. Anything else said that is none of the answers
+   * said: `{ typed }` with the message they wrote, which is a yes here only
+   * when it is a plain one. Anything else said that is none of the answers
    * counts as a refusal. Returns the way to take the question away from
    * them, which is called at most once, when the turn ended before they
    * answered. Only the first answer to a question counts. One command is
@@ -247,7 +250,7 @@ export class TurnCommandDecisions {
         }
         open = false;
         this.#waiting.delete(end);
-        // Only a plain yes is a yes.
+        // Only a plain yes is a yes here. Other words are the engine's to read.
         const typed = typedOf(answer);
         if (typed !== undefined) {
           resolve(isYes(typed) ? 'accept' : { said: typed });

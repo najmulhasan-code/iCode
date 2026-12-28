@@ -458,6 +458,12 @@ body {
   margin: 0;
 }
 
+/* What the model asks with: its direction never reaches the command under it. */
+.command-words {
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
 /* The last lines of a running command: quiet, one line each, no box. */
 .live-output {
   margin: 0 0 0 18px;

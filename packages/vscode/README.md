@@ -45,9 +45,11 @@ The button under the message box sets how much iCode asks.
 | Known everyday commands, such as tests, builds, `git add` and `git commit`       | Asked about                     | Run                                                                                                                           |
 | Installs, commands left running, and commands that are risky or unknown to iCode | Asked about                     | Asked about                                                                                                                   |
 
-A question appears in the chat with the exact command. Type `yes`, or another
-plain yes such as `ok`, to run it. Anything else refuses it, and iCode reads
-what you wrote.
+iCode asks in the chat, with the exact command in a box under the question.
+Answer in your own words. The model you use reads your answer, and only a clear
+yes runs the command, as shown. You can also say no, ask what the command does,
+or say what to do instead. When iCode is not sure you agreed, it does not run
+the command. A plain `yes` or `ok` runs it at once.
 
 **The limits of Auto.** iCode decides by reading the words of a command. That
 helps against accidents. It is no security barrier: a project's own scripts can

@@ -1845,6 +1845,25 @@ describe('a change the person approves first', () => {
     expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'failed-steps' });
     expect(edit.log).toEqual(['prepared', 'prepared', 'prepared']);
   });
+
+  it.each([
+    // A talk about a command is no row of failures. A model that goes on after a no is.
+    ['other', { kind: 'reply', reason: 'end' }],
+    ['no', { kind: 'bound', bound: 'failed-steps' }],
+  ] as const)('goes on or ends after answers in words that mean %s', async (meant, end) => {
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+
+    const { outcome } = await turn(
+      [asking, asking, asking, { steps: [{ text: 'Done.' }] }],
+      [editing()],
+      {
+        approve: answering({ accept: false, said: 'what is it for?', meant }),
+        bounds: { maxFailedSteps: 3 },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual(end);
+  });
 });
 
 describe('the hooks of a turn', () => {

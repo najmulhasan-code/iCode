@@ -479,6 +479,9 @@ export interface ChatApprovalParams {
 /** The most characters a command line may have. */
 export const MAX_COMMAND_CHARS = 8000;
 
+/** The most characters of the sentence the model asks about a command with. */
+export const MAX_COMMAND_QUESTION = 300;
+
 /**
  * A command the model wants to run, as the person is shown it. `command`
  * is the whole command line, and `root` the folder it runs in.
@@ -508,6 +511,12 @@ export interface ProposedCommand {
    * it without a question. Never set with `background`.
    */
   readonly ordinary?: true;
+  /**
+   * What the model says to the person when they are asked: one line, in its
+   * own words. They are only its words: a client shows them as plain text,
+   * apart from the command, and always shows the command itself as well.
+   */
+  readonly question?: string;
 }
 
 /**
@@ -550,9 +559,11 @@ export interface ChatApproveParams {
   readonly approval: string;
   readonly decision: ApprovalAnswer;
   /**
-   * What the person wrote in place of a yes, in their own words. The core
-   * tells it to the model with the refusal. A core that does not know it
-   * leaves it out.
+   * What the person wrote, in their own words, when the client did not take
+   * it as a yes by itself. Only with `refuse`. About a change, the core tells
+   * it to the model with the refusal. About a command, the core first has it
+   * read: words that clearly agree to exactly this command run it, once, and
+   * any others go to the model. A core that does not know this field refuses.
    */
   readonly said?: string;
 }
@@ -887,7 +898,12 @@ export function isProposedCommand(value: unknown): value is ProposedCommand {
         value.toAllow.every(isCommandPart))) &&
     (value.background === undefined ||
       (value.background === true && value.toAllow === undefined)) &&
-    (value.ordinary === undefined || (value.ordinary === true && value.background === undefined))
+    (value.ordinary === undefined || (value.ordinary === true && value.background === undefined)) &&
+    (value.question === undefined ||
+      (typeof value.question === 'string' &&
+        value.question.trim() !== '' &&
+        value.question.length <= MAX_COMMAND_QUESTION &&
+        !/[\r\n\0\u2028\u2029]/.test(value.question)))
   );
 }
 
@@ -906,6 +922,7 @@ export function wholeCommand(value: unknown): ProposedCommand | undefined {
     ...(value.toAllow === undefined ? {} : { toAllow: value.toAllow.map((part) => [...part]) }),
     ...(value.background === true ? { background: true } : {}),
     ...(value.ordinary === true ? { ordinary: true } : {}),
+    ...(value.question === undefined ? {} : { question: value.question }),
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedCommand(command) ? command : undefined;
