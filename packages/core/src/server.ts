@@ -99,14 +99,14 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
-import { isPlainYes, readAnswer } from './answerReader.js';
+import { isPlainYes, readAnswer, readRequest } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { leadFor } from './shortening.js';
-import { Conversation } from './conversation.js';
+import { Conversation, personsWords } from './conversation.js';
 import {
   INTERNAL_FAILURE,
   type RequestDescription,
@@ -506,7 +506,7 @@ export async function serve(options: ServerOptions): Promise<void> {
    * under. A name is taken out the moment its wait ends, whatever ended it,
    * so an answer that comes after finds nothing.
    */
-  const waiting = new Map<string, (decision: ApprovalDecision) => void>();
+  const waiting = new Map<string, (decision: ApprovalDecision | 'read') => void>();
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
@@ -1297,11 +1297,15 @@ export async function serve(options: ServerOptions): Promise<void> {
         }
       }
     };
+    /** The replies and results this turn added so far, which hold the answers of the person in it. */
+    const steps: ChatMessage[] = [];
     /**
      * Asks the person about a change, through the client, and waits for
-     * the answer. The wait ends as a refusal when the request is stopped,
-     * which a connection that fails does to every request. An answer about a
-     * command in the person's own words is read before it counts.
+     * the answer. A client that would not ask them about work they asked for
+     * has their messages read first, and is asked again. The wait ends as a
+     * refusal when the request is stopped, which a connection that fails does
+     * to every request. An answer in the person's own words is read before it
+     * counts.
      */
     const approve = async (
       asked: ApprovalRequest,
@@ -1311,9 +1315,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       // what the person is shown, whatever the tool does with its own value.
       let change: ProposedChange | undefined;
       let command: ProposedCommand | undefined;
+      /** Whether the model says that the person wants to be asked first. */
+      let asksFirst = false;
       try {
         change = wholeChange(asked.ask);
         command = change === undefined ? wholeCommand(asked.ask) : undefined;
+        asksFirst = (asked.ask as { askFirst?: unknown }).askFirst === true;
       } catch {
         // A value that breaks while it is read is no change.
       }
@@ -1332,64 +1339,88 @@ export async function serve(options: ServerOptions): Promise<void> {
         log('a change could not be shown, and was not made');
         return { accept: false, why: 'the change could not be shown to the person' };
       }
-      const decision = await new Promise<ApprovalDecision>((resolve) => {
-        let approval = randomBytes(16).toString('hex');
-        while (waiting.has(approval)) {
-          approval = randomBytes(16).toString('hex');
-        }
-        const stop = (): void => {
-          done({ accept: false });
-        };
-        const done = (decision: ApprovalDecision): void => {
-          // Once, and the name is gone in the same step.
-          if (waiting.get(approval) !== done) {
+      const askClient = (wanted?: boolean): Promise<ApprovalDecision | 'read'> =>
+        new Promise((resolve) => {
+          let approval = randomBytes(16).toString('hex');
+          while (waiting.has(approval)) {
+            approval = randomBytes(16).toString('hex');
+          }
+          const stop = (): void => {
+            done({ accept: false });
+          };
+          const done = (decision: ApprovalDecision | 'read'): void => {
+            // Once, and the name is gone in the same step.
+            if (waiting.get(approval) !== done) {
+              return;
+            }
+            waiting.delete(approval);
+            signal.removeEventListener('abort', stop);
+            resolve(decision);
+          };
+          waiting.set(approval, done);
+          signal.addEventListener('abort', stop, { once: true });
+          if (signal.aborted) {
+            stop();
             return;
           }
-          waiting.delete(approval);
-          signal.removeEventListener('abort', stop);
-          resolve(decision);
-        };
-        waiting.set(approval, done);
-        signal.addEventListener('abort', stop, { once: true });
-        if (signal.aborted) {
-          stop();
-          return;
-        }
-        const params: ChatApprovalParams | ChatCommandApprovalParams = {
-          requestId: request.id,
-          call: callOf(asked.key),
-          approval,
-          name: asked.name,
-          ...shown,
-        };
-        // A write that fails ends the connection, and with it this wait.
-        void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
-      });
-      if (command === undefined || decision.accept || (decision.said ?? '').trim() === '') {
+          const params: ChatApprovalParams | ChatCommandApprovalParams = {
+            requestId: request.id,
+            call: callOf(asked.key),
+            approval,
+            name: asked.name,
+            ...shown,
+            ...(wanted === undefined ? {} : { wanted }),
+          };
+          // A write that fails ends the connection, and with it this wait.
+          void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
+        });
+      // A command the model has them asked about is one they did not ask for as it stands.
+      const about =
+        command === undefined
+          ? {
+              file: change?.path ?? '',
+              change: change?.kind === 'create' ? ('new' as const) : ('edited' as const),
+            }
+          : { command: command.command, background: command.background === true };
+      const first = await askClient(asksFirst ? false : undefined);
+      let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
+      if (first === 'read' && !asksFirst) {
+        const meant = await readRequest(
+          model,
+          personsWords([...turn.whole, ...steps]),
+          'command' in about ? { ...about, folder: command?.root ?? '' } : about,
+          signal,
+          { log },
+        );
+        const second = await askClient(meant === 'yes');
+        decision = second === 'read' ? { accept: false } : second;
+      }
+      if (decision.accept || (decision.said ?? '').trim() === '') {
         return decision;
       }
-      // The person answered about a command with a message: the model of this
-      // turn reads whether they agree to run exactly what they saw.
+      // The person answered with a message: the model of this turn reads
+      // whether they agree to exactly what they saw.
       const { said = '' } = decision;
-      const { question } = command;
+      const question = command?.question;
       const meant = await readAnswer(
         model,
         {
           ...(question === undefined ? {} : { question }),
-          command: command.command,
-          background: command.background === true,
+          ...about,
           said,
         },
         signal,
         { log },
       );
-      // Where nothing could read it, a plain yes to a question counts by itself.
-      const byItself = meant === 'unread' && question !== undefined && isPlainYes(said);
+      // Where nothing could read it, a plain yes counts by itself: to a
+      // question, or to a change, which is shown whole and asks nothing else.
+      const byItself =
+        meant === 'unread' && (question !== undefined || change !== undefined) && isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
         return { accept: false, said, meant };
       }
       if (!signal.aborted) {
-        // Told as started once more: until now their answer was read, and nothing ran.
+        // Told as started once more: until now their answer was read, and nothing was done.
         const target = targets.get(asked.key);
         const params: ChatToolParams = {
           requestId: request.id,
@@ -1519,38 +1550,38 @@ export async function serve(options: ServerOptions): Promise<void> {
           : { notesAfter: (requests, results) => nested.after(requests, results) }),
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
-        ...(saver === undefined
-          ? {}
-          : {
-              onMessage: (message: ChatMessage) => {
-                const results = message.parts.flatMap((part) =>
-                  part.kind === 'tool-result' ? [part.result.requestKey] : [],
-                );
-                const tools = results.flatMap((key) => {
-                  const fact = facts.get(key);
-                  return fact === undefined ? [] : [fact];
-                });
-                // A reply is saved with its own thinking: the blocks of its step.
-                const thought =
-                  message.role === 'assistant'
-                    ? [...blocks.entries()]
-                        .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
-                        .map(([, block]) => ({
-                          summary: block.summary,
-                          elapsedMs: block.elapsedMs ?? since(block.from),
-                        }))
-                    : [];
-                return saver.step(
-                  message,
-                  {
-                    ...(tools.length === 0 ? {} : { tools }),
-                    ...(thought.length === 0 ? {} : { thinking: thought }),
-                  },
-                  conversation.memory,
-                );
-              },
-              beforeChange: () => saver.held(),
-            }),
+        onMessage: (message: ChatMessage) => {
+          steps.push(message);
+          if (saver === undefined) {
+            return undefined;
+          }
+          const results = message.parts.flatMap((part) =>
+            part.kind === 'tool-result' ? [part.result.requestKey] : [],
+          );
+          const tools = results.flatMap((key) => {
+            const fact = facts.get(key);
+            return fact === undefined ? [] : [fact];
+          });
+          // A reply is saved with its own thinking: the blocks of its step.
+          const thought =
+            message.role === 'assistant'
+              ? [...blocks.entries()]
+                  .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
+                  .map(([, block]) => ({
+                    summary: block.summary,
+                    elapsedMs: block.elapsedMs ?? since(block.from),
+                  }))
+              : [];
+          return saver.step(
+            message,
+            {
+              ...(tools.length === 0 ? {} : { tools }),
+              ...(thought.length === 0 ? {} : { thinking: thought }),
+            },
+            conversation.memory,
+          );
+        },
+        ...(saver === undefined ? {} : { beforeChange: () => saver.held() }),
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
@@ -2034,15 +2065,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { decision, said } = request.params;
     done(
-      decision === 'accept'
-        ? { accept: true }
-        : decision === 'unsaved'
-          ? {
-              accept: false,
-              why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
-            }
-          : // What the person wrote goes on with it. About a command, it is read first.
-            { accept: false, ...(said === undefined ? {} : { said }) },
+      decision === 'read'
+        ? 'read'
+        : decision === 'accept'
+          ? { accept: true }
+          : decision === 'unsaved'
+            ? {
+                accept: false,
+                why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
+              }
+            : // What the person wrote goes on with it. About a command, it is read first.
+              { accept: false, ...(said === undefined ? {} : { said }) },
     );
     void reply(request.id, {});
   };

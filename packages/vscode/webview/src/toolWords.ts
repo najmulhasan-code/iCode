@@ -102,7 +102,11 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     // Nothing runs while the person is asked.
     return { icon, label: 'Wants to run a command', running: false };
   }
-  if (note.state === undefined && live && note.command?.reading === true) {
+  if (
+    note.state === undefined &&
+    live &&
+    (note.command?.reading ?? note.change?.reading) === true
+  ) {
     // Not said to run: that depends on what the person's words are read as.
     return { icon, label: 'Reading your answer', running: true };
   }

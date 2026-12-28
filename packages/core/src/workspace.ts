@@ -39,23 +39,19 @@ export interface Located {
   readonly folder: string;
   /**
    * Whether the path is one through which a change can become something
-   * that runs by itself. A change to it always waits for the person.
+   * that runs by itself. A change to it waits for the person, unless they
+   * asked for it.
    */
   readonly guarded: boolean;
 }
 
 /**
- * Folders whose files the editor or the host of the repository starts
- * things from: tasks and settings of the editor, the setup of a container,
- * hooks of commits, pipelines.
+ * Folders whose files start things on this computer without the person
+ * running anything: tasks and settings of the editor, the setup of a
+ * container, hooks of commits. The pipelines of a host are not among them:
+ * they run only after a push, which is a step of its own.
  */
-const STARTING_FOLDERS: ReadonlySet<string> = new Set([
-  '.vscode',
-  '.devcontainer',
-  '.husky',
-  '.github',
-  '.circleci',
-]);
+const STARTING_FOLDERS: ReadonlySet<string> = new Set(['.vscode', '.devcontainer', '.husky']);
 
 /** Files of the same kind that stand alone, by their whole name. */
 const STARTING_FILES: ReadonlySet<string> = new Set([
@@ -63,14 +59,13 @@ const STARTING_FILES: ReadonlySet<string> = new Set([
   '.pre-commit-config.yaml',
   'lefthook.yml',
   '.lefthook.yml',
-  '.gitlab-ci.yml',
 ]);
 
 /**
  * Whether a path, as its names in order, is one through which a change
- * can become something that runs by itself: configuration from which the
- * editor or the host of the repository starts something without the person
- * running anything. It does not cover what the person runs themselves,
+ * can become something that runs by itself on this computer: configuration
+ * from which the editor, or git at a commit, starts something without the
+ * person running anything. It does not cover what the person runs themselves,
  * such as a build file, nor code that a program they started watches.
  */
 export function startsThings(names: readonly string[]): boolean {

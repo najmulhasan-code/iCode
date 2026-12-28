@@ -175,7 +175,7 @@ describe('the live line of a stretch at work', () => {
   it('says what a waiting request wants, and falls back to the words it is given', () => {
     const asking = running(0, 'create_file', {
       target: 'docs/cover-letter.html',
-      change: { change: { path: 'docs/cover-letter.html' } as never, waiting: true, must: false },
+      change: { change: { path: 'docs/cover-letter.html' } as never, waiting: true },
     });
 
     expect(liveWords(items([asking]), 'Working')).toBe('Wants to create cover-letter.html');

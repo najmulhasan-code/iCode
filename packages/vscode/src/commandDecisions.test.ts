@@ -164,10 +164,11 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(0);
 
     // Not one the engine did not mark, and not one that keeps running.
-    const plain = made.decide(question([['npm', 'install']]));
+    const plain = made.decide({ ...question([['npm', 'install']]), wanted: false });
     const running = ordinary(undefined);
     const kept = made.decide({
       ...running,
+      wanted: false,
       command: { ...running.command, background: true as const },
     });
     shown[0]?.answer('refuse');
@@ -176,6 +177,31 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(2);
     shown[1]?.answer('refuse');
     expect(await kept).toBe('refuse');
+  });
+
+  it('have it read whether the person asked for it before they are asked, while work goes on unasked', async () => {
+    const { made, shown } = decisions([], true);
+    const asked = question(undefined);
+
+    expect(await made.decide(asked)).toBe('read');
+    expect(await made.decide({ ...asked, wanted: true })).toBe('accept');
+    expect(shown).toEqual([]);
+
+    const waiting = made.decide({ ...asked, wanted: false });
+    expect(shown).toHaveLength(1);
+    shown[0]?.answer({ typed: 'no' });
+    expect(await waiting).toEqual({ said: 'no' });
+  });
+
+  it('ask the person all the same when they want to be asked, whatever was read', async () => {
+    const { made, shown } = decisions([], false);
+
+    const first = made.decide(question(undefined));
+    const second = made.decide({ ...question(undefined), wanted: true });
+    expect(shown).toHaveLength(1);
+    made.end();
+    expect(await first).toBe('refuse');
+    expect(await second).toBe('refuse');
   });
 
   it('pass on every message the person wrote, also a plain yes', async () => {

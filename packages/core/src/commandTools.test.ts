@@ -95,6 +95,23 @@ describe('the tool that runs a command', () => {
     );
   });
 
+  it('names nothing that would let a command run unasked when the person wants to be asked first', async () => {
+    const { made } = tool();
+
+    expect((await proposal(made, { command: 'npm test', ask_first: true })).ask).toEqual({
+      kind: 'command',
+      command: 'npm test',
+      root: '/work',
+      askFirst: true,
+    });
+    // It can only add a question.
+    const plain = (await proposal(made, { command: 'npm test' })).ask;
+    for (const ask_first of [false, null]) {
+      expect((await proposal(made, { command: 'npm test', ask_first })).ask).toEqual(plain);
+    }
+    expect(made.check?.({ command: 'ls', ask_first: 'yes' })).toContain('ask_first must be');
+  });
+
   it('names nothing to allow for a command that only looks, and leaves the list out for one that can never be allowed for good', async () => {
     const { made } = tool();
 
@@ -688,7 +705,8 @@ function connect(
       const asked = () =>
         received.filter((one) => 'method' in one && one.method === 'chat/approval');
       await until(() => asked().length > number);
-      return (asked()[number] as unknown as { params: { approval: string } }).params;
+      return (asked()[number] as unknown as { params: { approval: string; wanted?: boolean } })
+        .params;
     },
     /** The person answers with a message, which the core has read. */
     say: (id: number, approval: string, said: string) => {
@@ -698,6 +716,10 @@ function connect(
         method: 'chat/approve',
         params: { approval, decision: 'refuse', said },
       });
+    },
+    /** The client has the core read whether the person asked for it. */
+    read: (id: number, approval: string) => {
+      send({ jsonrpc: '2.0', id, method: 'chat/approve', params: { approval, decision: 'read' } });
     },
     ended: () => until((one) => isResponse(one) && one.id === 3),
     toolEnd: async () => {
@@ -881,6 +903,84 @@ describe('a command that waits for the person', () => {
     await client.end();
   });
 
+  it.each([
+    ['yes', true],
+    ['no', false],
+    ['other', false],
+    [undefined, false],
+  ])(
+    'is asked about once more when the client has the request of the person read as %s',
+    async (word, wanted) => {
+      const { made, runs } = tool();
+      const model = createScriptedModel([
+        wants('rm old.txt'),
+        word === undefined ? { steps: [], fail: new Error('gone') } : { steps: [{ text: word }] },
+        { steps: [{ text: 'Done.' }] },
+      ]);
+      const client = connect(made, '', model);
+
+      const first = await client.question();
+      expect(first).not.toHaveProperty('wanted');
+      client.read(4, first.approval);
+      const second = await client.question(1);
+      expect(second.wanted).toBe(wanted);
+      expect(isChatCommandApprovalParams(second)).toBe(true);
+      const read = model.asked[1]?.messages[0]?.parts[0];
+      expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toEqual({
+        messages: [{ text: 'Go.' }],
+        command: 'rm old.txt',
+        folder: '/work',
+        keeps_running: false,
+      });
+      // What was read runs nothing by itself, and is read once.
+      expect(runs).toEqual([]);
+      client.read(5, second.approval);
+      await client.ended();
+      expect(runs).toEqual([]);
+      await client.end();
+    },
+  );
+
+  it('is read with what the person answered earlier in the turn', async () => {
+    const { made } = tool();
+    const model = createScriptedModel([
+      wants('git push'),
+      { steps: [{ text: 'no' }] },
+      wants('git push --tags'),
+      { steps: [{ text: 'no' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    const client = connect(made, '', model);
+    client.say(4, (await client.question()).approval, 'do not push yet');
+    client.read(5, (await client.question(1)).approval);
+    const last = await client.question(2);
+
+    const read = model.asked[3]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
+      messages: [{ text: 'Go.' }, { text: 'do not push yet', answer: true }],
+    });
+    client.say(6, last.approval, 'no');
+    await client.end();
+  });
+
+  it('goes to the person without a reading when the model says that they want to be asked', async () => {
+    const { made, runs } = tool();
+    const model = createScriptedModel([
+      { steps: [{ tool: 'run_command', input: { command: 'npm test', ask_first: true } }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    const client = connect(made, '', model);
+
+    const question = await client.question();
+    expect(question).toMatchObject({ mustAsk: true, wanted: false });
+    client.read(4, question.approval);
+    await client.ended();
+
+    expect(runs).toEqual([]);
+    expect(model.asked).toHaveLength(2);
+    await client.end();
+  });
+
   it('has a plain yes read with its question, and does not run when that means something else', async () => {
     const { made, runs } = tool();
     const question = 'Shall I leave the old data alone?';
@@ -925,14 +1025,14 @@ describe('a command that waits for the person', () => {
     expect(runs).toHaveLength(times);
     if (times === 0) {
       expect(client.result()?.content).toBe(
-        `Not run yet. The person said: "${said}". Their answer could not be read, so it is not known what they decided. Ask with the tool again when the command is still needed, and tell them in the question that a plain "yes" works.`,
+        `Not run yet. The person said: "${said}". Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.`,
       );
     }
     await client.end();
   });
 
   it.each([
-    ['a no', 'no', 'nah', 'Not run. The person said: "nah". Do not run it', 'refused'],
+    ['a no', 'no', 'nah', 'Not run. The person said: "nah". Do not do it', 'refused'],
     [
       'a condition',
       'other',

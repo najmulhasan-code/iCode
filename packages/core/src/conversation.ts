@@ -1,3 +1,4 @@
+import type { PersonsMessage } from './answerReader.js';
 import { type ChatMessage, type MessagePart, messageText } from './model.js';
 import { bytesOf } from './shortening.js';
 
@@ -53,10 +54,40 @@ function sentMessages(
   return [{ role: 'user', parts: [...parts, ...rest] }, ...messages.slice(at + 1)];
 }
 
+/**
+ * What the person wrote in the messages of a conversation, in order. Their
+ * own messages: the last text of one that is no note of iCode's own, as
+ * `userMessage` puts it. And what they answered when they were asked about a
+ * tool request, unless it was a yes: that was for this one request alone,
+ * and could pass for a yes to the next.
+ */
+export function personsWords(messages: readonly ChatMessage[]): readonly PersonsMessage[] {
+  return messages.flatMap((message) => {
+    if (message.role !== 'user') {
+      return [];
+    }
+    const answers = message.parts.flatMap((part) =>
+      part.kind === 'tool-result' && part.result.said !== undefined && part.result.agreed !== true
+        ? [{ text: part.result.said, answer: true as const }]
+        : [],
+    );
+    const last = message.parts.at(-1);
+    return last?.kind === 'text' && last.note !== true
+      ? [...answers, { text: last.text }]
+      : answers;
+  });
+}
+
 /** One turn in progress: a message from the user that is waiting for its reply. */
 export interface Turn {
   /** What to send to the model: the kept turns, as far as they were not shortened, and this message. */
   readonly messages: readonly ChatMessage[];
+  /**
+   * All kept turns and this message, however short the conversation was made
+   * for the model. What the person wrote is looked for in these: the text
+   * that stands in place of earlier messages is not theirs.
+   */
+  readonly whole: readonly ChatMessage[];
   /**
    * Makes the conversation shorter for the model, up to the last of the
    * messages the turn added until now, or up to the person's message when it
@@ -215,6 +246,7 @@ export class Conversation {
     };
     const turn: Turn = {
       messages: sentMessages([...kept, user], this.#shortening),
+      whole: [...kept, user],
       shorten: (added, lead) => {
         const all = [...kept, user, ...added];
         const at = all.length - 1;

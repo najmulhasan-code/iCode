@@ -94,8 +94,7 @@ export type ApprovalDecision =
       readonly why?: string;
       readonly said?: string;
       /**
-       * Set when `said` answers a question about a command: whether it was
-       * read as a clear no, or as something else, such as a question, or
+       * Set when `said` was read as an answer: whether it was read as a clear no, or as something else, such as a question, or
        * could not be read.
        */
       readonly meant?: 'no' | 'other' | 'unread';
@@ -380,13 +379,13 @@ const NOBODY_TO_ASK =
 const NOT_ASKED = 'Not applied: the person could not be asked. Nothing was changed.';
 const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was changed.';
 const SAID_NO =
-  'Do not run it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
+  'Do not do it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
 const SAID_OTHER =
-  'That is no clear yes or no to this exact command. Answer what they ask, or do what they say. When the command is still needed after that, or in another form, ask for it with the tool again, with a question to which yes means run it.';
+  'That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.';
 const SAID_UNREAD =
-  'Their answer could not be read, so it is not known what they decided. Ask with the tool again when the command is still needed, and tell them in the question that a plain "yes" works.';
+  'Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.';
 const ANSWERED_FIRST =
-  'Not run: the person answered an earlier command first. Ask again if it is still needed.';
+  'Not done: the person answered an earlier question first. Ask again if it is still needed.';
 const BROKE_APPLYING =
   'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
@@ -474,7 +473,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   /** One message alone holds nothing that could go. */
   const canShorten = (): boolean => !staysLong && sent().length > 1;
   let failedSteps = 0;
-  /** Whether the person answered a question about a command with neither yes nor no in this step. */
+  /** Whether the person answered a question with neither yes nor no in this step. */
   let talked = false;
   const outcome = (end: TurnEnd): TurnOutcome => {
     // Whatever happened, what is given back can be sent to a model again.
@@ -741,6 +740,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       string,
       { state: InvocationState; content: string; delivered?: () => void }
     >();
+    /** What the person answered about a request, for its result. */
+    const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
@@ -965,7 +966,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         got.delivered,
         got.output,
       );
-    /** Whether the person answered a command of this step with anything but a yes. In an object: it is set from a function. */
+    /** Whether the person answered a question of this step with anything but a yes. In an object: it is set from a function. */
     const answered = { first: false };
     /**
      * A change the person approves first: worked out, shown, and made only
@@ -1034,6 +1035,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // Only exactly true is a yes.
       const answer = decision as
         { accept?: unknown; why?: unknown; said?: unknown; meant?: unknown } | undefined;
+      if (typeof answer?.said === 'string' && answer.said.trim() !== '') {
+        answers.set(request.key, {
+          said: answer.said,
+          ...(answer.accept === true ? { agreed: true } : {}),
+        });
+      }
       if (answer?.accept !== true) {
         const why = typeof answer?.why === 'string' && answer.why !== '' ? answer.why : undefined;
         // In quotes, so that the model can tell the person's words from these.
@@ -1049,7 +1056,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             meant === 'no'
               ? ['refused', SAID_NO]
               : ['not yet', meant === 'other' ? SAID_OTHER : SAID_UNREAD];
-          const not = meant === 'no' ? 'Not run' : 'Not run yet';
+          const isCommand = (proposal.ask as { kind?: unknown } | undefined)?.kind === 'command';
+          const not = `${isCommand ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
           await settle(request, 'refused', `${not}.${said}. ${then}`, short);
           return;
         }
@@ -1201,7 +1209,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           // The result is given all the same.
         }
       }
-      return { requestKey: request.key, content: given, failed: state !== 'succeeded' };
+      return {
+        requestKey: request.key,
+        content: given,
+        failed: state !== 'succeeded',
+        ...answers.get(request.key),
+      };
     });
   }
 }

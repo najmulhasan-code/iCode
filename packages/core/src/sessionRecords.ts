@@ -550,9 +550,22 @@ function readPart(value: unknown): MessagePart | string {
     ) {
       return 'a tool result does not say what it answers, what it holds and whether it failed';
     }
+    const { said, agreed } = result;
+    if (
+      (said !== undefined && typeof said !== 'string') ||
+      (agreed !== undefined && (agreed !== true || said === undefined))
+    ) {
+      return 'what the person said about a tool request is no text';
+    }
     return {
       kind: 'tool-result',
-      result: { requestKey: result.requestKey, content: result.content, failed: result.failed },
+      result: {
+        requestKey: result.requestKey,
+        content: result.content,
+        failed: result.failed,
+        ...(said === undefined ? {} : { said }),
+        ...(agreed === undefined ? {} : { agreed }),
+      },
     };
   }
   return 'a part of a reply is of no known kind';

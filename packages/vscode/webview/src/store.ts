@@ -4,7 +4,6 @@ import {
   EFFORTS,
   type Effort,
   type EffortChoices,
-  type ChangeAnswer,
   type ChangeMode,
   type ChangesNote,
   type ChatEntry,
@@ -213,7 +212,6 @@ function isToolStep(data: {
   readonly summary?: unknown;
   readonly change?: unknown;
   readonly waiting?: unknown;
-  readonly must?: unknown;
   readonly command?: unknown;
   readonly always?: unknown;
   readonly background?: unknown;
@@ -234,7 +232,10 @@ function isToolStep(data: {
   }
   if (data.step === 'change') {
     return (
-      typeof data.waiting === 'boolean' && typeof data.must === 'boolean' && isChange(data.change)
+      typeof data.waiting === 'boolean' &&
+      words(data.said) &&
+      (data.reading === undefined || data.reading === true) &&
+      isChange(data.change)
     );
   }
   if (data.step === 'writing') {
@@ -269,13 +270,16 @@ function isToolStep(data: {
 }
 
 /**
- * The tool request whose command a reply asks the person about now, if it
- * asks about one: the oldest that waits. The next message they send is
- * their answer to it.
+ * The tool request a reply asks the person about now, for its command or its
+ * change, if it asks about one: the oldest that waits. The next message they
+ * send is their answer to it.
  */
-export function askedCommand(parts: readonly ReplyPart[]): number | undefined {
+export function askedAbout(parts: readonly ReplyPart[]): number | undefined {
   const asked = parts.find(
-    (part) => part.kind === 'tool' && part.state === undefined && part.command?.waiting === true,
+    (part) =>
+      part.kind === 'tool' &&
+      part.state === undefined &&
+      (part.command?.waiting === true || part.change?.waiting === true),
   );
   return asked?.kind === 'tool' ? asked.call : undefined;
 }
@@ -452,7 +456,7 @@ export class ChatStore {
   setDraft(text: string): void {
     // What is written while a question waits is written as its answer.
     const { pending } = this.#state;
-    const call = pending === null ? undefined : askedCommand(pending.parts);
+    const call = pending === null ? undefined : askedAbout(pending.parts);
     this.#writtenFor =
       pending === null || call === undefined ? undefined : `${String(pending.id)}:${String(call)}`;
     this.#set({ draft: text });
@@ -460,13 +464,13 @@ export class ChatStore {
   }
 
   /**
-   * The person pressed Send. While the reply asks about a command, what
+   * The person pressed Send. While the reply asks about something, what
    * they wrote is their answer to it: the extension and the engine decide
    * whether it is a yes. Returns false when nothing could be sent.
    */
   send(): boolean {
     const { pending, chatKey, draft } = this.#state;
-    const call = pending === null ? undefined : askedCommand(pending.parts);
+    const call = pending === null ? undefined : askedAbout(pending.parts);
     if (pending === null || call === undefined) {
       // Without a model the message could only fail. It stays in the box
       // while the person chooses one.
@@ -479,7 +483,7 @@ export class ChatStore {
     }
     const text = draft.trim();
     // A draft from before the question was shown is no answer to it: the
-    // person has not read the command yet. It stays until they change it.
+    // person has not read what it asks yet. It stays until they change it.
     if (
       chatKey === null ||
       text === '' ||
@@ -505,14 +509,6 @@ export class ChatStore {
   /** The person stopped a chat from its row in the list. */
   stopChat(key: number): void {
     this.#post({ type: 'stopChat', key });
-  }
-
-  /** The person answered the change that a tool request of the running reply waits with. */
-  decide(call: number, answer: ChangeAnswer): void {
-    const { pending } = this.#state;
-    if (pending !== null) {
-      this.#post({ type: 'decide', id: pending.id, call, answer });
-    }
   }
 
   /** The person asked to see what a reply changed, each file before beside now, in the editor. */

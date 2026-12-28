@@ -67,6 +67,15 @@ export interface ToolResult {
   readonly content: string;
   /** Whether the tool failed, was refused or was stopped. */
   readonly failed: boolean;
+  /**
+   * What the person wrote when they were asked about this request, whole and
+   * in their own words. Kept beside the content, which tells the model the
+   * same: a command can write words that look like an answer, so nobody has
+   * to find one in there.
+   */
+  readonly said?: string;
+  /** Set when those words were a clear yes to this request. */
+  readonly agreed?: true;
 }
 
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
