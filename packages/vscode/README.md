@@ -39,7 +39,7 @@ The button under the message box sets how much iCode asks.
 
 |                                                                                  | Ask         | Auto (the default)                                                                                                                                                       |
 | -------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Changes to files                                                                 | Asked about | Made at once, except changes that cannot be undone and files that can make code run on your computer, such as those in `.vscode`: asked about, unless you asked for them |
+| Changes to files, and undoing them                                               | Asked about | Made at once, except changes that cannot be undone and files that can make code run on your computer, such as those in `.vscode`: asked about, unless you asked for them |
 | Commands that only look                                                          | Run         | Run                                                                                                                                                                      |
 | Known everyday commands, such as tests, builds, `git add` and `git commit`       | Asked about | Run                                                                                                                                                                      |
 | Installs, commands left running, and commands that are risky or unknown to iCode | Asked about | Asked about, unless you asked for exactly this                                                                                                                           |
@@ -109,8 +109,9 @@ iCode to work on files.
 
 - Undo works until VS Code is closed or reloaded. It covers the files of your
   project. A file you changed since, or one that changed while a command ran, may
-  hold your own work, so it is put back only after you say yes. A deleted file
-  comes back at once. A file that is open with unsaved changes is left as it is.
+  hold your own work, so it is put back only after you say yes, in both modes.
+  When one of the files is open with unsaved changes, nothing is undone until you
+  save it or give the changes up.
 - Of what a command changed, undo leaves out files that Git ignores, new files
   over 2 MB, and anything a command left running writes.
 - The chat has no answer yet that allows a command for good. The setting

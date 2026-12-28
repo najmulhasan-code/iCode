@@ -499,11 +499,12 @@ export interface ProposedCommand {
   readonly question?: string;
   /**
    * Set when nothing runs, and these files are put back to what they held
-   * before an earlier reply. `command` then says so in words and names them.
-   * With `ordinary` no work of the person can be lost by it, and a client
-   * accepts it without a question: the person asked for it in the chat. In
-   * either case a client answers `unsaved` when one of them is open with
-   * changes that are not saved.
+   * before an earlier reply. `command` then says so in words and names them,
+   * all of them unless `ordinary` is set and they are many. With `ordinary`
+   * no work of the person can be lost by it, and none of them can make code
+   * run. It is a change to files all the same: a client whose person wants to
+   * be asked before changes asks them. In every case a client answers
+   * `unsaved` when one of them is open with changes that are not saved.
    */
   readonly restores?: readonly TurnFile[];
 }

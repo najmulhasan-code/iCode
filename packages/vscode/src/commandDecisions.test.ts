@@ -180,7 +180,7 @@ describe('the decisions about the commands of a turn', () => {
     expect(await kept).toBe('refuse');
   });
 
-  it('let files be put back unasked when nothing can be lost, and never over one not saved', async () => {
+  it('ask before files are put back as before any change, and never put one back over unsaved work', async () => {
     const back = (path: string, ordinary: boolean): CommandQuestion => {
       const asked = question(undefined);
       const restores = [
@@ -192,19 +192,35 @@ describe('the decisions about the commands of a turn', () => {
         command: { ...asked.command, restores, ...(ordinary ? { ordinary: true } : {}) },
       };
     };
-    // Also while the person wants to be asked: they asked for it in the chat.
-    const { made, shown } = decisions([], false, ['open.ts']);
+    const goesOn = decisions([], true, ['open.ts']);
+    expect(await goesOn.made.decide(back('b.ts', true))).toBe('accept');
+    // One that can make code run is not ordinary: what they wrote is read first.
+    expect(await goesOn.made.decide(back('b.ts', false))).toBe('read');
+    expect(goesOn.shown).toHaveLength(0);
 
-    expect(await made.decide(back('b.ts', true))).toBe('accept');
+    const { made, shown } = decisions([], false, ['open.ts']);
     const unsaved = [{ root: '/work', path: 'open.ts' }];
     expect(await made.decide(back('open.ts', true))).toEqual({ unsaved });
     expect(await made.decide(back('open.ts', false))).toEqual({ unsaved });
     expect(shown).toHaveLength(0);
 
-    const asked = made.decide(back('b.ts', false));
+    const asked = made.decide(back('b.ts', true));
     expect(shown).toHaveLength(1);
     shown[0]?.answer({ typed: 'yes' });
     expect(await asked).toEqual({ said: 'yes' });
+  });
+
+  it('look at unsaved work again once the person has answered', async () => {
+    const open: string[] = [];
+    const { made, shown } = decisions([], false, open);
+    const asked = question(undefined);
+    const restores = [{ root: '/work', path: 'a.ts' }];
+    const waiting = made.decide({ ...asked, command: { ...asked.command, restores } });
+
+    open.push('a.ts');
+    shown[0]?.answer({ typed: 'yes' });
+
+    expect(await waiting).toEqual({ unsaved: restores });
   });
 
   it('have it read whether the person asked for it before they are asked, while work goes on unasked', async () => {

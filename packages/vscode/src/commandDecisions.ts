@@ -170,14 +170,12 @@ export class TurnCommandDecisions {
     if (this.#ended) {
       return 'refuse';
     }
-    const open = restores?.filter((file) => unsaved(file.root, file.path)) ?? [];
+    /** Of the files that would be put back, those the editor would go on showing unsaved over it. */
+    const notSaved = (): readonly TurnFile[] =>
+      restores?.filter((file) => unsaved(file.root, file.path)) ?? [];
+    const open = notSaved();
     if (open.length > 0) {
-      // The editor would go on showing what is not saved, over what was put back.
       return { unsaved: open };
-    }
-    if (restores !== undefined && ordinaryWork(question)) {
-      // The person asked for it in the chat, and nothing of theirs can be lost.
-      return 'accept';
     }
     if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';
@@ -206,6 +204,11 @@ export class TurnCommandDecisions {
     }
     if (this.#hasEnded() || said === 'refuse') {
       return 'refuse';
+    }
+    // Looked at again: the person may have typed into a file while they were asked.
+    const now = notSaved();
+    if (now.length > 0) {
+      return { unsaved: now };
     }
     if (typeof said === 'object') {
       return said;
