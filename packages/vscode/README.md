@@ -32,6 +32,7 @@ side bar, if you prefer it there.
 | Review        | Shows what a reply changed, side by side with the files as they were.                                                       |
 | Discard       | Puts your project's files back as they were before a reply. See the known limits below.                                     |
 | Chats         | Saves them on your computer. Several can work at the same time.                                                             |
+| Long chats    | Goes on when a chat fills the model: the model writes itself a note and works from it. You still see the whole chat.        |
 | Project rules | Follows the `AGENTS.md` files of your project.                                                                              |
 
 ## Ask and Auto

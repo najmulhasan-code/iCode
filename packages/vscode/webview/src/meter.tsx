@@ -21,8 +21,8 @@ export interface MeterView {
 const HIGH_PERCENT = 80;
 const FULL_PERCENT = 95;
 
-/** What the person can do. Nothing here promises that iCode shortens the conversation itself. */
-const ADVICE = 'Shorten the next message or start a new chat if it fills.';
+/** What happens when it fills: the person has nothing to do. */
+const ADVICE = 'iCode summarizes the chat by itself when it needs room.';
 
 function whole(value: number): string {
   return value.toLocaleString('en-US');
@@ -41,8 +41,7 @@ function brief(value: number): string {
 
 /**
  * Turns the state the extension sent into what the meter shows. Every text
- * says that the size is an estimate, and nothing promises that the
- * conversation will be shortened for the person.
+ * says that the size is an estimate.
  */
 export function describeContext(context: ContextState): MeterView {
   if (context.kind === 'unavailable') {

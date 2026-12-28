@@ -23,6 +23,7 @@ export const JOURNAL_KINDS = [
   'turn-end',
   'note',
   'step',
+  'shortened',
   'pending',
   'text-only',
   'cut',
@@ -227,6 +228,8 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
  * - Turns are numbered from zero in the order they start, so no two turns
  *   share a number. A turn starts only when none is open, and ends only when
  *   it is the open one, so it ends once.
+ * - A step, and a line that says the conversation was made shorter for the
+ *   model, stand inside the turn they belong to.
  * - A note, a line that says turns go as text, and a cut may stand anywhere
  *   after the header, also while a turn is open.
  * - A line that says saving stopped, and a line that seals the file, may
@@ -272,9 +275,9 @@ export function advance(state: JournalState, record: JournalRecord): JournalStat
       return 'a turn ends that is not the open one';
     }
     openTurn = undefined;
-  } else if (t === 'step') {
+  } else if (t === 'step' || t === 'shortened') {
     if (openTurn === undefined || own(body, 'turn') !== openTurn) {
-      return 'a step stands outside the turn it belongs to';
+      return `a ${t === 'step' ? t : 'shortening'} stands outside the turn it belongs to`;
     }
   } else if (t === 'pending') {
     if (openTurn !== undefined) {

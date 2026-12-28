@@ -1,4 +1,5 @@
 import { type ChatMessage, type MessagePart, messageText } from './model.js';
+import { bytesOf } from './shortening.js';
 
 /**
  * The message of the person as a turn sends it: the earlier results it
@@ -18,10 +19,55 @@ export function userMessage(
   return { role: 'user', parts: [...(joined?.parts ?? []), ...said] };
 }
 
+/**
+ * Where a conversation was made shorter for the model. The conversation
+ * itself stays whole.
+ */
+export interface Shortening {
+  /**
+   * The message of the user it was made at, by its place among the messages.
+   * All before it is gone for the model, and so are the results of tools in
+   * it. What the person wrote in it, then or later, is not.
+   */
+  readonly at: number;
+  /** What stands in place of all that, as texts of one message. */
+  readonly lead: readonly string[];
+}
+
+/** Whether a part is a result of a tool, or a note of iCode told after results. */
+function isOfResults(part: MessagePart): boolean {
+  return part.kind === 'tool-result' || (part.kind === 'text' && part.note === true);
+}
+
+/** The messages of a conversation as the model is sent them. */
+function sentMessages(
+  messages: readonly ChatMessage[],
+  shortening: Shortening | undefined,
+): readonly ChatMessage[] {
+  if (shortening === undefined) {
+    return messages;
+  }
+  const { at, lead } = shortening;
+  const parts: MessagePart[] = lead.map((text) => ({ kind: 'text', text }));
+  const rest = messages[at]?.parts.filter((part) => !isOfResults(part)) ?? [];
+  return [{ role: 'user', parts: [...parts, ...rest] }, ...messages.slice(at + 1)];
+}
+
 /** One turn in progress: a message from the user that is waiting for its reply. */
 export interface Turn {
-  /** What to send to the model: the kept turns followed by this message. */
+  /** What to send to the model: the kept turns, as far as they were not shortened, and this message. */
   readonly messages: readonly ChatMessage[];
+  /**
+   * Makes the conversation shorter for the model, up to the last of the
+   * messages the turn added until now, or up to the person's message when it
+   * added none. `lead` gives what stands in place of the messages that go.
+   * Gives what to send from now on, or nothing, and then changes nothing,
+   * when that would be more than half of what was sent.
+   */
+  shorten(
+    added: readonly ChatMessage[],
+    lead: (gone: readonly ChatMessage[]) => readonly string[],
+  ): { readonly messages: readonly ChatMessage[]; readonly lead: readonly string[] } | undefined;
   /**
    * Ends this turn. With a reply whose parts contain text, the user message
    * and the reply are kept. Without one, the turn leaves no trace and the
@@ -60,7 +106,8 @@ export interface Turn {
  *
  * The history is append-only: a kept message is never changed or removed.
  * Providers bind a reply's signed thinking to everything before it, so an
- * earlier change would make later thinking invalid.
+ * earlier change would make later thinking invalid. Where a conversation has
+ * grown too long, what the model is sent begins anew (see Shortening).
  */
 export class Conversation {
   readonly #messages: ChatMessage[] = [];
@@ -72,6 +119,9 @@ export class Conversation {
    * ended yet. While one is there, no tool that changes something is started.
    */
   readonly unsettled = new Set<Promise<unknown>>();
+  /** About how many tokens the kept turns take as the model is sent them, when that is known. */
+  size: number | undefined;
+  #shortening: Shortening | undefined;
   /** What the model is told with the next message of the user, and has not been told yet. */
   #notes: string[] = [];
 
@@ -83,8 +133,12 @@ export class Conversation {
     messages: readonly ChatMessage[],
     pending: readonly string[] = [],
     memory: ReadonlyMap<string, string> = new Map(),
+    shortening?: Shortening,
+    size?: number,
   ): Conversation {
     const conversation = new Conversation();
+    conversation.#shortening = shortening;
+    conversation.size = size;
     conversation.#messages.push(...messages);
     conversation.#notes = [...pending];
     for (const [key, value] of memory) {
@@ -159,7 +213,30 @@ export class Conversation {
       return true;
     };
     const turn: Turn = {
-      messages: [...kept, user],
+      messages: sentMessages([...kept, user], this.#shortening),
+      shorten: (added, lead) => {
+        const all = [...kept, user, ...added];
+        const at = all.length - 1;
+        const results = all[at]?.parts.filter(isOfResults) ?? [];
+        const made: Shortening = {
+          at,
+          lead: lead([
+            ...all.slice(0, at),
+            ...(results.length === 0 ? [] : [{ role: 'user' as const, parts: results }]),
+          ]),
+        };
+        const messages = sentMessages(all, made);
+        if (
+          this.#current !== turn ||
+          bytesOf(messages) * 2 > bytesOf(sentMessages(all, this.#shortening))
+        ) {
+          return undefined;
+        }
+        this.#shortening = made;
+        // Not known again until the model has counted it.
+        this.size = undefined;
+        return { messages, lead: made.lead };
+      },
       end: (reply) =>
         endWith(reply === undefined ? [] : [{ role: 'assistant', parts: [...reply] }], false),
       endWith,

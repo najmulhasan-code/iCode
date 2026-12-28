@@ -105,6 +105,7 @@ import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
+import { leadFor } from './shortening.js';
 import { Conversation } from './conversation.js';
 import {
   INTERNAL_FAILURE,
@@ -882,6 +883,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       messagesForRequest(reading),
       reading.pending,
       reading.memory,
+      reading.shortening,
+      typeof reading.context === 'object' ? reading.context.usedTokens : undefined,
     );
     // Who wrote the last reply the conversation holds, as the live engine
     // would know it, so that a change of model is told. A model without a
@@ -1466,7 +1469,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       };
     };
     try {
-      const contextTokens = limits.get(model)?.contextTokens;
       let own = toolsOf.get(conversation);
       if (own === undefined) {
         own = toolSet.forConversation();
@@ -1498,7 +1500,18 @@ export async function serve(options: ServerOptions): Promise<void> {
         memory: conversation.memory,
         unsettled: conversation.unsettled,
         ...(effort === undefined ? {} : { effort }),
-        ...(contextTokens === undefined ? {} : { contextTokens }),
+        // The provider may say it while the turn runs, as in the first turn of a model.
+        get contextTokens() {
+          return limits.get(model)?.contextTokens;
+        },
+        size: conversation.size,
+        shorten: async (note, added) => {
+          const made = turn.shorten(added, (gone) => leadFor(gone, note));
+          if (made !== undefined) {
+            await saver?.shortened(made.lead);
+          }
+          return made?.messages;
+        },
         ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
         onEvent,
         ...(nested === undefined
@@ -1543,6 +1556,18 @@ export async function serve(options: ServerOptions): Promise<void> {
       const end = outcome.end;
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
+      if (kept) {
+        conversation.size = outcome.size;
+      }
+      // Checked again here: a model is not always one of this code base's adapters.
+      const counts: TokenUsage | undefined =
+        outcome.usage === undefined ? undefined : checkedUsage(outcome.usage);
+      // A turn the conversation did not keep, such as a reply without text,
+      // adds nothing to it, so its counts say nothing about its size.
+      const context =
+        kept && end.kind === 'reply' && !controller.signal.aborted
+          ? contextAfter(end.reason, counts, model, wasRerouted())
+          : undefined;
       if (saver !== undefined) {
         const count = kept ? outcome.messages.length : 0;
         const stoppedHere = controller.signal.aborted || end.kind === 'stopped';
@@ -1574,6 +1599,7 @@ export async function serve(options: ServerOptions): Promise<void> {
                 elapsedMs,
                 ...(answered === undefined ? {} : { model: answered }),
                 ...(wasRerouted() ? { rerouted: true as const } : {}),
+                ...(context === undefined || stoppedHere ? {} : { context }),
               };
         await saver.finish(last);
       }
@@ -1592,9 +1618,6 @@ export async function serve(options: ServerOptions): Promise<void> {
           : end.kind === 'bound'
             ? 'limit'
             : end.reason;
-      // Checked again here: a model is not always one of this code base's adapters.
-      const counts: TokenUsage | undefined =
-        outcome.usage === undefined ? undefined : checkedUsage(outcome.usage);
       let result: ChatSendResult = {
         stopReason,
         ...(stopReason === 'limit' && end.kind === 'bound' ? { limit: end.bound } : {}),
@@ -1602,10 +1625,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(counts === undefined ? {} : { usage: counts }),
         ...(await told()),
       };
-      // A turn the conversation did not keep, such as a reply without text,
-      // adds nothing to it, so its counts say nothing about its size.
-      const context = kept ? contextAfter(stopReason, counts, model, rerouted) : undefined;
-      if (context !== undefined) {
+      if (context !== undefined && stopReason !== 'cancelled') {
         result = { ...result, context };
       }
       await reply(request.id, result);

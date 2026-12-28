@@ -517,6 +517,132 @@ describe('the bounds of a turn', () => {
   });
 });
 
+describe('a conversation that has grown long', () => {
+  const read = () => tool('read_file');
+  const step = (inputTokens: number): ScriptedReply => ({
+    steps: [{ tool: 'read_file' }],
+    usage: { inputTokens, outputTokens: 10 },
+  });
+  const SHORT = [textMessage('user', 'In place of all before.')];
+  const tooLong = new ModelError('context_overflow', 'too long');
+  const own = (events: readonly LoopEvent[]) =>
+    events.flatMap((event) =>
+      event.type === 'tool-ended' && event.invocation.name === 'shorten_chat'
+        ? [[event.invocation.state, event.summary]]
+        : [],
+    );
+
+  it('is made shorter between two steps of a task when only room for a note is left, and the task goes on', async () => {
+    const given: [string, number][] = [];
+    const { outcome, model, events } = await turn(
+      [
+        step(100),
+        step(80_000),
+        { steps: [{ text: 'My note.' }] },
+        step(500),
+        { steps: [{ text: 'Done.' }], usage: { inputTokens: 600, outputTokens: 10 } },
+      ],
+      [read()],
+      {
+        contextTokens: 100_000,
+        shorten: (note, added) => {
+          given.push([note, added.length]);
+          return Promise.resolve(SHORT);
+        },
+      },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
+    expect(given).toEqual([['My note.', 4]]);
+    // The note is asked for after all that was sent, so the provider can use what it holds of it.
+    const [, second, note, next, last] = model.asked;
+    expect(note?.messages.slice(0, 3)).toEqual(second?.messages);
+    expect(note).toMatchObject({ tools: second?.tools, reply: second?.reply });
+    expect(note?.messages.at(-1)?.parts.map(({ kind }) => kind)).toEqual(['tool-result', 'text']);
+    expect(next?.messages).toEqual(SHORT);
+    expect(last?.messages).toHaveLength(3);
+    // The turn itself keeps every step, and the size is that of what is sent now.
+    expect(outcome.messages).toHaveLength(7);
+    expect(outcome.size).toBe(610);
+    expect(states(outcome.invocations)).toHaveLength(3);
+    expect(own(events)).toEqual([['succeeded', undefined]]);
+  });
+
+  it('is made shorter and asked again when the provider refuses it as too long, once for a request', async () => {
+    const { outcome, model } = await turn(
+      [
+        step(100),
+        { steps: [], fail: tooLong },
+        { steps: [{ text: 'My note.' }] },
+        { steps: [], fail: tooLong },
+      ],
+      [read()],
+      { shorten: () => Promise.resolve(SHORT) },
+    );
+
+    expect(outcome.end).toStrictEqual({ kind: 'failed', error: tooLong });
+    // The note is written from a record: what was refused is not sent again.
+    expect(model.asked[2]).toMatchObject({ tools: [], messages: [{ role: 'user' }] });
+    expect(model.asked).toHaveLength(4);
+    expect(outcome.messages).toHaveLength(2);
+  });
+
+  it.each<[string, readonly ScriptedReply[], string]>([
+    [
+      'the request for the note fails',
+      [{ steps: [], fail: new ModelError('overloaded', 'busy') }],
+      'the request for the note failed',
+    ],
+    [
+      'the note is not shorter',
+      [{ steps: [{ text: 'My note.' }] }],
+      'the note did not make it shorter',
+    ],
+  ])(
+    'stays as it is when %s, and the task goes on while there is room',
+    async (_name, note, why) => {
+      const { outcome, model, events } = await turn(
+        [step(80_000), ...note, step(81_000), step(99_000)],
+        [read()],
+        { contextTokens: 100_000, shorten: () => Promise.resolve(undefined) },
+      );
+
+      // Tried once in the turn, which ends at the limit as it does without a note.
+      expect(own(events)).toEqual([['failed', why]]);
+      expect(outcome.end).toStrictEqual({ kind: 'bound', bound: 'context' });
+      expect(model.asked).toHaveLength(4);
+      expect(model.asked[2]?.messages).toHaveLength(3);
+    },
+  );
+
+  it('stays as it is when the person stops while the note is written', async () => {
+    const stop = new AbortController();
+    const ended: unknown[] = [];
+    let shortened = false;
+    const { outcome } = await turn([step(80_000), { steps: [{ text: 'My note.' }] }], [read()], {
+      contextTokens: 100_000,
+      signal: stop.signal,
+      shorten: () => {
+        shortened = true;
+        return Promise.resolve(SHORT);
+      },
+      onEvent: (event) => {
+        if (event.type === 'tool-started' && event.name === 'shorten_chat') {
+          stop.abort();
+        }
+        if (event.type === 'tool-ended') {
+          ended.push(event.invocation.state);
+        }
+      },
+    });
+
+    expect(outcome.end).toStrictEqual({ kind: 'stopped' });
+    expect(shortened).toBe(false);
+    expect(ended).toEqual(['succeeded', 'interrupted']);
+    expect(outcome.messages).toHaveLength(2);
+  });
+});
+
 describe('a turn in which the model fails', () => {
   it('ends with the failure, and keeps the steps that were done before it', async () => {
     const edit = tool('edit_file', { changes: true });

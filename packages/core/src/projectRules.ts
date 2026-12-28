@@ -437,6 +437,21 @@ function nestedNotesOf(messages: readonly ChatMessage[], pending: readonly strin
   return [...notes, ...pending];
 }
 
+/**
+ * The notes of project rules that hold in some messages, as they were told:
+ * the last of the roots, and the last of each folder below them.
+ */
+export function rulesNotesIn(messages: readonly ChatMessage[]): string[] {
+  const held = new Map<string, string>();
+  for (const note of nestedNotesOf(messages, [])) {
+    const folder = nestedOf(note)?.label;
+    if (folder !== undefined || bodyOf(note) !== undefined) {
+      held.set(folder ?? '', note);
+    }
+  }
+  return [...held.values()];
+}
+
 /** The rules of folders below a root a conversation was told last, by folder. */
 export function nestedTold(conversation: Conversation): Map<string, string> {
   const told = new Map<string, string>();
