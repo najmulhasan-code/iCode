@@ -135,6 +135,14 @@ export interface Snapshot {
    * What lies in a folder named here is left out with it.
    */
   readonly leftOut: readonly string[];
+  /**
+   * What the disk calls the files and folders left out, whatever their
+   * names. The store has no copy of them, so one that only got another name
+   * since must be known again and never be removed or written over.
+   */
+  readonly leftOutOnDisk?: ReadonlySet<string>;
+  /** When it was begun, in milliseconds since 1970. */
+  readonly takenAt?: number;
 }
 
 /** What a snapshot holds at exactly one path. */
@@ -143,6 +151,9 @@ export type SnapshotEntry =
   | { readonly kind: 'absent' }
   /** A link, a folder, or a module of another repository. */
   | { readonly kind: 'other' };
+
+/** How many files are looked at on the disk at the same time. */
+const AT_ONCE = 64;
 
 /** The most characters of paths given to one call of the git program. */
 const MAX_PATHS_CHARS = 16 * 1024;
@@ -165,7 +176,7 @@ export interface RestoredPath {
 }
 
 const CHANGED_SINCE = 'it was changed since';
-const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
+export const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
 const NOT_A_FILE = 'it is a link or not a plain file';
 const IN_THE_WAY = 'a link or a file stands where a folder was';
 const OTHER_REPOSITORY = 'it lies in another repository';
@@ -207,6 +218,11 @@ interface RawChange extends ChangedPath {
   readonly afterMode: string;
   readonly beforeId: string;
   readonly afterId: string;
+}
+
+/** The names of the contents that no longer are where the earlier snapshot has them. */
+function goneIds(changes: readonly RawChange[]): ReadonlySet<string> {
+  return new Set(changes.flatMap((one) => (one.kind === 'added' ? [] : [one.beforeId])));
 }
 
 /**
@@ -419,6 +435,12 @@ export class SnapshotStore {
     });
   }
 
+  /**
+   * When each file was made that a restore removed. On Windows a new file
+   * that soon takes such a name takes this time too, and is not old.
+   */
+  readonly #removed = new Map<string, number>();
+
   /** Runs the git program on the store, and gives what it wrote. */
   #run(args: readonly string[], input?: string, alsoFine?: number): Promise<Buffer> {
     const env: NodeJS.ProcessEnv = {};
@@ -525,6 +547,83 @@ export class SnapshotStore {
     return undefined;
   }
 
+  /**
+   * What the disk calls a file or a folder: it stays the same when the name
+   * changes. The time it was made is part of it, since a disk can give the
+   * number of a removed file to a new one. On Windows the number alone says
+   * it: no two files share one there, while a file that takes a name that
+   * was free for a moment also takes the time of the file before it.
+   */
+  async #onDisk(path: string): Promise<string | undefined> {
+    try {
+      const { dev, ino, birthtimeNs } = await lstat(join(this.#folder, path), { bigint: true });
+      const made = process.platform === 'win32' ? '' : String(birthtimeNs);
+      return `${String(dev)}:${String(ino)}:${made}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Whether what is at a changed path was there before a snapshot that has
+   * no copy of it: it is, or lies in, something left out that has another
+   * name now, or it was moved out of a folder left out whole. Of the last
+   * only its age tells: a new path with a file made before the snapshot,
+   * whose content is not one the change took from another path. An ordinary
+   * file that was renamed and then changed can count too, and is then left.
+   */
+  async #wasLeftOut(
+    { path, kind, afterId }: RawChange,
+    before: Snapshot,
+    gone: ReadonlySet<string>,
+  ): Promise<boolean> {
+    if (kind === 'removed') {
+      return false;
+    }
+    if (kind === 'added' && before.takenAt !== undefined && !gone.has(afterId)) {
+      try {
+        // Nothing, or the start of 1970, where the disk does not keep it.
+        const made = (await lstat(join(this.#folder, path))).birthtimeMs;
+        if (made > 0 && made < before.takenAt && made !== this.#removed.get(path)) {
+          return true;
+        }
+      } catch {
+        // Gone: there is nothing to lose.
+      }
+    }
+    const known = before.leftOutOnDisk;
+    if (known === undefined || known.size === 0) {
+      return false;
+    }
+    let way = '';
+    for (const name of path.split('/')) {
+      way = way === '' ? name : `${way}/${name}`;
+      const one = await this.#onDisk(way);
+      if (one !== undefined && known.has(one)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The changed paths between two snapshots that hold, on the disk now,
+   * what was there before the earlier one and is not in it.
+   */
+  unseen(before: Snapshot, after: Snapshot): Promise<readonly string[]> {
+    return this.#alone(async () => {
+      const changes = await this.#changed(before.id, after.id);
+      const gone = goneIds(changes);
+      const found: string[] = [];
+      for (let at = 0; at < changes.length; at += AT_ONCE) {
+        const some = changes.slice(at, at + AT_ONCE);
+        const left = await Promise.all(some.map((one) => this.#wasLeftOut(one, before, gone)));
+        found.push(...some.filter((_, index) => left[index]).map((one) => one.path));
+      }
+      return found;
+    });
+  }
+
   async #exists(path: string): Promise<boolean> {
     try {
       await lstat(path);
@@ -540,6 +639,7 @@ export class SnapshotStore {
   }
 
   async #take(): Promise<Snapshot> {
+    const takenAt = Date.now();
     // What the folder ignores, with a folder that is ignored whole named once.
     const ignored = listed(
       await this.#run([
@@ -630,7 +730,18 @@ export class SnapshotStore {
     await writeFile(aside, `${id}\n`);
     await rename(aside, join(mine, id));
     await this.#used();
-    return { id, tooLarge, leftOut: [...new Set([...ignored, ...leftOut])] };
+    const all = [...new Set([...ignored, ...leftOut])];
+    const leftOutOnDisk = new Set<string>();
+    // Some at a time: a folder can ignore many files one by one.
+    for (let at = 0; at < all.length; at += AT_ONCE) {
+      const some = await Promise.all(all.slice(at, at + AT_ONCE).map((path) => this.#onDisk(path)));
+      for (const one of some) {
+        if (one !== undefined) {
+          leftOutOnDisk.add(one);
+        }
+      }
+    }
+    return { id, tooLarge, leftOut: all, leftOutOnDisk, takenAt };
   }
 
   /**
@@ -890,6 +1001,7 @@ export class SnapshotStore {
         done.push({ path, state: 'left', why });
       };
       const ways = new Map<string, string | undefined>();
+      const gone = goneIds(changes);
       const candidates: RawChange[] = [];
       for (const change of changes) {
         const { path } = change;
@@ -962,9 +1074,15 @@ export class SnapshotStore {
           leave(path, CHANGED_SINCE);
           continue;
         }
+        if (await this.#wasLeftOut(change, before, gone)) {
+          leave(path, NOT_SEEN_BEFORE);
+          continue;
+        }
         if (change.kind === 'added') {
           try {
+            const { birthtimeMs } = await lstat(real);
             await unlink(real);
+            this.#removed.set(path, birthtimeMs);
             done.push({ path, state: 'removed' });
           } catch {
             leave(path, NOT_REMOVED);

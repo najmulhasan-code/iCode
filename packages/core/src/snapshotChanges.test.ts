@@ -17,7 +17,7 @@ import { WriteRecord } from './writeRecord.js';
 const base = mkdtempSync(join(tmpdir(), 'icode-turn-'));
 // Snapshots in a folder of their own: tidying looks at the folder above them.
 afterAll(() => {
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Each call of the git program takes a while, most of all on Windows.
@@ -212,6 +212,27 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     expect(fresh.ask).toMatchObject({ undoable: true });
     expect(ignored.ask).toMatchObject({ undoable: false });
     expect(freshIgnored.ask).toMatchObject({ undoable: false });
+  });
+
+  it('leaves an ignored file that a command renamed, also when a tool edited it after that', async () => {
+    const work = await project({
+      '.gitignore': '.env\n',
+      '.env': 'KEY=1\n',
+      'move.js': "require('fs').renameSync('.env', 'settings.txt');\n",
+    });
+    work.changes.begin('t1');
+    await work.run('node move.js');
+    await work.edit('settings.txt', 'KEY=1', 'KEY=1\nMORE=1');
+    work.changes.end('t1');
+
+    expect(await work.back('t1')).toEqual([
+      {
+        path: 'settings.txt',
+        state: 'left',
+        why: 'it was not part of what was kept from before',
+      },
+    ]);
+    expect(work.text('settings.txt')).toBe('KEY=1\nMORE=1\n');
   });
 
   it('leaves what the person changed since, and takes back the rest', async () => {
@@ -454,6 +475,7 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
             idOf: (bytes) => store.idOf(bytes),
             entriesAt: (snapshot, paths) => store.entriesAt(snapshot, paths),
             contentsOf: (ids) => store.contentsOf(ids),
+            unseen: (before, after) => store.unseen(before, after),
           },
         },
       ],
@@ -844,6 +866,7 @@ describe('when snapshots are taken', () => {
             idOf: () => 'b'.repeat(40),
             entriesAt: () => Promise.resolve(new Map()),
             contentsOf: () => Promise.resolve(new Map()),
+            unseen: () => Promise.resolve([]),
           },
         },
       ],
@@ -992,6 +1015,7 @@ describe('a turn for which no snapshot was there in time', SLOW, () => {
             idOf: () => 'b'.repeat(40),
             entriesAt: never,
             contentsOf: never,
+            unseen: never,
           },
         },
       ],

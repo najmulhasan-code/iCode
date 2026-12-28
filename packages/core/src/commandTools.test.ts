@@ -30,7 +30,7 @@ import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel
 
 const folder = mkdtempSync(join(tmpdir(), 'icode-tool-'));
 afterAll(() => {
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const WORK = { root: '/work' };
