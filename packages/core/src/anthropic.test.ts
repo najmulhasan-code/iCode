@@ -1686,13 +1686,15 @@ describe('a request whose replayed thinking no longer matches its conversation',
     };
   }
 
-  it('is sent once more, asking the API to drop the failing blocks, for a model that checks history', async () => {
+  it.each([
+    'claude-opus-5-6',
+    'claude-fable-5-2',
+    'claude-opus-5-5',
+    'claude-sonnet-5-6',
+    'claude-haiku-5-5',
+  ])('is sent once more, asking the API to drop the failing blocks, for %s', async (model) => {
     const api = await standIn(mismatchThenReply());
-    const events = await collect(
-      modelFor(api.url, { model: 'claude-opus-5-5' }),
-      undefined,
-      new Map(),
-    );
+    const events = await collect(modelFor(api.url, { model }), undefined, new Map());
 
     expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'end' });
     expect(api.requests).toHaveLength(2);

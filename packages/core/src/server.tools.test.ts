@@ -150,7 +150,7 @@ const toolSteps = (received: readonly Message[]) =>
 const folders: string[] = [];
 afterEach(async () => {
   for (const folder of folders.splice(0)) {
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

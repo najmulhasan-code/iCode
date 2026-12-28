@@ -67,20 +67,18 @@ export type { EffortChoices };
 export const CHANGE_MODES = ['auto', 'ask'] as const;
 export type ChangeMode = (typeof CHANGE_MODES)[number];
 
-/** What the person can say about a change they are shown. */
-export const CHANGE_ANSWERS = ['accept', 'rest', 'refuse'] as const;
-export type ChangeAnswer = (typeof CHANGE_ANSWERS)[number];
-
 /**
  * A change to a file that a tool request would make, as a chat shows it.
- * While `waiting`, the person is asked about it. `must` says that the
- * engine holds they must be asked whatever they chose, so the answer is
- * for this change alone and never for the rest of the turn.
+ * While `waiting`, the person is asked about it, and answers with a message
+ * they write, as for a command.
  */
 export interface ChangeNote {
   readonly change: ProposedChange;
   readonly waiting: boolean;
-  readonly must: boolean;
+  /** The message the person wrote as their answer, once they answered. */
+  readonly said?: string;
+  /** What they wrote is being read. The change is not made while it is. */
+  readonly reading?: true;
 }
 
 /** What can be said about a command: to run it once, to run it and allow it for good, or not to run it. */
@@ -191,6 +189,16 @@ export type ToolStep =
       readonly lines?: number;
       readonly tail?: string;
       readonly written?: true;
+    }
+  /**
+   * The engine reads whether the person asked for what the request would do.
+   * Nothing is done until it is told as started once more, and the person
+   * may be asked first.
+   */
+  | {
+      readonly call: number;
+      readonly step: 'soon';
+      readonly name: string;
     }
   /** The end of what a running command wrote so far, in place of what came before. */
   | {
@@ -572,7 +580,7 @@ export function withText(parts: readonly ReplyPart[], piece: string): readonly R
 /**
  * The parts of a reply with a step of a tool taken in. A request starts at
  * most once and ends once: a second start, and an end after the end, change
- * nothing. Only a command whose answer was being read is told as started once
+ * nothing. Only a request whose answer was being read is told as started once
  * more, when it does start. A request that is never run is told by its end alone, or after
  * the steps of its writing.
  */
@@ -602,6 +610,15 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     }
     return parts.map((part) => (part === known ? { ...known, ...told } : part));
   }
+  if (step.step === 'soon') {
+    // Like a request that was written whole and has not begun.
+    if (known === undefined) {
+      return [...parts, { kind: 'tool', call: step.call, name: step.name, draft: 'written' }];
+    }
+    return known.kind !== 'tool' || known.state !== undefined
+      ? parts
+      : parts.map((part) => (part === known ? { ...known, draft: 'written' } : part));
+  }
   // Any other step tells that the request is looked at or run: it is no
   // draft any longer, and its count of lines goes.
   if (known?.kind === 'tool' && (known.lines !== undefined || known.draft !== undefined)) {
@@ -627,7 +644,13 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     );
   }
   if (step.step === 'change') {
-    const change: ChangeNote = { change: step.change, waiting: step.waiting, must: step.must };
+    const said = step.said ?? (known?.kind === 'tool' ? known.change?.said : undefined);
+    const change: ChangeNote = {
+      change: step.change,
+      waiting: step.waiting,
+      ...(said === undefined ? {} : { said }),
+      ...(step.reading === true ? { reading: true } : {}),
+    };
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, change }];
     }
@@ -669,11 +692,20 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     return parts.map((part) => (part === known ? { ...known, output: step.output } : part));
   }
   // Whatever is told next of a request, the person's answer to it was read.
-  if (known?.kind === 'tool' && known.command?.reading === true) {
-    const command: CommandNote = { ...known.command };
-    delete (command as { reading?: true }).reading;
+  if (known?.kind === 'tool' && (known.command?.reading ?? known.change?.reading) === true) {
+    const read = <T extends { readonly reading?: true }>(note: T): T => {
+      const without = { ...note };
+      delete (without as { reading?: true }).reading;
+      return without;
+    };
+    const { command, change } = known;
+    const settled = {
+      ...known,
+      ...(command === undefined ? {} : { command: read(command) }),
+      ...(change === undefined ? {} : { change: read(change) }),
+    };
     return withTool(
-      parts.map((part) => (part === known ? { ...known, command } : part)),
+      parts.map((part) => (part === known ? settled : part)),
       step,
     );
   }

@@ -191,16 +191,25 @@ describe('the change of a tool request', () => {
     undoable: true,
     guarded: false,
   } as const;
-  const asked = { call: 0, step: 'change', name: 'edit_file', change, must: false } as const;
+  const asked = { call: 0, step: 'change', name: 'edit_file', change } as const;
   const begun = { call: 0, step: 'start', name: 'edit_file', target: 'a.ts' } as const;
   const made = { call: 0, step: 'end', name: 'edit_file', state: 'succeeded' } as const;
 
   it('joins its request, whichever of the two is told first', () => {
-    const note = { change, waiting: true, must: false };
+    const note = { change, waiting: true };
     const whole = [{ kind: 'tool', call: 0, name: 'edit_file', target: 'a.ts', change: note }];
 
     expect(withTool(withTool([], begun), { ...asked, waiting: true })).toEqual(whole);
     expect(withTool(withTool([], { ...asked, waiting: true }), begun)).toEqual(whole);
+  });
+
+  it('keeps the answer of the person, which is read no longer once anything follows', () => {
+    const answered = { ...asked, waiting: false, said: 'fine', reading: true } as const;
+    const parts = withTool(withTool([], begun), answered);
+    expect(parts).toMatchObject([{ change: { said: 'fine', reading: true } }]);
+    const [part] = withTool(parts, begun);
+    expect(part).toMatchObject({ change: { change, waiting: false, said: 'fine' } });
+    expect(part).not.toHaveProperty('change.reading');
   });
 
   it('waits no longer once its request has ended, whatever is told late', () => {

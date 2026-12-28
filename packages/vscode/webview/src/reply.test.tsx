@@ -220,7 +220,6 @@ describe('the boxes of a reply that has ended', () => {
   it('show why a file was not made, and not its lines as if they were there', () => {
     const change = {
       waiting: false,
-      must: false,
       change: {
         kind: 'create',
         root: '/work',

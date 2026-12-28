@@ -105,7 +105,7 @@ function goingEnd(note: ToolNote, { live, asked }: AroundStep): Pick<BoxHead, 'e
   if (!live) {
     return { end: 'stopped', kind: 'quiet' };
   }
-  if (note.command?.reading === true) {
+  if ((note.command?.reading ?? note.change?.reading) === true) {
     // Not said to run: that depends on what the person's words are read as.
     return { end: 'reading your answer', kind: 'working' };
   }

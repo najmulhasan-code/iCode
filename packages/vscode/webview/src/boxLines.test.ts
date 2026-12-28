@@ -3,7 +3,6 @@ import { bodyOf, outputText, shownText } from './boxLines';
 
 const change = (more: object) => ({
   waiting: false,
-  must: false,
   change: {
     kind: 'edit' as const,
     root: '/work',

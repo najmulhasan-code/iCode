@@ -1,5 +1,4 @@
 import {
-  type ApprovalAnswer,
   type ChangedByTurn,
   type ChatTurnReviewResult,
   type ChatUndoFilesResult,
@@ -13,7 +12,7 @@ import {
   type SavedChatItem,
   type StopReason,
 } from '@icode/protocol';
-import { alwaysAsked, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
+import { type ChangeDecision, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
 import {
   type AllowedCommand,
@@ -24,9 +23,7 @@ import {
   type CommandDecision,
 } from './commandDecisions';
 import {
-  CHANGE_ANSWERS,
   CHANGE_MODES,
-  type ChangeAnswer,
   type ChangeMode,
   EFFORTS,
   type Effort,
@@ -343,20 +340,16 @@ interface RunningReply {
   >;
   /** Whether a change or a command of the reply waits for the person. */
   readonly waiting: () => boolean;
-  /** The person's answer to the change of one tool request. */
-  readonly answer: (call: number, answer: ChangeAnswer) => void;
   /**
-   * The message the person wrote while the command of one tool request
-   * waited for them. Gives whether it was taken as the answer: it is not
-   * when that command does not wait.
+   * The message the person wrote while the command or the change of one tool
+   * request waited for them. Gives whether it was taken as the answer: it is
+   * not when that request does not wait.
    */
   readonly say: (call: number, text: string) => boolean;
-  /** The tool request whose command the person is asked about now, if any. */
+  /** The tool request the person is asked about now, if any. */
   readonly asking: () => number | undefined;
   /** The person switched the mode in this chat. */
   readonly modeChanged: () => void;
-  /** The mode was switched elsewhere: only the acceptance of the rest of the turn ends. */
-  readonly restEnded: () => void;
   /** Nothing more is accepted for this request. */
   readonly end: () => void;
 }
@@ -1018,21 +1011,6 @@ export class ChatPanelController {
       if (record !== undefined) {
         this.#stop(record);
       }
-    } else if (message.type === 'decide') {
-      // The answer to a change counts only for the reply that is running in
-      // the chat the page shows. Any other is too late or not the person's.
-      // A command has no such answer: the person answers it in a message.
-      const { id, call, answer } = message;
-      const running = page.key === undefined ? undefined : this.#records.get(page.key)?.running;
-      const known = CHANGE_ANSWERS.find((one) => one === answer);
-      if (
-        running !== undefined &&
-        running.id === id &&
-        typeof call === 'number' &&
-        known !== undefined
-      ) {
-        running.answer(call, known);
-      }
     } else if (message.type === 'effort') {
       const effort = EFFORTS.find((one) => one === message.effort);
       if (effort !== undefined && effort !== this.#effort) {
@@ -1313,8 +1291,6 @@ export class ChatPanelController {
     for (const record of this.#records.values()) {
       if (record === madeIn) {
         record.running?.modeChanged();
-      } else {
-        record.running?.restEnded();
       }
     }
     this.#broadcast({ type: 'mode', mode });
@@ -2271,9 +2247,9 @@ export class ChatPanelController {
   }
 
   /**
-   * The person wrote a message while a command of the reply of the chat the
-   * page shows waited for them: it is their answer to that command, and to
-   * no other. A message that comes when the command no longer waits is no
+   * The person wrote a message while a command or a change of the reply of
+   * the chat the page shows waited for them: it is their answer to that, and
+   * to nothing else. A message that comes when it no longer waits is no
    * answer, and goes back to the page.
    */
   #handleAnswer(page: PageState, message: Record<string, unknown>): void {
@@ -2314,7 +2290,7 @@ export class ChatPanelController {
     // The changes the person is asked about now, by tool request.
     const asked = new Map<
       number,
-      { readonly question: ChangeQuestion; readonly give: (answer: ChangeAnswer) => void }
+      { readonly question: ChangeQuestion; readonly give: (answer: unknown) => void }
     >();
     // The commands the person is asked about now, by tool request.
     const askedCommands = new Map<
@@ -2324,14 +2300,20 @@ export class ChatPanelController {
     /** Whether a change was shown as one that waits. */
     const shown = new Set<number>();
     let over = false;
-    const noteChange = (question: ChangeQuestion, waiting: boolean): void => {
+    /** Says that a request is about to run: the engine reads first whether the person asked for it. */
+    const noteSoon = ({ call, name }: ChangeQuestion | CommandQuestion): void => {
+      const step: ToolStep = { call, step: 'soon', name };
+      running.parts = withTool(running.parts, step);
+      post({ type: 'tool', id, ...step });
+    };
+    const noteChange = (question: ChangeQuestion, waiting: boolean, said?: string): void => {
       const step: ToolStep = {
         call: question.call,
         step: 'change',
         name: question.name,
         change: question.change,
         waiting,
-        must: alwaysAsked(question),
+        ...(said === undefined ? {} : { said, reading: true }),
       };
       running.parts = withTool(running.parts, step);
       post({ type: 'tool', id, ...step });
@@ -2354,10 +2336,13 @@ export class ChatPanelController {
         };
       },
     });
-    const onChange = async (question: ChangeQuestion): Promise<ApprovalAnswer> => {
+    const onChange = async (question: ChangeQuestion): Promise<ChangeDecision> => {
       const decision = await decisions.decide(question);
+      if (decision === 'read') {
+        noteSoon(question);
+      }
       // A change that was answered without the person is shown as well.
-      if (!shown.has(question.call) && !over) {
+      if (decision !== 'read' && !shown.has(question.call) && !over) {
         noteChange(question, false);
       }
       return decision;
@@ -2399,8 +2384,13 @@ export class ChatPanelController {
         };
       },
     });
-    const onCommand = (question: CommandQuestion): Promise<CommandDecision> =>
-      commandDecisions.decide(question);
+    const onCommand = async (question: CommandQuestion): Promise<CommandDecision> => {
+      const decision = await commandDecisions.decide(question);
+      if (decision === 'read') {
+        noteSoon(question);
+      }
+      return decision;
+    };
     const end = (): void => {
       over = true;
       decisions.end();
@@ -2414,36 +2404,28 @@ export class ChatPanelController {
       parts: [],
       blocks: new Map(),
       waiting: () => asked.size > 0 || askedCommands.size > 0,
-      answer: (call, answer) => {
-        const waits = asked.get(call);
-        if (waits !== undefined) {
-          // An answer that is none for a change is none: the change goes on waiting.
-          const known = CHANGE_ANSWERS.find((one) => one === answer);
-          if (known !== undefined) {
-            asked.delete(call);
-            waits.give(known);
-            noteChange(waits.question, false);
-          }
-        }
-      },
       say: (call, said) => {
         const command = askedCommands.get(call);
-        if (command === undefined || said === '') {
+        const change = asked.get(call);
+        if (said === '') {
           return false;
         }
-        askedCommands.delete(call);
-        // Whether it is a yes is for the engine to have read.
-        command.give({ typed: said });
-        // Their message is shown as theirs, with the command it answered.
-        noteCommand(command.question, false, said);
-        return true;
+        // Whether it is a yes is for the engine to have read. Their message
+        // is shown as theirs, with what it answered.
+        if (command !== undefined) {
+          askedCommands.delete(call);
+          command.give({ typed: said });
+          noteCommand(command.question, false, said);
+        } else if (change !== undefined) {
+          asked.delete(call);
+          change.give({ typed: said });
+          noteChange(change.question, false, said);
+        }
+        return command !== undefined || change !== undefined;
       },
-      asking: () => askedCommands.keys().next().value,
+      asking: () => [...askedCommands.keys(), ...asked.keys()][0],
       modeChanged: () => {
         decisions.modeChanged();
-      },
-      restEnded: () => {
-        decisions.restEnded();
       },
       end,
     };

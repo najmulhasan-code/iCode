@@ -16,7 +16,6 @@ import {
   CHANGE_MODES,
   EFFORTS,
   type Effort,
-  type ChangeAnswer,
   type ChangeMode,
   type ChangeNote,
   type ChangesNote,
@@ -49,7 +48,7 @@ import { BACKGROUND_HINT, NowLine, Pieces, StepsBox, pathOf } from './boxes';
 import { diffRows, linePieces } from './diffLines';
 import { Markdown } from './markdown';
 import { ContextMeter } from './meter';
-import { type ChatState, type ChatStore, type PendingThinking, askedCommand } from './store';
+import { type ChatState, type ChatStore, type PendingThinking, askedAbout } from './store';
 import {
   composerTakesFocus,
   endNote,
@@ -62,6 +61,7 @@ import {
 import {
   type BackgroundFacts,
   type ReplyBlock,
+  type Step,
   type ThinkingBlock,
   backgroundFacts,
   blocksOf,
@@ -680,7 +680,7 @@ export function Reply({
     .join('\n');
   const paths = useMemo(() => named.split('\n'), [named]);
   const going = live && ordered.some((part) => part.kind === 'tool' && isGoing(part));
-  const asked = live ? askedStep(ordered) : undefined;
+  const asked = live ? askedAbout(ordered) : undefined;
   const active = thinking.find((block) => block.elapsedMs === undefined);
   return (
     <div ref={room} className={live ? undefined : 'reply-room'}>
@@ -713,22 +713,17 @@ export function Reply({
                   onToggle={toggle}
                   change={(step) =>
                     step.call === asked && step.change?.waiting === true ? (
-                      <Change
-                        note={step.change}
-                        asking
-                        onDecide={(answer) => {
-                          // The question goes with its buttons: the focus stays on this box.
-                          document.activeElement?.closest<HTMLElement>('.box')?.focus();
-                          store.decide(step.call, answer);
-                        }}
-                      />
+                      <Change note={step.change} />
                     ) : undefined
                   }
                 />
                 {block.steps.map(
                   (step) =>
-                    step.command?.said !== undefined && (
-                      <UserMessage key={`answered ${String(step.call)}`} text={step.command.said} />
+                    answerOf(step) !== undefined && (
+                      <UserMessage
+                        key={`answered ${String(step.call)}`}
+                        text={answerOf(step) ?? ''}
+                      />
                     ),
                 )}
               </Fragment>
@@ -772,22 +767,14 @@ export function Reply({
   );
 }
 
-/**
- * The request the person is asked about now, if there is one: one at a time,
- * the oldest that waits.
- */
-function askedStep(parts: readonly ReplyPart[]): number | undefined {
-  return (
-    askedCommand(parts) ??
-    parts
-      .filter((part) => part.kind === 'tool')
-      .find((part) => part.state === undefined && part.change?.waiting === true)?.call
-  );
+/** What the person answered to the question of a request, in their own words. */
+function answerOf(step: Step): string | undefined {
+  return step.command?.said ?? step.change?.said;
 }
 
 /** What the status line says while a request waits for the person, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
-  const call = askedStep(parts);
+  const call = askedAbout(parts);
   const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
@@ -996,35 +983,25 @@ function DiscardAsk({
   );
 }
 
-/** Why a change is shown to the person whatever they chose. */
-function mustWords(note: ChangeNote): string | undefined {
-  if (!note.must) {
-    return undefined;
-  }
-  if (note.change.guarded) {
-    return 'A change to this file can make code run, so iCode asks about it every time.';
-  }
-  return note.change.undoable
-    ? 'iCode asks about this change every time.'
-    : "iCode can't undo this change, so it asks about it every time.";
+/** What the person should know of a change before they agree, each on a line of its own. */
+function changeHints({ undoable, guarded, path }: ChangeNote['change']): readonly string[] {
+  return [
+    ...(undoable ? [] : ["iCode can't undo this change."]),
+    ...(!guarded
+      ? []
+      : /(^|\/)agents\.md$/i.test(path)
+        ? ['Later chats in this folder follow what this file says.']
+        : ['This file can make code run on your computer.']),
+  ];
 }
 
 /**
- * The change a tool request would make to a file, whole, while the person is
- * asked about it: the lines it takes away and puts in, with the lines around
- * them, and its answers under them.
+ * The change a tool request makes to a file: the lines it takes away and
+ * puts in, with the lines around them. Its step's line opens and closes it.
+ * While the person is asked about it, what they should know stands under it.
  */
-function Change({
-  note,
-  asking,
-  onDecide,
-}: {
-  note: ChangeNote;
-  asking: boolean;
-  onDecide: (answer: ChangeAnswer) => void;
-}): ReactNode {
+function Change({ note }: { note: ChangeNote }): ReactNode {
   const { change } = note;
-  const must = mustWords(note);
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
       <div role="group" aria-label={`Change to ${change.path}`}>
@@ -1044,73 +1021,13 @@ function Change({
           ))}
         </div>
       </div>
-      {asking && (
-        <div className="change-answers flex flex-wrap items-center gap-1.5">
-          <AnswerButton
-            word="Accept"
-            about="Accept this change"
-            icon="check"
-            primary
-            onClick={() => {
-              onDecide('accept');
-            }}
-          />
-          {/* The rest of a turn is never accepted with a change that is asked about every time. */}
-          {!note.must && (
-            <AnswerButton
-              word="Accept all"
-              about="Accept this change, and make the rest of this reply's changes without asking. iCode still asks about some, such as a change it cannot undo."
-              icon="check-all"
-              onClick={() => {
-                onDecide('rest');
-              }}
-            />
-          )}
-          <AnswerButton
-            word="Reject"
-            about="Do not make this change"
-            icon="close"
-            onClick={() => {
-              onDecide('refuse');
-            }}
-          />
-          {must !== undefined && (
-            <div className="basis-full text-[var(--vscode-descriptionForeground)]">{must}</div>
-          )}
-        </div>
-      )}
+      {note.waiting &&
+        changeHints(change).map((hint) => (
+          <p key={hint} className="text-[var(--vscode-descriptionForeground)]">
+            {hint}
+          </p>
+        ))}
     </div>
-  );
-}
-
-/**
- * An answer to a question: an icon and a short word, which is also its name
- * for a screen reader. The longer meaning shows on hover and is read as its
- * description.
- */
-function AnswerButton({
-  word,
-  about,
-  icon,
-  primary = false,
-  onClick,
-}: {
-  word: string;
-  about?: string;
-  icon: string;
-  primary?: boolean;
-  onClick: () => void;
-}): ReactNode {
-  return (
-    <button
-      type="button"
-      title={about ?? word}
-      onClick={onClick}
-      className={`answer-button flex h-6 shrink-0 items-center gap-1 rounded-md px-2 whitespace-nowrap ${primary ? 'primary' : ''}`}
-    >
-      <Icon name={icon} />
-      {word}
-    </button>
   );
 }
 
@@ -1231,7 +1148,7 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   auto: {
     name: 'Auto',
     icon: 'zap',
-    says: 'Changes to files are made at once. iCode still asks about a change it cannot undo, or one that can make code run.',
+    says: 'Changes to files are made at once. Unless you asked for it, iCode still asks about a change it cannot undo, or one that can make code run.',
   },
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
@@ -2275,8 +2192,8 @@ function ModelList({
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
-  // While the reply asks about a command, a message is the answer to it.
-  const asking = state.pending !== null && askedCommand(state.pending.parts) !== undefined;
+  // While the reply asks about something, a message is the answer to it.
+  const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
   const canSend = (!working || asking) && state.chatKey !== null && state.draft.trim() !== '';
   // The text area grows with its text, up to a limit, then scrolls.
   useLayoutEffect(() => {
@@ -2540,7 +2457,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               <Icon name="primitive-square" />
             </button>
           )}
-          {/* While the reply asks about a command, the answer is sent beside Stop. */}
+          {/* While the reply asks about something, the answer is sent beside Stop. */}
           {(!working || asking) && (
             <button
               key="send"

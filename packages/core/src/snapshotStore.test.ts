@@ -20,7 +20,7 @@ import { SNAPSHOT_LIMITS, SnapshotStore } from './snapshotStore.js';
 
 const base = mkdtempSync(join(tmpdir(), 'icode-snap-'));
 afterAll(() => {
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Each call of the git program takes a while, most of all on Windows.
