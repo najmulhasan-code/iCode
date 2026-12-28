@@ -16,6 +16,7 @@ import { SNAPSHOT_WAITS, SnapshotChanges, type SnapshotFolder } from './snapshot
 import { WriteRecord } from './writeRecord.js';
 import { SNAPSHOT_KEEPING, SnapshotStore, liesIn, sweepStores } from './snapshotStore.js';
 import { TurnChanges } from './turnChanges.js';
+import { undoTool } from './undoTool.js';
 import { Workspace } from './workspace.js';
 
 // The tools the core itself brings, made for the workspace a client gives.
@@ -30,6 +31,10 @@ const PURPOSE: ReadonlyMap<string, string> = new Map([
   ['read_file', 'read_file returns numbered lines of a file.'],
   ['edit_file', 'edit_file replaces one piece of text in a file with another.'],
   ['create_file', 'create_file makes a new file.'],
+  [
+    'undo_changes',
+    'undo_changes lists what your earlier replies changed, and puts files back as they were.',
+  ],
   ['search_text', 'search_text finds lines by a pattern, across files.'],
   ['list_files', 'list_files lists files by a pattern of their names.'],
   ['run_command', 'run_command runs a command line in the folder of the workspace.'],
@@ -256,6 +261,7 @@ export async function openBuiltinTools(
         // only where changes are shown too.
         ...(changes !== undefined && offer.commands === true
           ? [
+              undoTool(changes, workspace.folders[0]?.folder ?? ''),
               runCommandTool(workspace, {
                 shell: findShell(platform),
                 ...(saved === undefined ? {} : { saved }),

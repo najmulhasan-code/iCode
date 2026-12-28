@@ -132,11 +132,12 @@ describe('the list as the settings hold it', () => {
 describe('the decisions about the commands of a turn', () => {
   /** Lets every step that is ready happen. */
   const next = () => new Promise((resolve) => setTimeout(resolve, 0));
-  function decisions(list: string[][] = [], unasked = false) {
+  function decisions(list: string[][] = [], unasked = false, unsaved: string[] = []) {
     const shown: { call: number; answer: (answer: unknown) => void; taken: number }[] = [];
     const made = new TurnCommandDecisions({
       allowed: () => list,
       unasked: () => unasked,
+      unsaved: (_root, path) => unsaved.includes(path),
       allow: (_root, parts) => {
         list.push(...parts.map((part) => [...part]));
       },
@@ -176,6 +177,32 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(2);
     shown[1]?.answer('refuse');
     expect(await kept).toBe('refuse');
+  });
+
+  it('let files be put back unasked when nothing can be lost, and never over one not saved', async () => {
+    const back = (path: string, ordinary: boolean): CommandQuestion => {
+      const asked = question(undefined);
+      const restores = [
+        { root: '/work', path: 'a.ts' },
+        { root: '/work', path },
+      ];
+      return {
+        ...asked,
+        command: { ...asked.command, restores, ...(ordinary ? { ordinary: true } : {}) },
+      };
+    };
+    // Also while the person wants to be asked: they asked for it in the chat.
+    const { made, shown } = decisions([], false, ['open.ts']);
+
+    expect(await made.decide(back('b.ts', true))).toBe('accept');
+    expect(await made.decide(back('open.ts', true))).toBe('unsaved');
+    expect(await made.decide(back('open.ts', false))).toBe('unsaved');
+    expect(shown).toHaveLength(0);
+
+    const asked = made.decide(back('b.ts', false));
+    expect(shown).toHaveLength(1);
+    shown[0]?.answer({ typed: 'yes' });
+    expect(await asked).toEqual({ said: 'yes' });
   });
 
   it('pass on every message the person wrote, also a plain yes', async () => {
@@ -229,6 +256,7 @@ describe('the decisions about the commands of a turn', () => {
       allowed: () => list,
       allow: () => undefined,
       unasked: () => false,
+      unsaved: () => false,
       showPerson: (_question, answer) => {
         shows += 1;
         if (shows === 1) {

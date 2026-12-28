@@ -108,7 +108,16 @@ export function stretchesOf(
 }
 
 /** What the folded line counts, in the order it says it. */
-const KINDS = ['read', 'searched', 'listed', 'created', 'changed', 'ran', 'other'] as const;
+const KINDS = [
+  'read',
+  'searched',
+  'listed',
+  'created',
+  'changed',
+  'ran',
+  'looked back',
+  'other',
+] as const;
 type Kind = (typeof KINDS)[number];
 
 const KIND_OF: Readonly<Record<string, Kind>> = {
@@ -118,6 +127,7 @@ const KIND_OF: Readonly<Record<string, Kind>> = {
   create_file: 'created',
   edit_file: 'changed',
   run_command: 'ran',
+  undo_changes: 'looked back',
 };
 
 /** The last part of a path, which names a file in a line. */
@@ -238,6 +248,9 @@ export function stretchWords(
       case 'ran':
         words.push(`ran ${counted(count, 'command')}`);
         break;
+      case 'looked back':
+        words.push('looked at earlier changes');
+        break;
       case 'other': {
         const [only] = others;
         words.push(
@@ -283,7 +296,7 @@ export function liveWords(items: readonly StretchItem[], otherwise: string): str
   );
   if (asking !== undefined) {
     if (asking.command !== undefined) {
-      return 'Wants to run a command';
+      return toolLine(asking, true).label;
     }
     const verb = asking.name === 'create_file' ? 'create' : 'change';
     return `Wants to ${verb} ${shortTarget(asking.target)}`.trim();

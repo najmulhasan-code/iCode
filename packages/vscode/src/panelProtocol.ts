@@ -199,60 +199,24 @@ export type ToolStep =
       readonly output?: string;
     };
 
-/**
- * What a reply changed in the person's files, as a chat shows it under the
- * reply. `key` names it when the person asks to discard the changes.
- * `kept`: the files hold the changes. `discarded`: every file was put back.
- * `partly`: some were put back, and `note` says which were not and why.
- * With `final`, the changes can no longer be discarded: the engine gave
- * up what it kept of the reply, or a file it cannot put back.
- */
+/** What a reply changed in the person's files, as a chat says it in one line under the reply. */
 export interface ChangesNote {
-  readonly key: number;
   /** How many files the reply changed, as the engine counted them: also those a command changed. */
   readonly files: number;
-  readonly state: 'kept' | 'discarded' | 'partly';
-  readonly note?: string;
-  readonly final?: true;
-  /** Set while the person is asked whether to put the files back. */
-  readonly asking?: DiscardQuestion;
+  /** The names of the first of them. */
+  readonly named: readonly string[];
 }
 
-/** The most files only the reply's edits changed that a question about a discard names. */
-export const ASKED_PATHS = 20;
-
-/**
- * The most files that changed while a command ran that a question names.
- * Where there are more, none is named and none can be chosen: the person's
- * yes is all that protects such a file, and a yes to names not shown is none.
- */
-export const ASKED_UNSURE_PATHS = 200;
-
-/**
- * What the person is shown before the files of a reply are put back.
- * `sure`: files only the reply's own edits changed, the first of them by
- * name. `unsure`: files that changed while a command of the reply ran. The
- * engine cannot tell whose change that was, so they are put back only when
- * the person says so, and only when every one of them is named here:
- * `unsure` then has `unsureCount` names, and otherwise none.
- */
-export interface DiscardQuestion {
-  readonly sure: readonly string[];
-  readonly sureCount: number;
-  readonly unsure: readonly string[];
-  readonly unsureCount: number;
-}
-
-/** Whether a value from the extension is a question about a discard. */
-export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
+/** Whether a value from the extension is a note of what a reply changed. */
+export function isChangesNote(value: unknown): value is ChangesNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { sure, sureCount, unsure, unsureCount } = value as Record<string, unknown>;
-  const paths = (list: unknown): boolean =>
-    Array.isArray(list) && list.every((one) => typeof one === 'string');
+  const { files, named } = value as Record<string, unknown>;
   return (
-    paths(sure) && paths(unsure) && typeof sureCount === 'number' && typeof unsureCount === 'number'
+    typeof files === 'number' &&
+    Array.isArray(named) &&
+    named.every((name) => typeof name === 'string')
   );
 }
 
@@ -880,8 +844,6 @@ export type PanelMessage =
     }
   /** What chat `key` is doing now: nothing, when `state` is left out. */
   | { readonly type: 'chatState'; readonly key: number; readonly state?: ChatActivity }
-  /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
-  | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
   /** Show the chat list in the panel, in place of the chat. */
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
   /**

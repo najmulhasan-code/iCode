@@ -9,17 +9,17 @@ import { ReadLedger, readFileTool } from './fileTools.js';
 import { TurnChanges } from './turnChanges.js';
 import { Workspace } from './workspace.js';
 
-/**
- * Takes a turn back as a client does: asks for the files kept of it, then
- * for the turn to be taken back with the name of that list.
- */
-const back = (
-  changes: TurnChanges,
-  turn: string,
-  unsaved: readonly { folder: string; path: string }[] = [],
-) => {
-  const kept = changes.files(turn);
-  return changes.undo(turn, typeof kept === 'object' ? kept.stamp : 'none', unsaved);
+/** Takes a turn back inside a turn of its own, as a reply does that the person asked for it. */
+const back = async (changes: TurnChanges, turn: string, allowed = false) => {
+  changes.begin(`back ${turn}`);
+  const done = (await changes.takeBack({ turns: [turn], allowed: () => allowed })) ?? [];
+  changes.end(`back ${turn}`);
+  return done.map(({ folder, path, state, why }) => ({
+    folder,
+    path,
+    state,
+    ...(why === undefined ? {} : { why }),
+  }));
 };
 
 const folders: string[] = [];
@@ -90,8 +90,7 @@ async function project(files: Readonly<Record<string, string>>, maxBytes?: numbe
   };
 }
 
-const states = (done: Awaited<ReturnType<TurnChanges['undo']>>) =>
-  typeof done === 'string' ? done : done.map((file) => file.state);
+const states = (done: Awaited<ReturnType<typeof back>>) => done.map((file) => file.state);
 
 describe('taking the changes of a turn back', () => {
   it('puts every file back to what it held before the turn', async () => {
@@ -108,7 +107,6 @@ describe('taking the changes of a turn back', () => {
     await create('src/new.ts', 'new\n');
     changes.end();
 
-    expect(changes.turn).toBe('t1');
     const done = await back(changes, 't1');
 
     expect(done).toStrictEqual([
@@ -148,7 +146,7 @@ describe('taking the changes of a turn back', () => {
     await writeFile(at('src/a.ts'), 'ONE\nmine\n');
 
     expect(await back(changes, 't1')).toStrictEqual([
-      { folder: root, path: 'src/a.ts', state: 'left', why: 'it was changed since the turn' },
+      { folder: root, path: 'src/a.ts', state: 'left', why: 'it was changed since' },
       { folder: root, path: 'src/b.ts', state: 'restored' },
     ]);
     expect(await text('src/a.ts')).toBe('ONE\nmine\n');
@@ -165,8 +163,10 @@ describe('taking the changes of a turn back', () => {
     await rm(at('src/gone.ts'));
 
     // The file that is gone is as taking it back would leave it.
-    expect(states(await back(changes, 't1'))).toEqual(['left', 'removed']);
-    expect(changes.turn).toBe(undefined);
+    expect((await back(changes, 't1')).map((file) => file.why)).toEqual([
+      'it was changed since',
+      'it already is as it was before',
+    ]);
     expect(await text('src/kept.ts')).toBe('mine\n');
   });
 
@@ -186,7 +186,7 @@ describe('taking the changes of a turn back', () => {
         folder: root,
         path: 'src/a.ts',
         state: 'left',
-        why: 'it was changed by something else during the turn',
+        why: 'something else changed it during that reply',
       },
     ]);
     expect(await text('src/a.ts')).toBe('ONE\nTWO\nmine\n');
@@ -244,7 +244,7 @@ describe('taking the changes of a turn back', () => {
     changes.begin('t1');
     await edit('src/a.ts', 'one', 'ONE');
     await edit('src/a.ts', 'two', 'TWO');
-    await edit('src/a.ts', 'ONE', 'one!');
+    await edit('src/a.ts', 'ONE', 'One');
 
     await read('src/b.ts');
     await edit('src/b.ts', 'b', 'B');
@@ -274,7 +274,7 @@ describe('taking the changes of a turn back', () => {
     // here is flushed to disk.
   }, 20_000);
 
-  it('keeps a file it could not put back for now, so that it can be asked for again', async () => {
+  it('puts a file back later that it could not put back for now', async () => {
     const { root, changes, read, edit, at, text } = await project({
       'src/a.ts': 'one\n',
       'src/b.ts': 'b\n',
@@ -293,15 +293,11 @@ describe('taking the changes of a turn back', () => {
       { folder: root, path: 'src/a.ts', state: 'left', why: 'it cannot be read as it is now' },
       { folder: root, path: 'src/b.ts', state: 'restored' },
     ]);
-    expect(changes.turn).toBe('t1');
     await rm(at('src/a.ts'), { recursive: true });
     await writeFile(at('src/a.ts'), 'two\n');
 
-    expect(await back(changes, 't1')).toStrictEqual([
-      { folder: root, path: 'src/a.ts', state: 'restored' },
-    ]);
+    expect(states(await back(changes, 't1'))).toEqual(['restored', 'left']);
     expect(await text('src/a.ts')).toBe('one\n');
-    expect(changes.turn).toBe(undefined);
   });
 
   it('leaves a file the turn made twice, since something took it away in between', async () => {
@@ -365,68 +361,111 @@ describe('taking the changes of a turn back', () => {
     expect(await receipt('src/a.ts')).not.toBe(undefined);
   });
 
-  it('lets go of what it keeps when told to', async () => {
-    const { changes, read, edit } = await project({ 'src/a.ts': 'one\n' });
+  it('keeps the changes of several turns, and takes the latest back first', async () => {
+    const { changes, read, edit, text } = await project({ 'src/a.ts': 'one\n' });
     await read('src/a.ts');
-    changes.begin('t1');
-    await edit('src/a.ts', 'one', 'two');
-    changes.end();
-
-    changes.drop();
-
-    expect(await back(changes, 't1')).toBe('nothing-kept');
-  });
-
-  it('keeps the changes of the last turn that changed files only', async () => {
-    const { root, changes, read, edit, text } = await project({
-      'src/a.ts': 'one\n',
-      'src/b.ts': 'b\n',
-    });
-    await read('src/a.ts');
-    await read('src/b.ts');
-    changes.begin('t1');
+    changes.begin('t1', 'first');
     await edit('src/a.ts', 'one', 'two');
     changes.end();
     // A turn that changes nothing leaves what is kept as it is.
-    changes.begin('t2');
+    changes.begin('t2', 'nothing');
     changes.end();
-    expect(changes.turn).toBe('t1');
-    changes.begin('t3');
-    await edit('src/b.ts', 'b', 'B');
+    changes.begin('t3', 'second');
+    await edit('src/a.ts', 'two', 'three');
+    changes.end();
+    changes.begin('t4');
+    expect(changes.replies().map(({ number, said }) => [number, said])).toEqual([
+      [3, 'second'],
+      [1, 'first'],
+    ]);
+
+    const done = await changes.takeBack({ turns: ['t1', 't3'] });
     changes.end();
 
-    expect(changes.turn).toBe('t3');
-    expect(await back(changes, 't1')).toBe('nothing-kept');
-    expect(await back(changes, 't3')).toStrictEqual([
-      { folder: root, path: 'src/b.ts', state: 'restored' },
+    expect(done?.map(({ turn, state }) => [turn, state])).toEqual([
+      ['t3', 'restored'],
+      ['t1', 'restored'],
+    ]);
+    expect(await text('src/a.ts')).toBe('one\n');
+    // The way back is a change like any other, and is taken back in one step.
+    expect(changes.files('t4')).toHaveLength(1);
+    await back(changes, 't4');
+    expect(await text('src/a.ts')).toBe('three\n');
+  });
+
+  it('lets the oldest turns go when there is no room, and never the one that runs', async () => {
+    const { changes, read, edit } = await project(
+      { 'src/a.ts': 'one\n', 'src/b.ts': 'one\n', 'src/c.ts': 'one\n' },
+      9,
+    );
+    for (const [turn, path] of [
+      ['t1', 'src/a.ts'],
+      ['t2', 'src/b.ts'],
+      ['t3', 'src/c.ts'],
+    ] as const) {
+      await read(path);
+      changes.begin(turn);
+      await edit(path, 'one', 'two');
+      changes.end();
+    }
+
+    expect(changes.replies().map(({ turn }) => turn)).toEqual(['t3', 't2']);
+  });
+
+  it('says so of a turn that was let go while a later one was taken back', async () => {
+    const { root, changes, read, edit, text } = await project(
+      { 'src/a.ts': 'one\n', 'src/b.ts': 'one\n' },
+      9,
+    );
+    for (const [turn, path, to] of [
+      ['t1', 'src/a.ts', 'two'],
+      ['t2', 'src/b.ts', 'twelve'],
+    ] as const) {
+      await read(path);
+      changes.begin(turn);
+      await edit(path, 'one', to);
+      changes.end();
+    }
+    changes.begin('t3');
+
+    expect(await changes.takeBack({ turns: ['t1', 't2'] })).toEqual([
+      { turn: 't2', folder: root, path: 'src/b.ts', state: 'restored' },
+      {
+        turn: 't1',
+        folder: root,
+        path: 'src/a.ts',
+        state: 'left',
+        why: 'what it held before is no longer kept',
+      },
     ]);
     expect(await text('src/a.ts')).toBe('two\n');
   });
 
-  it('takes a turn back once', async () => {
-    const { changes, read, edit, text } = await project({ 'src/a.ts': 'one\n' });
-    await read('src/a.ts');
+  it('makes a file again that a turn took away, and never over one that is there', async () => {
+    const { changes, create, at, text } = await project({});
     changes.begin('t1');
-    await edit('src/a.ts', 'one', 'two');
+    await create('src/new.ts', 'x\n');
     changes.end();
-
     await back(changes, 't1');
+    await rm(at('src'), { recursive: true });
 
-    expect(changes.turn).toBe(undefined);
-    expect(await back(changes, 't1')).toBe('nothing-kept');
-    expect(await text('src/a.ts')).toBe('one\n');
+    expect(states(await back(changes, 'back t1'))).toEqual(['restored']);
+    expect(await text('src/new.ts')).toBe('x\n');
+    await writeFile(at('src/new.ts'), 'mine\n');
+    expect(states(await back(changes, 'back t1'))).toEqual(['left']);
+    expect(await text('src/new.ts')).toBe('mine\n');
   });
 
-  it('takes nothing back while a turn runs', async () => {
+  it('takes nothing back when no turn runs, and never the turn that does', async () => {
     const { changes, read, edit, text } = await project({ 'src/a.ts': 'one\n' });
     await read('src/a.ts');
     changes.begin('t1');
     await edit('src/a.ts', 'one', 'two');
 
-    expect(await back(changes, 't1')).toBe('running');
-    expect(await text('src/a.ts')).toBe('two\n');
+    expect(await changes.takeBack({ turns: ['t1'] })).toEqual([]);
     changes.end();
-    expect(states(await back(changes, 't1'))).toEqual(['restored']);
+    expect(await changes.takeBack({ turns: ['t1'] })).toBe(undefined);
+    expect(await text('src/a.ts')).toBe('two\n');
   });
 
   it('has a file that was put back read again before it is edited', async () => {
@@ -457,6 +496,7 @@ describe('taking the changes of a turn back', () => {
       folder: root,
       path: 'src/a.ts',
       before,
+      after: Buffer.from('two\n'),
       hashBefore: createHash('sha256').update('one\n').digest('hex'),
       hashAfter: createHash('sha256').update('two\n').digest('hex'),
       mark: changes.mark(),
@@ -494,7 +534,6 @@ describe('taking the changes of a turn back', () => {
     expect(await back(changes, 't1')).toStrictEqual([
       { folder: root, path: 'src/a.ts', state: 'left', why: 'it is no longer there' },
     ]);
-    expect(changes.turn).toBe(undefined);
   });
 
   it('is not ended by the end of a turn before it, said late', async () => {
@@ -519,7 +558,7 @@ describe('taking the changes of a turn back', () => {
     changes.begin('t1');
     changes.end();
 
-    expect(await back(changes, 't1')).toBe('nothing-kept');
+    expect(await back(changes, 't1')).toEqual([]);
     changes.begin('t1');
     await edit('src/a.ts', 'two', 'three');
     changes.end();
@@ -535,92 +574,15 @@ describe('taking the changes of a turn back', () => {
     await edit('src/a.ts', 'one', 'two');
     changes.end();
 
-    expect(changes.files('t1')).toMatchObject({
-      files: [
-        { folder: root, path: 'src/new.ts' },
-        { folder: root, path: 'src/a.ts' },
-      ],
-    });
-    expect(changes.files('t0')).toBe('nothing-kept');
-    changes.begin('t2');
-    expect(changes.files('t1')).toBe('running');
+    expect(changes.files('t1')).toEqual([
+      { folder: root, path: 'src/new.ts' },
+      { folder: root, path: 'src/a.ts' },
+    ]);
+    expect(changes.files('t0')).toEqual([]);
   });
 
-  it('takes nothing back with the name of a list that is no longer what is kept', async () => {
-    const { changes, read, edit, text } = await project({
-      'src/a.ts': 'one\n',
-      'src/b.ts': 'one\n',
-    });
-    await read('src/a.ts');
-    await read('src/b.ts');
-    changes.begin('t1');
-    await edit('src/a.ts', 'one', 'two');
-    changes.end();
-    const looked = changes.files('t1');
-    if (typeof looked !== 'object') {
-      throw new Error('nothing is kept');
-    }
-    // The same name is used for a turn again, which changes another file.
-    changes.begin('t1');
-    await edit('src/b.ts', 'one', 'two');
-    changes.end();
-
-    expect(await changes.undo('t1', looked.stamp, [])).toBe('out-of-date');
-    expect(await changes.undo('t1', 'none', [])).toBe('out-of-date');
-    expect(await text('src/b.ts')).toBe('two\n');
-    // Asked for again, the list is the new one, and it is taken back.
-    expect(states(await back(changes, 't1'))).toEqual(['restored']);
-    expect(await text('src/b.ts')).toBe('one\n');
-    expect(await text('src/a.ts')).toBe('two\n');
-  });
-
-  it('gives the files kept a new name whenever one of them leaves', async () => {
-    const { root, changes, read, edit, text } = await project({
-      'src/a.ts': 'one\n',
-      'src/b.ts': 'one\n',
-    });
-    await read('src/a.ts');
-    await read('src/b.ts');
-    changes.begin('t1');
-    await edit('src/a.ts', 'one', 'two');
-    await edit('src/b.ts', 'one', 'two');
-    changes.end();
-    const stamp = (): string => {
-      const kept = changes.files('t1');
-      if (typeof kept !== 'object') {
-        throw new Error('nothing is kept');
-      }
-      return kept.stamp;
-    };
-    const first = stamp();
-    expect(first).toMatch(/^[0-9a-f]{24}$/);
-    // Looked at twice with nothing in between, it is the same list.
-    expect(stamp()).toBe(first);
-
-    // One file is left as unsaved, the other is put back and leaves the list.
-    const open = [{ folder: root, path: 'src/a.ts' }];
-    expect(states(await changes.undo('t1', first, open))).toEqual(['left', 'restored']);
-
-    expect(stamp()).not.toBe(first);
-    expect(await changes.undo('t1', first, [])).toBe('out-of-date');
-    expect(await text('src/a.ts')).toBe('two\n');
-  });
-
-  it('takes nothing back when a file named as unsaved is not of the turn', async () => {
-    const { root, changes, read, edit, text } = await project({ 'src/a.ts': 'one\n' });
-    await read('src/a.ts');
-    changes.begin('t1');
-    await edit('src/a.ts', 'one', 'two');
-    changes.end();
-
-    // Named in another way than the list names it: the same file is not found.
-    const other = [{ folder: root, path: 'SRC/a.ts' }];
-    expect(await back(changes, 't1', other)).toBe('out-of-date');
-    expect(await text('src/a.ts')).toBe('two\n');
-  });
-
-  it('leaves every file that is open with changes that are not saved, for now', async () => {
-    const { root, changes, read, edit, create, text } = await project({
+  it('takes a file back that something else changed since only when that is allowed', async () => {
+    const { root, changes, read, edit, create, at, text } = await project({
       'src/a.ts': 'one\n',
       'src/b.ts': 'one\n',
     });
@@ -631,26 +593,22 @@ describe('taking the changes of a turn back', () => {
     await create('src/new.ts', 'x\n');
     await edit('src/b.ts', 'one', 'two');
     changes.end();
-    const open = [
-      { folder: root, path: 'src/a.ts' },
-      { folder: root, path: 'src/new.ts' },
-    ];
+    await writeFile(at('src/a.ts'), 'mine\n');
+    await writeFile(at('src/new.ts'), 'mine\n');
+    await rm(at('src/b.ts'));
 
-    const done = await back(changes, 't1', open);
-
-    const why = 'it has unsaved changes in the editor';
-    expect(done).toEqual([
-      { folder: root, path: 'src/a.ts', state: 'left', why },
-      { folder: root, path: 'src/new.ts', state: 'left', why },
+    expect(states(await back(changes, 't1'))).toEqual(['left', 'left', 'left']);
+    expect(await text('src/a.ts')).toBe('mine\n');
+    expect(await back(changes, 't1', true)).toEqual([
+      { folder: root, path: 'src/a.ts', state: 'restored' },
+      { folder: root, path: 'src/new.ts', state: 'removed' },
       { folder: root, path: 'src/b.ts', state: 'restored' },
     ]);
-    expect(await text('src/a.ts')).toBe('two\n');
-    expect(await text('src/new.ts')).toBe('x\n');
-    // Kept: once they are saved or closed, the turn can be taken back for them.
-    expect(changes.files('t1')).toMatchObject({
-      files: [{ path: 'src/a.ts' }, { path: 'src/new.ts' }],
-    });
-    expect(states(await back(changes, 't1'))).toEqual(['restored', 'removed']);
+    expect(await text('src/a.ts')).toBe('one\n');
+    // Also what the person had written is kept, and comes back the same way.
+    expect(states(await back(changes, 'back t1'))).toEqual(['restored', 'restored', 'removed']);
+    expect(await text('src/a.ts')).toBe('mine\n');
+    expect(await text('src/new.ts')).toBe('mine\n');
   });
 });
 
@@ -664,21 +622,17 @@ describe('what a turn kept in memory, for a review', () => {
     changes.end();
 
     const review = changes.review('t1');
-    if (typeof review === 'string') {
-      throw new Error(review);
-    }
-    expect(review.files).toStrictEqual([
+    expect(review?.files).toStrictEqual([
       { folder: root, path: 'src/a.ts', before: { state: 'file', size: 4, text: true } },
       { folder: root, path: 'src/new.ts', before: { state: 'absent' } },
     ]);
-    expect(review.more).toBe(0);
-    const before = changes.beforeOf('t1', review.stamp, root, 'src/a.ts');
+    expect(review?.more).toBe(0);
+    const before = changes.beforeOf('t1', root, 'src/a.ts');
     expect(Buffer.from(before as Uint8Array).toString()).toBe('one\n');
-    expect(changes.beforeOf('t1', review.stamp, root, 'src/other.ts')).toStrictEqual({
+    expect(changes.beforeOf('t1', root, 'src/other.ts')).toStrictEqual({
       why: 'it is not a file this message changed',
     });
-    expect(changes.beforeOf('t1', 'another', root, 'src/a.ts')).toBe('out-of-date');
-    expect(changes.beforeOf('t2', review.stamp, root, 'src/a.ts')).toBe('nothing-kept');
+    expect(changes.beforeOf('t2', root, 'src/a.ts')).toBe('nothing-kept');
   });
 
   it('says what it held before was not kept, and never that it was not there', async () => {
@@ -688,8 +642,7 @@ describe('what a turn kept in memory, for a review', () => {
     await edit('src/a.ts', 'one', 'ONE');
     changes.end();
 
-    const review = changes.review('t1');
-    expect(typeof review === 'string' ? review : review.files[0]?.before).toStrictEqual({
+    expect(changes.review('t1')?.files[0]?.before).toStrictEqual({
       state: 'unavailable',
       why: 'what it held before was too large to keep',
     });

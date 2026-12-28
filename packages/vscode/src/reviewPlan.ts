@@ -1,4 +1,4 @@
-import { type ChatTurnReviewResult, MAX_REVIEW_FILE_BYTES } from '@icode/protocol';
+import { MAX_REVIEW_FILE_BYTES, type TurnFile, type TurnReview } from '@icode/protocol';
 
 /** One file shown side by side: what it was before the reply, and what it is now. */
 export interface ReviewRow {
@@ -22,6 +22,11 @@ const NOT_TEXT = 'it is not text';
 const TOO_LARGE = 'it is larger than a review shows';
 const NOWHERE = 'it is there neither before the reply nor now';
 
+/** The name of a file the person reads: with its folder, where there are several. */
+export function nameInFolder({ root, path }: TurnFile, several: boolean): string {
+  return several ? `${root.split(/[\\/]/).filter(Boolean).at(-1) ?? root}: ${path}` : path;
+}
+
 /**
  * Which files of a turn are shown side by side, from what the engine said
  * of each. A file is left out, with its reason, when its earlier content is
@@ -30,16 +35,14 @@ const NOWHERE = 'it is there neither before the reply nor now';
  * counts as there now, whatever the disk says.
  */
 export function planReview(
-  review: ChatTurnReviewResult,
+  review: TurnReview,
   unsaved: (root: string, path: string) => boolean,
 ): ReviewPlan {
   const several = new Set(review.files.map((file) => file.root)).size > 1;
   const rows: ReviewRow[] = [];
   const skipped: string[] = [];
   for (const file of review.files) {
-    const name = several
-      ? `${file.root.split(/[\\/]/).filter(Boolean).at(-1) ?? file.root}: ${file.path}`
-      : file.path;
+    const name = nameInFolder(file, several);
     const { before, now } = file;
     const open = unsaved(file.root, file.path);
     const why =

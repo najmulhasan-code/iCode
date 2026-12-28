@@ -175,7 +175,20 @@ export interface RestoredPath {
   readonly why?: string;
 }
 
+/** What takes part while a change is taken back, path by path. Neither may ask this store for anything. */
+export interface RestoreHooks {
+  /**
+   * Asked directly before a path is touched, with what it holds now, or
+   * nothing for a file that is made again: why it is left after all, or nothing.
+   */
+  before?(path: string, holds: Uint8Array | undefined): string | undefined;
+  /** Told directly after a path was touched: what it held, and what it holds now. */
+  done?(path: string, held: Uint8Array | undefined, holds: Uint8Array | undefined): void;
+}
+
 const CHANGED_SINCE = 'it was changed since';
+/** Said of a path that needs nothing: it was taken back before, or by the person. */
+export const ALREADY_BACK = 'it already is as it was before';
 export const NOT_SEEN_BEFORE = 'it was not part of what was kept from before';
 const NOT_A_FILE = 'it is a link or not a plain file';
 const IN_THE_WAY = 'a link or a file stands where a folder was';
@@ -185,9 +198,6 @@ const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
 /** What putting a file in place says when the file was no longer what it had been. */
 const CHANGED_MEANWHILE = 'it was changed by something else in the meantime';
-
-/** The reasons a path is left only for now: taking it back can be tried again. */
-export const LEFT_FOR_NOW: ReadonlySet<string> = new Set([NOT_PUT_BACK, NOT_REMOVED]);
 
 const isId = (value: string): boolean => /^[0-9a-f]{40,64}$/.test(value);
 const isPlainFile = (mode: string): boolean => mode === '100644' || mode === '100755';
@@ -436,10 +446,11 @@ export class SnapshotStore {
   }
 
   /**
-   * When each file was made that a restore removed. On Windows a new file
-   * that soon takes such a name takes this time too, and is not old.
+   * When each file was made that a restore removed or made again. On Windows
+   * a new file that soon takes the name of a removed one takes its time too,
+   * and is not old.
    */
-  readonly #removed = new Map<string, number>();
+  readonly #restored = new Map<string, number>();
 
   /** Runs the git program on the store, and gives what it wrote. */
   #run(args: readonly string[], input?: string, alsoFine?: number): Promise<Buffer> {
@@ -584,7 +595,7 @@ export class SnapshotStore {
       try {
         // Nothing, or the start of 1970, where the disk does not keep it.
         const made = (await lstat(join(this.#folder, path))).birthtimeMs;
-        if (made > 0 && made < before.takenAt && made !== this.#removed.get(path)) {
+        if (made > 0 && made < before.takenAt && made !== this.#restored.get(path)) {
           return true;
         }
       } catch {
@@ -831,14 +842,11 @@ export class SnapshotStore {
       .digest('hex');
   }
 
-  /**
-   * What a path holds on the disk now, as the name the store gives that
-   * content, or nothing when no plain file is there or it cannot be read.
-   */
-  async #idAt(path: string): Promise<string | undefined> {
+  /** What a path holds on the disk now, or nothing when no plain file is there or it cannot be read. */
+  async #bytesAt(path: string): Promise<Buffer | undefined> {
     const real = join(this.#folder, path);
     try {
-      return (await lstat(real)).isFile() ? this.idOf(await readFile(real)) : undefined;
+      return (await lstat(real)).isFile() ? await readFile(real) : undefined;
     } catch {
       return undefined;
     }
@@ -988,11 +996,13 @@ export class SnapshotStore {
    *
    * @param keep Asked for each path: why it must be left as it is, such as
    *   changes in the editor that are not saved, or nothing.
+   * @param hooks What is asked before each path is touched, and told after.
    */
   restore(
     before: Snapshot,
     after: Snapshot,
     keep: (path: string) => string | undefined = () => undefined,
+    hooks: RestoreHooks = {},
   ): Promise<readonly RestoredPath[]> {
     return this.#alone(async () => {
       const changes = await this.#changed(before.id, after.id);
@@ -1049,7 +1059,14 @@ export class SnapshotStore {
           try {
             // Nothing may stand there now, in any case of its letters.
             if (await this.#exists(real)) {
-              leave(path, CHANGED_SINCE);
+              const there = await this.#bytesAt(path);
+              const same = there !== undefined && this.idOf(there) === change.beforeId;
+              leave(path, same ? ALREADY_BACK : CHANGED_SINCE);
+              continue;
+            }
+            const refused = hooks.before?.(path, undefined);
+            if (refused !== undefined) {
+              leave(path, refused);
               continue;
             }
             await mkdir(dirname(real), { recursive: true });
@@ -1062,28 +1079,52 @@ export class SnapshotStore {
             // Made only when nothing is there: never written over what appeared meanwhile.
             await writeFile(real, bytes, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
             done.push({ path, state: 'restored' });
+            hooks.done?.(path, undefined, bytes);
+            const made = await lstat(real).catch(() => undefined);
+            if (made !== undefined) {
+              this.#restored.set(path, made.birthtimeMs);
+            }
           } catch (error) {
             const code = (error as { code?: unknown } | null)?.code;
             leave(path, code === 'EEXIST' ? CHANGED_SINCE : NOT_PUT_BACK);
           }
           continue;
         }
-        const still = async (): Promise<boolean> =>
-          (await way()) === undefined && (await this.#idAt(path)) === change.afterId;
-        if (!(await still())) {
-          leave(path, CHANGED_SINCE);
+        const holds = await this.#bytesAt(path);
+        const id = holds === undefined ? undefined : this.idOf(holds);
+        if (holds === undefined || id !== change.afterId) {
+          const back =
+            change.kind === 'added' ? !(await this.#exists(real)) : id === change.beforeId;
+          leave(path, back ? ALREADY_BACK : CHANGED_SINCE);
           continue;
         }
         if (await this.#wasLeftOut(change, before, gone)) {
           leave(path, NOT_SEEN_BEFORE);
           continue;
         }
+        const refused = hooks.before?.(path, holds);
+        if (refused !== undefined) {
+          leave(path, refused);
+          continue;
+        }
+        const still = async (): Promise<boolean> => {
+          if ((await way()) !== undefined) {
+            return false;
+          }
+          const now = await this.#bytesAt(path);
+          return now !== undefined && this.idOf(now) === change.afterId;
+        };
         if (change.kind === 'added') {
+          if (!(await still())) {
+            leave(path, CHANGED_SINCE);
+            continue;
+          }
           try {
             const { birthtimeMs } = await lstat(real);
             await unlink(real);
-            this.#removed.set(path, birthtimeMs);
+            this.#restored.set(path, birthtimeMs);
             done.push({ path, state: 'removed' });
+            hooks.done?.(path, holds, undefined);
           } catch {
             leave(path, NOT_REMOVED);
           }
@@ -1109,6 +1150,7 @@ export class SnapshotStore {
         );
         if (problem === undefined) {
           done.push({ path, state: 'restored' });
+          hooks.done?.(path, holds, bytes);
         } else {
           leave(path, problem === CHANGED_MEANWHILE ? CHANGED_SINCE : NOT_PUT_BACK);
         }

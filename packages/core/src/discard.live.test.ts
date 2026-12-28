@@ -10,9 +10,9 @@ import { SnapshotChanges } from './snapshotChanges.js';
 // This test calls the real Anthropic API and costs a small amount of money.
 // It gives the model a small project and the tools of iCode with snapshots
 // on, and asks it to run a script of the project that changes files and to
-// edit one file itself. Then the turn is taken back, as a person does who
-// was shown the files and ticked those a command changed, and every file of
-// the project must be as it was. Only the one command and a change to the
+// edit one file itself. Then the turn is taken back, also what a command
+// changed, as when the person said yes to that, and every file of the
+// project must be as it was. Only the one command and a change to the
 // one file that were asked for are accepted here; anything else is refused.
 // It is skipped unless both variables are set:
 //
@@ -113,14 +113,13 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         result: existsSync(join(folder, 'out', 'result.txt')),
       };
       const kept = await changes.files('t1');
-      if (typeof kept === 'string') {
-        throw new Error(`nothing can be taken back: ${kept}`);
-      }
-      const listed = kept.files
+      const listed = kept
         .map((one) => `${one.path}${one.uncertain === true ? ' (command)' : ''}`)
         .sort();
       const undoing = Date.now();
-      const undone = await changes.undo('t1', kept.stamp, [], true);
+      changes.begin('t2');
+      const undone = await changes.takeBack({ turns: ['t1'], allowed: () => true });
+      changes.end('t2');
       const undoMs = Date.now() - undoing;
 
       process.stderr.write(

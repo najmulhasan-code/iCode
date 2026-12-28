@@ -91,7 +91,6 @@ export const LEFT_OUT_BEFORE = 'it was left out of what was kept before the mess
 
 /** What a keeper says of a turn's files before it, for a review. */
 export interface KeptReview {
-  readonly stamp: string;
   readonly files: readonly {
     readonly folder: string;
     readonly path: string;
@@ -103,8 +102,7 @@ export interface KeptReview {
 }
 
 /** The bytes a file held before a turn, or why they are not given. */
-export type BeforeBytes =
-  Uint8Array | 'running' | 'nothing-kept' | 'out-of-date' | { readonly why: string };
+export type BeforeBytes = Uint8Array | 'nothing-kept' | { readonly why: string };
 
 /**
  * The side from before of a file whose bytes are at hand, within the most

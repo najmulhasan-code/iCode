@@ -17,7 +17,7 @@ export interface CommandQuestion {
  * accepted here, also not by a plain yes: the engine has the person's words
  * read, and runs the command only when they clearly agree to it.
  */
-export type CommandDecision = 'accept' | 'refuse' | { readonly said: string };
+export type CommandDecision = 'accept' | 'refuse' | 'unsaved' | { readonly said: string };
 
 /** One plain command the person allowed, as its words. */
 export type AllowedCommand = readonly string[];
@@ -115,6 +115,8 @@ export interface CommandDecisionDependencies {
   readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
   /** Whether the person lets work go on unasked, as they have it set now. */
   readonly unasked: () => boolean;
+  /** Whether a file is open in the editor with changes that are not saved. */
+  readonly unsaved: (root: string, path: string) => boolean;
   /**
    * Asks the person about a command. `answer` is called with what they
    * said: `{ typed }` with the message they wrote, which goes to the engine
@@ -151,10 +153,18 @@ export class TurnCommandDecisions {
 
   /** What the engine is answered about a command. */
   async decide(question: CommandQuestion): Promise<CommandDecision> {
-    const { allowed, allow, unasked } = this.#dependencies;
-    const { root } = question.command;
+    const { allowed, allow, unasked, unsaved } = this.#dependencies;
+    const { root, restores } = question.command;
     if (this.#ended) {
       return 'refuse';
+    }
+    if (restores?.some((file) => unsaved(file.root, file.path)) === true) {
+      // The editor would go on showing what is not saved, over what was put back.
+      return 'unsaved';
+    }
+    if (restores !== undefined && ordinaryWork(question)) {
+      // The person asked for it in the chat, and nothing of theirs can be lost.
+      return 'accept';
     }
     if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';

@@ -76,8 +76,6 @@ export interface TestApi {
   stopEngine(): Promise<void>;
   /** Asks the engine for the saved chats again, as showing the chat list does, and fails when it cannot. */
   refreshChats(): Promise<void>;
-  /** Reviews the changes of the latest reply in the side view, as its Review button does. */
-  reviewLatest(): Promise<void>;
   /** Whether the side view is seen now. */
   sideViewVisible(): boolean;
 }
@@ -328,7 +326,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
-      showChanges: async ({ title, owner, files, failed }) => {
+      showChanges: async ({ title, files, failed }) => {
         // Each entry is the file now, what it was before, and what it is now:
         // a side that is not there is left out, and the editor shows the
         // file as added or removed.
@@ -338,7 +336,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
             file.before === undefined
               ? undefined
               : reviewFiles.issue(now, {
-                  owner,
                   size: file.before.size,
                   read: file.before.read,
                   failed: (why) => {
@@ -348,9 +345,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           return [now, before, file.now ? now : undefined] as const;
         });
         await vscode.commands.executeCommand('vscode.changes', title, resources);
-      },
-      endReviews: (owner) => {
-        reviewFiles.drop(owner);
       },
       reveal: (port) => {
         if (port === undefined || tabs?.reveal(port) !== true) {
@@ -702,7 +696,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
-    reviewLatest: () => panel.reviewLatest(),
     sideViewVisible: () => chatView.visible,
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),

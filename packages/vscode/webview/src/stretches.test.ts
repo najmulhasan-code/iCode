@@ -112,6 +112,11 @@ describe('the folded line of a stretch', () => {
       ],
       'Used fetch_page 2 times, 1 step failed, 1 step skipped',
     ],
+    [
+      'steps that went back to earlier changes',
+      [tool(0, 'undo_changes'), tool(1, 'undo_changes')],
+      'Looked at earlier changes',
+    ],
     ['several other tools', [tool(0, 'fetch_page'), tool(1, 'web_search')], 'Used 2 other tools'],
   ])('says %s', (_name, parts, words) => {
     expect(stretchWords(items(parts))).toBe(words);

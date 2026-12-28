@@ -15,7 +15,7 @@ import {
   type ModelAccess,
   type ModelsNote,
   type OldKeyPlace,
-  isDiscardQuestion,
+  isChangesNote,
   isKeysNote,
   isModelsNote,
   type PanelMessage,
@@ -429,9 +429,6 @@ export class ChatStore {
           this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }
         return;
-      case 'changes':
-        this.#noteChanges(data);
-        return;
       case 'text':
       case 'end':
       case 'error':
@@ -513,59 +510,6 @@ export class ChatStore {
     if (pending !== null) {
       this.#post({ type: 'decide', id: pending.id, call, answer });
     }
-  }
-
-  /** The person asked to see what a reply changed, each file before beside now, in the editor. */
-  review(key: number): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'review', chat: chatKey, key });
-    }
-  }
-
-  /** The person asked to discard what a reply changed in the files. They are shown the files first. */
-  discard(key: number): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'discard', chat: chatKey, key });
-    }
-  }
-
-  /**
-   * The person saw the files and said to put them back. With `uncertain`,
-   * also those that changed while a command ran.
-   */
-  confirmDiscard(key: number, uncertain: boolean): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'discardConfirm', chat: chatKey, key, uncertain });
-    }
-  }
-
-  /** The person saw the files and said to leave them. */
-  cancelDiscard(key: number): void {
-    const { chatKey } = this.#state;
-    if (chatKey !== null) {
-      this.#post({ type: 'discardCancel', chat: chatKey, key });
-    }
-  }
-
-  /** What became of the changes of a reply, as the extension says. */
-  #noteChanges(data: Extract<PanelMessage, { type: 'changes' }>): void {
-    if (
-      data.chat !== this.#state.chatKey ||
-      typeof data.changes.key !== 'number' ||
-      (data.changes.asking !== undefined && !isDiscardQuestion(data.changes.asking))
-    ) {
-      return;
-    }
-    this.#set({
-      entries: this.#state.entries.map((entry) =>
-        entry.kind === 'reply' && entry.changes?.key === data.changes.key
-          ? { ...entry, changes: data.changes }
-          : entry,
-      ),
-    });
   }
 
   /** The person asked for their saved keys. The list opens above the message box. */
@@ -867,8 +811,9 @@ export class ChatStore {
     // Without them no tool was used: a request that was only ever written is not kept.
     const text =
       data.parts === undefined ? textOf(withoutDrafts(pending.parts)) : textOf(data.parts);
-    const changed: { changes?: ChangesNote } =
-      data.changes === undefined ? {} : { changes: data.changes };
+    const changed: { changes?: ChangesNote } = isChangesNote(data.changes)
+      ? { changes: data.changes }
+      : {};
     // The extension's own record of the thinking, with every block ended.
     const thought: { thinking?: readonly ThinkingNote[] } =
       data.thinking === undefined ? {} : { thinking: data.thinking };

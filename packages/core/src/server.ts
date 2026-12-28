@@ -3,18 +3,12 @@ import {
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
   CHAT_CLOSE_METHOD,
-  CHAT_UNDO_FILES_METHOD,
-  CHAT_UNDO_METHOD,
   CHAT_TURN_FILE_METHOD,
-  CHAT_TURN_REVIEW_METHOD,
+  CHAT_SHOW_METHOD,
   type ChatTurnFileResult,
-  type ChatTurnReviewResult,
+  isChatShowParams,
   isChatTurnFileParams,
-  type ChatUndoFilesResult,
-  type ChatUndoResult,
   isChatCloseParams,
-  isChatUndoFilesParams,
-  isChatUndoParams,
   CHAT_DELTA_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
@@ -45,6 +39,7 @@ import {
   type InitializeResult,
   LineDecoder,
   MAX_LIVE_OUTPUT_CHARS,
+  MAX_NAMED_FILES,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
@@ -114,8 +109,9 @@ import {
 } from './sessionRecords.js';
 import { ModelListError } from './modelList.js';
 import { shownReason } from './modelErrors.js';
-import type { TurnChanges } from './turnChanges.js';
-import { type BeforeBytes, type KeptReview, nowAt } from './turnReview.js';
+import type { KeptReply, TurnChanges } from './turnChanges.js';
+import { type BeforeBytes, nowAt } from './turnReview.js';
+import type { Shows } from './undoTool.js';
 import {
   type ChatMessage,
   type Effort,
@@ -134,43 +130,8 @@ import { isToolName } from './tools.js';
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
 const turnKey = (id: RequestId): string => JSON.stringify(id);
 
-/** The most files a note to the model names of each kind. */
-const MAX_NOTED_FILES = 50;
-
 /** The folder for snapshots of workspaces, inside the storage the client gave. */
 export const SNAPSHOT_FOLDER = 'snapshots';
-
-/** What the model is told after a turn was taken back, or nothing when no file was. */
-function undoNote(
-  done: readonly { readonly path: string; readonly state: string }[],
-): string | undefined {
-  // Each name in quotes, so that a name is read as one name whatever it holds.
-  const named = (state: string): string | undefined => {
-    const paths = done.filter((file) => file.state === state).map((file) => file.path);
-    if (paths.length === 0) {
-      return undefined;
-    }
-    const shown = paths.slice(0, MAX_NOTED_FILES).map((path) => JSON.stringify(path));
-    const more = paths.length - shown.length;
-    return `${shown.join(', ')}${more > 0 ? ` and ${String(more)} more` : ''}`;
-  };
-  const restored = named('restored');
-  const removed = named('removed');
-  if (restored === undefined && removed === undefined) {
-    return undefined;
-  }
-  return [
-    '[The person took back the changes of an earlier turn.',
-    ...(restored === undefined
-      ? []
-      : [
-          `These files hold again what they held before it: ${restored}. Read a file again before you edit it.`,
-        ]),
-    ...(removed === undefined ? [] : [`These files, which that turn made, are gone: ${removed}.`]),
-  ]
-    .join(' ')
-    .concat(']');
-}
 
 /** The tools of a connection. */
 export interface ToolSet {
@@ -194,27 +155,13 @@ export interface ToolSet {
   close?(): Promise<void>;
 }
 
-/** What of the tools a connection can use. */
-/** The files kept of a turn, or why none are named. */
-export type KeptFiles =
-  | {
-      readonly stamp: string;
-      readonly files: readonly {
-        readonly folder: string;
-        readonly path: string;
-        /** Set for a file of which it is not known that the turn changed it. */
-        readonly uncertain?: true;
-      }[];
-    }
-  | 'running'
-  | 'nothing-kept';
-
 /**
  * How long the answer to a turn waits to learn what the turn changed in
  * the files. When that takes longer, the answer says nothing of it.
  */
 export const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
 
+/** What of the tools a connection can use. */
 export interface ToolOffer {
   /**
    * Whether tools that change files are offered: the client shows a change
@@ -240,29 +187,13 @@ export interface ConversationTools {
   end?(): Promise<void>;
   /**
    * What the tools keep of the changes a turn makes to files, when they
-   * change files: told when a turn begins and ends, and asked to take a
-   * turn back.
+   * change files: told when a turn begins and ends.
    */
-  readonly changes?: Pick<TurnChanges, 'begin' | 'end' | 'keeps' | 'onlyLast'> & {
-    files(turn: string): KeptFiles | Promise<KeptFiles>;
-    /** @param uncertain Whether the files marked uncertain are taken back as well. */
-    undo(
-      turn: string,
-      stamp: string,
-      unsaved: readonly { readonly folder: string; readonly path: string }[],
-      uncertain?: boolean,
-    ): ReturnType<TurnChanges['undo']>;
-    /** What each file kept of a turn held before it, for a review. */
-    review?(
-      turn: string,
-    ): KeptReview | 'running' | 'nothing-kept' | Promise<KeptReview | 'running' | 'nothing-kept'>;
+  readonly changes?: Pick<TurnChanges, 'begin' | 'end'> & {
+    /** The files a turn changed, once it has ended. */
+    files(turn: string): KeptReply['files'] | Promise<KeptReply['files']>;
     /** The bytes one file kept of a turn held before it. */
-    beforeOf?(
-      turn: string,
-      stamp: string,
-      folder: string,
-      path: string,
-    ): BeforeBytes | Promise<BeforeBytes>;
+    beforeOf?(turn: string, folder: string, path: string): BeforeBytes | Promise<BeforeBytes>;
   };
 }
 
@@ -442,8 +373,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   };
   /** The tools of each conversation, made when it first needs them. */
   const toolsOf = new WeakMap<Conversation, ConversationTools>();
-  /** The conversations of which a turn is being taken back. */
-  const undoing = new WeakSet<Conversation>();
   /** The conversations whose saved chat is being deleted. No turn starts in them meanwhile. */
   const deleting = new WeakSet<Conversation>();
   /** The conversations whose turn reads the project rules before it begins. */
@@ -926,10 +855,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     const { chatId } = request.params;
     const open = conversationOfChat(chatId);
-    if (
-      open !== undefined &&
-      (open[1].busy || preparing.has(open[1]) || undoing.has(open[1]) || deleting.has(open[1]))
-    ) {
+    if (open !== undefined && (open[1].busy || preparing.has(open[1]) || deleting.has(open[1]))) {
       await inUse(request, open[0]);
       return;
     }
@@ -1206,6 +1132,11 @@ export async function serve(options: ServerOptions): Promise<void> {
                 : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
             };
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
+        if (!started && told.shows !== undefined) {
+          await show(request.id, told.shows).catch(() => {
+            log('what a turn changed could not be shown');
+          });
+        }
         return;
       }
       const event = told.event;
@@ -1429,15 +1360,16 @@ export async function serve(options: ServerOptions): Promise<void> {
           log('what a turn changed was not known in time for its answer');
           return {};
         }
-        if (typeof kept === 'string' || kept.files.length === 0) {
-          return {};
-        }
-        return {
-          changes: {
-            files: kept.files.length,
-            ...(changes.onlyLast ? { only: true as const } : {}),
-          },
-        };
+        return kept.length === 0
+          ? {}
+          : {
+              changes: {
+                files: kept.length,
+                named: kept
+                  .slice(0, MAX_NAMED_FILES)
+                  .map(({ folder, path }) => ({ root: folder, path })),
+              },
+            };
       } catch {
         return {};
       }
@@ -1474,7 +1406,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       changes = own.changes;
       // The turn is known by the id of its request, which the client has.
-      changes?.begin(turnKey(request.id));
+      changes?.begin(turnKey(request.id), text);
       // Saved before the model is asked: a turn never acts unrecorded.
       await saver?.begin({
         user: text,
@@ -1676,15 +1608,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       conversation !== undefined &&
       (conversation.busy ||
         preparing.has(conversation) ||
-        undoing.has(conversation) ||
         deleting.has(conversation) ||
         conversation.unsettled.size > 0);
     if (working()) {
       await fail(request.id, CoreErrorCode.ConversationBusy, 'the conversation is still working');
       return;
     }
-    // What is still being saved, such as a note after a discard, is saved
-    // before the chat can be opened again.
+    // What is still being saved is saved before the chat can be opened again.
     if (conversation !== undefined) {
       await savers.get(conversation)?.saver.settled();
     }
@@ -1701,193 +1631,33 @@ export async function serve(options: ServerOptions): Promise<void> {
     await reply(request.id, {});
   };
 
-  /** Answers which files are kept of a turn. Nothing is changed. */
-  const undoFiles = async (request: RequestMessage): Promise<void> => {
-    if (!isChatUndoFilesParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        'chat/undoFiles needs a conversation and a turn',
-      );
-      return;
-    }
-    const conversation = conversations.get(request.params.conversationId);
-    if (conversation === undefined) {
-      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return;
-    }
-    // As for taking the turn back: what is kept is still changing while a
-    // reply runs, a stopped tool still writes, or a turn is being taken back.
-    if (
-      conversation.busy ||
-      preparing.has(conversation) ||
-      undoing.has(conversation) ||
-      conversation.unsettled.size > 0
-    ) {
-      await fail(
-        request.id,
-        CoreErrorCode.ConversationBusy,
-        'the last reply in this conversation has not ended',
-      );
-      return;
-    }
-    const kept = await toolsOf.get(conversation)?.changes?.files(turnKey(request.params.requestId));
-    if (kept === 'running') {
-      await fail(
-        request.id,
-        CoreErrorCode.ConversationBusy,
-        'the last reply in this conversation has not ended',
-      );
-      return;
-    }
-    if (kept === undefined || kept === 'nothing-kept') {
-      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
-      return;
-    }
-    const result: ChatUndoFilesResult = {
-      checkpoint: kept.stamp,
-      files: kept.files.map(({ folder, path, uncertain }) => ({
-        root: folder,
-        path,
-        ...(uncertain === true ? { uncertain } : {}),
-      })),
-    };
-    await reply(request.id, result);
-  };
-
-  /** Whether what a conversation keeps of its turns may be changing now. */
-  const unsteady = (conversation: Conversation, id: string): boolean =>
-    conversations.get(id) !== conversation ||
-    conversation.busy ||
-    preparing.has(conversation) ||
-    undoing.has(conversation) ||
-    deleting.has(conversation) ||
-    conversation.unsettled.size > 0;
-
-  /** Answers what each file kept of a turn was before it and is now. */
-  const turnReview = async (request: RequestMessage): Promise<void> => {
-    if (!isChatUndoFilesParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        'chat/turnReview needs a conversation and a turn',
-      );
-      return;
-    }
-    const conversation = conversations.get(request.params.conversationId);
-    if (conversation === undefined) {
-      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return;
-    }
-    const busy = async (): Promise<void> => {
-      await fail(
-        request.id,
-        CoreErrorCode.ConversationBusy,
-        'the last reply in this conversation has not ended',
-      );
-    };
-    const id = request.params.conversationId;
-    if (unsteady(conversation, id)) {
-      await busy();
-      return;
-    }
-    let kept:
-      | Awaited<ReturnType<NonNullable<NonNullable<ConversationTools['changes']>['review']>>>
-      | undefined;
-    let files: ChatTurnReviewResult['files'];
-    try {
-      kept = await toolsOf.get(conversation)?.changes?.review?.(turnKey(request.params.requestId));
-      if (kept === undefined || typeof kept === 'string') {
-        files = [];
-      } else {
-        files = await Promise.all(
-          kept.files.map(async ({ folder, path, uncertain, before }) => ({
-            root: folder,
-            path,
-            ...(uncertain === true ? { uncertain } : {}),
-            before,
-            now: await nowAt(folder, path),
-          })),
-        );
-      }
-    } catch {
-      // Nothing of the failure is told: it could hold a path.
-      log('the changes of a turn could not be looked at');
-      await fail(
-        request.id,
-        ErrorCode.InternalError,
-        'the changes of the turn could not be looked at',
-      );
-      return;
-    }
-    // Looked at again: what is now may be from part way through another turn.
-    if (kept === 'running' || unsteady(conversation, id)) {
-      await busy();
-      return;
-    }
-    if (kept === undefined || kept === 'nothing-kept') {
-      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
-      return;
-    }
-    const result: ChatTurnReviewResult = { checkpoint: kept.stamp, files, more: kept.more };
-    await reply(request.id, result);
-  };
-
   /** Answers what one file kept of a turn held before it. */
   const turnFile = async (request: RequestMessage): Promise<void> => {
     if (!isChatTurnFileParams(request.params)) {
       await fail(
         request.id,
         ErrorCode.InvalidParams,
-        'chat/turnFile needs a conversation, a turn, the name of its list of files, and a file',
+        'chat/turnFile needs a conversation, a turn and a file',
       );
       return;
     }
-    const { requestId, checkpoint, root, path } = request.params;
-    const conversation = conversations.get(request.params.conversationId);
-    if (conversation === undefined) {
+    const { conversationId, requestId, root, path } = request.params;
+    const conversation = conversations.get(conversationId);
+    if (conversation === undefined || deleting.has(conversation)) {
       await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return;
-    }
-    const busy = async (): Promise<void> => {
-      await fail(
-        request.id,
-        CoreErrorCode.ConversationBusy,
-        'the last reply in this conversation has not ended',
-      );
-    };
-    const id = request.params.conversationId;
-    if (unsteady(conversation, id)) {
-      await busy();
       return;
     }
     let bytes: BeforeBytes | undefined;
     try {
-      bytes = await toolsOf
-        .get(conversation)
-        ?.changes?.beforeOf?.(turnKey(requestId), checkpoint, root, path);
+      bytes = await toolsOf.get(conversation)?.changes?.beforeOf?.(turnKey(requestId), root, path);
     } catch {
       // Nothing of the failure is told: it could hold a path.
       log('a file of a turn could not be read');
       await fail(request.id, ErrorCode.InternalError, 'the file could not be read');
       return;
     }
-    // Looked at again: a reply that began meanwhile, or the chat being
-    // deleted, may change what is kept.
-    if (bytes === 'running' || unsteady(conversation, id)) {
-      await busy();
-      return;
-    }
     if (bytes === undefined || bytes === 'nothing-kept') {
       await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
-      return;
-    }
-    if (bytes === 'out-of-date') {
-      await fail(
-        request.id,
-        CoreErrorCode.UndoOutOfDate,
-        'the files kept of this turn are no longer the list that was looked at',
-      );
       return;
     }
     if (!(bytes instanceof Uint8Array)) {
@@ -1898,102 +1668,23 @@ export async function serve(options: ServerOptions): Promise<void> {
     await reply(request.id, result);
   };
 
-  /** Takes back what a turn changed in files, and answers what became of each. */
-  const undo = async (request: RequestMessage): Promise<void> => {
-    if (!isChatUndoParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        'chat/undo needs a conversation, a turn, the name of the list of its files, and the files that are not saved',
-      );
-      return;
-    }
-    const { checkpoint } = request.params;
-    const unsaved = request.params.unsaved.map(({ root, path }) => ({ folder: root, path }));
-    const conversation = conversations.get(request.params.conversationId);
-    if (conversation === undefined) {
-      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return;
-    }
-    // A tool that was stopped and still writes belongs to a turn that is not over.
-    if (
-      conversation.busy ||
-      preparing.has(conversation) ||
-      undoing.has(conversation) ||
-      conversation.unsettled.size > 0
-    ) {
-      await fail(
-        request.id,
-        CoreErrorCode.ConversationBusy,
-        'the last reply in this conversation has not ended',
-      );
-      return;
-    }
-    const nothing = async (): Promise<void> => {
-      await fail(request.id, CoreErrorCode.NothingToUndo, 'no changes of this turn are kept');
+  /** Has the client show the person what a turn changed, each file beside what it is now. */
+  const show = async (requestId: RequestId, shows: unknown): Promise<void> => {
+    const { turn, review } = shows as Shows;
+    const files = review.files.map(async ({ folder, path, before }) => ({
+      root: folder,
+      path,
+      before,
+      now: await nowAt(folder, path),
+    }));
+    const params = {
+      requestId,
+      turn: JSON.parse(turn) as unknown,
+      review: { files: await Promise.all(files), more: review.more },
     };
-    const changes = toolsOf.get(conversation)?.changes;
-    if (changes === undefined) {
-      await nothing();
-      return;
-    }
-    // No turn of the conversation begins while one is taken back.
-    undoing.add(conversation);
-    try {
-      const done = await changes.undo(
-        turnKey(request.params.requestId),
-        checkpoint,
-        unsaved,
-        request.params.uncertain === true,
-      );
-      if (done === 'out-of-date') {
-        await fail(
-          request.id,
-          CoreErrorCode.UndoOutOfDate,
-          'the files of this turn are no longer the ones that were looked at: ask for them again',
-        );
-        return;
-      }
-      if (done === 'running') {
-        await fail(
-          request.id,
-          CoreErrorCode.ConversationBusy,
-          'the last reply in this conversation has not ended',
-        );
-        return;
-      }
-      if (done === 'nothing-kept') {
-        await nothing();
-        return;
-      }
-      // The model goes on from what it did, so it is told what no longer holds.
-      const note = undoNote(done);
-      if (note !== undefined) {
-        conversation.note(note);
-        // Kept for the next message also after the chat is reopened. The end
-        // of the connection waits for it.
-        const saving = savers.get(conversation)?.saver.between(note);
-        if (saving !== undefined) {
-          const held: Promise<void> = saving.finally(() => maintenance.delete(held));
-          maintenance.add(held);
-        }
-      }
-      const result: ChatUndoResult = {
-        files: done.map(({ folder, path, state, why }) => ({
-          root: folder,
-          path,
-          state,
-          ...(why === undefined ? {} : { why }),
-        })),
-        again: changes.keeps(turnKey(request.params.requestId)),
-      };
-      await reply(request.id, result);
-    } catch {
-      // Nothing of the failure is told: it could hold a path.
-      log('a turn could not be taken back');
-      await fail(request.id, ErrorCode.InternalError, 'the turn could not be taken back');
-    } finally {
-      undoing.delete(conversation);
+    // A tool is code like any other, and may give anything to be shown.
+    if (isChatShowParams(params)) {
+      await send({ jsonrpc: '2.0', method: CHAT_SHOW_METHOD, params });
     }
   };
 
@@ -2019,7 +1710,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         : decision === 'unsaved'
           ? {
               accept: false,
-              why: 'the file is open in the editor with changes that are not saved, and the person must save or discard them first',
+              why: 'a file is open in the editor with changes that are not saved, and the person must save or discard them first',
             }
           : // What the person wrote goes on with it. About a command, it is read first.
             { accept: false, ...(said === undefined ? {} : { said }) },
@@ -2160,26 +1851,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       tasks.add(task);
       return;
     }
-    if (request.method === CHAT_UNDO_FILES_METHOD) {
-      const task = undoFiles(request)
-        .catch((error: unknown) => {
-          closeConnection(error);
-        })
-        .finally(() => tasks.delete(task));
-      tasks.add(task);
-      return;
-    }
-    if (request.method === CHAT_TURN_REVIEW_METHOD || request.method === CHAT_TURN_FILE_METHOD) {
-      const task = (request.method === CHAT_TURN_REVIEW_METHOD ? turnReview : turnFile)(request)
-        .catch((error: unknown) => {
-          closeConnection(error);
-        })
-        .finally(() => tasks.delete(task));
-      tasks.add(task);
-      return;
-    }
-    if (request.method === CHAT_UNDO_METHOD) {
-      const task = undo(request)
+    if (request.method === CHAT_TURN_FILE_METHOD) {
+      const task = turnFile(request)
         .catch((error: unknown) => {
           closeConnection(error);
         })
@@ -2212,12 +1885,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    if (
-      conversation.busy ||
-      preparing.has(conversation) ||
-      undoing.has(conversation) ||
-      deleting.has(conversation)
-    ) {
+    if (conversation.busy || preparing.has(conversation) || deleting.has(conversation)) {
       void fail(
         request.id,
         CoreErrorCode.ConversationBusy,

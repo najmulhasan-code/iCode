@@ -13,13 +13,10 @@ import {
   isChatSavedParams,
   CHAT_CLOSE_METHOD,
   CHAT_TURN_FILE_METHOD,
-  CHAT_TURN_REVIEW_METHOD,
-  CHAT_UNDO_FILES_METHOD,
+  CHAT_SHOW_METHOD,
   type ChatTurnFileParams,
-  type ChatTurnReviewResult,
+  isChatShowParams,
   isChatTurnFileResult,
-  isChatTurnReviewResult,
-  CHAT_UNDO_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChangedByTurn,
@@ -28,10 +25,6 @@ import {
   type ChatSendParams,
   type ChatSendResult,
   type ChatCloseParams,
-  type ChatUndoFilesParams,
-  type ChatUndoFilesResult,
-  type ChatUndoParams,
-  type ChatUndoResult,
   type ContextSize,
   CHATS_DELETE_METHOD,
   CHATS_LIST_METHOD,
@@ -60,10 +53,9 @@ import {
   isEffortChoicesResult,
   type SetModelParams,
   type StopReason,
+  type TurnReview,
   isChatThinkingParams,
   isChatToolParams,
-  isChatUndoFilesResult,
-  isChatUndoResult,
   isConversationCreateResult,
   readChangedByTurn,
   readRequestTiming,
@@ -126,7 +118,7 @@ export class ConversationLostError extends ChatError {
 
 /**
  * One turn of a conversation in the core: what is needed to ask the core
- * to put back the files the turn changed.
+ * what a file held before the turn.
  */
 export interface TurnRef {
   readonly generation: number;
@@ -249,6 +241,7 @@ interface ReplyListener {
   readonly onCommand:
     ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
+  readonly onShow: ((turn: TurnRef['requestId'], review: TurnReview) => void) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -356,6 +349,8 @@ type SendRest = [
   onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>,
   /** Told the saved chat the reply is kept in, once its saving began. */
   onSaved?: (chatId: string) => void,
+  /** Shows what the turn of an earlier request of this conversation changed. */
+  onShow?: (turn: TurnRef, review: TurnReview) => void,
 ];
 
 /**
@@ -503,6 +498,13 @@ export class ChatSession {
       });
       return;
     }
+    if (notification.method === CHAT_SHOW_METHOD) {
+      const shown = notification.params;
+      if (isChatShowParams(shown) && shown.turn !== null) {
+        this.#listenerOf(shown.requestId)?.onShow?.(shown.turn, shown.review);
+      }
+      return;
+    }
     if (notification.method !== CHAT_DELTA_METHOD) {
       return;
     }
@@ -578,7 +580,7 @@ export class ChatSession {
   async #sendOn(
     line: LineState,
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onShow]: SendRest,
   ): Promise<ReplyEnd> {
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
@@ -670,6 +672,15 @@ export class ChatSession {
         onChange,
         onCommand,
         onSaved,
+        onShow: (turn, review) =>
+          onShow?.(
+            {
+              generation: conversation.generation,
+              conversationId: conversation.id,
+              requestId: turn,
+            },
+            review,
+          ),
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.
@@ -835,107 +846,23 @@ export class ChatSession {
   }
 
   /**
-   * Asks the core which files it keeps of a turn, so that the person can
-   * see them before any is put back. Nothing is changed by asking.
+   * Asks the core what one file of a turn held before it, as a review named
+   * it. A reply that is being written does not matter to it.
    *
-   * @throws ChatError when a reply is being written, or the core that knew
-   *   the turn has stopped since.
+   * @throws ChatError when the core that knew the turn has stopped since,
+   *   or the file is not given.
    */
-  async discardFiles(turn: TurnRef): Promise<ChatUndoFilesResult> {
+  async turnFile(turn: TurnRef, root: string, path: string): Promise<Uint8Array> {
     try {
-      const session = await this.#sessionOf(turn);
-      const about: ChatUndoFilesParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-      };
-      const kept = await session.connection.request(CHAT_UNDO_FILES_METHOD, about);
-      if (!isChatUndoFilesResult(kept)) {
-        throw new ChatError('The core did not say which files the reply changed.');
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== turn.generation) {
+        throw new ChatError(
+          "iCode's engine restarted since, and no longer knows what this reply changed.",
+        );
       }
-      return kept;
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core to put back the files of a turn that `kept` lists, as
-   * `discardFiles` answered. A file that is open with changes that are not
-   * saved is left as it is, and so is a file that was changed again since:
-   * the core says which, and why. A file that changed while a command ran
-   * is put back only with `uncertain`: the person said so, knowing that
-   * work of their own from that time would be undone with it.
-   *
-   * @throws ChatError when a reply is being written, the core that knew the
-   *   turn has stopped since, or what it keeps is no longer what `kept` lists.
-   */
-  async discard(
-    turn: TurnRef,
-    kept: ChatUndoFilesResult,
-    unsaved: (root: string, path: string) => boolean,
-    uncertain: boolean,
-  ): Promise<ChatUndoResult> {
-    try {
-      const session = await this.#sessionOf(turn);
-      const params: ChatUndoParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-        checkpoint: kept.checkpoint,
-        unsaved: kept.files.filter((file) => unsaved(file.root, file.path)),
-        ...(uncertain ? { uncertain: true } : {}),
-      };
-      const undone = await session.connection.request(CHAT_UNDO_METHOD, params);
-      if (!isChatUndoResult(undone)) {
-        throw new ChatError('The core did not say what became of the files.');
-      }
-      return undone;
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core what each file kept of a turn was before it and is now,
-   * to show the changes side by side. Nothing is changed by asking.
-   *
-   * @throws ChatError when a reply is being written, the core that knew the
-   *   turn has stopped since, or the core keeps nothing of the turn.
-   */
-  async review(turn: TurnRef): Promise<ChatTurnReviewResult> {
-    try {
-      const session = await this.#sessionOf(turn);
-      const about: ChatUndoFilesParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-      };
-      const review = await session.connection.request(CHAT_TURN_REVIEW_METHOD, about);
-      if (!isChatTurnReviewResult(review)) {
-        throw new ChatError('The core did not say what the reply changed.');
-      }
-      return review;
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core what one file of a turn held before it, as `review`
-   * named it under `checkpoint`.
-   *
-   * @throws ChatError as `review` does, and when the file is not given.
-   */
-  async turnFile(
-    turn: TurnRef,
-    checkpoint: string,
-    root: string,
-    path: string,
-  ): Promise<Uint8Array> {
-    try {
-      const session = await this.#sessionOf(turn);
       const params: ChatTurnFileParams = {
         conversationId: turn.conversationId,
         requestId: turn.requestId,
-        checkpoint,
         root,
         path,
       };
@@ -947,22 +874,6 @@ export class ChatSession {
     } catch (error) {
       throw toChatError(error);
     }
-  }
-
-  /** The running core, when it is still the one that knew the turn and its chat writes no reply. */
-  async #sessionOf(turn: TurnRef): Promise<CoreSession> {
-    for (const line of this.#sendingLines) {
-      if (line.conversation?.id === turn.conversationId) {
-        throw new ChatError('A reply is still being written. Wait for it or stop it first.');
-      }
-    }
-    const session = await this.#dependencies.core.session();
-    if (session.generation !== turn.generation) {
-      throw new ChatError(
-        "iCode's engine restarted since, and no longer knows what this reply changed.",
-      );
-    }
-    return session;
   }
 
   /**

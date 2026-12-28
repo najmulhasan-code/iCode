@@ -1,14 +1,10 @@
-import type { ChatTurnReviewResult, ReviewFile } from '@icode/protocol';
+import type { ReviewFile, TurnReview } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { planReview } from './reviewPlan';
 
 const TEXT = { state: 'file', size: 4, text: true } as const;
 const ABSENT = { state: 'absent' } as const;
-const review = (files: ReviewFile[], more = 0): ChatTurnReviewResult => ({
-  checkpoint: 'k1',
-  files,
-  more,
-});
+const review = (files: ReviewFile[], more = 0): TurnReview => ({ files, more });
 const nothingOpen = () => false;
 
 describe('which files a review shows', () => {

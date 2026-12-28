@@ -1,6 +1,6 @@
 ﻿import { ClientConnection, MAX_APPROVE_SAID, type Message, parseMessage } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { ChatError, ChatSession, ConversationLostError } from './chatSession';
+import { ChatError, ChatSession, ConversationLostError, type TurnRef } from './chatSession';
 import type { CoreSession } from './coreProcess';
 import type { ModelSettings } from './settings';
 
@@ -965,12 +965,6 @@ describe('ChatSession.setAside and resume', () => {
 });
 
 describe('the files a reply changed', () => {
-  const CHECKPOINT = 'a'.repeat(24);
-  const FILES = [
-    { root: '/work', path: 'a.ts' },
-    { root: '/work', path: 'b.ts' },
-  ];
-
   async function replied(context: ReturnType<typeof setup>) {
     const reply = context.chat.send('hi', () => undefined);
     const id = await prepare(context);
@@ -1003,61 +997,25 @@ describe('the files a reply changed', () => {
     });
   });
 
-  it('are put back by asking the core which they are, and then for all but the unsaved', async () => {
+  it('are read as they were before a turn, also while another reply is written', async () => {
     const context = setup();
     const { id, turn } = await replied(context);
-
-    const asking = context.chat.discardFiles(turn);
+    const writing = context.chat.send('show me', () => undefined);
     await settle();
-    const first = last(context);
-    expect(first).toMatchObject({
-      method: 'chat/undoFiles',
-      params: { conversationId: 'c1', requestId: id },
-    });
-    context.fromCore({ id: first.id, result: { checkpoint: CHECKPOINT, files: FILES } });
-    const kept = await asking;
-    expect(kept).toEqual({ checkpoint: CHECKPOINT, files: FILES });
+    const second = last(context).id;
 
-    const discarding = context.chat.discard(turn, kept, (_root, path) => path === 'b.ts', false);
-    await settle();
-    const second = last(context);
-    expect(second).toMatchObject({
-      method: 'chat/undo',
-      params: {
-        conversationId: 'c1',
-        requestId: id,
-        checkpoint: CHECKPOINT,
-        unsaved: [{ root: '/work', path: 'b.ts' }],
-      },
-    });
-    expect(second.params).not.toHaveProperty('uncertain');
-    const result = {
-      files: [
-        { root: '/work', path: 'a.ts', state: 'restored' },
-        { root: '/work', path: 'b.ts', state: 'left', why: 'it has unsaved changes in the editor' },
-      ],
-      again: false,
-    };
-    context.fromCore({ id: second.id, result });
-
-    expect(await discarding).toEqual(result);
-  });
-
-  it('are put back also where a command changed them only when that is said', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-
-    const discarding = context.chat.discard(
-      turn,
-      { checkpoint: CHECKPOINT, files: FILES },
-      () => false,
-      true,
-    );
+    const reading = context.chat.turnFile(turn, '/work', 'a.ts');
     await settle();
     const asked = last(context);
-    expect(asked).toMatchObject({ method: 'chat/undo', params: { uncertain: true } });
-    context.fromCore({ id: asked.id, result: { files: [], again: false } });
-    await discarding;
+    expect(asked).toMatchObject({
+      method: 'chat/turnFile',
+      params: { conversationId: 'c1', requestId: id, root: '/work', path: 'a.ts' },
+    });
+    context.fromCore({ id: asked.id, result: { content: 'b25lCg==' } });
+
+    expect(Buffer.from(await reading).toString()).toBe('one\n');
+    context.fromCore({ id: second, result: { stopReason: 'end' } });
+    await writing;
   });
 
   it('let the core go of their conversation when closed, unless the core started again since', async () => {
@@ -1078,36 +1036,57 @@ describe('the files a reply changed', () => {
     expect(context.sent).toHaveLength(before);
   });
 
-  it('are not asked about once the core was started again', async () => {
+  it('are not asked about once the core was started again, and a refusal is passed on', async () => {
     const context = setup();
     const { turn } = await replied(context);
-    const before = context.sent.length;
-    context.state.generation = 2;
-
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/restarted/);
-    await expect(
-      context.chat.discard(turn, { checkpoint: CHECKPOINT, files: FILES }, () => false, false),
-    ).rejects.toThrow(/restarted/);
-    expect(context.sent).toHaveLength(before);
-  });
-
-  it('are not put back while a reply is being written, and a refusal of the core is passed on', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-
-    const writing = context.chat.send('more', () => undefined);
-    await settle();
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
-    context.fromCore({ id: last(context).id, result: { stopReason: 'end' } });
-    await writing;
-
-    const discarding = context.chat.discardFiles(turn);
+    const reading = context.chat.turnFile(turn, '/work', 'a.ts');
     await settle();
     context.fromCore({
       id: last(context).id,
       error: { code: -32009, message: 'Nothing is kept of this turn.' },
     });
-    await expect(discarding).rejects.toThrow('Nothing is kept of this turn.');
+    await expect(reading).rejects.toThrow('Nothing is kept of this turn.');
+
+    const before = context.sent.length;
+    context.state.generation = 2;
+    await expect(context.chat.turnFile(turn, '/work', 'a.ts')).rejects.toThrow(/restarted/);
+    expect(context.sent).toHaveLength(before);
+  });
+});
+
+describe('showing what an earlier reply changed', () => {
+  it('names the turn by the core and the conversation it is of, while the reply runs', async () => {
+    const context = setup();
+    const seen: TurnRef[] = [];
+    const none = undefined;
+    const reply = context.chat.send(
+      'hi',
+      () => none,
+      none,
+      none,
+      none,
+      none,
+      none,
+      (turn) => {
+        seen.push(turn);
+      },
+    );
+    const requestId = await prepare(context);
+    const shows = async (changed: object) => {
+      context.fromCore({
+        method: 'chat/show',
+        params: { requestId, turn: 3, review: { files: [], more: 0 }, ...changed },
+      });
+      await settle();
+    };
+
+    await shows({});
+    await shows({ review: 'broken' });
+    context.fromCore({ id: requestId, result: { stopReason: 'end' } });
+    await reply;
+    await shows({});
+
+    expect(seen).toEqual([{ generation: 1, conversationId: 'c1', requestId: 3 }]);
   });
 });
 
@@ -1172,16 +1151,13 @@ describe('several chats of one window', () => {
     expect(a.conversation).toEqual({ generation: 1, id: 'c1' });
   });
 
-  it('are stopped one by one, and the files of one are put back while another writes', async () => {
+  it('are stopped one by one', async () => {
     const context = setup();
     const a = context.chat.chat();
     const firstReply = a.send('one', () => undefined);
     const [toA] = await sendsOf(context, 1);
     context.fromCore({ id: toA?.id, result: { stopReason: 'end' } });
-    const { turn } = await firstReply;
-    if (turn === undefined) {
-      throw new Error('the reply names no turn');
-    }
+    await firstReply;
     const b = context.chat.chat();
     const writing = b.send('two', () => undefined);
     const again = a.send('three', () => undefined);
@@ -1193,19 +1169,8 @@ describe('several chats of one window', () => {
       (message) => 'method' in message && message.method === '$/cancel',
     );
     expect(cancels).toEqual([expect.objectContaining({ params: { id: sends[1]?.id } })]);
-    // While chat A writes, its files wait; once it ended, they are asked
-    // about though chat B still writes.
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
     context.fromCore({ id: sends[2]?.id, result: { stopReason: 'end' } });
     await again;
-    const asking = context.chat.discardFiles(turn);
-    await settle();
-    expect(context.sent.at(-1)).toMatchObject({ method: 'chat/undoFiles' });
-    context.fromCore({
-      id: (context.sent.at(-1) as { id: number }).id,
-      result: { checkpoint: 'a'.repeat(24), files: [] },
-    });
-    await asking;
     context.fromCore({ id: sends[1]?.id, result: { stopReason: 'cancelled' } });
     await writing;
   });

@@ -174,7 +174,7 @@
             "Changes to files are made at once. iCode still asks about a change it cannot undo, or one that can make code run."
           ],
           "default": "auto",
-          "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. The changes of a reply can be discarded under it."
+          "description": "How iCode makes changes to your files. The switch in the chat panel sets the same. To undo a change, say so in the chat."
         },
         "icode.effort": {
           "type": "string",

@@ -9,10 +9,11 @@ const READS_AT_ONCE = 3;
 
 const ENDED = 'this review has ended';
 
-/** One earlier file a review may read, and the chat it belongs to. */
+/** The most earlier files that can be read, of the reviews opened last. */
+const MOST_ENTRIES = 1000;
+
+/** One earlier file a review may read. */
 export interface ReviewEntry {
-  /** The reply the file belongs to: its files go when its changes are discarded. */
-  readonly owner: string;
   readonly size: number;
   /** Reads what the file held before the reply, from the engine. */
   readonly read: () => Promise<Uint8Array>;
@@ -25,8 +26,8 @@ export interface ReviewEntry {
  * is named by its path and a random id that maps, in this window's memory
  * only, to what may be read: nothing of the chat is in its address, so a
  * tab the editor opens again after a restart reads nothing. Nothing is kept of what was
- * read: each read asks the engine, which checks again that the reply's
- * changes are still the ones shown.
+ * read: each read asks the engine, which keeps it for as long as it has the
+ * chat.
  */
 export class ReviewFiles implements vscode.FileSystemProvider {
   readonly #entries = new Map<string, ReviewEntry>();
@@ -45,16 +46,14 @@ export class ReviewFiles implements vscode.FileSystemProvider {
   issue(file: vscode.Uri, entry: ReviewEntry): vscode.Uri {
     const id = randomBytes(16).toString('hex');
     this.#entries.set(id, entry);
-    return file.with({ scheme: REVIEW_SCHEME, query: id, fragment: '' });
-  }
-
-  /** Lets go of every earlier file of a conversation: none is read from then on. */
-  drop(owner: string): void {
-    for (const [id, entry] of this.#entries) {
-      if (entry.owner === owner) {
-        this.#entries.delete(id);
+    // The ones added first come first.
+    for (const oldest of this.#entries.keys()) {
+      if (this.#entries.size <= MOST_ENTRIES) {
+        break;
       }
+      this.#entries.delete(oldest);
     }
+    return file.with({ scheme: REVIEW_SCHEME, query: id, fragment: '' });
   }
 
   #entryOf(uri: vscode.Uri): ReviewEntry {

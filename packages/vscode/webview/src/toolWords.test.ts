@@ -16,6 +16,18 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
   });
 
+  it('says of putting files back what the engine says was done', () => {
+    const undo = { call: 0, name: 'undo_changes' };
+    expect(toolLine({ ...undo, state: 'succeeded', summary: '1 file put back' }, false)).toEqual({
+      icon: 'discard',
+      label: 'Earlier changes',
+      detail: '1 file put back',
+      running: false,
+    });
+    const command = { root: '/work', command: 'Put back', always: false, waiting: true };
+    expect(toolLine({ ...undo, command }, true).label).toBe('Wants to put files back');
+  });
+
   it('says that a request written whole waits for its turn, and does not run', () => {
     expect(
       toolLine(

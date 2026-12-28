@@ -1038,58 +1038,23 @@ describe('whether a model can be reached', () => {
 });
 
 describe('what a reply changed in the files', () => {
-  const changes = { key: 4, files: 2, state: 'kept' };
-
-  it('is kept with the reply, is asked to be discarded by its key, and is updated by the extension', () => {
+  it('is kept with the reply, unless it is not well formed', () => {
     const page = open();
     page.show(1);
-    const { id } = page.send('hello');
-    page.store.receive({ type: 'end', id, stopReason: 'end', changes });
+    const changes = { files: 2, named: ['a.ts', 'b.ts'] };
+    const first = page.send('hello');
+    page.store.receive({ type: 'end', id: first.id, stopReason: 'end', changes });
     expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', changes });
 
-    page.store.discard(4);
-    expect(page.posted.at(-1)).toEqual({ type: 'discard', chat: 1, key: 4 });
-    page.store.confirmDiscard(4, true);
-    expect(page.posted.at(-1)).toEqual({
-      type: 'discardConfirm',
-      chat: 1,
-      key: 4,
-      uncertain: true,
-    });
-    page.store.cancelDiscard(4);
-    expect(page.posted.at(-1)).toEqual({ type: 'discardCancel', chat: 1, key: 4 });
-
-    page.store.receive({ type: 'changes', chat: 2, changes: { ...changes, state: 'discarded' } });
-    expect(page.state().entries.at(-1)).toMatchObject({ changes });
-    page.store.receive({ type: 'changes', chat: 1, changes: { ...changes, state: 'discarded' } });
-    expect(page.state().entries.at(-1)).toMatchObject({ changes: { state: 'discarded' } });
-  });
-
-  it('is not taken with a question that is not well formed', () => {
-    const page = open();
-    page.show(1);
-    const { id } = page.send('hello');
-    page.store.receive({ type: 'end', id, stopReason: 'end', changes });
-
+    const second = page.send('again');
     page.store.receive({
-      type: 'changes',
-      chat: 1,
-      changes: { ...changes, asking: { sure: 'a.ts' } },
+      type: 'end',
+      id: second.id,
+      stopReason: 'end',
+      changes: { files: 2, named: 'a.ts' },
     });
-
-    expect(page.state().entries.at(-1)).toMatchObject({ changes });
-  });
-
-  it('is not asked to be discarded while a reply is being written', () => {
-    const page = open();
-    page.show(1);
-    page.send('hello');
-    const before = page.posted.length;
-
-    page.store.discard(4);
-    page.store.confirmDiscard(4, false);
-
-    expect(page.posted).toHaveLength(before);
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply' });
+    expect(page.state().entries.at(-1)).not.toHaveProperty('changes');
   });
 });
 
