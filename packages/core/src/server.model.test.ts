@@ -9,7 +9,6 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { createFixedModel } from './fixedModel.js';
 import { type ChatMessage, type Model, ModelConfigError, messageText } from './model.js';
 import { ModelListError } from './modelList.js';
@@ -180,11 +179,9 @@ describe('model/set', () => {
       setModel(16, { ...b, model: 'rerouting' }),
       chat(17),
       chat(18),
-      // A model without a name is not named; Anthropic's is its default.
+      // A model without a name is not named.
       setModel(19, local),
       chat(20),
-      setModel(21, { provider: 'anthropic', apiKey: KEY }),
-      chat(22),
     ]);
 
     expect(seen).toEqual([
@@ -199,7 +196,6 @@ describe('model/set', () => {
       `rerouting: ${note('model-a', 'rerouting')}`,
       `rerouting: ${note('stand-in', 'rerouting')}`,
       `unnamed: ${note('stand-in')}`,
-      `unnamed: [The model was changed. The assistant replies since the last change, or since the start when there was none, were written by another model, and so were the tool calls in them. You are "${DEFAULT_ANTHROPIC_MODEL}".]\n\nhi`,
     ]);
   });
 

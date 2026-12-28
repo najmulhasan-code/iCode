@@ -990,7 +990,7 @@ describe('the model, chosen above the message box', () => {
       state: 'ready',
       items: [
         { id: 'model-c', name: 'Model C' },
-        { id: 'model-b', name: 'Model B', inUse: true, standard: true },
+        { id: 'model-b', name: 'Model B', inUse: true },
         { id: 'model-a' },
       ],
     },
@@ -1019,7 +1019,7 @@ describe('the model, chosen above the message box', () => {
 
     store.receive(READY);
     await expect.element(row(/Model B/)).toHaveAttribute('aria-selected', 'true');
-    await expect.element(page.getByText('model-b, default')).toBeVisible();
+    await expect.element(page.getByText('model-b')).toBeVisible();
     // The tick is a picture. The words say the same to who cannot see it.
     await expect.element(row(/Model B.*in use/)).toBeVisible();
   });

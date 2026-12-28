@@ -2,7 +2,6 @@ import { type IncomingHttpHeaders, type ServerResponse, createServer } from 'nod
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_ANTHROPIC_MODEL,
   anthropicEndpoint,
   createAnthropicModel,
   echoAfterFallback,
@@ -162,7 +161,7 @@ function modelFor(
     apiKey: 'test-key',
     baseURL: url,
     maxRetries: extra.retries ?? 0,
-    ...(extra.model === undefined ? {} : { model: extra.model }),
+    model: extra.model ?? 'claude-opus-5-5',
     ...(extra.maxTokens === undefined ? {} : { maxTokens: extra.maxTokens }),
   });
 }
@@ -210,7 +209,7 @@ describe('a reply', () => {
     expect(request?.headers.authorization).toBe('Bearer test-key');
     expect(request?.headers['anthropic-beta']).toContain('server-side-fallback-2026-07-01');
     expect(request?.body).toMatchObject({
-      model: DEFAULT_ANTHROPIC_MODEL,
+      model: 'claude-opus-5-5',
       max_tokens: 64000,
       stream: true,
       fallbacks: 'default',
@@ -295,7 +294,14 @@ describe('a reply', () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'end_turn');
     });
-    await collect(createAnthropicModel({ apiKey: 'test-key', baseURL: api.url, cache: false }));
+    await collect(
+      createAnthropicModel({
+        apiKey: 'test-key',
+        model: 'claude-opus-5-5',
+        baseURL: api.url,
+        cache: false,
+      }),
+    );
 
     expect(api.requests[0]?.body).not.toHaveProperty('cache_control');
   });
@@ -1387,7 +1393,11 @@ describe('a reply kept as ordered parts', () => {
       });
       let refusal: unknown;
       try {
-        createAnthropicModel({ apiKey: 'test-key', baseURL: withSecret(api.url) });
+        createAnthropicModel({
+          apiKey: 'test-key',
+          model: 'a-model',
+          baseURL: withSecret(api.url),
+        });
       } catch (error) {
         refusal = error;
       }
@@ -1410,7 +1420,7 @@ describe('a reply kept as ordered parts', () => {
     (baseURL, message) => {
       let refusal: unknown;
       try {
-        createAnthropicModel({ apiKey: 'test-key', baseURL });
+        createAnthropicModel({ apiKey: 'test-key', model: 'a-model', baseURL });
       } catch (error) {
         refusal = error;
       }
@@ -1428,7 +1438,7 @@ describe('a reply kept as ordered parts', () => {
       address = anthropicEndpoint(undefined);
       // An address in the environment that no request may be sent to is not even read.
       process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1?key=PRIVATE';
-      createAnthropicModel({ apiKey: 'test-key' });
+      createAnthropicModel({ apiKey: 'test-key', model: 'a-model' });
     } finally {
       if (before === undefined) {
         delete process.env.ANTHROPIC_BASE_URL;

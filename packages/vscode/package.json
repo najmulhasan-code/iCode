@@ -152,7 +152,7 @@
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "The model id, as the provider names it. Leave empty to use the default of the Anthropic provider. The OpenAI-compatible provider needs one.",
+          "description": "The model id, as the provider names it.",
           "deprecationMessage": "No longer used. Each saved key holds its own address and model: see \"iCode: API Keys\". This setting is read only to suggest where a key of an earlier version belongs."
         },
         "icode.baseUrl": {

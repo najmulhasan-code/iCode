@@ -30,27 +30,25 @@ function writeLog(text: string): void {
 
 /** Builds the adapter for the provider the client chose. */
 function createModel(params: SetModelParams): Model {
-  const shared = {
-    apiKey: params.apiKey,
-    ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
-  };
-  if (params.provider === 'anthropic') {
-    return createAnthropicModel({
-      ...shared,
-      ...(params.model === undefined ? {} : { model: params.model }),
-      log: writeLog,
-    });
-  }
   if (params.model === undefined) {
     throw new ModelConfigError('No model is chosen. Choose one before you send a message.');
+  }
+  const shared = {
+    apiKey: params.apiKey,
+    model: params.model,
+    ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
+    log: writeLog,
+  };
+  if (params.provider === 'anthropic') {
+    return createAnthropicModel(shared);
   }
   // OpenAI itself is asked through its Responses API, on which its models
   // may think and ask for tools in one reply. Any other server of this
   // format is asked through Chat Completions, which they all have.
   if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
-    return createOpenAIResponsesModel({ ...shared, model: params.model, log: writeLog });
+    return createOpenAIResponsesModel(shared);
   }
-  return createOpenAICompatibleModel({ ...shared, model: params.model, log: writeLog });
+  return createOpenAICompatibleModel(shared);
 }
 
 /**
