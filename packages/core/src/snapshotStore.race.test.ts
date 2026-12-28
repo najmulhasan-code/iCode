@@ -30,7 +30,7 @@ vi.mock('node:fs/promises', async (original) => {
 
 const base = mkdtempSync(join(tmpdir(), 'icode-race-'));
 afterAll(() => {
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('taking a change back, path by path', { timeout: 60_000 }, () => {
