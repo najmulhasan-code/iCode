@@ -70,7 +70,12 @@ async function standIn(replies: readonly (readonly Body[])[]) {
   return {
     url,
     requests,
-    model: createAnthropicModel({ apiKey: 'test-key', baseURL: url, cache: false }),
+    model: createAnthropicModel({
+      apiKey: 'test-key',
+      model: 'claude-opus-5-5',
+      baseURL: url,
+      cache: false,
+    }),
   };
 }
 

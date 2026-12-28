@@ -69,7 +69,7 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
       const started = Date.now();
       changes.begin('t1');
       const outcome = await runTurn({
-        model: createAnthropicModel({ apiKey }),
+        model: createAnthropicModel({ apiKey, model: 'claude-opus-5-6' }),
         tools: own.tools,
         ...(set.system === undefined ? {} : { system: set.system }),
         messages: [

@@ -25,7 +25,6 @@ import {
   ModelChoice,
   type ModelSource,
   modelLabel,
-  needsModel,
 } from './modelPicker';
 import {
   keepAllowedCommands,
@@ -453,13 +452,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           tried.add(place);
           void late.choice?.learn();
         }
-        model = modelLabel(provider, now.info.model, names);
+        model = modelLabel(now.info.model, names);
       }
       const access = {
         provider: now?.info.label ?? '',
         hasKey: now !== undefined,
         ...(model === undefined ? {} : { model }),
-        ...(now !== undefined && needsModel(now.connection.provider, now.info.model)
+        ...(now !== undefined && now.info.model === undefined
           ? { modelNeeded: true as const }
           : {}),
       };

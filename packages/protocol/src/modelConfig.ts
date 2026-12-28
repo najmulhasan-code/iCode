@@ -13,7 +13,7 @@ export interface SetModelParams {
    * core keeps it in memory.
    */
   readonly apiKey: string;
-  /** Model id as the provider names it. Required where the provider has no default. */
+  /** Model id as the provider names it. Without one the request is refused in words for the person. */
   readonly model?: string;
   /** Address of the API, for another host or a local server. */
   readonly baseUrl?: string;
@@ -74,10 +74,8 @@ export function isModelDay(value: unknown): value is string {
 }
 
 export interface ListModelsResult {
-  /** As the provider lists them, the newest first where it says when they were made. */
+  /** The newest first where the provider says when they were made, else as it lists them. */
   readonly models: readonly ListedModel[];
-  /** The model the core uses for this provider when none is set, when it has one. */
-  readonly default?: string;
   /** Set when the provider has more models than are named here. */
   readonly more?: true;
 }
@@ -107,7 +105,6 @@ export function isListModelsResult(value: unknown): value is ListModelsResult {
         ((one as { retires?: unknown }).retires === undefined ||
           isModelDay((one as { retires?: unknown }).retires)),
     ) &&
-    (result.default === undefined || text(result.default)) &&
     (result.more === undefined || result.more === true)
   );
 }
