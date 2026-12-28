@@ -792,7 +792,8 @@ export function toModelError(error: unknown, apiKey: string): ModelError {
     const rawStatus: unknown = error.status;
     const status = typeof rawStatus === 'number' ? rawStatus : undefined;
     // Some servers name a request that is too long by no code, only in words.
-    const tooLong = status === 400 && message.includes('maximum context length');
+    const tooLong =
+      status === 400 && /maximum context length|maximum model length of/.test(message);
     const named =
       KIND_BY_ERROR_CODE.get(error.code ?? '') ??
       KIND_BY_ERROR_CODE.get(error.type ?? '') ??

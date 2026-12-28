@@ -39,6 +39,21 @@ function step(key: string, content: string): ChatMessage[] {
   ];
 }
 
+/** A step about which the person was asked, and answered this. */
+function answered(key: string, said: string, agreed?: true): ChatMessage[] {
+  const [request, result] = step(key, `The person said: ${said}`);
+  const part = result?.parts[0];
+  return request === undefined || part?.kind !== 'tool-result'
+    ? []
+    : [
+        request,
+        {
+          role: 'user',
+          parts: [{ ...part, result: { ...part.result, said, ...(agreed ? { agreed } : {}) } }],
+        },
+      ];
+}
+
 describe('when a conversation is made shorter', () => {
   it.each<[number, number | undefined, boolean, boolean]>([
     // Where a message begins a turn: at three quarters, or at 200,000 tokens.
@@ -88,19 +103,6 @@ describe('what stands in place of a conversation', () => {
 
   it('holds what the person answered about a command as their words, with the command', () => {
     const turn = new Conversation().begin('Clean up.');
-    const answered = (key: string, said: string, agreed?: true): ChatMessage[] => {
-      const [request, result] = step(key, `The person said: ${said}`);
-      const part = result?.parts[0];
-      return request === undefined || part?.kind !== 'tool-result'
-        ? []
-        : [
-            request,
-            {
-              role: 'user',
-              parts: [{ ...part, result: { ...part.result, said, ...(agreed ? { agreed } : {}) } }],
-            },
-          ];
-    };
     const added = [
       ...step('a', LONG),
       ...answered('data', 'no, never delete anything in data/'),
@@ -126,6 +128,17 @@ describe('what stands in place of a conversation', () => {
       'Clean up.',
       'no, never delete anything in data/',
     ]);
+  });
+
+  it('keeps the task beside any number of yeses to single commands', () => {
+    const turn = new Conversation().begin('Port the parser.');
+    const yeses = Array.from({ length: 400 }, (_, at) => answered(String(at), 'yes', true));
+    const made = turn.shorten([...step('a', LONG.repeat(10)), ...yeses.flat()], (gone, sent) =>
+      leadFor(gone, 'Note.', sent),
+    );
+
+    expect(made?.lead.at(-1)).toContain('{"from":"person","text":"Port the parser."}');
+    expect(made?.lead.at(-1)?.match(/"agreed":true/g)?.length).toBeLessThan(400);
   });
 
   it.each(['a', '漢', '─', '😀', '\u001b'])(
@@ -233,6 +246,14 @@ describe('the note of the model', () => {
     expect(first).toContain('iCode');
     expect(first).not.toContain('characters are left out here');
     expect(first).toContain('y End.');
+  });
+
+  it('is written from the shortest record with what the person answered, however long the request was', async () => {
+    const model = createScriptedModel([tooLong, tooLong, { steps: [{ text: 'Note.' }] }]);
+    const asked = { messages: answered('漢"'.repeat(200), 'no, never delete anything in data/') };
+    await writeNote(model, asked, true, new AbortController().signal, 1000);
+
+    expect(JSON.stringify(model.asked[2]?.messages)).toContain('no, never delete');
   });
 
   it('is given up after a few requests, and at once when the model declines', async () => {
