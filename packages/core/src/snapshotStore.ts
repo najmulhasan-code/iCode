@@ -145,8 +145,18 @@ export interface Snapshot {
   readonly takenAt?: number;
 }
 
+/** What a snapshot holds at exactly one path. */
+export type SnapshotEntry =
+  | { readonly kind: 'file'; readonly id: string; readonly size: number }
+  | { readonly kind: 'absent' }
+  /** A link, a folder, or a module of another repository. */
+  | { readonly kind: 'other' };
+
 /** How many files are looked at on the disk at the same time. */
 const AT_ONCE = 64;
+
+/** The most characters of paths given to one call of the git program. */
+const MAX_PATHS_CHARS = 16 * 1024;
 
 /** What became of one path between two snapshots. */
 export interface ChangedPath {
@@ -880,6 +890,71 @@ export class SnapshotStore {
       at += length + 1;
     }
     return held;
+  }
+
+  /**
+   * What a snapshot holds at each of some paths, each looked up by its
+   * exact name and never as a pattern.
+   */
+  entriesAt(
+    snapshot: Snapshot,
+    paths: readonly string[],
+  ): Promise<ReadonlyMap<string, SnapshotEntry>> {
+    return this.#alone(async () => {
+      if (!isId(snapshot.id)) {
+        throw new Error('that is no snapshot');
+      }
+      const found = new Map<string, SnapshotEntry>(
+        paths.map((path) => [path, { kind: 'absent' } as const]),
+      );
+      // In parts, so that no call of the program is given too long a line.
+      const parts: string[][] = [];
+      let chars = 0;
+      for (const path of found.keys()) {
+        const last = parts.at(-1);
+        if (last === undefined || chars + path.length > MAX_PATHS_CHARS) {
+          parts.push([path]);
+          chars = path.length;
+        } else {
+          last.push(path);
+          chars += path.length;
+        }
+      }
+      for (const part of parts) {
+        const out = await this.#run([
+          '--literal-pathspecs',
+          'ls-tree',
+          '-z',
+          '-l',
+          '--full-tree',
+          snapshot.id,
+          '--',
+          ...part,
+        ]);
+        for (const entry of listed(out)) {
+          // "100644 blob <name>    <size>", a tab and the path.
+          const tab = entry.indexOf('\t');
+          const path = entry.slice(tab + 1);
+          if (tab < 0 || !found.has(path)) {
+            continue;
+          }
+          const [mode = '', , id = '', size = ''] = entry.slice(0, tab).trim().split(/\s+/);
+          const bytes = Number(size);
+          found.set(
+            path,
+            isPlainFile(mode) && isId(id) && size !== '' && Number.isSafeInteger(bytes)
+              ? { kind: 'file', id, size: bytes }
+              : { kind: 'other' },
+          );
+        }
+      }
+      return found;
+    });
+  }
+
+  /** The contents the store holds under some names. One it does not hold is left out. */
+  contentsOf(ids: readonly string[]): Promise<ReadonlyMap<string, Buffer>> {
+    return this.#alone(() => this.#contents(ids));
   }
 
   /**

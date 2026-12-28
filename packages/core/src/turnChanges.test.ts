@@ -16,6 +16,7 @@ import type { Tool, ToolOutcome } from './agentLoop.js';
 import { createFileTool, editFileTool, hashOf } from './editTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { CHANGED_WHILE_ASKED, GONE, TurnChanges, nameOf } from './turnChanges.js';
+import type { KeptSide } from './turnReview.js';
 import { Workspace } from './workspace.js';
 
 /** Takes a turn back inside a turn of its own, as a reply does that the person asked for it. */
@@ -725,5 +726,46 @@ describe('taking the changes of a turn back', () => {
     expect(await back(changes, 't1')).toMatchObject([{ why: GONE }]);
     expect(states(await back(changes, 't1', true))).toEqual(['restored']);
     expect(await text('src/a.ts')).toBe('one\n');
+  });
+});
+
+describe('what the files of a turn held, to be shown', () => {
+  it('is what each held before the turn, and after it while the file still holds it', async () => {
+    const { root, changes, read, edit, create, at } = await project({
+      'src/a.ts': 'one\n',
+      'src/b.ts': 'b\n',
+    });
+    await read('src/a.ts');
+    await read('src/b.ts');
+    changes.begin('t1');
+    await edit('src/b.ts', 'b', 'B');
+    await edit('src/a.ts', 'one', 'two');
+    await create('src/new.ts', 'new\n');
+    expect(await changes.sides('t1')).toBeUndefined();
+    changes.end('t1');
+    await writeFile(at('src/b.ts'), 'mine\n');
+
+    const kept = await changes.sides('t1');
+    const shown = (side: KeptSide) =>
+      side.state === 'file' ? Buffer.from(side.bytes).toString() : side;
+    expect(kept?.more).toBe(0);
+    expect(
+      kept?.files.map(({ folder, path, before, after }) => [
+        folder,
+        path,
+        shown(before),
+        shown(after),
+      ]),
+    ).toEqual([
+      [root, 'src/a.ts', 'one\n', 'two\n'],
+      [root, 'src/b.ts', 'b\n', { state: 'unavailable', why: 'it was changed since' }],
+      [root, 'src/new.ts', { state: 'absent' }, 'new\n'],
+    ]);
+    expect(
+      (await changes.sides('t1', { folder: root, path: 'src/new.ts' }))?.files.map(
+        ({ path }) => path,
+      ),
+    ).toEqual(['src/new.ts']);
+    expect(await changes.sides('t2')).toBeUndefined();
   });
 });

@@ -10,6 +10,16 @@ import {
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
+  CHAT_TURN_FILE_METHOD,
+  CHAT_TURN_LINES_METHOD,
+  CHAT_TURN_REVIEW_METHOD,
+  type ChatTurnFileParams,
+  type ChatTurnLinesResult,
+  type ChatTurnParams,
+  type ChatTurnReviewResult,
+  isChatTurnFileResult,
+  isChatTurnLinesResult,
+  isChatTurnReviewResult,
   isChatSavedParams,
   CHAT_CLOSE_METHOD,
   CONVERSATION_CREATE_METHOD,
@@ -65,6 +75,8 @@ export class ChatError extends Error {
   readonly timing: Partial<RequestTiming>;
   /** What the core said the turn changed in the files, when it said so. */
   changes: ChangedByTurn | undefined;
+  /** The turn in the core, when it changed files: what they were can be asked for by it. */
+  turn: TurnRef | undefined;
   /** The saved chat the conversation is kept in, when the core said so. */
   chatId: string | undefined;
   /** Why the conversation is not saved, when the core said so. */
@@ -106,6 +118,13 @@ export class ConversationLostError extends ChatError {
     );
     this.name = 'ConversationLostError';
   }
+}
+
+/** One turn of a conversation in the core: what is needed to ask the core what it changed. */
+export interface TurnRef {
+  readonly generation: number;
+  readonly conversationId: string;
+  readonly requestId: string | number;
 }
 
 /** A conversation in the core: the id the core gave it, and the core process that holds it. */
@@ -235,6 +254,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly context?: ContextSize;
   /** What the turn changed in the files that the core can put back. */
   readonly changes?: ChangedByTurn;
+  /** The turn in the core, when it changed files: what they were can be asked for by it. */
+  readonly turn?: TurnRef;
   /** The saved chat the conversation is kept in, once it has one. */
   readonly chatId?: string;
   /** Why the conversation is not saved, when it is not. */
@@ -571,6 +592,7 @@ export class ChatSession {
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
     const effort = this.#dependencies.effort?.();
+    let turn: TurnRef | undefined;
     let ended!: () => void;
     line.sendDone = new Promise((resolve) => {
       ended = resolve;
@@ -652,6 +674,10 @@ export class ChatSession {
         waiting: () => session.connection.isWaiting(sent.id),
       });
       line.active = { session, id: sent.id };
+      if (sent.id !== null && line.conversation !== undefined) {
+        const { generation, id: conversationId } = line.conversation;
+        turn = { generation, conversationId, requestId: sent.id };
+      }
       // A stop asked for while the message was handed over reaches it now.
       if (cancelled()) {
         this.#cancelLine(line);
@@ -667,6 +693,7 @@ export class ChatSession {
           ...(rules === undefined ? {} : { rules }),
           ...(notSaved === undefined ? {} : { notSaved }),
           ...(changes === undefined ? {} : { changes }),
+          ...(changes === undefined || turn === undefined ? {} : { turn }),
           ...(chatId === undefined ? {} : { chatId }),
           stopReason: result.stopReason,
           ...readRequestTiming(result),
@@ -677,7 +704,11 @@ export class ChatSession {
         line.active = undefined;
       }
     } catch (error) {
-      throw toChatError(error);
+      const failed = toChatError(error);
+      if (failed.changes !== undefined) {
+        failed.turn = turn;
+      }
+      throw failed;
     } finally {
       line.sending = false;
       this.#sendingLines.delete(line);
@@ -791,6 +822,67 @@ export class ChatSession {
       }
       const params: ChatCloseParams = { conversationId: conversation.id };
       await session.connection.request(CHAT_CLOSE_METHOD, params);
+    } catch (error) {
+      throw toChatError(error);
+    }
+  }
+
+  /**
+   * Asks the core which files a turn changed, by how many lines, and what is
+   * there now. Nothing is changed by asking, and a later reply may run.
+   *
+   * @throws ChatError when the core that knew the turn has stopped since, or
+   *   keeps nothing of the turn.
+   */
+  async review(turn: TurnRef): Promise<ChatTurnReviewResult> {
+    const review = await this.#askOf(turn, CHAT_TURN_REVIEW_METHOD);
+    if (!isChatTurnReviewResult(review)) {
+      throw new ChatError('The core did not say what the reply changed.');
+    }
+    return review;
+  }
+
+  /**
+   * Asks the core what one file of a turn held before it, as `review` named it.
+   *
+   * @throws ChatError as `review` does, and when the file is not given.
+   */
+  async turnFile(turn: TurnRef, root: string, path: string): Promise<Uint8Array> {
+    const file = await this.#askOf(turn, CHAT_TURN_FILE_METHOD, { root, path });
+    if (!isChatTurnFileResult(file)) {
+      throw new ChatError('The core did not give what the file held before.');
+    }
+    return Buffer.from(file.content, 'base64');
+  }
+
+  /**
+   * Asks the core which lines a turn changed in one file, as `review` named it.
+   *
+   * @throws ChatError as `review` does, and when the lines are not given.
+   */
+  async turnLines(turn: TurnRef, root: string, path: string): Promise<ChatTurnLinesResult> {
+    const lines = await this.#askOf(turn, CHAT_TURN_LINES_METHOD, { root, path });
+    if (!isChatTurnLinesResult(lines)) {
+      throw new ChatError('The core did not give the lines the reply changed.');
+    }
+    return lines;
+  }
+
+  /** Asks the core about a turn, or one file of it, when it is still the core that knew the turn. */
+  async #askOf(
+    { generation, conversationId, requestId }: TurnRef,
+    method: string,
+    file?: Pick<ChatTurnFileParams, 'root' | 'path'>,
+  ): Promise<unknown> {
+    try {
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== generation) {
+        throw new ChatError(
+          "iCode's engine restarted since, and no longer knows what this reply changed.",
+        );
+      }
+      const params: ChatTurnParams = { conversationId, requestId, ...file };
+      return await session.connection.request(method, params);
     } catch (error) {
       throw toChatError(error);
     }

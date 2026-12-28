@@ -36,6 +36,7 @@ import {
   readEffort,
   readModelSettings,
 } from './settings';
+import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
@@ -235,6 +236,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let showWorking: (count: WorkingCount) => void = () => undefined;
   // The tabs are made after the panel too.
   let tabs: ChatTabs | undefined = undefined;
+  // What files held before a reply, read-only, for the editor's diff.
+  const reviewFiles = new ReviewFiles();
+  context.subscriptions.push(
+    vscode.workspace.registerFileSystemProvider(REVIEW_SCHEME, reviewFiles, {
+      isReadonly: true,
+      isCaseSensitive: true,
+    }),
+  );
   const panel = new ChatPanelController(session, {
     // Per folder, as the key in use can be.
     lastSeen: {
@@ -317,6 +326,38 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         });
       },
       say: (message) => void vscode.window.showInformationMessage(message),
+      showChanges: async ({ title, owner, files, failed }) => {
+        const sides = files.map((file) => {
+          const uri = vscode.Uri.joinPath(vscode.Uri.file(file.root), file.path);
+          const before =
+            file.before === undefined
+              ? undefined
+              : reviewFiles.issue(uri, {
+                  owner,
+                  size: file.before.size,
+                  read: file.before.read,
+                  failed: (why) => {
+                    failed(`${file.name}: ${why}`);
+                  },
+                });
+          return { uri, before, now: file.now ? uri : undefined };
+        });
+        const [first] = sides;
+        if (sides.length === 1 && first?.before !== undefined && first.now !== undefined) {
+          await vscode.commands.executeCommand('vscode.diff', first.before, first.now, title);
+          return;
+        }
+        // A side that is not there is left out, and the editor shows the
+        // file as added or removed.
+        await vscode.commands.executeCommand(
+          'vscode.changes',
+          title,
+          sides.map(({ uri, before, now }) => [uri, before, now] as const),
+        );
+      },
+      endReviews: (owner) => {
+        reviewFiles.drop(owner);
+      },
       reveal: (port) => {
         if (port === undefined || tabs?.reveal(port) !== true) {
           void vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`);

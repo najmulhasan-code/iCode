@@ -1,4 +1,4 @@
-import { MAX_UNDONE_FILES } from '@icode/protocol';
+import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES, MAX_UNDONE_FILES } from '@icode/protocol';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone, hashOf } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
@@ -15,14 +15,28 @@ import {
   CHANGED_SINCE,
   CHANGED_WHILE_ASKED,
   FAILED,
+  type FileName,
   type KeptReply,
   NOT_KEPT_NOW,
   type TakeBack,
   TurnChanges,
   type UndoneFile,
   asSeen,
+  nameOf,
   noteBack,
 } from './turnChanges.js';
+import {
+  type KeptSide,
+  type KeptSides,
+  LEFT_OUT,
+  MAX_REVIEW_BYTES,
+  NAME_NOT_READ,
+  NOT_A_FILE,
+  NOT_KEPT_BEFORE,
+  PAST_WHAT_IS_SHOWN,
+  TOO_LARGE_TO_SHOW,
+  type TurnSides,
+} from './turnReview.js';
 import { type WriteRecord, writeKey } from './writeRecord.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
@@ -67,7 +81,15 @@ export interface SnapshotFolder {
   readonly folder: string;
   readonly store: Pick<
     SnapshotStore,
-    'take' | 'changed' | 'restore' | 'covers' | 'holds' | 'idOf' | 'unseen'
+    | 'take'
+    | 'changed'
+    | 'restore'
+    | 'covers'
+    | 'holds'
+    | 'idOf'
+    | 'unseen'
+    | 'entriesAt'
+    | 'contentsOf'
   >;
 }
 
@@ -667,6 +689,90 @@ export class SnapshotChanges implements ChangeRecorder {
   async files(turn: string): Promise<KeptReply['files']> {
     const kept = await this.#keptOf(turn);
     return kept === undefined ? this.#memory.files(turn) : this.#filesOf(kept);
+  }
+
+  /**
+   * What the files of a turn that ended held before it and when it had
+   * ended, to be shown: by folder, and by path in each, up to the most one
+   * review names. Each path is looked up by its exact name. What a snapshot
+   * left out, or holds as no plain file, is unavailable, and never taken for
+   * absent. Nothing is changed.
+   *
+   * @param only The one file that is asked for. Every file, when left out.
+   */
+  async sides(turn: string, only?: FileName): Promise<TurnSides | undefined> {
+    const kept = await this.#keptOf(turn);
+    if (kept === undefined) {
+      return this.#memory.sides(turn, only);
+    }
+    const files: KeptSides[] = [];
+    const room = { bytes: MAX_REVIEW_BYTES };
+    let more = 0;
+    for (const [at, { folder, store }] of this.#folders.entries()) {
+      const all = [...(kept.paths[at] ?? [])]
+        .filter((path) => only === undefined || nameOf({ folder, path }) === nameOf(only))
+        .sort();
+      const paths = all.slice(0, Math.max(0, MAX_REVIEW_FILES - files.length));
+      more += all.length - paths.length;
+      const [before, after] = [kept.before[at], kept.after[at]];
+      if (paths.length === 0 || before === undefined || after === undefined) {
+        continue;
+      }
+      const was = await this.#sidesAt(store, before, paths, room);
+      const became = await this.#sidesAt(store, after, paths, room);
+      for (const path of paths) {
+        const unknown = { state: 'unavailable', why: NOT_KEPT_BEFORE } as const;
+        files.push({
+          folder,
+          path,
+          before: was.get(path) ?? unknown,
+          after: became.get(path) ?? unknown,
+        });
+      }
+    }
+    return { files, more };
+  }
+
+  /** What a snapshot holds at some paths, read while there is room for it. */
+  async #sidesAt(
+    store: SnapshotFolder['store'],
+    snapshot: Snapshot,
+    paths: readonly string[],
+    room: { bytes: number },
+  ): Promise<ReadonlyMap<string, KeptSide>> {
+    const sides = new Map<string, KeptSide>();
+    const wanted = new Map<string, string>();
+    const no = (path: string, why: string): void => {
+      sides.set(path, { state: 'unavailable', why });
+    };
+    for (const [path, entry] of await store.entriesAt(snapshot, paths)) {
+      if (path.includes('\ufffd')) {
+        no(path, NAME_NOT_READ);
+      } else if (isLeftOut(path, snapshot.leftOut)) {
+        no(path, LEFT_OUT);
+      } else if (entry.kind === 'absent') {
+        sides.set(path, { state: 'absent' });
+      } else if (entry.kind === 'other') {
+        no(path, NOT_A_FILE);
+      } else if (entry.size > MAX_REVIEW_FILE_BYTES) {
+        no(path, TOO_LARGE_TO_SHOW);
+      } else if (entry.size > room.bytes) {
+        no(path, PAST_WHAT_IS_SHOWN);
+      } else {
+        room.bytes -= entry.size;
+        wanted.set(path, entry.id);
+      }
+    }
+    const contents = await store.contentsOf([...wanted.values()]);
+    for (const [path, id] of wanted) {
+      const bytes = contents.get(id);
+      if (bytes === undefined) {
+        no(path, NOT_KEPT_BEFORE);
+      } else {
+        sides.set(path, { state: 'file', bytes });
+      }
+    }
+    return sides;
   }
 
   /** What is kept of the turns before the one that runs, the latest first. Nothing is changed. */

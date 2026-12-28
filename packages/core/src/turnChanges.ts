@@ -11,7 +11,17 @@ import {
   readForChange,
 } from './editTools.js';
 import type { ReadLedger } from './fileTools.js';
+import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES } from '@icode/protocol';
 import { ALREADY_BACK, IN_THE_WAY, NOT_A_FILE } from './snapshotStore.js';
+import {
+  type KeptSide,
+  type KeptSides,
+  MAX_REVIEW_BYTES,
+  NOT_KEPT_BEFORE,
+  PAST_WHAT_IS_SHOWN,
+  TOO_LARGE_TO_SHOW,
+  type TurnSides,
+} from './turnReview.js';
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back: for each file the turn changed, what it held before the turn, and
@@ -209,6 +219,60 @@ export class TurnChanges implements ChangeRecorder {
       folder,
       path,
     }));
+  }
+
+  /**
+   * What the files of a turn that ended held before it and when it had
+   * ended, to be shown. What a file held then is not kept: it is read from
+   * the disk while the file still holds it. Nothing is changed.
+   *
+   * @param only The one file that is asked for. Every file, when left out.
+   */
+  async sides(turn: string, only?: FileName): Promise<TurnSides | undefined> {
+    const kept = this.#kept.get(turn);
+    if (kept === undefined || this.#running?.turn === turn) {
+      return undefined;
+    }
+    const order = (one: string, other: string): number => (one < other ? -1 : one > other ? 1 : 0);
+    const all = [...kept.files.values()]
+      // One the turn made and took away again was never there for the person.
+      .filter(({ existed, last }) => existed || last !== undefined)
+      .filter((file) => only === undefined || nameOf(file) === nameOf(only))
+      .sort((one, other) => order(one.folder, other.folder) || order(one.path, other.path));
+    const room = { bytes: MAX_REVIEW_BYTES };
+    const side = (bytes: Uint8Array): KeptSide => {
+      if (bytes.length > MAX_REVIEW_FILE_BYTES || bytes.length > room.bytes) {
+        const why = bytes.length > room.bytes ? PAST_WHAT_IS_SHOWN : TOO_LARGE_TO_SHOW;
+        return { state: 'unavailable', why };
+      }
+      room.bytes -= bytes.length;
+      return { state: 'file', bytes };
+    };
+    const files: KeptSides[] = [];
+    for (const { folder, path, real, existed, before, last, broken } of all.slice(
+      0,
+      MAX_REVIEW_FILES,
+    )) {
+      let after: KeptSide = { state: 'absent' };
+      if (last !== undefined) {
+        const now = (await wayTo(real)) === undefined ? await readForChange(real, path) : undefined;
+        after =
+          now !== undefined && 'bytes' in now && hashOf(now.bytes) === last
+            ? side(now.bytes)
+            : { state: 'unavailable', why: CHANGED_SINCE };
+      }
+      files.push({
+        folder,
+        path,
+        before: !existed
+          ? { state: 'absent' }
+          : before === undefined
+            ? { state: 'unavailable', why: broken ?? NOT_KEPT_BEFORE }
+            : side(before),
+        after,
+      });
+    }
+    return { files, more: Math.max(0, all.length - MAX_REVIEW_FILES) };
   }
 
   /** The bytes that can still be kept for the turn that runs: every other turn may be let go for it. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ChatStore, type PageMessage, askedAbout } from './store';
+import { ChatStore, type PageMessage, askedAbout, linesKey } from './store';
 
 function open() {
   const posted: PageMessage[] = [];
@@ -1049,6 +1049,66 @@ describe('what a reply changed in the files', () => {
     });
     expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply' });
     expect(page.state().entries.at(-1)).not.toHaveProperty('changes');
+  });
+});
+
+describe('the files a reply changed', () => {
+  const note = { files: 1, named: ['a.ts'], key: 4 };
+  const listed = {
+    ...note,
+    list: [{ path: 'a.ts', change: 'edited', lines: { added: 1, removed: 0 } }],
+  } as const;
+  const lines = { added: 1, removed: 0, parts: [[{ kind: 'added', number: 1, text: 'one' }]] };
+  function changed() {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'end', id, stopReason: 'end', changes: note });
+    return page;
+  }
+
+  it('take the place of the note of that reply once they are known', () => {
+    const page = changed();
+    page.store.receive({ type: 'changes', chat: 2, changes: listed });
+    page.store.receive({ type: 'changes', chat: 1, changes: { ...listed, key: 5 } });
+    page.store.receive({ type: 'changes', chat: 1, changes: { ...listed, list: [{}] } });
+    expect(page.state().entries.at(-1)).toMatchObject({ changes: note });
+    expect(page.state().entries.at(-1)).not.toHaveProperty('changes.list');
+    page.store.receive({ type: 'changes', chat: 1, changes: listed });
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', changes: listed });
+  });
+
+  it('give their lines on request, asked for once, and again after a failure', () => {
+    const page = changed();
+    const at = linesKey(4, 0);
+    const answer = { type: 'changeLines', chat: 1, key: 4, file: 0 };
+    // Nothing was asked for.
+    page.store.receive({ ...answer, lines });
+    expect(page.state().changedLines).toEqual({});
+
+    page.store.askLines(4, 0);
+    page.store.askLines(4, 0);
+    const asks = () => page.posted.filter(({ type }) => type === 'changeLines');
+    expect(asks()).toEqual([answer]);
+    expect(page.state().changedLines[at]).toBeNull();
+    page.store.receive({ ...answer, lines: { why: 'it is not text' } });
+    page.store.askLines(4, 0);
+    page.store.receive({ ...answer, lines });
+    page.store.askLines(4, 0);
+    expect(asks()).toHaveLength(2);
+    expect(page.state().changedLines[at]).toEqual(lines);
+    page.show(2);
+    expect(page.state().changedLines).toEqual({});
+  });
+
+  it('are opened in the editor by their place in the list, or all at once', () => {
+    const page = changed();
+    page.store.openChange(4, 0);
+    page.store.openChange(4);
+    expect(page.posted.slice(-2)).toEqual([
+      { type: 'openChange', chat: 1, key: 4, file: 0 },
+      { type: 'openChange', chat: 1, key: 4 },
+    ]);
   });
 });
 

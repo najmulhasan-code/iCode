@@ -5,6 +5,7 @@ import {
   type Effort,
   type EffortChoices,
   type ChangeMode,
+  type ChangedLines,
   type ChangesNote,
   type ChatEntry,
   type ChatListItem,
@@ -14,6 +15,7 @@ import {
   type ModelAccess,
   type ModelsNote,
   type OldKeyPlace,
+  isChangedLines,
   isChangesNote,
   isKeysNote,
   isModelsNote,
@@ -96,6 +98,11 @@ export interface ChatState {
   readonly keysOpen: boolean;
   /** Whether the form for a new key stands where the list of keys does. */
   readonly keyForm: boolean;
+  /**
+   * The changed lines the page asked for, by `linesKey`: null while they are
+   * asked for. They go when another chat is shown.
+   */
+  readonly changedLines: Readonly<Record<string, ChangedLines | null>>;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /** The page is a chat tab, which shows its own buttons for a new chat and the chat list. */
@@ -114,6 +121,9 @@ export interface ChatState {
    */
   readonly toReport: readonly Outcome[];
 }
+
+/** The name the changed lines of one file are kept under: the key of the note, and the file's place in its list. */
+export const linesKey = (key: number, file: number): string => `${String(key)}:${String(file)}`;
 
 /** A request whose outcome is drawn by the entry at `index`. */
 export interface Outcome {
@@ -140,6 +150,7 @@ const INITIAL: ChatState = {
   keys: null,
   keysOpen: false,
   keyForm: false,
+  changedLines: {},
   focusComposer: 0,
   inTab: false,
   replyEnded: 0,
@@ -359,6 +370,32 @@ export class ChatStore {
       case 'chatState':
         this.#noteChatState(data.key, data.state);
         return;
+      case 'changes':
+        if (data.chat === this.#state.chatKey && isChangesNote(data.changes)) {
+          const { changes } = data;
+          this.#set({
+            entries: this.#state.entries.map((entry) =>
+              entry.kind === 'reply' &&
+              entry.changes?.key !== undefined &&
+              entry.changes.key === changes.key
+                ? { ...entry, changes }
+                : entry,
+            ),
+          });
+        }
+        return;
+      case 'changeLines': {
+        const at = linesKey(data.key, data.file);
+        // Only what was asked for since this chat is shown.
+        if (
+          data.chat === this.#state.chatKey &&
+          at in this.#state.changedLines &&
+          isChangedLines(data.lines)
+        ) {
+          this.#set({ changedLines: { ...this.#state.changedLines, [at]: data.lines } });
+        }
+        return;
+      }
       case 'inTab':
         this.#set({ inTab: true });
         return;
@@ -708,6 +745,31 @@ export class ChatStore {
     this.#post({ type: 'openRules', index });
   }
 
+  /**
+   * Asks for the lines a reply changed in one file, by the key of its note
+   * and the file's place in the list. They arrive in `changedLines`. Lines
+   * that are there, or are asked for already, are not asked for again.
+   */
+  askLines(key: number, file: number): void {
+    const at = linesKey(key, file);
+    const known = this.#state.changedLines[at];
+    if (known !== undefined && (known === null || !('why' in known))) {
+      return;
+    }
+    this.#set({ changedLines: { ...this.#state.changedLines, [at]: null } });
+    this.#post({ type: 'changeLines', chat: this.#state.chatKey, key, file });
+  }
+
+  /** Asks the extension to show what a reply changed in the editor: one file, or all when none is named. */
+  openChange(key: number, file?: number): void {
+    this.#post({
+      type: 'openChange',
+      chat: this.#state.chatKey,
+      key,
+      ...(file === undefined ? {} : { file }),
+    });
+  }
+
   /** Asks the extension to open a link. The extension checks it again. */
   openLink(url: string): void {
     this.#post({ type: 'openLink', url });
@@ -920,6 +982,7 @@ export class ChatStore {
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
       pending: this.#runningOf(data.running),
+      changedLines: {},
       focusComposer: this.#state.focusComposer + 1,
     });
   }

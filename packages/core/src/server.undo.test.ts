@@ -1,4 +1,5 @@
 import {
+  CoreErrorCode,
   type Message,
   type ProposedCommand,
   PROTOCOL_VERSION,
@@ -475,4 +476,74 @@ describe('whether the person must be asked about a change of the real tools', ()
     expect(client.asks).toEqual([false, true]);
     await client.end();
   });
+});
+
+describe('showing what an earlier reply changed', () => {
+  it.each([true, false])(
+    'names its files and gives the lines of one, with snapshots %s',
+    async (snapshots) => {
+      const creates: ScriptedReply = {
+        steps: [{ tool: 'create_file', input: { path: 'b.ts', content: 'b\n' } }],
+      };
+      const client = await connect([READS, EDITS, creates, ENDS, ENDS], { snapshots });
+      await client.chat(3);
+      await client.chat(4);
+      const turn = { conversationId: 'c1', requestId: 3 };
+      const file = { ...turn, root: client.root, path: 'src/a.ts' };
+
+      const review = await client.ask(5, 'chat/turnReview', turn);
+      expect(review.result).toEqual({
+        files: [
+          {
+            root: client.root,
+            path: 'b.ts',
+            change: 'new',
+            lines: { added: 1, removed: 0 },
+            before: { state: 'absent' },
+            now: { state: 'file', size: 2, text: true },
+          },
+          {
+            root: client.root,
+            path: 'src/a.ts',
+            change: 'edited',
+            lines: { added: 1, removed: 1 },
+            before: { state: 'file', size: 4, text: true },
+            now: { state: 'file', size: 4, text: true },
+          },
+        ],
+        more: 0,
+      });
+      expect((await client.ask(6, 'chat/turnFile', file)).result).toEqual({
+        content: Buffer.from('one\n').toString('base64'),
+      });
+      expect((await client.ask(7, 'chat/turnLines', file)).result).toEqual({
+        added: 1,
+        removed: 1,
+        parts: [
+          [
+            { kind: 'removed', number: 1, text: 'one' },
+            { kind: 'added', number: 1, text: 'two' },
+          ],
+        ],
+      });
+
+      const refused = async (id: number, method: string, params: object) =>
+        (await client.ask(id, method, params)).error?.code;
+      // A file that was not there has nothing from before, and one of no turn has nothing at all.
+      expect(await refused(8, 'chat/turnFile', { ...file, path: 'b.ts' })).toBe(
+        CoreErrorCode.FileNotKept,
+      );
+      expect(await refused(9, 'chat/turnLines', { ...file, path: 'c.ts' })).toBe(
+        CoreErrorCode.FileNotKept,
+      );
+      expect(await refused(10, 'chat/turnReview', { ...turn, requestId: 4 })).toBe(
+        CoreErrorCode.NothingKept,
+      );
+      expect(await refused(11, 'chat/turnReview', { ...turn, conversationId: 'c9' })).toBe(
+        CoreErrorCode.UnknownConversation,
+      );
+      await client.end();
+    },
+    60_000,
+  );
 });

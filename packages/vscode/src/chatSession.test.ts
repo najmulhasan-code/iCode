@@ -1132,3 +1132,64 @@ describe('ChatSession saved chats after the core started again', () => {
     await expect(second).rejects.toBeInstanceOf(ChatError);
   });
 });
+
+describe('ChatSession what a reply changed', () => {
+  const FILE = { root: '/work', path: 'a.ts' };
+  const answer = async (context: ReturnType<typeof setup>, method: string, result: unknown) => {
+    await settle();
+    const last = context.sent.at(-1) as { id: number; method: string; params: unknown };
+    expect(last.method).toBe(method);
+    context.fromCore({ id: last.id, result });
+    return last.params;
+  };
+
+  it('names the turn of a reply that changed files, also of one that failed, and of no other', async () => {
+    const context = setup();
+    const { chat, fromCore } = context;
+    const run = async (id: () => Promise<number>, ending: object) => {
+      const reply = chat.send('hi', () => undefined);
+      reply.catch(() => undefined);
+      fromCore({ id: await id(), ...ending });
+      return reply.catch((error: unknown) => error as ChatError);
+    };
+    const next = () => prepare(context);
+    const turn = { generation: 1, conversationId: 'c1' };
+    const changed = await run(next, { result: { stopReason: 'end', changes: { files: 1 } } });
+    expect(changed.turn).toMatchObject(turn);
+    const failed = await run(next, {
+      error: { code: -32603, message: 'no', data: { changes: { files: 1 } } },
+    });
+    expect(failed).toBeInstanceOf(ChatError);
+    expect(failed.turn).toMatchObject(turn);
+    expect(failed.turn?.requestId).not.toBe(changed.turn?.requestId);
+    expect((await run(next, { result: { stopReason: 'end' } })).turn).toBeUndefined();
+  });
+
+  it('asks the core about the turn, and refuses an answer that is not well formed', async () => {
+    const context = setup();
+    const { chat, state } = context;
+    const turn = { generation: 1, conversationId: 'c1', requestId: 3 };
+    const about = { conversationId: 'c1', requestId: 3 };
+
+    const review = chat.review(turn);
+    expect(await answer(context, 'chat/turnReview', { files: [], more: 0 })).toEqual(about);
+    expect(await review).toEqual({ files: [], more: 0 });
+
+    const file = chat.turnFile(turn, FILE.root, FILE.path);
+    expect(await answer(context, 'chat/turnFile', { content: 'b25l' })).toEqual({
+      ...about,
+      ...FILE,
+    });
+    expect(Buffer.from(await file).toString()).toBe('one');
+
+    const lines = chat.turnLines(turn, FILE.root, FILE.path);
+    await answer(context, 'chat/turnLines', { added: 1 });
+    await expect(lines).rejects.toBeInstanceOf(ChatError);
+
+    // A core started again knows nothing of the turn, and is not asked.
+    state.generation = 2;
+    const count = context.sent.length;
+    await expect(chat.review(turn)).rejects.toThrow('restarted');
+    expect(context.sent).toHaveLength(count);
+  });
+});

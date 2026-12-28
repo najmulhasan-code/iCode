@@ -10,6 +10,7 @@ import { ReadLedger } from './fileTools.js';
 import { SnapshotChanges, UNCERTAIN, type SnapshotFolder } from './snapshotChanges.js';
 import { type Snapshot, SnapshotStore } from './snapshotStore.js';
 import { CHANGED_WHILE_ASKED, NOT_KEPT_NOW, TurnChanges } from './turnChanges.js';
+import type { KeptSide } from './turnReview.js';
 import { WriteRecord } from './writeRecord.js';
 
 // The real tools and the real git program work here, on folders of the test.
@@ -438,6 +439,8 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
             holds: (snapshot, paths) => store.holds(snapshot, paths),
             idOf: (bytes) => store.idOf(bytes),
             unseen: (before, after) => store.unseen(before, after),
+            entriesAt: (snapshot, paths) => store.entriesAt(snapshot, paths),
+            contentsOf: (ids) => store.contentsOf(ids),
           },
         },
       ],
@@ -820,6 +823,8 @@ describe('when snapshots are taken', () => {
             holds: () => Promise.resolve(new Map<string, string | undefined>()),
             idOf: () => 'b'.repeat(40),
             unseen: () => Promise.resolve([]),
+            entriesAt: () => Promise.resolve(new Map()),
+            contentsOf: () => Promise.resolve(new Map()),
           },
         },
       ],
@@ -1007,6 +1012,8 @@ describe('a turn for which no snapshot was there in time', SLOW, () => {
             holds: never,
             idOf: () => 'b'.repeat(40),
             unseen: never,
+            entriesAt: never,
+            contentsOf: never,
           },
         },
       ],
@@ -1414,5 +1421,44 @@ describe('taking back, as a change of the turn that does it', SLOW, () => {
     expect(readFileSync(file, 'utf8')).toBe('memory\n');
     expect(await back('undo again', 'redo again')).toEqual(['restored']);
     expect(readFileSync(file, 'utf8')).toBe('snapshots\n');
+  });
+});
+
+describe('what the files of a turn held, to be shown', SLOW, () => {
+  /** A side in words: what it held, or that it was not there, or why it is not given. */
+  const shown = (side: KeptSide | undefined): string | undefined =>
+    side?.state === 'file'
+      ? Buffer.from(side.bytes).toString()
+      : side?.state === 'unavailable'
+        ? side.why
+        : side?.state;
+
+  it('is what each held before the turn and when it had ended, whatever came after', async () => {
+    const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'gone\n' });
+    work.changes.begin('t1');
+    await work.run('node change.js');
+    // Nothing is told of a turn that still runs.
+    expect(await work.changes.sides('t1')).toBeUndefined();
+    work.changes.end('t1');
+    await work.changes.files('t1');
+    work.write('a.txt', 'mine\n');
+    work.write('gone.txt', 'mine again\n');
+
+    const kept = await work.changes.sides('t1');
+    expect(kept?.more).toBe(0);
+    expect(
+      kept?.files.map(({ path, before, after }) => [path, shown(before), shown(after)]),
+    ).toEqual([
+      ['a.txt', 'one\n', 'ONE\n'],
+      ['gone.txt', 'gone\n', 'absent'],
+      ['made.txt', 'absent', 'made\n'],
+    ]);
+    const one = await work.changes.sides('t1', { folder: work.root, path: 'made.txt' });
+    expect(one?.files.map(({ path }) => path)).toEqual(['made.txt']);
+    const other = await work.changes.sides('t1', { folder: work.root, path: 'change.js' });
+    expect(other?.files).toEqual([]);
+    expect(await work.changes.sides('t9')).toBeUndefined();
+    // Looking changed nothing.
+    expect(work.text('a.txt')).toBe('mine\n');
   });
 });

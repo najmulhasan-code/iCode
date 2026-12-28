@@ -1,6 +1,7 @@
 import {
   type ApprovalAnswer,
   type ChangedByTurn,
+  type ChatTurnReviewResult,
   type ContextSize,
   type PastEntry,
   type ProposedChange,
@@ -14,7 +15,9 @@ import {
   ChatPanelController,
   type PanelMessage,
   type PanelPort,
+  type ShownChanges,
   type WorkingCount,
+  reviewOwner,
 } from './chatPanel';
 import {
   ChatError,
@@ -130,7 +133,9 @@ function fakeChat() {
             ...(chatId === undefined ? {} : { chatId }),
             ...(notSaved === undefined ? {} : { notSaved }),
             ...timing,
-            ...(changes === undefined ? {} : { changes }),
+            ...(changes === undefined
+              ? {}
+              : { changes, turn: { generation: 1, conversationId: conversation, requestId: 7 } }),
             ...(context === undefined ? {} : { context }),
           });
         },
@@ -195,6 +200,15 @@ function fakeChat() {
     },
   };
   return { backend, sends, state, saved, cancels: () => cancels, closed };
+}
+
+/** A promise the test settles when it chooses to. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 /** Lets everything that is ready to run, run. */
@@ -327,6 +341,10 @@ async function setup(mode: ChangeMode = 'ask') {
   const working: WorkingCount[] = [];
   /** The files the panel opened in the editor, as root and path. */
   const opened: string[] = [];
+  /** What the panel showed side by side in the editor. */
+  const shown: ShownChanges[] = [];
+  /** The replies whose earlier files were let go of. */
+  const letGo: string[] = [];
   /** The places brought forward: the page of a tab, or undefined for the side view. */
   const revealed: (PanelPort | undefined)[] = [];
   /** The chats new tabs were opened for. */
@@ -348,6 +366,13 @@ async function setup(mode: ChangeMode = 'ask') {
       },
       say: (message) => {
         said.push(message);
+      },
+      showChanges: (changes) => {
+        shown.push(changes);
+        return Promise.resolve();
+      },
+      endReviews: (owner) => {
+        letGo.push(owner);
       },
       working: (count) => {
         working.push(count);
@@ -373,7 +398,19 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working, revealed };
+  return {
+    ...chat,
+    clock,
+    controller,
+    port,
+    editor,
+    said,
+    opened,
+    shown,
+    letGo,
+    working,
+    revealed,
+  };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -2840,6 +2877,136 @@ describe('what a reply changed in the files', () => {
     await exchange(context, 1, 'hello');
 
     expect(context.port.posted.at(-1)).not.toHaveProperty('changes');
+  });
+});
+
+describe('the files a reply changed', () => {
+  const TEXT = { state: 'file', size: 4, text: true } as const;
+  const REVIEW: ChatTurnReviewResult = {
+    files: [
+      {
+        root: '/work/app',
+        path: 'src/a.ts',
+        change: 'edited',
+        lines: { added: 2, removed: 1 },
+        before: TEXT,
+        now: TEXT,
+      },
+      {
+        root: '/work/lib',
+        path: 'logo.png',
+        change: 'new',
+        before: { state: 'absent' },
+        now: { ...TEXT, text: false },
+      },
+    ],
+    more: 3,
+  };
+  const TURN = { generation: 1, conversationId: 'c1', requestId: 7 };
+  const LINES = {
+    added: 1,
+    removed: 0,
+    parts: [[{ kind: 'added' as const, number: 1, text: 'one' }]],
+  };
+  /** A chat with one finished reply that changed files, of which the engine can be asked. */
+  async function changed(review: () => Promise<ChatTurnReviewResult>) {
+    const context = await setup('auto');
+    context.backend.review = review;
+    context.backend.turnLines = (_turn, root, path) =>
+      path === 'src/a.ts'
+        ? Promise.resolve(LINES)
+        : Promise.reject(new ChatError(`${root}: it is not text`));
+    context.backend.turnFile = (_turn, _root, path) => Promise.resolve(Buffer.from(path));
+    context.port.send(1, 'format it');
+    context.sends.at(-1)?.end('end', undefined, undefined, { files: 5, named: [] });
+    await settle();
+    const ended = context.port.posted.find((message) => message.type === 'end');
+    const ask = (type: string, more: object) => {
+      const about = { type, chat: context.port.key, key: ended?.changes?.key, ...more };
+      context.controller.handle(context.port, about);
+      return settle();
+    };
+    return { ...context, ended, ask };
+  }
+
+  it('are listed once the engine has said what became of each, and stay with the reply', async () => {
+    const asked = deferred<ChatTurnReviewResult>();
+    const { ended, port, controller } = await changed(() => asked.promise);
+    // The reply ends without waiting for the list.
+    expect(ended?.changes).toEqual({ files: 5, named: [], key: expect.any(Number) as number });
+    asked.resolve(REVIEW);
+    await settle();
+
+    const changes = {
+      ...ended?.changes,
+      list: [
+        { path: 'src/a.ts', folder: 'app', change: 'edited', lines: { added: 2, removed: 1 } },
+        { path: 'logo.png', folder: 'lib', change: 'new' },
+      ],
+      more: 3,
+    };
+    const chat = port.key;
+    expect(port.posted.at(-1)).toEqual({ type: 'changes', chat, changes });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', changes });
+  });
+
+  it('leave the note as it is when the engine cannot say', async () => {
+    const { port, said } = await changed(() => Promise.reject(new ChatError('no')));
+    expect(port.posted.at(-1)?.type).toBe('end');
+    expect(said).toEqual([]);
+  });
+
+  it('give their lines when the page asks, or the reason there are none', async () => {
+    const { port, ask, ended } = await changed(() => Promise.resolve(REVIEW));
+    await ask('changeLines', { file: 0 });
+    const answer = { type: 'changeLines', chat: port.key, key: ended?.changes?.key };
+    expect(port.posted.at(-1)).toEqual({ ...answer, file: 0, lines: LINES });
+    await ask('changeLines', { file: 1 });
+    expect(port.posted.at(-1)).toEqual({
+      ...answer,
+      file: 1,
+      lines: { why: '/work/lib: it is not text' },
+    });
+    // A file that is not of the list, and a chat the page does not show, are asked in vain.
+    const count = port.posted.length;
+    await ask('changeLines', { file: 2 });
+    await ask('changeLines', { file: 0, chat: 99 });
+    expect(port.posted).toHaveLength(count);
+  });
+
+  it('open side by side in the editor, one or all, and tell what cannot be shown', async () => {
+    const { ask, shown, said } = await changed(() => Promise.resolve(REVIEW));
+    await ask('openChange', { file: 0 });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.owner).toBe(reviewOwner(TURN));
+    expect(shown[0]?.title).toContain('src/a.ts');
+    const [file] = shown[0]?.files ?? [];
+    expect(file).toMatchObject({ root: '/work/app', path: 'src/a.ts', now: true });
+    expect(Buffer.from((await file?.before?.read()) ?? []).toString()).toBe('src/a.ts');
+    expect(said).toEqual([]);
+
+    await ask('openChange', {});
+    expect(shown[1]?.files.map(({ path }) => path)).toEqual(['src/a.ts']);
+    expect(said).toEqual(['Not shown: lib: logo.png: it is not text, 3 more files are not shown']);
+    await ask('openChange', { file: 1 });
+    await ask('openChange', { file: 9 });
+    expect(shown).toHaveLength(2);
+  });
+
+  it('are let go of in the editor when their chat is deleted', async () => {
+    const { backend, controller, port, saved, sends, letGo } = await setup('auto');
+    backend.review = () => Promise.resolve(REVIEW);
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    port.send(1, 'format it');
+    sends.at(-1)?.end('end', undefined, undefined, { files: 5, named: [] });
+    await settle();
+    const chat = port.key;
+    await controller.newChat();
+    expect(await controller.deleteChat(chat ?? -1)).toBe(true);
+    expect(saved.deleted).toHaveLength(1);
+    expect(letGo).toEqual([reviewOwner(TURN)]);
   });
 });
 
