@@ -90,6 +90,15 @@ export interface AnsweredCommand {
   readonly said: string;
 }
 
+/**
+ * What a reply that is not exactly one of the words still tells: one that
+ * begins with a no or an other did not find a yes, whatever it says after
+ * it. It must not pass for a failed reading, where a plain yes counts.
+ */
+function notYes(reading: string): AnswerMeaning | undefined {
+  return /^\W*(no|other)\b/i.test(reading) ? 'other' : undefined;
+}
+
 /** The meaning the model gives, or nothing when its reply is none of the words. */
 async function ask(
   model: Model,
@@ -114,18 +123,21 @@ async function ask(
     if (event.type === 'text') {
       reading += event.text;
       if (reading.length > MAX_READING_CHARS) {
-        return undefined;
+        return notYes(reading);
       }
     } else if (event.type === 'tool') {
-      return undefined;
+      return notYes(reading);
     } else if (event.type === 'end') {
-      // A reading that was declined or cut off is none, whatever it began with.
-      return event.reason === 'end'
-        ? MEANINGS.get(reading.trim().toLowerCase().replace(/\.$/, ''))
-        : undefined;
+      if (event.reason === 'refusal') {
+        // The model read the message and would not answer: no yes to build on.
+        return 'other';
+      }
+      // A reading that was cut off is never a yes, whatever it began with.
+      const word = reading.trim().toLowerCase().replace(/\.$/, '');
+      return (event.reason === 'end' ? MEANINGS.get(word) : undefined) ?? notYes(reading);
     }
   }
-  return undefined;
+  return notYes(reading);
 }
 
 export interface ReadingOptions {

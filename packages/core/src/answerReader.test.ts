@@ -62,7 +62,20 @@ describe('the reading of an answer about a command', () => {
     expect(await readAnswer(says(text), ASKED, live())).toBe('unread');
   });
 
-  it.each(['refusal', 'max_tokens', 'tool_use'] as const)(
+  // Taken for a failed reading, each of these would let a plain yes run the command.
+  it.each([
+    'other: a yes here means leaving the data as it is',
+    '"other"',
+    '**No**, they want to keep it',
+  ])('finds no yes in %j, and does not call it unread', async (text) => {
+    expect(await readAnswer(says(text), ASKED, live())).toBe('other');
+  });
+
+  it('finds no yes when the model declines to answer', async () => {
+    expect(await readAnswer(says('yes', { end: 'refusal' }), ASKED, live())).toBe('other');
+  });
+
+  it.each(['max_tokens', 'tool_use'] as const)(
     'is no reading when the reply ended with %s',
     async (end) => {
       expect(await readAnswer(says('yes', { end }), ASKED, live())).toBe('unread');
