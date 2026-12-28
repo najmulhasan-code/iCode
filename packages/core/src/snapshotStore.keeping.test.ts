@@ -18,7 +18,7 @@ import { SNAPSHOT_KEEPING, SnapshotStore, sweepStores } from './snapshotStore.js
 
 const base = mkdtempSync(join(tmpdir(), 'icode-keep-'));
 afterAll(() => {
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const SLOW = { timeout: 60_000 };

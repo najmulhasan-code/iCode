@@ -61,13 +61,14 @@ describe('what the engine is answered about a change', () => {
   it('is what the person says, in the mode that asks', async () => {
     const { decisions, shown } = setup('ask');
 
-    const accepted = decisions.decide(question());
-    shown[0]?.answer('accept');
-    const refused = decisions.decide(question());
-    shown[1]?.answer('refuse');
+    // Whether it is a yes is for the engine to read, also a plain one.
+    const first = decisions.decide(question());
+    shown[0]?.answer({ typed: 'yes' });
+    const second = decisions.decide(question());
+    shown[1]?.answer({ typed: 'name it b.ts' });
 
-    expect(await accepted).toBe('accept');
-    expect(await refused).toBe('refuse');
+    expect(await first).toEqual({ said: 'yes' });
+    expect(await second).toEqual({ said: 'name it b.ts' });
   });
 
   it.each([
@@ -77,10 +78,16 @@ describe('what the engine is answered about a change', () => {
       'is to a file through which a change runs',
       question({ change: { ...CHANGE, guarded: true } }),
     ],
-  ])('is what the person says for a change that %s, whatever the mode', async (_, asked) => {
-    const { decisions, shown } = setup('auto');
+  ])('is what the person says for a change that %s, unless they asked for it', async (_, asked) => {
+    const { decisions, shown, state } = setup('auto');
 
-    const waiting = decisions.decide(asked);
+    expect(await decisions.decide(asked)).toBe('read');
+    expect(await decisions.decide({ ...asked, wanted: true })).toBe('accept');
+    expect(shown).toEqual([]);
+
+    // Where they chose to be asked, they are, whatever was read.
+    state.mode = 'ask';
+    const waiting = decisions.decide({ ...asked, wanted: true });
     expect(shown).toHaveLength(1);
     shown[0]?.answer('refuse');
 
@@ -103,7 +110,7 @@ describe('what the engine is answered about a change', () => {
 
     const waiting = decisions.decide(question());
     state.unsaved.add('src/a.ts');
-    shown[0]?.answer('accept');
+    shown[0]?.answer({ typed: 'yes' });
 
     expect(await waiting).toBe('unsaved');
   });
@@ -113,7 +120,7 @@ describe('what the engine is answered about a change', () => {
 
     const waiting = decisions.decide(question());
     shown[0]?.answer('refuse');
-    shown[0]?.answer('accept');
+    shown[0]?.answer({ typed: 'yes' });
 
     expect(await waiting).toBe('refuse');
   });
@@ -130,7 +137,7 @@ describe('what the engine is answered about a change', () => {
     await expect(decisions.decide(question())).rejects.toThrow('the panel is gone');
   });
 
-  it.each([undefined, 'cancel', 'unsaved', 'ACCEPT', { then: () => undefined }])(
+  it.each([undefined, 'accept', 'unsaved', { typed: 7 }, { then: () => undefined }])(
     'is a refusal when what was said is %s, which is none of the answers',
     async (said) => {
       for (const asked of [question(), question({ mustAsk: true })]) {
@@ -149,12 +156,12 @@ describe('what the engine is answered about a change', () => {
       mode: () => 'ask',
       unsaved: () => false,
       showPerson: (_asked, answer) => {
-        answer('accept');
+        answer({ typed: 'yes' });
         return () => undefined;
       },
     });
 
-    expect(await decisions.decide(question())).toBe('accept');
+    expect(await decisions.decide(question())).toEqual({ said: 'yes' });
   });
 
   it('takes a question away once, when the turn ends while it is being shown', async () => {
@@ -172,111 +179,6 @@ describe('what the engine is answered about a change', () => {
 
     expect(await decisions.decide(question())).toBe('refuse');
     expect(stops).toBe(1);
-  });
-});
-
-describe('accepting the rest of a turn', () => {
-  it('lets the ordinary changes that follow through, and no change the engine marked', async () => {
-    const { decisions, shown } = setup('ask');
-    const first = decisions.decide(question());
-    shown[0]?.answer('rest');
-    expect(await first).toBe('accept');
-
-    expect(await decisions.decide(question({}, 'src/unseen.ts'))).toBe('accept');
-    const marked = decisions.decide(question({ mustAsk: true }));
-
-    expect(shown).toHaveLength(2);
-    shown[1]?.answer('accept');
-    expect(await marked).toBe('accept');
-  });
-
-  it('lets the ordinary changes through that wait already, and takes their questions away', async () => {
-    const { decisions, shown, stopped, state } = setup('ask');
-    const first = decisions.decide(question());
-    const second = decisions.decide(question({}, 'src/b.ts'));
-    const unsavedByThen = decisions.decide(question({}, 'src/c.ts'));
-    const marked = decisions.decide(question({ mustAsk: true }, 'src/d.ts'));
-    state.unsaved.add('src/c.ts');
-
-    shown[0]?.answer('rest');
-
-    expect(await first).toBe('accept');
-    expect(await second).toBe('accept');
-    // Let through, and still not made: it is not saved.
-    expect(await unsavedByThen).toBe('unsaved');
-    expect(stopped).toEqual(['src/b.ts', 'src/c.ts']);
-    // A change the engine marked goes on waiting for the person.
-    shown[3]?.answer('refuse');
-    expect(await marked).toBe('refuse');
-  });
-
-  it('does not let through a file that is not saved', async () => {
-    const { decisions, shown, state } = setup('ask');
-    const first = decisions.decide(question());
-    shown[0]?.answer('rest');
-    await first;
-    state.unsaved.add('src/b.ts');
-
-    expect(await decisions.decide(question({}, 'src/b.ts'))).toBe('unsaved');
-  });
-
-  it('is not given when the file of the answer is not saved by then', async () => {
-    const { decisions, shown, state } = setup('ask');
-    const first = decisions.decide(question());
-    state.unsaved.add('src/a.ts');
-    shown[0]?.answer('rest');
-    expect(await first).toBe('unsaved');
-
-    void decisions.decide(question({}, 'src/b.ts'));
-
-    expect(shown).toHaveLength(2);
-  });
-
-  it('is not given with the answer to a change the engine marked', async () => {
-    const { decisions, shown } = setup('ask');
-    const marked = decisions.decide(question({ mustAsk: true }));
-    shown[0]?.answer('rest');
-    expect(await marked).toBe('accept');
-
-    void decisions.decide(question());
-
-    expect(shown).toHaveLength(2);
-  });
-
-  it('is not given by a second answer to a change that was refused', async () => {
-    const { decisions, shown } = setup('ask');
-    const first = decisions.decide(question());
-
-    shown[0]?.answer('refuse');
-    shown[0]?.answer('rest');
-    expect(await first).toBe('refuse');
-    void decisions.decide(question({}, 'src/b.ts'));
-
-    expect(shown).toHaveLength(2);
-  });
-
-  it('ends with a switch of the mode that comes in the same moment as the answer', async () => {
-    const { decisions, shown } = setup('ask');
-    const first = decisions.decide(question());
-
-    shown[0]?.answer('rest');
-    decisions.modeChanged();
-    expect(await first).toBe('accept');
-    void decisions.decide(question());
-
-    expect(shown).toHaveLength(2);
-  });
-
-  it('ends when the person switches the mode, also to the same one', async () => {
-    const { decisions, shown } = setup('ask');
-    const first = decisions.decide(question());
-    shown[0]?.answer('rest');
-    await first;
-
-    decisions.modeChanged();
-    void decisions.decide(question());
-
-    expect(shown).toHaveLength(2);
   });
 });
 
@@ -413,29 +315,9 @@ describe('the end of a turn', () => {
     const { decisions, shown } = setup('ask');
     const waiting = decisions.decide(question());
 
-    shown[0]?.answer('accept');
+    shown[0]?.answer({ typed: 'yes' });
     decisions.end();
 
-    expect(await waiting).toBe('refuse');
-  });
-});
-
-describe('a switch of the mode made for another chat', () => {
-  it('ends the acceptance of the rest of the turn and lets nothing through that waits', async () => {
-    const { decisions, shown, state } = setup('ask');
-    const first = decisions.decide(question());
-    shown[0]?.answer('rest');
-    await first;
-
-    state.mode = 'auto';
-    const waiting = decisions.decide(question({ mustAsk: true }, 'src/b.ts'));
-    decisions.restEnded();
-    state.mode = 'ask';
-    void decisions.decide(question());
-
-    // The next ordinary change is asked about again, and the marked one still waits.
-    expect(shown).toHaveLength(3);
-    shown[1]?.answer('refuse');
     expect(await waiting).toBe('refuse');
   });
 });

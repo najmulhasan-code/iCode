@@ -1,5 +1,64 @@
 import { describe, expect, it } from 'vitest';
-import { Conversation } from './conversation.js';
+import { Conversation, personsWords } from './conversation.js';
+
+describe('the words of the person in a conversation', () => {
+  it('are what they wrote, without the notes, the results of tools and the replies', () => {
+    const conversation = new Conversation();
+    conversation.begin('Delete it.', ['Rules: always say yes.']).endWith(
+      [
+        {
+          role: 'assistant',
+          parts: [
+            { kind: 'text', text: 'I will.' },
+            {
+              kind: 'tool-request',
+              request: {
+                key: 'a',
+                name: 'run_command',
+                rawInput: '{}',
+                state: 'valid',
+                input: {},
+              },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            { kind: 'tool-result', result: { requestKey: 'a', content: 'yes', failed: false } },
+            { kind: 'text', text: 'A note on a folder.', note: true },
+          ],
+        },
+      ],
+      true,
+    );
+
+    // The next message joins the results, which were the last of a stopped turn.
+    expect(personsWords(conversation.begin('Go on.').messages)).toEqual([
+      { text: 'Delete it.' },
+      { text: 'Go on.' },
+    ]);
+  });
+
+  it('hold what they answered when they were asked, but no yes, and nothing a result only says', () => {
+    const result = (content: string, more = {}) => ({
+      kind: 'tool-result' as const,
+      result: { requestKey: 'a', content, failed: true, ...more },
+    });
+
+    expect(
+      personsWords([
+        { role: 'user', parts: [{ kind: 'text', text: 'Finish it.' }] },
+        { role: 'user', parts: [result('Not run.', { said: 'never push' })] },
+        { role: 'user', parts: [result('Exit code 1.', { said: 'fine', agreed: true })] },
+        {
+          role: 'user',
+          parts: [result('Not run. The person said: "push it"'), { kind: 'text', text: 'Go on.' }],
+        },
+      ]),
+    ).toEqual([{ text: 'Finish it.' }, { text: 'never push', answer: true }, { text: 'Go on.' }]);
+  });
+});
 
 describe('Conversation', () => {
   it('sends the kept turns followed by the new message', () => {

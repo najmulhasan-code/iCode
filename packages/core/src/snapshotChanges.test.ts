@@ -17,7 +17,7 @@ import { WriteRecord } from './writeRecord.js';
 const base = mkdtempSync(join(tmpdir(), 'icode-turn-'));
 // Snapshots in a folder of their own: tidying looks at the folder above them.
 afterAll(() => {
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Each call of the git program takes a while, most of all on Windows.

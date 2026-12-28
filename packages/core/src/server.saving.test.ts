@@ -58,6 +58,8 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     // The project rules of an open workspace, which then gives the tools,
     // or the tools of an open workspace as they are opened.
     rules?: ProjectRules | (() => Promise<ToolSet>),
+    /** Whether the client asks the person about changes. */
+    approvals = false,
   ) {
     const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
     if (again === undefined) {
@@ -141,6 +143,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
         client: { name: 'test', version: '0' },
         storage: { root, workspace: WORKSPACE },
         ...(rules === undefined ? {} : { workspace: { folders: [root] } }),
+        ...(approvals ? { approvals } : {}),
       },
     });
     const initialized = await response(1);
@@ -152,6 +155,18 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     };
     const chat = (id: number, text: string, conversationId = 'c1') =>
       ask(id, 'chat/send', { conversationId, text });
+    /** Answers the question about a change with this number, once it has come. */
+    const answer = async (id: number, number: number, how: object): Promise<void> => {
+      for (;;) {
+        const asked = received.filter((one) => 'method' in one && one.method === 'chat/approval');
+        const found = asked[number] as { params: { approval: string } } | undefined;
+        if (found !== undefined) {
+          await ask(id, 'chat/approve', { approval: found.params.approval, ...how });
+          return;
+        }
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+    };
     return {
       root,
       model,
@@ -160,6 +175,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       received,
       chat,
       ask,
+      answer,
       end: async () => {
         send(null);
         await closed;
@@ -329,6 +345,59 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       'user',
       'reply',
     ]);
+  });
+
+  it('has what the person answered read again after a restart, for what they ask next', async () => {
+    const hook: Tool = {
+      definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
+      changes: true,
+      run: () => Promise.resolve({ content: 'never' }),
+      prepare: () =>
+        Promise.resolve({
+          ask: {
+            kind: 'edit',
+            root: '/work',
+            path: '.husky/pre-push',
+            line: 1,
+            before: [],
+            removed: ['one'],
+            added: ['two'],
+            after: [],
+            undoable: true,
+            guarded: true,
+          },
+          apply: () => Promise.resolve({ content: 'Edited.' }),
+        }),
+    };
+    const edits: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const no: ScriptedReply = { steps: [{ text: 'no' }] };
+    const done: ScriptedReply = { steps: [{ text: 'Fine.' }] };
+    const begin = (replies: readonly ScriptedReply[], again?: string) =>
+      connect(replies, [hook], undefined, again, undefined, true);
+    const first = await begin([edits, no, done]);
+    const turn = first.chat(3, 'Finish it.');
+    await first.answer(4, 0, { decision: 'refuse', said: 'never touch the hooks' });
+    await turn;
+    await first.end();
+
+    const client = await begin([edits, no, done], first.root);
+    const listed = await client.ask(10, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    await client.ask(11, 'chats/open', { chatId });
+    const next = client.chat(12, 'Go on.', 'c2');
+    await client.answer(13, 0, { decision: 'read' });
+    await client.answer(14, 1, { decision: 'refuse' });
+    await next;
+    await client.end();
+
+    const read = client.model.asked[1]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
+      messages: [
+        { text: 'Finish it.' },
+        { text: 'never touch the hooks', answer: true },
+        { text: 'Go on.' },
+      ],
+    });
   });
 
   it('saves the project rules told with a message, and tells them no more after a restart', async () => {

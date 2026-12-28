@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ChatStore, type PageMessage, askedCommand } from './store';
+import { ChatStore, type PageMessage, askedAbout } from './store';
 
 function open() {
   const posted: PageMessage[] = [];
@@ -761,25 +761,29 @@ describe('a change to a file', () => {
     const { id } = page.send('hello');
     const step = { type: 'tool', id, call: 0, step: 'change', name: 'edit_file', change };
 
-    page.store.receive({ ...step, waiting: true, must: false });
+    page.store.receive({ ...step, waiting: true });
     expect(page.state().pending?.parts).toEqual([
-      { kind: 'tool', call: 0, name: 'edit_file', change: { change, waiting: true, must: false } },
+      { kind: 'tool', call: 0, name: 'edit_file', change: { change, waiting: true } },
     ]);
-    page.store.decide(0, 'accept');
-    expect(page.posted.at(-1)).toEqual({ type: 'decide', id, call: 0, answer: 'accept' });
+    page.store.setDraft('yes, do it');
+    expect(page.store.send()).toBe(true);
+    expect(page.posted).toContainEqual({
+      type: 'answer',
+      id,
+      chat: 1,
+      call: 0,
+      text: 'yes, do it',
+    });
 
-    page.store.receive({ ...step, waiting: false, must: false });
+    page.store.receive({ ...step, waiting: false });
     expect(page.state().pending?.parts).toMatchObject([{ change: { waiting: false } }]);
   });
 
   it.each<[string, object]>([
-    ['without saying whether it waits', { must: false, change }],
-    ['without saying whether it is always shown', { waiting: true, change }],
-    ['without a change', { waiting: true, must: false }],
-    [
-      'with lines that are not text',
-      { waiting: true, must: false, change: { ...change, added: [1] } },
-    ],
+    ['without saying whether it waits', { change }],
+    ['with an answer that is no text', { waiting: false, said: 7, change }],
+    ['without a change', { waiting: true }],
+    ['with lines that are not text', { waiting: true, change: { ...change, added: [1] } }],
   ])('is ignored when it comes %s', (_, more) => {
     const page = open();
     page.show(1);
@@ -788,16 +792,6 @@ describe('a change to a file', () => {
     page.store.receive({ type: 'tool', id, call: 0, step: 'change', name: 'edit_file', ...more });
 
     expect(page.state().pending?.parts).toEqual([]);
-  });
-
-  it('is not answered when no reply is being written', () => {
-    const page = open();
-    page.show(1);
-    const before = page.posted.length;
-
-    page.store.decide(0, 'accept');
-
-    expect(page.posted).toHaveLength(before);
   });
 });
 
@@ -843,10 +837,10 @@ describe('a command the reply asks about', () => {
       always: true,
     };
     const parts = () => page.state().pending?.parts ?? [];
-    expect(askedCommand(parts())).toBeUndefined();
+    expect(askedAbout(parts())).toBeUndefined();
 
     page.store.receive({ ...step, waiting: true });
-    expect(askedCommand(parts())).toBe(2);
+    expect(askedAbout(parts())).toBe(2);
     // An empty message answers nothing.
     page.store.setDraft('  ');
     expect(page.store.send()).toBe(false);
@@ -862,7 +856,7 @@ describe('a command the reply asks about', () => {
     page.store.receive({ ...step, waiting: false, said: 'yes' });
     page.store.receive({ ...step, waiting: false });
     expect(parts()).toMatchObject([{ command: { waiting: false, said: 'yes' } }]);
-    expect(askedCommand(parts())).toBeUndefined();
+    expect(askedAbout(parts())).toBeUndefined();
 
     page.store.setDraft('typed since');
     page.store.receive({ type: 'unanswered', id, text: 'one more thing' });

@@ -25,7 +25,7 @@ import {
   type ReplyEnd,
   type ThinkingStep,
 } from './chatSession';
-import type { ChangeQuestion } from './changeDecisions';
+import type { ChangeDecision, ChangeQuestion } from './changeDecisions';
 import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import {
   type ChangeMode,
@@ -53,7 +53,7 @@ function fakeChat() {
     think: (step: ThinkingStep) => void;
     tool: (step: ToolStep) => void;
     /** Asks about a change, as the engine does. Resolves with what it is answered. */
-    change: (question: ChangeQuestion) => Promise<ApprovalAnswer>;
+    change: (question: ChangeQuestion) => Promise<ChangeDecision>;
     /** Asks about a command, as the engine does. */
     command: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>;
     /** Tells the saved chat of the turn, as the engine does when the turn begins. */
@@ -2444,12 +2444,23 @@ describe('a change to a file', () => {
     return send;
   };
 
+  /** The person writes a message while the change waits. */
+  const say = (context: Context, text: string, call = 0): void => {
+    context.controller.handle(context.port, {
+      type: 'answer',
+      id: 1,
+      chat: context.port.key,
+      call,
+      text,
+    });
+  };
+
   it('tells a page that opens how changes are made', async () => {
     expect((await setup('auto')).port.modes).toEqual(['auto']);
     expect((await setup()).port.modes).toEqual(['ask']);
   });
 
-  it('is shown to the person and made once they accept it, in the mode that asks', async () => {
+  it('is shown to the person, and the engine is given what they write, in the mode that asks', async () => {
     const context = await setup();
     const send = begin(context);
 
@@ -2463,22 +2474,17 @@ describe('a change to a file', () => {
       name: 'edit_file',
       change: CHANGE,
       waiting: true,
-      must: false,
     });
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+    say(context, ' yes, go ahead ');
 
-    expect(await answered).toBe('accept');
-    expect(waits(context)).toEqual([true, false]);
-  });
-
-  it('is not made when the person refuses it', async () => {
-    const context = await setup();
-    const answered = begin(context).change(question());
-    await settle();
-
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
-
-    expect(await answered).toBe('refuse');
+    expect(await answered).toEqual({ said: 'yes, go ahead' });
+    // Their message is shown at once, as one that is being read.
+    expect(context.port.posted.at(-1)).toMatchObject({
+      step: 'change',
+      waiting: false,
+      said: 'yes, go ahead',
+      reading: true,
+    });
   });
 
   it('is made at once and shown as made, in the mode that does not ask', async () => {
@@ -2490,12 +2496,14 @@ describe('a change to a file', () => {
 
   it('waits for the person in either mode when it is one that is always shown first', async () => {
     const context = await setup('auto');
-    const answered = begin(context).change(question({ change: { ...CHANGE, undoable: false } }));
+    const answered = begin(context).change(
+      question({ change: { ...CHANGE, undoable: false }, wanted: false }),
+    );
     await settle();
 
-    expect(context.port.posted.at(-1)).toMatchObject({ step: 'change', waiting: true, must: true });
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
-    expect(await answered).toBe('accept');
+    expect(context.port.posted.at(-1)).toMatchObject({ step: 'change', waiting: true });
+    say(context, 'yes');
+    expect(await answered).toEqual({ said: 'yes' });
   });
 
   it('is not made to a file that is open with changes that are not saved', async () => {
@@ -2507,21 +2515,21 @@ describe('a change to a file', () => {
   });
 
   it.each([
-    ['of another request', { type: 'decide', id: 2, call: 0, answer: 'accept' }],
-    ['of another tool request', { type: 'decide', id: 1, call: 1, answer: 'accept' }],
-    ['that is none of the answers', { type: 'decide', id: 1, call: 0, answer: 'yes' }],
-    ['without a tool request', { type: 'decide', id: 1, answer: 'accept' }],
+    ['of another request', { type: 'answer', id: 2, call: 0, text: 'yes' }],
+    ['of another tool request', { type: 'answer', id: 1, call: 1, text: 'yes' }],
+    ['without words', { type: 'answer', id: 1, call: 0, text: ' ' }],
+    ['that is a press of a button', { type: 'decide', id: 1, call: 0, answer: 'accept' }],
   ])('goes on waiting after an answer %s', async (_, message) => {
     const context = await setup();
     const answered = begin(context).change(question());
     await settle();
 
-    context.controller.handle(context.port, message);
+    context.controller.handle(context.port, { chat: context.port.key, ...message });
     await settle();
     expect(waits(context)).toEqual([true]);
 
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'refuse' });
-    expect(await answered).toBe('refuse');
+    say(context, 'no');
+    expect(await answered).toEqual({ said: 'no' });
   });
 
   it('is refused, and asked about no longer, when the person stops the reply', async () => {
@@ -2549,10 +2557,11 @@ describe('a change to a file', () => {
     const reply = context.port.posted.at(-1);
     expect(reply).toMatchObject({
       type: 'end',
-      parts: [{ kind: 'tool', call: 0, change: { change: CHANGE, waiting: false, must: false } }],
+      parts: [{ kind: 'tool', call: 0, change: { change: CHANGE, waiting: false } }],
     });
-    // An answer that comes after the end reaches nothing.
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'accept' });
+    // An answer that comes after the end reaches nothing, and goes back to the page.
+    say(context, 'yes');
+    expect(context.port.posted.at(-1)).toEqual({ type: 'unanswered', id: 1, text: 'yes' });
   });
 
   it('is refused when it comes after the reply was stopped', async () => {
@@ -2561,26 +2570,6 @@ describe('a change to a file', () => {
     context.controller.handle(context.port, { type: 'cancel', chat: context.port.key });
 
     expect(await send.change(question())).toBe('refuse');
-  });
-
-  it('accepts the rest of the turn with one answer, and asks again in the next turn', async () => {
-    const context = await setup();
-    const send = begin(context);
-    const first = send.change(question());
-    await settle();
-    context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'rest' });
-    expect(await first).toBe('accept');
-
-    expect(await send.change(question({ call: 1 }))).toBe('accept');
-    send.end('end');
-    await settle();
-
-    context.port.send(2, 'more');
-    const next = context.sends.at(-1)?.change(question());
-    await settle();
-    expect(context.port.posted.at(-1)).toMatchObject({ id: 2, step: 'change', waiting: true });
-    context.sends.at(-1)?.end('end');
-    expect(await next).toBe('refuse');
   });
 
   describe('and the effort', () => {
@@ -2781,14 +2770,11 @@ describe('a change to a file', () => {
     it('from the settings counts at once, and the same mode again changes nothing', async () => {
       const context = await setup();
       const send = begin(context);
-      const first = send.change(question());
+      void send.change(question());
       await settle();
-      context.controller.handle(context.port, { type: 'decide', id: 1, call: 0, answer: 'rest' });
-      await first;
 
-      // The settings saying what the panel was told: the rest of the turn stays accepted.
       context.controller.setMode('ask');
-      expect(await send.change(question({ call: 1 }))).toBe('accept');
+      expect(waits(context)).toEqual([true]);
       expect(context.port.modes).toEqual(['ask']);
 
       context.controller.setMode('auto');
@@ -2867,6 +2853,8 @@ describe('a command the model wants to run', () => {
     name: 'run_command',
     command: { kind: 'command', command, root: '/work', ...(toAllow === null ? {} : { toAllow }) },
     mustAsk: toAllow === null,
+    // Read already, and not found in what the person wrote: they are asked.
+    wanted: false,
   });
   const begin = (context: Context) => {
     context.port.send(1, 'hi');
@@ -2880,6 +2868,21 @@ describe('a command the model wants to run', () => {
     context.port.posted.flatMap((message) =>
       message.type === 'tool' && message.step === 'command' ? [message] : [],
     );
+
+  it('is told as about to run while the engine reads whether the person asked for it', async () => {
+    const context = await setup('auto');
+    const send = begin(context);
+
+    expect(await send.command({ ...question(), wanted: undefined })).toBe('read');
+
+    expect(context.port.posted.at(-1)).toEqual({
+      type: 'tool',
+      id: 1,
+      call: 0,
+      step: 'soon',
+      name: 'run_command',
+    });
+  });
 
   /** The person writes a message while the command of the reply waits. */
   const say = (context: Context, text: string, call = 0) => {
@@ -3167,14 +3170,14 @@ describe('several chats at once', () => {
     await controller.open(a);
     const [part] = port.shows.at(-1)?.running?.parts ?? [];
     expect(part?.kind === 'tool' ? [part.call, part.change?.waiting] : []).toEqual([4, true]);
-    controller.handle(port, { type: 'decide', id: 1, call: 4, answer: 'accept' });
-    await expect(answered).resolves.toBe('accept');
+    controller.handle(port, { type: 'answer', id: 1, chat: port.key, call: 4, text: 'yes' });
+    await expect(answered).resolves.toEqual({ said: 'yes' });
     expect(working.at(-1)).toEqual({ working: 2, waiting: 0 });
   });
 
   it('share one mode, and a switch to Auto lets through only what waits in the chat it was made in', async () => {
     const { controller, port, inA, inB } = await twoRunning();
-    let aAnswer: ApprovalAnswer | undefined;
+    let aAnswer: unknown;
     void inA.change(change(1)).then((answer) => (aAnswer = answer));
     const bAnswer = inB.change(change(2));
     await settle();

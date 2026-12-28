@@ -676,7 +676,10 @@ export const engineTests: readonly TestCase[] = [
             question: 'Shall I print the number one?',
           });
         } else if (asked === 2) {
-          // The answer of the person is read first, in a request of its own.
+          // Whether they asked for exactly this already is read first, in a request of its own.
+          streamReply(response, ['other']);
+        } else if (asked === 3) {
+          // So is their answer.
           streamReply(response, ['yes']);
         } else {
           streamReply(response, ['It printed one.']);
@@ -708,7 +711,7 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(outcome.text, 'It printed one.');
             // The page asks in the words of the model.
             assert.match(outcome.shown ?? '', /Shall I print the number one\?/);
-            const sent = server.requests[2]?.body.messages as { role: string; content?: string }[];
+            const sent = server.requests[3]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(result?.content ?? '', /Exit code 0\.\r?\n1/);
           },

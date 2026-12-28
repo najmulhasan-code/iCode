@@ -39,38 +39,59 @@ export interface Located {
   readonly folder: string;
   /**
    * Whether the path is one through which a change can become something
-   * that runs by itself. A change to it always waits for the person.
+   * that runs by itself. A change to it waits for the person, unless they
+   * asked for it.
    */
   readonly guarded: boolean;
 }
 
 /**
- * Folders whose files the editor or the host of the repository starts
- * things from: tasks and settings of the editor, the setup of a container,
- * hooks of commits, pipelines.
+ * Folders whose files start things on this computer without the person
+ * running anything: tasks and settings of the editor, the setup of a
+ * container, hooks of commits, and what an editor reads for its agents from
+ * the folder of a host. The pipelines of a host are not among them: they run
+ * only after a push, which is a step of its own.
  */
 const STARTING_FOLDERS: ReadonlySet<string> = new Set([
   '.vscode',
   '.devcontainer',
   '.husky',
   '.github',
-  '.circleci',
 ]);
 
-/** Files of the same kind that stand alone, by their whole name. */
+/** The folder of pipelines in a folder of a host. */
+const PIPELINES = { host: '.github', folder: 'workflows' } as const;
+
+/**
+ * Files from which programs of many kinds read commands to run by
+ * themselves, when they lie in a folder whose name begins with a dot: that
+ * is where programs keep their settings for a project. A folder of hooks in
+ * such a folder is one of them whole.
+ */
+const COMMAND_FILES: ReadonlySet<string> = new Set([
+  'settings.json',
+  'settings.local.json',
+  'hooks.json',
+]);
+
+/**
+ * Files of the same kind that stand alone, by their whole name, in any
+ * folder. Those of MCP name programs that an editor starts to get tools.
+ */
 const STARTING_FILES: ReadonlySet<string> = new Set([
   '.devcontainer.json',
   '.pre-commit-config.yaml',
   'lefthook.yml',
   '.lefthook.yml',
-  '.gitlab-ci.yml',
+  'mcp.json',
+  '.mcp.json',
 ]);
 
 /**
  * Whether a path, as its names in order, is one through which a change
- * can become something that runs by itself: configuration from which the
- * editor or the host of the repository starts something without the person
- * running anything. It does not cover what the person runs themselves,
+ * can become something that runs by itself on this computer: configuration
+ * from which the editor, or git at a commit, starts something without the
+ * person running anything. It does not cover what the person runs themselves,
  * such as a build file, nor code that a program they started watches.
  */
 export function startsThings(names: readonly string[]): boolean {
@@ -78,8 +99,15 @@ export function startsThings(names: readonly string[]): boolean {
   // whatever the case of the letters, which some disks do not tell apart.
   const lower = names.map((name) => name.toLowerCase());
   const last = lower.at(-1) ?? '';
+  const dotted = lower.slice(0, -1).findIndex((name) => name.startsWith('.'));
+  const inside = dotted < 0 ? [] : lower.slice(dotted + 1);
   return (
-    lower.some((name) => STARTING_FOLDERS.has(name)) ||
+    lower.some(
+      (name, at) =>
+        STARTING_FOLDERS.has(name) &&
+        !(name === PIPELINES.host && lower[at + 1] === PIPELINES.folder),
+    ) ||
+    (inside.length > 0 && (COMMAND_FILES.has(last) || inside.slice(0, -1).includes('hooks'))) ||
     STARTING_FILES.has(last) ||
     // A workspace of the editor in one file, with tasks and settings like the folder.
     last.endsWith('.code-workspace') ||
@@ -367,10 +395,14 @@ export class Workspace {
     // Judged under every name the path has, and with the names of the
     // folder of the workspace itself: a folder that is opened as the
     // workspace keeps what it is.
+    const roots = [inside.root, folder].map((root) =>
+      root.split(/[\\/]/).filter((name) => name !== ''),
+    );
     const guarded =
-      views.some((view) => startsThings(view)) ||
-      startsThings([...inside.root.split(/[\\/]/), '']) ||
-      startsThings([...folder.split(/[\\/]/), '']);
+      views.some(
+        (view) =>
+          startsThings(view) || roots.some((root) => startsThings([...root.slice(-1), ...view])),
+      ) || roots.some((root) => startsThings([...root, '']));
     return { real, relative: names.join('/'), exists, root: inside.root, folder, guarded };
   }
 }
