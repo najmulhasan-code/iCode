@@ -2360,6 +2360,9 @@ export class ChatPanelController {
         command: question.command.command,
         waiting,
         always: allowing.length > 0,
+        ...(question.command.question === undefined ? {} : { question: question.command.question }),
+        // The engine has their words read before anything runs.
+        ...(said === undefined ? {} : { reading: true }),
         ...(question.command.background === true ? { background: true } : {}),
         ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
         ...(said === undefined ? {} : { said }),
@@ -2418,7 +2421,7 @@ export class ChatPanelController {
           return false;
         }
         askedCommands.delete(call);
-        // Whether it is a yes is decided where the command is decided about.
+        // Whether it is a yes is for the engine to have read.
         command.give({ typed: said });
         // Their message is shown as theirs, with the command it answered.
         noteCommand(command.question, false, said);
