@@ -572,7 +572,6 @@ describe('the tools of a workspace', () => {
 
     expect(without).toContain('You cannot run a command');
     expect(withIt).not.toContain('You cannot run a command');
-    expect(withIt).toContain('run_command runs a command line');
     expect(withIt).toContain('never start one that waits for typing or keeps running');
     // Other chats may work in the same folders: the model stages only its own paths.
     expect(withIt).toContain('name only the paths you changed, and never stage everything');

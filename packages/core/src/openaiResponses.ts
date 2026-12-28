@@ -136,10 +136,16 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
           client.responses.create(
             {
               model: options.model,
-              ...(request.system === undefined || request.system === ''
-                ? {}
-                : { instructions: request.system }),
-              input,
+              // The standing instructions are the first message, and not the field
+              // the API has for them: newer models read that field after the
+              // messages, so it is paid for in full with every request, while
+              // what stands first is read from the cache.
+              input: [
+                ...(request.system === undefined || request.system === ''
+                  ? []
+                  : [{ role: 'developer' as const, content: request.system }]),
+                ...input,
+              ],
               // In the order given, which stays the same from request to request.
               ...(offered.length === 0
                 ? {}
