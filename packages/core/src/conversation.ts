@@ -1,3 +1,4 @@
+import type { PersonsMessage } from './answerReader.js';
 import { type ChatMessage, type MessagePart, messageText } from './model.js';
 
 /**
@@ -19,14 +20,26 @@ export function userMessage(
 }
 
 /**
- * What the person wrote in the messages of a conversation, in order: the
- * last text of a message that is no note of iCode's own, as `userMessage`
- * puts it. A message that only holds the results of tools has none.
+ * What the person wrote in the messages of a conversation, in order. Their
+ * own messages: the last text of one that is no note of iCode's own, as
+ * `userMessage` puts it. And what they answered when they were asked about a
+ * tool request, unless it was a yes: that was for this one request alone,
+ * and could pass for a yes to the next.
  */
-export function personsWords(messages: readonly ChatMessage[]): readonly string[] {
+export function personsWords(messages: readonly ChatMessage[]): readonly PersonsMessage[] {
   return messages.flatMap((message) => {
-    const last = message.role === 'user' ? message.parts.at(-1) : undefined;
-    return last?.kind === 'text' && last.note !== true ? [last.text] : [];
+    if (message.role !== 'user') {
+      return [];
+    }
+    const answers = message.parts.flatMap((part) =>
+      part.kind === 'tool-result' && part.result.said !== undefined && part.result.agreed !== true
+        ? [{ text: part.result.said, answer: true as const }]
+        : [],
+    );
+    const last = message.parts.at(-1);
+    return last?.kind === 'text' && last.note !== true
+      ? [...answers, { text: last.text }]
+      : answers;
   });
 }
 

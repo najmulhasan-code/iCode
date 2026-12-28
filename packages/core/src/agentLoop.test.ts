@@ -1866,6 +1866,28 @@ describe('a change the person approves first', () => {
     expect(outcome.end).toStrictEqual(end);
   });
 
+  it('keeps what the person answered beside the result, and whether it was a yes', async () => {
+    const answers: ApprovalDecision[] = [
+      { accept: false, said: 'not that one', meant: 'no' },
+      { accept: true, said: 'go' },
+      { accept: true },
+    ];
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+
+    const { outcome } = await turn(
+      [asking, asking, asking, { steps: [{ text: 'Done.' }] }],
+      [editing()],
+      { approve: () => Promise.resolve(answers.shift() ?? { accept: false }) },
+    );
+
+    const kept = outcome.messages.flatMap(resultsOf).map(({ said, agreed }) => [said, agreed]);
+    expect(kept).toEqual([
+      ['not that one', undefined],
+      ['go', true],
+      [undefined, undefined],
+    ]);
+  });
+
   it.each(['no', 'other', 'unread'] as const)(
     'changes nothing more in a step once the person answered a command with %s, and still reads',
     async (meant) => {

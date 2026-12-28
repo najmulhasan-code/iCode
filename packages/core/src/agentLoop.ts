@@ -706,6 +706,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       string,
       { state: InvocationState; content: string; delivered?: () => void }
     >();
+    /** What the person answered about a request, for its result. */
+    const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
@@ -999,6 +1001,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // Only exactly true is a yes.
       const answer = decision as
         { accept?: unknown; why?: unknown; said?: unknown; meant?: unknown } | undefined;
+      if (typeof answer?.said === 'string' && answer.said.trim() !== '') {
+        answers.set(request.key, {
+          said: answer.said,
+          ...(answer.accept === true ? { agreed: true } : {}),
+        });
+      }
       if (answer?.accept !== true) {
         const why = typeof answer?.why === 'string' && answer.why !== '' ? answer.why : undefined;
         // In quotes, so that the model can tell the person's words from these.
@@ -1167,7 +1175,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           // The result is given all the same.
         }
       }
-      return { requestKey: request.key, content: given, failed: state !== 'succeeded' };
+      return {
+        requestKey: request.key,
+        content: given,
+        failed: state !== 'succeeded',
+        ...answers.get(request.key),
+      };
     });
   }
 }

@@ -99,7 +99,7 @@ import {
   type Tool,
   runTurn,
 } from './agentLoop.js';
-import { type PersonsMessage, isPlainYes, readAnswer, readRequest } from './answerReader.js';
+import { isPlainYes, readAnswer, readRequest } from './answerReader.js';
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
@@ -506,12 +506,6 @@ export async function serve(options: ServerOptions): Promise<void> {
    * so an answer that comes after finds nothing.
    */
   const waiting = new Map<string, (decision: ApprovalDecision | 'read') => void>();
-  /**
-   * What the person answered in place of a yes when they were asked, for each
-   * conversation, and how many messages they had written by then. Kept while
-   * the core runs.
-   */
-  const answersOf = new WeakMap<Conversation, { after: number; text: string }[]>();
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
@@ -1300,16 +1294,8 @@ export async function serve(options: ServerOptions): Promise<void> {
         }
       }
     };
-    /** What the person wrote in this chat, with their answers where they gave them. */
-    const personsMessages = (): readonly PersonsMessage[] => {
-      const answers = answersOf.get(conversation) ?? [];
-      return personsWords(turn.messages).flatMap((text, at) => [
-        { text },
-        ...answers
-          .filter(({ after }) => after === at + 1)
-          .map((given) => ({ text: given.text, answer: true as const })),
-      ]);
-    };
+    /** The replies and results this turn added so far, which hold the answers of the person in it. */
+    const steps: ChatMessage[] = [];
     /**
      * Asks the person about a change, through the client, and waits for
      * the answer. A client that would not ask them about work they asked for
@@ -1398,7 +1384,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       if (first === 'read' && !asksFirst) {
         const meant = await readRequest(
           model,
-          personsMessages(),
+          personsWords([...turn.messages, ...steps]),
           'command' in about ? { ...about, folder: command?.root ?? '' } : about,
           signal,
           { log },
@@ -1428,11 +1414,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       const byItself =
         meant === 'unread' && (question !== undefined || change !== undefined) && isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
-        // Kept for later readings. A yes is not: it was for this alone,
-        // and could pass for a yes to the next one.
-        const answers = answersOf.get(conversation) ?? [];
-        answersOf.set(conversation, answers);
-        answers.push({ after: personsWords(turn.messages).length, text: said });
         return { accept: false, said, meant };
       }
       if (!signal.aborted) {
@@ -1556,38 +1537,38 @@ export async function serve(options: ServerOptions): Promise<void> {
           : { notesAfter: (requests, results) => nested.after(requests, results) }),
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
-        ...(saver === undefined
-          ? {}
-          : {
-              onMessage: (message: ChatMessage) => {
-                const results = message.parts.flatMap((part) =>
-                  part.kind === 'tool-result' ? [part.result.requestKey] : [],
-                );
-                const tools = results.flatMap((key) => {
-                  const fact = facts.get(key);
-                  return fact === undefined ? [] : [fact];
-                });
-                // A reply is saved with its own thinking: the blocks of its step.
-                const thought =
-                  message.role === 'assistant'
-                    ? [...blocks.entries()]
-                        .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
-                        .map(([, block]) => ({
-                          summary: block.summary,
-                          elapsedMs: block.elapsedMs ?? since(block.from),
-                        }))
-                    : [];
-                return saver.step(
-                  message,
-                  {
-                    ...(tools.length === 0 ? {} : { tools }),
-                    ...(thought.length === 0 ? {} : { thinking: thought }),
-                  },
-                  conversation.memory,
-                );
-              },
-              beforeChange: () => saver.held(),
-            }),
+        onMessage: (message: ChatMessage) => {
+          steps.push(message);
+          if (saver === undefined) {
+            return undefined;
+          }
+          const results = message.parts.flatMap((part) =>
+            part.kind === 'tool-result' ? [part.result.requestKey] : [],
+          );
+          const tools = results.flatMap((key) => {
+            const fact = facts.get(key);
+            return fact === undefined ? [] : [fact];
+          });
+          // A reply is saved with its own thinking: the blocks of its step.
+          const thought =
+            message.role === 'assistant'
+              ? [...blocks.entries()]
+                  .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
+                  .map(([, block]) => ({
+                    summary: block.summary,
+                    elapsedMs: block.elapsedMs ?? since(block.from),
+                  }))
+              : [];
+          return saver.step(
+            message,
+            {
+              ...(tools.length === 0 ? {} : { tools }),
+              ...(thought.length === 0 ? {} : { thinking: thought }),
+            },
+            conversation.memory,
+          );
+        },
+        ...(saver === undefined ? {} : { beforeChange: () => saver.held() }),
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
