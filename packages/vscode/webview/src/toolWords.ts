@@ -1,6 +1,6 @@
 import type { ToolNote } from '../../src/panelProtocol';
 
-// The words and the icon of one tool request in a reply. A request is said
+// The words of one tool request in a reply. A request is said
 // as what iCode is doing while it runs, and as what it did once it ended.
 //
 // The name of a tool is whatever a model wrote. It is looked up in maps,
@@ -16,7 +16,12 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
   ],
   [
     'list_files',
-    ['Listing files', 'Listed files', 'Could not list files', 'Waiting to list files'],
+    [
+      'Looking at the files',
+      'Looked at the files',
+      'Could not look at the files',
+      'Waiting to look at the files',
+    ],
   ],
   ['edit_file', ['Editing', 'Edited', 'Did not edit', 'Waiting to edit']],
   ['create_file', ['Creating', 'Created', 'Did not create', 'Waiting to create']],
@@ -30,15 +35,13 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
  */
 const RAN = /^(exit code|ended|stopped)/;
 
-/** One of the editor's own icons for each tool. */
-const ICONS: ReadonlyMap<string, string> = new Map([
-  ['read_file', 'file'],
-  ['search_text', 'search'],
-  ['list_files', 'list-tree'],
-  ['edit_file', 'edit'],
-  ['create_file', 'new-file'],
-  ['run_command', 'terminal'],
-]);
+/** Whether a command that did not end well was started at all. */
+export function ranAtAll(note: ToolNote): boolean {
+  return (
+    note.name === 'run_command' &&
+    (note.state === 'interrupted' || (note.state === 'failed' && RAN.test(note.summary ?? '')))
+  );
+}
 
 /** What a request that was never run, or not to its end, is said to be. */
 const NOT_DONE: ReadonlyMap<string, string> = new Map([
@@ -58,14 +61,35 @@ export function plainOutput(output: string): string {
   return output.replace(marks, '').replace(/\r\n/g, '\n');
 }
 
+/**
+ * What a request works on, as a person would say it: the place of a search
+ * is left out when it is the whole folder, and so are all of its files.
+ */
+export function aboutOf(note: ToolNote): string {
+  const target = note.target ?? '';
+  if (note.name !== 'search_text' && note.name !== 'list_files') {
+    return target;
+  }
+  const about = target.replace(/ in \.$/, '');
+  return note.name === 'list_files' && /^(\*\*\/)?\*$/.test(about) ? '' : about;
+}
+
+/** How a step went, as far as it is worth a word: that all went as it should is not. */
+function wentWell(summary: string | undefined): string | undefined {
+  return summary === 'exit code 0' || /^lines 1 to (\d+) of \1$/.test(summary ?? '')
+    ? undefined
+    : summary;
+}
+
 export interface ToolLine {
-  readonly icon: string;
   /** What is or was done, with what it works on. */
   readonly label: string;
   /** How it went, when there is something to say. */
   readonly detail?: string;
   /** Whether it is running now. */
   readonly running: boolean;
+  /** Whether it did not end well. */
+  readonly failed: boolean;
 }
 
 /**
@@ -82,53 +106,53 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     'Waiting to run',
   ];
   // A tool without words of its own is named as it is.
-  const about = (known === undefined ? [note.name, note.target ?? ''] : [note.target ?? ''])
+  const about = (known === undefined ? [note.name, aboutOf(note)] : [aboutOf(note)])
     .join(' ')
     .trim();
   const say = (verb: string): string => (about === '' ? verb : `${verb} ${about}`);
-  const icon = ICONS.get(note.name) ?? 'tools';
   if (note.state === undefined && live && note.command?.waiting === true) {
     // Nothing runs while the person is asked.
-    return { icon, label: 'Wants to run a command', running: false };
+    return { label: 'Wants to run a command', running: false, failed: false };
   }
   if (note.state === undefined && live && note.draft === 'written') {
     // The model wrote the request whole, and it has not begun: others run first.
-    return { icon, label: say(waiting), running: false };
+    return { label: say(waiting), running: false, failed: false };
   }
   if (note.state === undefined && live && note.lines !== undefined) {
     // The model still writes the request: how far the content of the file is.
     return {
-      icon,
       label: say(note.name === 'create_file' ? 'Writing' : doing),
       detail: note.lines === 1 ? '1 line' : `${String(note.lines)} lines`,
       running: true,
+      failed: false,
     };
   }
   if (note.state === undefined) {
     return live
-      ? { icon, label: say(doing), running: true }
-      : { icon, label: say(doing), detail: 'stopped', running: false };
+      ? { label: say(doing), running: true, failed: false }
+      : { label: say(doing), detail: 'stopped', running: false, failed: false };
   }
   if (note.state === 'succeeded') {
+    const detail = wentWell(note.summary);
     return {
-      icon,
       label: say(done),
-      ...(note.summary === undefined ? {} : { detail: note.summary }),
+      ...(detail === undefined ? {} : { detail }),
       running: false,
+      failed: false,
     };
   }
   // A refusal that came with a reason, as for a change to a file, is said with it.
-  const detail =
+  const reason =
     note.state === 'failed' || (note.state === 'refused' && note.summary !== undefined)
       ? note.summary
       : NOT_DONE.get(note.state);
-  const ran =
-    note.name === 'run_command' &&
-    (note.state === 'interrupted' || (note.state === 'failed' && RAN.test(note.summary ?? '')));
+  const ran = ranAtAll(note);
+  // The number a command ended with means little to many people: that it failed does.
+  const detail = ran && reason?.startsWith('exit code') === true ? `it failed, ${reason}` : reason;
   return {
-    icon: 'error',
     label: say(ran ? done : failed),
     ...(detail === undefined ? {} : { detail }),
     running: false,
+    failed: true,
   };
 }

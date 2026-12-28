@@ -24,7 +24,11 @@ export type ScriptedStep =
       readonly input?: unknown;
       readonly raw?: string;
       /** What the growing input tells before the request is written whole, in order. */
-      readonly told?: readonly { readonly target?: string; readonly lines?: number }[];
+      readonly told?: readonly {
+        readonly target?: string;
+        readonly lines?: number;
+        readonly tail?: string;
+      }[];
       /** The reply ends while this input is being written. */
       readonly cut?: true;
     };

@@ -6,14 +6,24 @@ const read = { call: 0, name: 'read_file', target: 'src/a.ts' };
 describe('the line of a tool request', () => {
   it('says what is being done while it runs', () => {
     expect(toolLine(read, true)).toEqual({
-      icon: 'file',
+      failed: false,
       label: 'Reading src/a.ts',
       running: true,
     });
     expect(toolLine({ call: 0, name: 'search_text', target: 'alpha in src' }, true).label).toBe(
       'Searching for alpha in src',
     );
-    expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
+    // The whole folder and all of its files need no words.
+    expect(toolLine({ call: 0, name: 'search_text', target: 'alpha in .' }, true).label).toBe(
+      'Searching for alpha',
+    );
+    for (const target of [undefined, '* in .', '**/* in .']) {
+      const list = { call: 0, name: 'list_files', ...(target === undefined ? {} : { target }) };
+      expect(toolLine(list, true).label).toBe('Looking at the files');
+    }
+    expect(toolLine({ call: 0, name: 'list_files', target: '**/*.ts in src' }, true).label).toBe(
+      'Looking at the files **/*.ts in src',
+    );
   });
 
   it('says that a request written whole waits for its turn, and does not run', () => {
@@ -22,7 +32,7 @@ describe('the line of a tool request', () => {
         { call: 1, name: 'create_file', target: 'small.txt', lines: 1, draft: 'written' },
         true,
       ),
-    ).toEqual({ icon: 'new-file', label: 'Waiting to create small.txt', running: false });
+    ).toEqual({ label: 'Waiting to create small.txt', running: false, failed: false });
     expect(
       toolLine({ call: 1, name: 'run_command', target: 'npm test', draft: 'written' }, true).label,
     ).toBe('Waiting to run npm test');
@@ -34,7 +44,7 @@ describe('the line of a tool request', () => {
   it('says how far the content of a file is written while the model writes the request', () => {
     const make = { call: 0, name: 'create_file', target: 'scooter.js' };
     expect(toolLine({ ...make, lines: 240 }, true)).toEqual({
-      icon: 'new-file',
+      failed: false,
       label: 'Writing scooter.js',
       detail: '240 lines',
       running: true,
@@ -43,7 +53,7 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'create_file', lines: 0 }, true).label).toBe('Writing');
     // A change to a file keeps its own word.
     expect(toolLine({ call: 0, name: 'edit_file', target: 'game.js', lines: 12 }, true)).toEqual({
-      icon: 'edit',
+      failed: false,
       label: 'Editing game.js',
       detail: '12 lines',
       running: true,
@@ -52,7 +62,7 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'create_file' }, true).label).toBe('Creating');
     // In a reply that has ended, a request that was never written whole was stopped.
     expect(toolLine({ ...make, lines: 240 }, false)).toEqual({
-      icon: 'new-file',
+      failed: false,
       label: 'Creating scooter.js',
       detail: 'stopped',
       running: false,
@@ -60,14 +70,18 @@ describe('the line of a tool request', () => {
   });
 
   it('says what was done and how it went once it has ended', () => {
-    expect(toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 3' }, true)).toEqual({
-      icon: 'file',
+    expect(toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 9' }, true)).toEqual({
+      failed: false,
       label: 'Read src/a.ts',
-      detail: 'lines 1 to 3 of 3',
+      detail: 'lines 1 to 3 of 9',
       running: false,
     });
+    // That a file was read whole is what a person expects.
+    expect(
+      toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 3' }, true),
+    ).not.toHaveProperty('detail');
     expect(toolLine({ ...read, state: 'succeeded' }, false)).toEqual({
-      icon: 'file',
+      failed: false,
       label: 'Read src/a.ts',
       running: false,
     });
@@ -80,7 +94,7 @@ describe('the line of a tool request', () => {
         false,
       ),
     ).toEqual({
-      icon: 'error',
+      failed: true,
       label: 'Could not read src/a.ts',
       detail: 'Not read: there is no file src/a.ts.',
       running: false,
@@ -92,12 +106,12 @@ describe('the line of a tool request', () => {
     ['cancelled', 'not run, the reply was stopped first'],
     ['interrupted', 'stopped while it ran'],
   ] as const)('says of a request that was %s: %s', (state, detail) => {
-    expect(toolLine({ ...read, state }, false)).toMatchObject({ icon: 'error', detail });
+    expect(toolLine({ ...read, state }, false)).toMatchObject({ failed: true, detail });
   });
 
   it('says of a request without an end in a reply that has ended that it was stopped', () => {
     expect(toolLine(read, false)).toEqual({
-      icon: 'file',
+      failed: false,
       label: 'Reading src/a.ts',
       detail: 'stopped',
       running: false,
@@ -106,7 +120,7 @@ describe('the line of a tool request', () => {
 
   it('names a tool it has no words for as it is', () => {
     expect(toolLine({ call: 0, name: 'deploy', target: 'now' }, true)).toEqual({
-      icon: 'tools',
+      failed: false,
       label: 'Running deploy now',
       running: true,
     });
@@ -121,13 +135,13 @@ describe('a tool whose name is also a name every object has', () => {
     'is drawn as a tool without words of its own: %s',
     (name) => {
       expect(toolLine({ call: 0, name, state: 'refused' }, false)).toEqual({
-        icon: 'error',
+        failed: true,
         label: `Could not run ${name}`,
         detail: 'not run',
         running: false,
       });
       expect(toolLine({ call: 0, name }, true)).toEqual({
-        icon: 'tools',
+        failed: false,
         label: `Running ${name}`,
         running: true,
       });
@@ -141,31 +155,30 @@ describe('the line of a command', () => {
   it('says that the model wants to run one while the person is asked, and shows nothing as running', () => {
     const waiting = { command: 'npm test', waiting: true, always: true };
     expect(toolLine({ call: 0, name: 'run_command', command: waiting }, true)).toEqual({
-      icon: 'terminal',
+      failed: false,
       label: 'Wants to run a command',
       running: false,
     });
   });
 
-  it('names the command while it runs and once it ran, with how it exited', () => {
+  it('names the command while it runs and once it ran, and says nothing more when all went well', () => {
     expect(toolLine(ran, true)).toEqual({
-      icon: 'terminal',
+      failed: false,
       label: 'Running npm test',
       running: true,
     });
     expect(toolLine({ ...ran, state: 'succeeded', summary: 'exit code 0' }, false)).toEqual({
-      icon: 'terminal',
+      failed: false,
       label: 'Ran npm test',
-      detail: 'exit code 0',
       running: false,
     });
   });
 
   it('says of a command that failed that it ran, and of one that was refused that it did not', () => {
     expect(toolLine({ ...ran, state: 'failed', summary: 'exit code 1' }, false)).toEqual({
-      icon: 'error',
+      failed: true,
       label: 'Ran npm test',
-      detail: 'exit code 1',
+      detail: 'it failed, exit code 1',
       running: false,
     });
     for (const summary of ['ended at its time limit', 'stopped', 'ended by the system']) {
@@ -178,7 +191,7 @@ describe('the line of a command', () => {
       expect(toolLine(failed, false).label).toBe('Did not run npm test');
     }
     expect(toolLine({ call: 0, name: 'run_command', state: 'refused' }, false)).toMatchObject({
-      icon: 'error',
+      failed: true,
       label: 'Did not run',
       detail: 'not run',
     });

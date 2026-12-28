@@ -1,6 +1,7 @@
 import type { ReplyPart, ToolNote } from '../../src/panelProtocol';
 import { formatElapsed } from './timing';
-import { toolLine } from './toolWords';
+import { peekOf } from './peekRows';
+import { aboutOf, ranAtAll, toolLine } from './toolWords';
 
 /**
  * A block of thinking of a reply. `afterCall` is how many tool requests
@@ -107,7 +108,7 @@ export function stretchesOf(
   return blocks;
 }
 
-/** What the folded line counts, in the order it says it. */
+/** What the folded line tells of, in the order it says it. */
 const KINDS = ['read', 'searched', 'listed', 'created', 'changed', 'ran', 'other'] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -119,6 +120,15 @@ const KIND_OF: Readonly<Record<string, Kind>> = {
   edit_file: 'changed',
   run_command: 'ran',
 };
+
+/** The most names the line says of one kind: with more, it says two and counts the rest. */
+const NAMES = 3;
+
+/** The longest command or search that is said word for word in the line. */
+const SAID_WHOLE = 40;
+
+/** A tool request of a stretch. */
+export type Step = Extract<StretchItem, { kind: 'tool' }>;
 
 /** The last part of a path, which names a file in a line. */
 function fileName(path: string): string {
@@ -138,12 +148,57 @@ function counted(count: number, one: string): string {
   return `${String(count)} ${one}${count === 1 ? '' : 's'}`;
 }
 
+/** Names as a person would say them: "a, b and c", or "a, b and 4 more files". */
+function spoken(names: readonly string[]): string {
+  if (names.length > NAMES) {
+    return `${names.slice(0, 2).join(', ')} and ${counted(names.length - 2, 'more file')}`;
+  }
+  return names.length < 2
+    ? (names[0] ?? '')
+    : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
+}
+
+/** What the steps of one kind did that succeeded, in words. */
+function doneWords(kind: Kind, steps: readonly Step[]): string {
+  const about = [...new Set(steps.map(aboutOf))];
+  // Said word for word when that stays short: a search for one thing, a plain command.
+  const short =
+    about.length < NAMES && about.every((one) => one !== '' && one.length <= SAID_WHOLE);
+  switch (kind) {
+    case 'read':
+    case 'created':
+    case 'changed': {
+      const named = about.filter((path) => path !== '');
+      // A step that names no file is counted as a file of its own.
+      const unnamed = steps.filter((step) => aboutOf(step) === '').length;
+      return unnamed > 0
+        ? `${kind} ${counted(named.length + unnamed, 'file')}`
+        : `${kind} ${spoken(named.map(fileName))}`;
+    }
+    case 'searched':
+      return short ? `searched for ${spoken(about)}` : `searched ${times(steps.length)}`;
+    case 'listed':
+      return 'looked at the files';
+    case 'ran':
+      if (!short) {
+        return `ran ${counted(steps.length, 'command')}`;
+      }
+      return `ran ${spoken(about)}${about.length === 1 && steps.length > 1 ? ` ${times(steps.length)}` : ''}`;
+    case 'other': {
+      const others = [...new Set(steps.map((step) => step.name))];
+      return others.length === 1
+        ? `used ${others[0] ?? ''}${steps.length === 1 ? '' : ` ${times(steps.length)}`}`
+        : `used ${counted(others.length, 'other tool')}`;
+    }
+  }
+}
+
 /**
- * The words of a stretch that has ended, in one line: what succeeded, in a
- * fixed order so the eye finds each kind in its place, then what did not.
- * A request the person refused, or that was cancelled, was skipped. One
- * that was interrupted failed, unless the person stopped the reply: then
- * it was stopped. Requests that still run are not counted.
+ * The words of steps that are over, in one sentence: what succeeded, by
+ * name, in a fixed order so the eye finds each kind in its place, then what
+ * did not. A command that failed is named. A request the person refused, or
+ * that was cancelled, was skipped. One that was interrupted failed, unless
+ * the person stopped the reply: then it was stopped.
  */
 export function stretchWords(
   items: readonly StretchItem[],
@@ -151,106 +206,77 @@ export function stretchWords(
 ): string {
   const steps = items.filter((item) => item.kind === 'tool');
   if (steps.length === 0) {
-    // Thinking alone is told as it is today.
+    // Thinking alone is told by its time.
     const ms = items.reduce(
       (sum, item) => sum + (item.kind === 'thinking' ? (item.elapsedMs ?? 0) : 0),
       0,
     );
     return `Thought for ${formatElapsed(ms)}`;
   }
-  const files = new Map<Kind, string[]>();
-  const counts = new Map<Kind, number>();
-  const others = new Set<string>();
-  // Steps on files that name none: each is counted as a file of its own.
-  const unnamed = new Map<Kind, number>();
-  let failed = 0;
+  const done = new Map<Kind, Step[]>();
+  const failed: Step[] = [];
   let skipped = 0;
   let stopped = 0;
   for (const step of steps) {
-    // A step whose end never came, in a stretch that is over, was stopped.
-    if (step.state === undefined) {
+    if (
+      // A step whose end never came, in a stretch that is over, was stopped.
+      step.state === undefined ||
+      (step.state === 'interrupted' && options.stopped === true)
+    ) {
       stopped += 1;
-      continue;
-    }
-    if (step.state === 'failed' || step.state === 'interrupted') {
-      if (step.state === 'interrupted' && options.stopped === true) {
-        stopped += 1;
-      } else {
-        failed += 1;
-      }
-      continue;
-    }
-    if (step.state === 'refused' || step.state === 'cancelled') {
+    } else if (step.state === 'failed' || step.state === 'interrupted') {
+      failed.push(step);
+    } else if (step.state === 'refused' || step.state === 'cancelled') {
       skipped += 1;
-      continue;
-    }
-    const kind = Object.hasOwn(KIND_OF, step.name) ? (KIND_OF[step.name] ?? 'other') : 'other';
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    if (kind === 'other') {
-      others.add(step.name);
-    }
-    if (kind === 'read' || kind === 'created' || kind === 'changed') {
-      if (step.target === undefined) {
-        unnamed.set(kind, (unnamed.get(kind) ?? 0) + 1);
-      } else {
-        const named = files.get(kind) ?? [];
-        if (!named.includes(step.target)) {
-          files.set(kind, [...named, step.target]);
-        }
-      }
+    } else {
+      const kind = Object.hasOwn(KIND_OF, step.name) ? (KIND_OF[step.name] ?? 'other') : 'other';
+      done.set(kind, [...(done.get(kind) ?? []), step]);
     }
   }
   // A file made and then changed in the same stretch is told once, as made.
-  const created = files.get('created') ?? [];
-  files.set(
+  const created = new Set((done.get('created') ?? []).map(aboutOf));
+  done.set(
     'changed',
-    (files.get('changed') ?? []).filter((path) => !created.includes(path)),
+    (done.get('changed') ?? []).filter(
+      (step) => aboutOf(step) === '' || !created.has(aboutOf(step)),
+    ),
   );
+
+  const [first] = failed;
+  // A command keeps its own letters, also where it begins the line.
+  let command = '';
+  if (first !== undefined && ranAtAll(first)) {
+    const about = aboutOf(first);
+    if (
+      about.length <= SAID_WHOLE &&
+      failed.every((step) => ranAtAll(step) && aboutOf(step) === about)
+    ) {
+      command = about;
+    }
+  }
+  // What it came to counts: a command that worked before it failed has failed.
+  const worked =
+    command !== '' &&
+    steps.findLast((step) => step.name === 'run_command' && aboutOf(step) === command)?.state ===
+      'succeeded';
+  if (command !== '') {
+    done.set(
+      'ran',
+      (done.get('ran') ?? []).filter((step) => aboutOf(step) !== command),
+    );
+  }
 
   const words: string[] = [];
   for (const kind of KINDS) {
-    const count = counts.get(kind);
-    if (count === undefined) {
-      continue;
-    }
-    const named = files.get(kind);
-    switch (kind) {
-      case 'read':
-      case 'created':
-      case 'changed': {
-        const distinct = (named?.length ?? 0) + (unnamed.get(kind) ?? 0);
-        if (distinct === 0) {
-          break;
-        }
-        words.push(
-          distinct === 1 && named?.[0] !== undefined
-            ? `${kind} ${fileName(named[0])}`
-            : `${kind} ${counted(distinct, 'file')}`,
-        );
-        break;
-      }
-      case 'searched':
-        words.push(`searched ${times(count)}`);
-        break;
-      case 'listed':
-        words.push(count === 1 ? 'listed files' : `listed files ${times(count)}`);
-        break;
-      case 'ran':
-        words.push(`ran ${counted(count, 'command')}`);
-        break;
-      case 'other': {
-        const [only] = others;
-        words.push(
-          others.size === 1 && only !== undefined
-            ? `used ${only}${count === 1 ? '' : ` ${times(count)}`}`
-            : `used ${counted(others.size, 'other tool')}`,
-        );
-        break;
-      }
+    const of = done.get(kind) ?? [];
+    if (of.length > 0) {
+      words.push(doneWords(kind, of));
     }
   }
-  if (failed > 0) {
-    words.push(`${counted(failed, 'step')} failed`);
+  if (command !== '') {
+    words.push(`${command} failed${worked ? ' at first, then worked' : ''}`);
+  } else if (failed.length > 0) {
+    words.push(`${counted(failed.length, 'step')} failed`);
   }
   if (stopped > 0) {
     words.push(`${counted(stopped, 'step')} stopped`);
@@ -259,60 +285,95 @@ export function stretchWords(
     words.push(`${counted(skipped, 'step')} skipped`);
   }
   const line = words.join(', ');
-  return line.charAt(0).toUpperCase() + line.slice(1);
+  return command !== '' && line.startsWith(command)
+    ? line
+    : line.charAt(0).toUpperCase() + line.slice(1);
 }
 
-/** The last part of a target, or the target. */
-function shortTarget(target: string | undefined): string {
-  return target === undefined ? '' : fileName(target);
-}
-
-/**
- * The words of the live line of a stretch still at work. A request that
- * waits for the person says what it wants; else the request that started
- * last says what it does, with how many others run beside it; else a
- * request that waits for its turn says so; else `otherwise` (thinking, or
- * working). Then how many steps are done. A request that waits for its
- * turn neither runs nor is done.
- */
-export function liveWords(items: readonly StretchItem[], otherwise: string): string {
-  const steps = items.filter((item) => item.kind === 'tool');
-  const asking = steps.find(
-    (step) =>
-      step.state === undefined && (step.command?.waiting === true || step.change?.waiting === true),
+/** A request that waits for the person's answer. */
+export function waitsForAnswer(item: StretchItem): boolean {
+  return (
+    item.kind === 'tool' &&
+    item.state === undefined &&
+    (item.command?.waiting === true || item.change?.waiting === true)
   );
-  if (asking !== undefined) {
-    if (asking.command !== undefined) {
-      return 'Wants to run a command';
-    }
-    const verb = asking.name === 'create_file' ? 'create' : 'change';
-    return `Wants to ${verb} ${shortTarget(asking.target)}`.trim();
-  }
-  const open = steps.filter((step) => step.state === undefined);
-  const running = open.filter((step) => step.draft !== 'written');
-  const done = steps.length - open.length;
-  const latest = running.at(-1);
-  const next = open.find((step) => step.draft === 'written');
-  let words = otherwise;
-  if (latest !== undefined) {
-    words = toolLine(latest, true).label;
-    if (running.length > 1) {
-      words += ` and ${String(running.length - 1)} more`;
-    }
-  } else if (next !== undefined) {
-    words = toolLine(next, true).label;
-  }
-  return done === 0 ? words : `${words}, ${counted(done, 'step')} done`;
+}
+
+/** How many finished steps keep a line of their own while the work goes on. */
+export const RECENT_STEPS = 3;
+
+/**
+ * The parts of a stretch at work. `recent` has a line for each step: those
+ * that go on or wait for their turn, and the last few that ended. What was
+ * done before them is `earlier`, told in one sentence, so that a long piece
+ * of work never grows into a long list. A request that waits for the person
+ * is in neither: it is asked about by itself.
+ */
+export function atWorkParts(items: readonly StretchItem[]): {
+  readonly earlier: readonly StretchItem[];
+  readonly recent: readonly Step[];
+} {
+  const steps = items
+    .filter((item) => item.kind === 'tool')
+    .filter((item) => !waitsForAnswer(item));
+  const ended = steps.filter((step) => step.state !== undefined);
+  const old = new Set<StretchItem>(ended.slice(0, -RECENT_STEPS));
+  return {
+    earlier: items.filter((item) =>
+      item.kind === 'tool'
+        ? old.has(item)
+        : item.elapsedMs !== undefined && item.summary.trim() !== '',
+    ),
+    recent: steps.filter((step) => !old.has(step)),
+  };
 }
 
 /**
- * The words of the row of a stretch while a request in it waits for the
- * person. The question says for itself what it wants, under the row: the
- * row says that the work waits, and how many steps are done, so what was
- * done before the question keeps its own words.
+ * The step whose work is seen under its line: the last that goes on and has
+ * something to see. While the model only begins the next step, or thinks,
+ * the last step that ended can still be read. Once the next one runs, the
+ * one before it closes.
  */
-export function waitingWords(items: readonly StretchItem[]): string {
-  const done = items.filter((item) => item.kind === 'tool' && item.state !== undefined).length;
-  const words = 'Waiting for your answer';
-  return done === 0 ? words : `${words}, ${counted(done, 'step')} done`;
+export function seenStep(recent: readonly Step[]): Step | undefined {
+  const going = recent.filter((step) => step.state === undefined && step.draft !== 'written');
+  const seen = going.findLast((step) => peekOf(step) !== undefined);
+  if (seen !== undefined || going.some((step) => step.draft === undefined)) {
+    return seen;
+  }
+  // A file that is written whole and waits for its turn can be read as well.
+  const last = recent.findLast((step) => step.state !== undefined || step.draft === 'written');
+  return last !== undefined && peekOf(last) !== undefined ? last : undefined;
+}
+
+/** What the model does once its steps have ended and it has written nothing yet. */
+export function betweenWords(items: readonly StretchItem[]): string {
+  const last = items.filter((item) => item.kind === 'tool').at(-1);
+  if (last === undefined) {
+    return 'Thinking';
+  }
+  const command = aboutOf(last);
+  return last.name === 'run_command' &&
+    last.output !== undefined &&
+    command !== '' &&
+    command.length <= SAID_WHOLE
+    ? `Reading what ${command} wrote`
+    : 'Thinking about the next step';
+}
+
+/** The words of the step that goes on now, for a screen reader, or nothing between steps. */
+export function goingWords(items: readonly StretchItem[]): string {
+  const step = items
+    .filter((item) => item.kind === 'tool')
+    .findLast((item) => item.state === undefined && item.draft !== 'written');
+  return step === undefined ? '' : toolLine(step, true).label;
+}
+
+/** What a change that waits for the person would do, or nothing when none waits. */
+export function wantsWords(items: readonly StretchItem[]): string | undefined {
+  const asking = items.filter((item) => item.kind === 'tool').find(waitsForAnswer);
+  if (asking === undefined) {
+    return undefined;
+  }
+  const verb = asking.name === 'create_file' ? 'create' : 'change';
+  return `Wants to ${verb} ${fileName(asking.target ?? asking.change?.change.path ?? '')}`.trim();
 }

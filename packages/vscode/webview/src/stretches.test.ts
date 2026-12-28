@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplyPart, ToolNote } from '../../src/panelProtocol';
-import { type StretchItem, liveWords, stretchWords, stretchesOf, waitingWords } from './stretches';
+import {
+  RECENT_STEPS,
+  type StretchItem,
+  atWorkParts,
+  betweenWords,
+  goingWords,
+  seenStep,
+  stretchWords,
+  stretchesOf,
+  wantsWords,
+} from './stretches';
 
 const tool = (call: number, name: string, more: Partial<ToolNote> = {}): ReplyPart => ({
   kind: 'tool',
@@ -82,7 +92,47 @@ describe('the folded line of a stretch', () => {
         tool(2, 'read_file', { target: 'src/a.js' }),
         tool(3, 'read_file', { target: 'src/b.js' }),
       ],
-      'Read 2 files, changed shapes.js, ran 1 command',
+      'Read a.js and b.js, changed shapes.js, ran 1 command',
+    ],
+    [
+      'many files by the first two, and the rest by their number',
+      ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'].map((target, call) =>
+        tool(call, 'read_file', { target }),
+      ),
+      'Read a.ts, b.ts and 3 more files',
+    ],
+    [
+      'short searches and commands word for word, and long ones by their number',
+      [
+        tool(0, 'search_text', { target: 'daysLeft in .' }),
+        tool(1, 'search_text', { target: 'x'.repeat(60) }),
+        tool(2, 'run_command', { target: 'npm test' }),
+        tool(3, 'run_command', { target: 'npm test' }),
+      ],
+      'Searched 2 times, ran npm test 2 times',
+    ],
+    [
+      'a command that failed by its name, in its own letters',
+      [tool(0, 'run_command', { target: 'npm test', state: 'failed', summary: 'exit code 1' })],
+      'npm test failed',
+    ],
+    [
+      'a command that failed and then worked',
+      [
+        tool(0, 'run_command', { target: 'npm test', state: 'failed', summary: 'exit code 1' }),
+        tool(1, 'edit_file', { target: 'a.ts' }),
+        tool(2, 'run_command', { target: 'npm test' }),
+      ],
+      'Changed a.ts, npm test failed at first, then worked',
+    ],
+    [
+      'a command that worked and then failed',
+      [
+        tool(0, 'run_command', { target: 'npm test' }),
+        tool(1, 'edit_file', { target: 'a.ts' }),
+        tool(2, 'run_command', { target: 'npm test', state: 'failed', summary: 'exit code 1' }),
+      ],
+      'Changed a.ts, npm test failed',
     ],
     [
       'a file made and then changed, told once as made',
@@ -100,7 +150,7 @@ describe('the folded line of a stretch', () => {
     [
       'searches and lists',
       [tool(0, 'search_text'), tool(1, 'search_text'), tool(2, 'list_files')],
-      'Searched 2 times, listed files',
+      'Searched 2 times, looked at the files',
     ],
     [
       'one other tool by name, and what did not succeed',
@@ -143,51 +193,58 @@ describe('a finished stretch with steps that name no file or never ended', () =>
   });
 });
 
-describe('the live line of a stretch at work', () => {
-  it('names the request that started last, how many run beside it, and the steps done', () => {
+describe('a stretch at work', () => {
+  it('keeps a line for the last steps and what goes on, and folds what was done before', () => {
     const parts = [
-      tool(0, 'read_file', { target: 'a.ts' }),
-      running(1, 'read_file', { target: 'src/shapes.js' }),
-      running(2, 'search_text', { target: 'TODO' }),
+      ...Array.from({ length: 30 }, (_, call) => tool(call, 'read_file', { target: 'a.ts' })),
+      running(30, 'edit_file', { target: 'a.ts' }),
+      running(31, 'run_command', { draft: 'written' }),
+      running(32, 'run_command', { command: { command: 'x', waiting: true, always: false } }),
     ];
+    const { earlier, recent } = atWorkParts(items(parts));
 
-    expect(liveWords(items(parts), 'Working')).toBe('Searching for TODO and 1 more, 1 step done');
+    expect(earlier).toHaveLength(30 - RECENT_STEPS);
+    // The request the person is asked about is not among the steps.
+    expect(recent.map((step) => step.call)).toEqual([27, 28, 29, 30, 31]);
   });
 
-  it('leaves a request that waits for its turn out of what runs and of what is done', () => {
-    const waiting = running(2, 'create_file', { target: 'small.txt', draft: 'written' });
-    const parts = [
-      tool(0, 'read_file', { target: 'a.ts' }),
-      running(1, 'create_file', { target: 'big.txt' }),
-      waiting,
-    ];
+  it('opens the step that goes on, and the last one done only until the next one runs', () => {
+    const wrote = tool(0, 'run_command', { output: 'one\n' });
+    const seen = (...parts: ReplyPart[]) => seenStep(atWorkParts(items(parts)).recent)?.call;
 
-    expect(liveWords(items(parts), 'Working')).toBe('Creating big.txt, 1 step done');
-    // With nothing running, it says that it waits.
-    expect(liveWords(items([waiting]), 'Working')).toBe('Waiting to create small.txt');
+    expect(seen(wrote)).toBe(0);
+    expect(seen(wrote, running(1, 'create_file', { draft: 'writing' }))).toBe(0);
+    const writing = running(1, 'create_file', {
+      draft: 'writing',
+      tail: { from: 1, text: 'let a;' },
+    });
+    expect(seen(wrote, writing)).toBe(1);
+    // Written whole, it can be read while the model begins the next request.
+    const written = running(1, 'create_file', { ...writing, draft: 'written' } as never);
+    expect(seen(wrote, written, running(2, 'run_command', { draft: 'writing' }))).toBe(1);
+    // It runs and has nothing to show: what an earlier step did is not shown as its own.
+    expect(seen(wrote, running(1, 'run_command'))).toBeUndefined();
   });
 
-  it('says what a waiting request wants, and falls back to the words it is given', () => {
+  it('says what the model does between two steps, and names the step that goes on', () => {
+    const test = tool(0, 'run_command', { target: 'npm test', output: 'ok' });
+
+    expect(betweenWords(items([test]))).toBe('Reading what npm test wrote');
+    expect(betweenWords(items([test, tool(1, 'read_file')]))).toBe('Thinking about the next step');
+    expect(betweenWords([])).toBe('Thinking');
+    expect(goingWords(items([test]))).toBe('');
+    expect(goingWords(items([test, running(1, 'read_file', { target: 'a.ts' })]))).toBe(
+      'Reading a.ts',
+    );
+  });
+
+  it('says what a change that waits for the person would do', () => {
     const asking = running(0, 'create_file', {
       target: 'docs/cover-letter.html',
       change: { change: { path: 'docs/cover-letter.html' } as never, waiting: true, must: false },
     });
 
-    expect(liveWords(items([asking]), 'Working')).toBe('Wants to create cover-letter.html');
-    expect(liveWords([], 'Thinking: where to start')).toBe('Thinking: where to start');
-  });
-
-  it('says that the work waits for the person, and how many steps are done, not what is asked', () => {
-    const asking = running(2, 'run_command', {
-      command: { command: 'npm test', waiting: true, always: false },
-    });
-
-    expect(waitingWords(items([asking]))).toBe('Waiting for your answer');
-    expect(waitingWords(items([tool(0, 'create_file'), asking]))).toBe(
-      'Waiting for your answer, 1 step done',
-    );
-    expect(waitingWords(items([tool(0, 'create_file'), tool(1, 'create_file'), asking]))).toBe(
-      'Waiting for your answer, 2 steps done',
-    );
+    expect(wantsWords(items([asking]))).toBe('Wants to create cover-letter.html');
+    expect(wantsWords(items([tool(0, 'read_file')]))).toBeUndefined();
   });
 });

@@ -458,17 +458,149 @@ body {
   margin: 0;
 }
 
-/* The last lines of a running command: quiet, one line each, no box. */
-.live-output {
-  margin: 0 0 0 18px;
+/* ------------------------------------------------- the work of a reply */
+
+/*
+ * What the work of a reply is drawn with, in one place. The steps have the
+ * size of the chat and a grey of the theme brought close to its text colour,
+ * so they are read with ease: what sets them apart from the reply is their
+ * place, not how faint they are. Code is never smaller than 12 px.
+ */
+:root {
+  --work-text: color-mix(
+    in srgb,
+    var(--vscode-foreground) 60%,
+    var(--vscode-descriptionForeground, var(--vscode-foreground))
+  );
+  --work-now: var(--vscode-foreground);
+  /* The other end of the slow change of colour of what goes on now. */
+  --work-dimmed: color-mix(
+    in srgb,
+    var(--vscode-foreground) 78%,
+    var(--vscode-sideBar-background, var(--vscode-editor-background))
+  );
+  --work-size: 1em;
+  --work-code-size: max(12px, 0.92em);
+  --work-code-line: 1.5;
+}
+
+.work,
+.work-now {
+  font-size: var(--work-size);
+  color: var(--work-text);
+}
+
+.work-now {
+  color: var(--work-now);
+}
+
+.work-list {
+  padding-left: 14px;
+}
+
+.work-clock {
+  margin-left: 8px;
+  color: var(--work-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.stretch:focus {
+  outline: none;
+}
+
+/* What opens says so where the pointer or the focus is, and while it is open. */
+.work-chevron.codicon {
+  margin-left: 4px;
+  font-size: 12px;
+  vertical-align: -1px;
+  visibility: hidden;
+}
+
+.work-toggle:hover .work-chevron,
+.work-toggle:focus-visible .work-chevron,
+.work-toggle[aria-expanded='true'] .work-chevron {
+  visibility: visible;
+}
+
+/*
+ * The window onto the work: a few lines, the newest at the bottom, beside a
+ * thin edge. New lines come in from below and the others move up.
+ */
+.peek {
+  position: relative;
+  margin: 2px 0 4px;
+  padding-left: 12px;
+  overflow: hidden;
+  border-left: 2px solid var(--vscode-widget-border, var(--vscode-input-border, var(--work-dimmed)));
+  color: var(--work-text);
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--vscode-descriptionForeground);
-  white-space: pre;
+  font-size: var(--work-code-size);
+  line-height: var(--work-code-line);
+  unicode-bidi: isolate;
+  transition: height 160ms ease-out;
+}
+
+.peek-lines {
+  position: relative;
+  /* As long as the time between two tellings, so a file being written flows. */
+  transition: transform 240ms linear;
+}
+
+.peek-row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1lh;
   overflow: hidden;
   text-overflow: ellipsis;
-  unicode-bidi: isolate;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.peek-row.added {
+  background: var(
+    --vscode-diffEditor-insertedLineBackground,
+    var(--vscode-diffEditor-insertedTextBackground)
+  );
+}
+
+.peek-row.removed {
+  background: var(
+    --vscode-diffEditor-removedLineBackground,
+    var(--vscode-diffEditor-removedTextBackground)
+  );
+}
+
+.peek-number {
+  display: inline-block;
+  min-width: 3ch;
+  margin-right: 1.5ch;
+  color: var(--vscode-descriptionForeground);
+  text-align: right;
+  user-select: none;
+}
+
+.peek-sign {
+  display: inline-block;
+  width: 2ch;
+  user-select: none;
+}
+
+/* The room a closed step leaves goes at the end of a reply, not at once. */
+.reply-room {
+  transition: min-height 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peek,
+  .peek-lines,
+  .reply-room {
+    transition: none;
+  }
+}
+
+.vscode-reduce-motion :is(.peek, .peek-lines, .reply-room) {
+  transition: none;
 }
 
 .diff-path {
@@ -566,14 +698,8 @@ body {
 
 /* ------------------------------------------------------------ the logo */
 
-/* The colours of the brand: deep mint on a white tile for light themes,
-   mint on an ink tile for dark ones. High contrast themes take the tile of
-   their kind with a border in the theme's contrast colour; VS Code marks a
-   high contrast light theme with vscode-high-contrast too. */
-
-.mark-tile {
-  fill: #ffffff;
-}
+/* The colours of the brand: deep mint for light themes, mint for dark ones.
+   VS Code marks a high contrast light theme with vscode-high-contrast too. */
 
 .mark-arrow {
   stroke: #0a9e6e;
@@ -584,10 +710,6 @@ body {
 }
 
 .mark-stem {
-  fill: #0b0f14;
-}
-
-:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-tile {
   fill: #0b0f14;
 }
 
@@ -603,16 +725,10 @@ body {
   fill: #ffffff;
 }
 
-:where(.vscode-high-contrast, .vscode-high-contrast-light) .mark-tile {
-  stroke: var(--vscode-contrastBorder);
-  /* Half of it falls outside the tile: about 1 px at the size of a line. */
-  stroke-width: 64;
-}
-
 /*
- * While iCode works, one thing moves: the words of the step that runs now
- * fade slowly, in their own grey, where the person reads. Nothing else on
- * the page moves, so the eye is not pulled to an edge.
+ * While iCode works, the words of what goes on now change slowly between
+ * two colours that are both read with ease, where the person reads. Beside
+ * them only the work itself moves.
  */
 .shimmer {
   animation: shimmer-fade 1.8s ease-in-out infinite;
@@ -621,11 +737,11 @@ body {
 @keyframes shimmer-fade {
   0%,
   100% {
-    opacity: 1;
+    color: var(--work-now);
   }
 
   50% {
-    opacity: 0.55;
+    color: var(--work-dimmed);
   }
 }
 

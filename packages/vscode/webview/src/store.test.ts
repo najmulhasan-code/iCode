@@ -639,6 +639,7 @@ describe('the tools of a reply', () => {
     page.store.receive(writing);
     page.store.receive({ ...writing, target: 'src/a.ts', lines: 12 });
     page.store.receive({ ...writing, target: 'src/a.ts', lines: -1 });
+    page.store.receive({ ...writing, target: 'src/a.ts', lines: 13, tail: 7 });
     page.store.receive({ ...writing, target: 7 });
     page.store.receive({ ...writing, written: 'yes' });
 

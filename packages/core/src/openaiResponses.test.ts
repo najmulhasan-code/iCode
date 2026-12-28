@@ -241,9 +241,8 @@ describe('the OpenAI Responses adapter', () => {
       name: 'create_file',
       target: 'game.js',
       lines: 3,
+      tail: 'one\ntwo\nthree',
     });
-    // Nothing of the content is in what is told.
-    expect(JSON.stringify(steps)).not.toContain('two');
   });
 
   it('sends the thinking back before what it led to, each request and result naming the other, to the same model only', async () => {

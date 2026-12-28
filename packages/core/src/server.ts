@@ -45,6 +45,7 @@ import {
   type InitializeResult,
   LineDecoder,
   MAX_LIVE_OUTPUT_CHARS,
+  MAX_WRITING_TAIL_CHARS,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
@@ -1289,6 +1290,15 @@ export async function serve(options: ServerOptions): Promise<void> {
           writing.set(event.key, name);
           const words = event.step === 'input' ? toolWords(event.target) : undefined;
           const lines = event.step === 'input' && isCount(event.lines) ? event.lines : undefined;
+          // Lines of a file whose name is not known could be of any file.
+          const tail =
+            event.step === 'input' &&
+            words !== undefined &&
+            lines !== undefined &&
+            event.tail !== undefined &&
+            event.tail.length <= MAX_WRITING_TAIL_CHARS
+              ? event.tail
+              : undefined;
           params = {
             requestId: request.id,
             call: callOf(event.key),
@@ -1296,6 +1306,7 @@ export async function serve(options: ServerOptions): Promise<void> {
             name,
             ...(words === undefined ? {} : { target: words }),
             ...(lines === undefined ? {} : { lines }),
+            ...(tail === undefined ? {} : { tail }),
           };
         }
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);

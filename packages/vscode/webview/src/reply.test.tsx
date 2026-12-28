@@ -11,10 +11,9 @@ const draw = (props: Omit<Parameters<typeof Reply>[0], 'store' | 'shownRef'>) =>
   renderToStaticMarkup(<Reply {...props} store={store} shownRef={() => undefined} />);
 
 describe('a reply while it is written', () => {
-  it('says "Working" before anything has arrived', () => {
+  it('says that the model thinks before anything has arrived', () => {
     const html = draw({ text: '', thinking: [], startedAt: 0 });
-    expect(html).toContain('Working');
-    expect(html).not.toContain('Thinking');
+    expect(html).toContain('Thinking');
   });
 
   it('says "Thinking" with a few words while a stretch of thinking is open', () => {
@@ -26,7 +25,7 @@ describe('a reply while it is written', () => {
     expect(html).toContain('Thinking: Reading the parser file');
   });
 
-  it('shows no working line while only the text arrives', () => {
+  it('says nothing of thinking while the text arrives', () => {
     const html = draw({
       text: 'The loop stops early.',
       thinking: [{ summary: 'Reading.', elapsedMs: 9_000 }],
@@ -34,7 +33,6 @@ describe('a reply while it is written', () => {
     });
     expect(html).toContain('Thought for 9s');
     expect(html).toContain('The loop stops early.');
-    expect(html).not.toContain('Working');
     expect(html).not.toContain('Thinking');
   });
 
@@ -47,8 +45,8 @@ describe('a reply while it is written', () => {
       ],
       startedAt: 0,
     });
-    // One stretch, at the place the thinking keeps when it ends: it is at work.
-    expect(html).not.toContain('Thought for');
+    // One stretch, at the place the thinking keeps when it ends: what was thought stays above it.
+    expect(html).toContain('Thought for 3s');
     expect(html).toContain('Part one.');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
   });
@@ -87,7 +85,7 @@ describe('a reply that has ended', () => {
     expect(html).not.toContain('Reading.');
     expect(html).toContain('Done.');
     expect(html).toContain('Worked for 14s');
-    expect(html).not.toContain('Working');
+    expect(html).not.toContain('Thinking');
   });
 
   it('folds every stretch of thinking into one line, with the time of all of them', () => {
@@ -146,11 +144,10 @@ describe('a reply in which tools were asked for', () => {
     ] as const;
     const html = draw({ text: 'I will look.', parts: running, thinking: [], startedAt: 0 });
 
-    // The step says on its own line what runs, once: the row above it says
-    // only that iCode works, and there is no second working line.
+    // The step says on its own line what runs, once, and nothing says a second time that iCode works.
     expect(html.split('Reading src/a.ts')).toHaveLength(2);
-    expect(html.split('Working')).toHaveLength(2);
-    expect(html).toContain('aria-expanded="true"');
+    expect(html.split('shimmer')).toHaveLength(2);
+    expect(html).not.toContain('Thinking');
     // Once the model writes again, the stretch folds into what it did.
     const after = draw({ text: 'x', parts, thinking: [], startedAt: 0 });
     expect(after).toContain('Read a.ts');
@@ -169,7 +166,6 @@ describe('a reply in which tools were asked for', () => {
     ] as const;
     const html = draw({ text: 'I will look.', parts: asking, thinking: [], startedAt: 0 });
 
-    expect(html).not.toContain('Working');
     expect(html).not.toContain('shimmer');
     expect(html).toContain('Can I run this command?');
     expect(html).toContain('npm test');
@@ -223,7 +219,7 @@ describe('the failures of a reply that has ended', () => {
     });
 
     // The routine failure, made good by a later search, stays folded.
-    expect(html).toContain('Searched once, 1 step failed');
+    expect(html).toContain('Searched for TODO, 1 step failed');
     expect(html).not.toContain('bad pattern');
     // The last stretch is open, and so is its command, with what it wrote.
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
@@ -278,8 +274,9 @@ describe('the thinking of a reply, folded', () => {
       ],
       startedAt: 0,
     });
-    // The blocks are one stretch, which says what goes on now.
-    expect(html).not.toContain('Thought for');
+    // The blocks are one stretch: what was thought is one line, and what goes on now another.
+    expect(html.match(/Thought for/g)).toHaveLength(1);
+    expect(html).toContain('Thought for 5s');
     expect(html).toContain('Thinking: Checking the tokenizer output now');
   });
 });

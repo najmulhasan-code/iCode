@@ -221,6 +221,7 @@ function isToolStep(data: {
   readonly said?: unknown;
   readonly output?: unknown;
   readonly lines?: unknown;
+  readonly tail?: unknown;
   readonly written?: unknown;
 }): boolean {
   const words = (value: unknown): boolean => value === undefined || typeof value === 'string';
@@ -239,6 +240,7 @@ function isToolStep(data: {
     return (
       words(data.target) &&
       (data.lines === undefined || isCount(data.lines)) &&
+      words(data.tail) &&
       (data.written === undefined || data.written === true)
     );
   }

@@ -173,9 +173,8 @@ describe('the OpenAI-compatible adapter and tools', () => {
       name: 'create_file',
       target: 'game.js',
       lines: 3,
+      tail: 'one\ntwo\nthree',
     });
-    // Nothing of the content is in what is told.
-    expect(JSON.stringify(steps)).not.toContain('two');
   });
 
   it('tells the last of what a request wrote once the next request begins', async () => {

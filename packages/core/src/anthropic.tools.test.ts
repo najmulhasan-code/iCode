@@ -237,9 +237,8 @@ describe('the Anthropic adapter and tools', () => {
       name: 'create_file',
       target: 'game.js',
       lines: 3,
+      tail: 'one\ntwo\nthree',
     });
-    // Nothing of the content is in what is told.
-    expect(JSON.stringify(steps)).not.toContain('two');
   });
 
   it('gives each of several requests of one reply a key of its own', async () => {

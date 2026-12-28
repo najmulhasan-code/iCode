@@ -539,7 +539,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The folder holds notes.md.');
-            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            assert.match(outcome.shown ?? '', /Ran ls/);
             // The shell of this system listed the folder, and the model was told.
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
@@ -600,7 +600,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'It counted to three.');
-            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            assert.match(outcome.shown ?? '', /Ran node count-by-test\.js/);
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(
@@ -650,7 +650,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'It ran.');
-            assert.match(outcome.shown ?? '', /Ran 1 command/);
+            assert.match(outcome.shown ?? '', /Ran node ordinary-by-test\.js/);
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(result?.content ?? '', /Exit code 0\.\r?\nordinary work/);
