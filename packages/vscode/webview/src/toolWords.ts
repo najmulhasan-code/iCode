@@ -91,6 +91,10 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
     // Nothing runs while the person is asked.
     return { icon, label: 'Wants to run a command', running: false };
   }
+  if (note.state === undefined && live && note.command?.reading === true) {
+    // Not said to run: that depends on what the person's words are read as.
+    return { icon, label: 'Reading your answer', running: true };
+  }
   if (note.state === undefined && live && note.draft === 'written') {
     // The model wrote the request whole, and it has not begun: others run first.
     return { icon, label: say(waiting), running: false };

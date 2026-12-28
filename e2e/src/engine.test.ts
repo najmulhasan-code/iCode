@@ -670,7 +670,13 @@ export const engineTests: readonly TestCase[] = [
         asked += 1;
         if (asked === 1) {
           // Code given as text is asked about in every mode.
-          streamToolRequest(response, 'run_command', { command: 'node -e "console.log(1)"' });
+          streamToolRequest(response, 'run_command', {
+            command: 'node -e "console.log(1)"',
+            question: 'Shall I print the number one?',
+          });
+        } else if (asked === 2) {
+          // The answer of the person is read first, in a request of its own.
+          streamReply(response, ['yes']);
         } else {
           streamReply(response, ['It printed one.']);
         }
@@ -699,9 +705,9 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(answered, true, 'the command was never asked about');
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'It printed one.');
-            // The page asked in words, and shows the answer as the person's.
-            assert.match(outcome.shown ?? '', /Can I run this command\?/);
-            const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
+            // The page asks in the words of the model.
+            assert.match(outcome.shown ?? '', /Shall I print the number one\?/);
+            const sent = server.requests[2]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
             assert.match(result?.content ?? '', /Exit code 0\.\r?\n1/);
           },

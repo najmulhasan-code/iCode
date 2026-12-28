@@ -1,6 +1,7 @@
 import {
   MAX_COMMAND_CHARS,
   MAX_COMMAND_PARTS,
+  MAX_COMMAND_QUESTION,
   MAX_LIVE_OUTPUT_CHARS,
   type ProposedCommand,
 } from '@icode/protocol';
@@ -18,6 +19,7 @@ import {
 } from './commandRules.js';
 import { type CommandResult, type CommandRun, runCommand } from './commandRunner.js';
 import { BACKGROUND, type ConversationBackground } from './backgroundCommands.js';
+import { oneLine } from './oneLine.js';
 import { SAVED_OUTPUT, type SavedFile, type SavedOutputs } from './savedOutput.js';
 import { type ToolShell, findShell, readingOf } from './shells.js';
 import type { Workspace } from './workspace.js';
@@ -228,7 +230,7 @@ function problemOf(
   shell: CommandShell,
   background: boolean,
 ): string | undefined {
-  const { command, timeout_seconds: seconds, in_background: kept } = input;
+  const { command, timeout_seconds: seconds, in_background: kept, question } = input;
   if (kept !== undefined && (!background || typeof kept !== 'boolean')) {
     return background
       ? 'in_background must be true or false'
@@ -236,6 +238,9 @@ function problemOf(
   }
   if (kept === true && seconds !== undefined) {
     return 'a command that keeps running has no time limit: leave out timeout_seconds';
+  }
+  if (question !== undefined && question !== null && typeof question !== 'string') {
+    return 'question must be a sentence to the person, as text';
   }
   if (typeof command !== 'string' || command.trim() === '') {
     return 'command must be a command line, as text';
@@ -428,6 +433,10 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command line.' },
+          question: {
+            type: 'string',
+            description: `What you say to the person in case they are asked first: one short sentence, at most ${String(MAX_COMMAND_QUESTION)} characters, in your own words and in the language they write in, telling what you would like to do and why, and asking if it is fine. It must be a real question that ends by asking, also when the person already told you to do it: nothing has run yet. For example: I need the requests package to call the API, is it OK if I install it? Word it so that yes means run it and no means do not: never ask whether they mind, or whether to leave it. Plain text. They see the exact command right under it, so do not repeat it. Give it with every command that does more than look.`,
+          },
           timeout_seconds: {
             type: 'integer',
             description: `The time limit in seconds. ${String(COMMAND_LIMITS.defaultSeconds)} when left out, at most ${String(COMMAND_LIMITS.maxSeconds)}.`,
@@ -458,6 +467,11 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
         return { content: `Not run: ${problem}.`, failed: true };
       }
       const command = input.command as string;
+      const words =
+        typeof input.question === 'string'
+          ? oneLine(input.question, MAX_COMMAND_QUESTION)
+          : undefined;
+      const question = words === undefined ? {} : { question: words };
       const seconds =
         typeof input.timeout_seconds === 'number'
           ? input.timeout_seconds
@@ -476,7 +490,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
       if (background !== undefined) {
         // One that keeps running is asked about every time: it is never allowed for good.
         return {
-          ask: { kind: 'command', command, root: workspace.root, background: true },
+          ask: { kind: 'command', command, root: workspace.root, background: true, ...question },
           apply: (): Promise<ToolOutcome> => {
             // Begun before it starts, and ended once it has ended.
             const span = options.writes?.writing({});
@@ -515,6 +529,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
         ...(toAllow === undefined ? {} : { toAllow: toAllow.map((part) => [...part]) }),
         // Ordinary work: a client whose person lets work go on unasked runs it without a question.
         ...(decided.decision === 'ask' && decided.ordinary ? { ordinary: true } : {}),
+        ...question,
       };
       return {
         ask,
