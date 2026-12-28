@@ -2,6 +2,15 @@ import {
   CANCEL_METHOD,
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
+  CHAT_ADD_METHOD,
+  CHAT_ADDED_METHOD,
+  CHAT_TAKE_METHOD,
+  type AddedState,
+  type ChatAddResult,
+  type ChatAddedParams,
+  type ChatTakeResult,
+  isChatAddParams,
+  isChatTakeParams,
   CHAT_CLOSE_METHOD,
   CHAT_UNDO_FILES_METHOD,
   CHAT_UNDO_METHOD,
@@ -106,6 +115,7 @@ import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { leadFor } from './shortening.js';
 import { Conversation, personsWords } from './conversation.js';
+import { SentMessages, doNextTool } from './sentMessages.js';
 import {
   INTERNAL_FAILURE,
   type RequestDescription,
@@ -498,6 +508,15 @@ export async function serve(options: ServerOptions): Promise<void> {
   const running = new Map<RequestId, AbortController>();
   /** Whether the client shows a change to the person and answers for them. */
   let approvals = false;
+  /** Whether the client sends messages while a reply is written, and starts what is kept as next. */
+  let adds = false;
+  /** What the person sent into each conversation while it worked. */
+  const sentIn = new WeakMap<Conversation, SentMessages>();
+  const sentOf = (conversation: Conversation): SentMessages => {
+    const sent = sentIn.get(conversation) ?? new SentMessages();
+    sentIn.set(conversation, sent);
+    return sent;
+  };
   /**
    * The changes that wait for the person, each by the name it was asked
    * under. A name is taken out the moment its wait ends, whatever ended it,
@@ -650,6 +669,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
     }
     approvals = request.params.approvals === true;
+    adds = request.params.adds === true;
     // Only now is another request taken: the store is open or it is off.
     initialized = true;
     const result: InitializeResult = {
@@ -1079,6 +1099,14 @@ export async function serve(options: ServerOptions): Promise<void> {
     const controller = new AbortController();
     running.set(request.id, controller);
     const cancelled = whenAborted(controller.signal);
+    const sent = sentOf(conversation);
+    sent.begin();
+    /** Whether the turn has let go of what was sent into it. */
+    let sentEnded = false;
+    const tellAdded = async (message: number, state: AddedState): Promise<void> => {
+      const params: ChatAddedParams = { requestId: request.id, message, state };
+      await send({ jsonrpc: '2.0', method: CHAT_ADDED_METHOD, params });
+    };
     // The project rules: told with the first message, and again only when
     // they changed. Read before the turn begins, and the conversation is
     // held meanwhile, so no other request starts or changes it. They are
@@ -1419,6 +1447,10 @@ export async function serve(options: ServerOptions): Promise<void> {
           : await readRequest(model, personsWords([...turn.whole, ...steps]), about, signal, {
               log,
             });
+        // They wrote something meanwhile: the model hears that before anything is asked.
+        if (command !== undefined && sent.waiting) {
+          return { accept: false };
+        }
         const second = await askClient(meant === 'yes');
         decision = second === 'read' ? { accept: false } : second;
         if (decision.accept) {
@@ -1548,7 +1580,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       const outcome = await runTurn({
         model,
-        tools: own.tools,
+        tools:
+          adds && own.tools.length > 0 ? [...own.tools, doNextTool(sent, tellAdded)] : own.tools,
+        sent,
         ...(toolSet.system === undefined ? {} : { system: toolSet.system }),
         messages: turn.messages,
         signal: controller.signal,
@@ -1576,6 +1610,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(approvals ? { approve } : {}),
         onMessage: (message: ChatMessage) => {
           steps.push(message);
+          for (const part of message.parts) {
+            if (part.kind === 'text' && part.sent !== undefined) {
+              // The person may ask for the same command again.
+              readBefore.clear();
+              void tellAdded(part.sent, 'read');
+            }
+          }
           if (saver === undefined) {
             return undefined;
           }
@@ -1609,6 +1650,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
+      // Before anything is answered: what comes from here on is for the next turn.
+      sentEnded = true;
+      sent.end(!controller.signal.aborted && end.kind !== 'stopped' && end.kind !== 'failed');
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
       if (kept) {
@@ -1732,6 +1776,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       turn.end();
       changes?.end(turnKey(request.id));
       running.delete(request.id);
+      // For a turn that broke off before its end was known. The next one may have begun otherwise.
+      if (!sentEnded) {
+        sent.end(false);
+      }
     }
   };
 
@@ -2104,6 +2152,45 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, {});
   };
 
+  /** Takes a message into a conversation that is working. */
+  const addMessage = (request: RequestMessage): void => {
+    if (!isChatAddParams(request.params)) {
+      void fail(request.id, ErrorCode.InvalidParams, 'chat/add needs a conversation and a text');
+      return;
+    }
+    const conversation = conversations.get(request.params.conversationId);
+    if (conversation === undefined) {
+      void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
+      return;
+    }
+    const message = sentOf(conversation).add(request.params.text);
+    if (message === undefined) {
+      void fail(request.id, CoreErrorCode.NotWorking, 'no reply is being written');
+      return;
+    }
+    const result: ChatAddResult = { message };
+    void reply(request.id, result);
+  };
+
+  /** Takes back a message that was not read, or that is kept as next. */
+  const takeMessage = (request: RequestMessage): void => {
+    if (!isChatTakeParams(request.params)) {
+      void fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'chat/take needs a conversation and a message',
+      );
+      return;
+    }
+    const conversation = conversations.get(request.params.conversationId);
+    if (conversation === undefined) {
+      void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
+      return;
+    }
+    const result: ChatTakeResult = { taken: sentOf(conversation).take(request.params.message) };
+    void reply(request.id, result);
+  };
+
   const idleMs = options.idleMs ?? IDLE_TIDY_MS;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** The tidying under way, which stops between steps once `stop` is set. */
@@ -2226,6 +2313,14 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CHAT_APPROVE_METHOD) {
       answerApproval(request);
+      return;
+    }
+    if (request.method === CHAT_ADD_METHOD) {
+      addMessage(request);
+      return;
+    }
+    if (request.method === CHAT_TAKE_METHOD) {
+      takeMessage(request);
       return;
     }
     if (request.method === CHAT_CLOSE_METHOD) {

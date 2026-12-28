@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Conversation, personsWords } from './conversation.js';
+import { type ChatMessage, messageText } from './model.js';
 
 describe('the words of the person in a conversation', () => {
   it('are what they wrote, without the notes, the results of tools and the replies', () => {
@@ -57,6 +58,26 @@ describe('the words of the person in a conversation', () => {
         },
       ]),
     ).toEqual([{ text: 'Finish it.' }, { text: 'never push', answer: true }, { text: 'Go on.' }]);
+  });
+
+  it('hold what they sent while the model worked, wherever it stands', () => {
+    const results: ChatMessage = {
+      role: 'user',
+      parts: [
+        { kind: 'tool-result', result: { requestKey: 'a', content: 'x', failed: false } },
+        { kind: 'text', text: 'Rules.\n\n', note: true },
+        { kind: 'text', text: 'not for students', sent: 1 },
+      ],
+    };
+
+    expect(personsWords([results])).toEqual([{ text: 'not for students' }]);
+    expect(
+      personsWords([{ ...results, parts: [...results.parts, { kind: 'text', text: 'Go on.' }] }]),
+    ).toEqual([{ text: 'not for students' }, { text: 'Go on.' }]);
+    // The model is told that it is a message, and which.
+    expect(messageText(results)).toBe(
+      'Rules.\n\nMessage 1 from the person, sent while you worked:\nnot for students\n\n',
+    );
   });
 });
 

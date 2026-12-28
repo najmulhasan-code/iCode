@@ -523,6 +523,12 @@ function readPart(value: unknown): MessagePart | string {
         ? { kind: 'text', text: value.text, note: true }
         : 'a note of iCode is not a plain text';
     }
+    if (value.sent !== undefined) {
+      // What the person sent while the model worked: never from a provider.
+      return isCount(value.sent) && source === undefined
+        ? { kind: 'text', text: value.text, sent: value.sent }
+        : 'a message sent during a turn is not a plain text with its number';
+    }
     return source === undefined
       ? { kind: 'text', text: value.text }
       : { kind: 'text', text: value.text, source };
@@ -633,18 +639,21 @@ export function readStep(body: Readonly<Record<string, unknown>>): Step | string
     parts.push(part);
   }
   const results = parts.filter((part) => part.kind === 'tool-result');
-  const notes = parts.filter((part) => part.kind === 'text' && part.note === true);
+  const notes = parts.filter(
+    (part) => part.kind === 'text' && (part.note === true || part.sent !== undefined),
+  );
   if (message.role === 'assistant' && (results.length > 0 || notes.length > 0)) {
-    return "a reply of the model holds a tool's result or a note of iCode";
+    return "a reply of the model holds a tool's result, a note of iCode or words of the person";
   }
-  // A step of results holds its results, and after them only iCode's notes.
+  // A step of results holds its results, and after them only iCode's notes
+  // and what the person sent meanwhile.
   if (
     message.role === 'user' &&
     ((notes.length > 0 && results.length === 0) ||
       results.length + notes.length !== parts.length ||
       parts.slice(0, results.length).some((part) => part.kind !== 'tool-result'))
   ) {
-    return 'a step of results holds more than results and notes of iCode';
+    return 'a step of results holds more than results, notes of iCode and messages sent meanwhile';
   }
   const measured = readMeasured(body);
   if (typeof measured === 'string') {
@@ -933,6 +942,8 @@ export type DisplayEntry =
       readonly notice: 'not-saved';
       readonly why: SavingStopped;
     }
+  /** What the person sent while the model worked, where the model read it. */
+  | { readonly kind: 'sent'; readonly turn: number; readonly text: string }
   /** A tool the model asked for in a step, as the person was shown it. */
   | ({ readonly kind: 'tool'; readonly turn: number } & ToolFact);
 
@@ -1282,6 +1293,11 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       }
       for (const fact of step.tools ?? []) {
         display.push({ kind: 'tool', turn: step.turn, ...fact });
+      }
+      for (const part of step.message.parts) {
+        if (part.kind === 'text' && part.sent !== undefined) {
+          display.push({ kind: 'sent', turn: step.turn, text: part.text });
+        }
       }
     } else if (t === 'shortened') {
       const read = readShortened(body);

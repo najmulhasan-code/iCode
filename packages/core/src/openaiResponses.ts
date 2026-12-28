@@ -17,6 +17,7 @@ import {
   type ModelUsage,
   type ProviderBlock,
   checkedUsage,
+  partText,
 } from './model.js';
 import { redact } from './modelErrors.js';
 import {
@@ -666,7 +667,7 @@ function toInput(
             : part.result.content,
         });
       } else if (part.kind === 'text') {
-        text += part.text;
+        text += partText(part);
       }
     }
     // iCode's notes after results go as a developer message: a message of

@@ -36,6 +36,12 @@ export type MessagePart =
        * as it was.
        */
       readonly note?: true;
+      /**
+       * Set on what the person wrote while the model worked: the number of
+       * that message. Only in a message of the user, after its results. The
+       * text is theirs unchanged; a model is given it by `partText`.
+       */
+      readonly sent?: number;
     }
   | { readonly kind: 'provider'; readonly source: ProviderBlock }
   /** The model asks for a tool. Only in a message of the assistant. */
@@ -64,9 +70,23 @@ export function textMessage(role: ChatMessage['role'], text: string): ChatMessag
   return { role, parts: [{ kind: 'text', text }] };
 }
 
+/**
+ * The text of a part as a model is given it. A message the person sent
+ * while the model worked says that it is one, and which, so that it is not
+ * taken for a part of the results before it.
+ */
+export function partText(part: MessagePart): string {
+  if (part.kind !== 'text') {
+    return '';
+  }
+  return part.sent === undefined
+    ? part.text
+    : `Message ${String(part.sent)} from the person, sent while you worked:\n${part.text}\n\n`;
+}
+
 /** The text of a message: its text parts, joined. */
 export function messageText(message: ChatMessage): string {
-  return message.parts.map((part) => (part.kind === 'text' ? part.text : '')).join('');
+  return message.parts.map(partText).join('');
 }
 
 /** The levels of work a person can choose: the default, and more. */

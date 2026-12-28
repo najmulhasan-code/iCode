@@ -9,6 +9,7 @@ import {
   type ModelUsage,
   messageText,
 } from './model.js';
+import type { SentMessage } from './sentMessages.js';
 import { MAX_TIMER_MS, orStopped, readReply } from './replyReader.js';
 import { SHORTEN_STEP, isTimeToShorten, writeNote } from './shortening.js';
 import {
@@ -368,6 +369,16 @@ export interface TurnOptions {
     requests: readonly ToolRequest[],
     results: readonly ToolResult[],
   ) => Promise<readonly string[]>;
+  /**
+   * What the person sends while the turn runs. The model is given all that
+   * waits after the results of its tools, so before its next step. While
+   * something waits, no command is begun: it may be about that command.
+   */
+  readonly sent?: {
+    readonly waiting: boolean;
+    /** Gives what waits, in order. It waits no longer. */
+    read(): readonly SentMessage[];
+  };
 }
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
@@ -391,6 +402,10 @@ const SAID_UNREAD =
   'Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.';
 const ANSWERED_FIRST =
   'Not done: the person answered an earlier question first. Ask again if it is still needed.';
+const HELD =
+  'Not run yet: the person sent a message while you worked, and it may be about this. It comes after these results. Act on it first, then ask for this again if it is still right.';
+const HELD_FIRST =
+  'Not done yet: a command before it waits for a message the person sent. Ask again if it is still needed.';
 const BROKE_APPLYING =
   'The tool failed while it made the change. What it had done until then is not known.';
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
@@ -708,6 +723,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           notes = [];
         }
       }
+      const sentNow = isStopped() ? [] : (options.sent?.read() ?? []);
+      if (sentNow.length > 0) {
+        talked = true;
+        since += sentNow.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0);
+      }
       await add({
         role: 'user',
         parts: [
@@ -719,6 +739,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             text: `${text}\n\n`,
             note: true as const,
           })),
+          ...sentNow.map(({ number, text }) => ({ kind: 'text' as const, text, sent: number })),
         ],
       });
       if (isStopped()) {
@@ -971,8 +992,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         got.delivered,
         got.output,
       );
-    /** Whether the person answered a question of this step with anything but a yes. In an object: it is set from a function. */
-    const answered = { first: false };
+    /**
+     * Why no further change of this step is made: the person said something
+     * the model has not heard. In an object: it is set from a function.
+     */
+    const answered: { first?: string } = {};
+    /** Leaves a command undone while a message of the person waits to be read. */
+    const hold = async (request: ToolRequest): Promise<void> => {
+      answered.first = HELD_FIRST;
+      await settle(request, 'refused', HELD, 'your message comes first');
+    };
     /**
      * A change the person approves first: worked out, shown, and made only
      * after their yes. Every way out before the change is begun leaves
@@ -1015,6 +1044,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
       if (options.approve === undefined) {
         await settle(request, 'refused', NOBODY_TO_ASK);
+        return;
+      }
+      const isCommand = (proposal.ask as { kind?: unknown } | undefined)?.kind === 'command';
+      const isHeld = (): boolean => isCommand && options.sent?.waiting === true;
+      if (isHeld()) {
+        await hold(request);
         return;
       }
       // The person takes the time they take: this wait has no limit but the stop.
@@ -1071,15 +1106,19 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             : '';
         const meant = answer?.meant;
         if (said !== '' && (meant === 'no' || meant === 'other' || meant === 'unread')) {
-          answered.first = true;
+          answered.first = ANSWERED_FIRST;
           talked ||= meant !== 'no';
           const [short, then] =
             meant === 'no'
               ? ['refused', SAID_NO]
               : ['not yet', meant === 'other' ? SAID_OTHER : SAID_UNREAD];
-          const isCommand = (proposal.ask as { kind?: unknown } | undefined)?.kind === 'command';
           const not = `${isCommand ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
           await settle(request, 'refused', `${not}.${said}. ${then}`, short);
+          return;
+        }
+        // It was not refused: a message came before they were asked.
+        if (said === '' && isHeld()) {
+          await hold(request);
           return;
         }
         await settle(
@@ -1116,7 +1155,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // What it answers is taken as anything: a tool is code like any other.
       const applied = await within(tool, false, (): Promise<unknown> => {
         // Asked a last time, in the very step in which it begins.
-        if (isStopped()) {
+        if (isStopped() || isHeld()) {
           return Promise.resolve(undefined);
         }
         begun.yes = true;
@@ -1124,7 +1163,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       });
       begun.over = true;
       if (!begun.yes) {
-        await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
+        await (isStopped() ? settle(request, 'cancelled', NOT_APPLIED_STOPPED) : hold(request));
       } else if (applied === 'late' || applied === 'stopped') {
         await settle(request, 'interrupted', `${agreed}${TIMED_OUT}`);
       } else if (applied === 'threw' || typeof applied.got !== 'object' || applied.got === null) {
@@ -1170,9 +1209,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         } else if (tool.changes || tool.prepare !== undefined) {
           await drain();
           // The model asked for this before it heard the person.
-          await (answered.first
-            ? settle(request, 'refused', ANSWERED_FIRST)
-            : runOne(request, tool));
+          await (answered.first === undefined
+            ? runOne(request, tool)
+            : settle(request, 'refused', answered.first));
         } else {
           if (batch.length >= bounds.maxParallel) {
             await drain();

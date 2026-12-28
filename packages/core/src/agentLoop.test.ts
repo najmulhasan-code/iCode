@@ -20,6 +20,7 @@ import {
   textMessage,
 } from './model.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
+import type { SentMessage } from './sentMessages.js';
 import { MAX_TOOL_REQUESTS, unpairedTools } from './tools.js';
 
 const QUESTION = textMessage('user', 'Do the task.');
@@ -2164,5 +2165,47 @@ describe('the hooks of a turn', () => {
       content: 'Not run: the chat was taken over in another window.',
       failed: true,
     });
+  });
+});
+
+describe('a message sent while the person is asked about a command', () => {
+  it('holds the command back, though it was allowed, and what follows it in the step', async () => {
+    const waiting: SentMessage[] = [];
+    let ran = 0;
+    const run: Tool = {
+      ...tool('run_command', { changes: true }),
+      prepare: () =>
+        Promise.resolve({
+          ask: { kind: 'command' },
+          apply: () => {
+            ran += 1;
+            return Promise.resolve({ content: 'pushed' });
+          },
+        }),
+    };
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'run_command' }, { tool: 'run_command' }] },
+        { steps: [{ text: 'Not pushed.' }] },
+      ],
+      [run],
+      {
+        approve: () => {
+          waiting.push({ number: 1, text: 'wait' });
+          return Promise.resolve({ accept: true });
+        },
+        sent: {
+          get waiting() {
+            return waiting.length > 0;
+          },
+          read: () => waiting.splice(0),
+        },
+      },
+    );
+
+    expect(ran).toBe(0);
+    expect(states(outcome.invocations)).toEqual(['run_command refused', 'run_command refused']);
+    expect(outcome.messages[1]?.parts.at(-1)).toEqual({ kind: 'text', text: 'wait', sent: 1 });
+    expect(sendable(outcome.messages)).toBeUndefined();
   });
 });

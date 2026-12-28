@@ -325,6 +325,16 @@ describe('the OpenAI Responses adapter', () => {
       asked,
       { role: 'user', parts: [...results.parts, { kind: 'text', text: 'Go on.' }] },
     ]);
+    // What the person sent while the model worked, as a message of theirs.
+    await ask(modelFor(api.url), [
+      QUESTION,
+      asked,
+      { role: 'user', parts: [...results.parts, { kind: 'text', text: 'Not b.ts.', sent: 1 }] },
+    ]);
+    expect((api.requests[2]?.body.input as unknown[]).at(-1)).toEqual({
+      role: 'user',
+      content: 'Message 1 from the person, sent while you worked:\nNot b.ts.\n\n',
+    });
 
     const output = { type: 'function_call_output', call_id: 'call_1', output: 'x' };
     const developer = { role: 'developer', content: 'Rules of web.' };
