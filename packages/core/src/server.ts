@@ -1506,7 +1506,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         },
         size: conversation.size,
         shorten: async (note, added) => {
-          const made = turn.shorten(added, (gone) => leadFor(gone, note));
+          const made = turn.shorten(added, (gone, sent) => leadFor(gone, note, sent));
           if (made !== undefined) {
             await saver?.shortened(made.lead);
           }

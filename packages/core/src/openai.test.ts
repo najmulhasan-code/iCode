@@ -351,12 +351,13 @@ describe('OpenAI-compatible adapter', () => {
     await expect(collect(modelFor(api.url))).rejects.toMatchObject({ kind: 'unexpected' });
   });
 
-  it('reports a conversation longer than the model accepts as its own kind of failure', async () => {
+  it.each([
+    { type: 'invalid_request_error', code: 'context_length_exceeded' },
+    { type: 'exceed_context_size_error' },
+    { type: 'BadRequestError', message: "This model's maximum context length is 32768 tokens." },
+  ])('reports a conversation longer than the model accepts as such: %o', async (error) => {
     const api = await standIn((response) => {
-      sendError(response, 400, {
-        type: 'invalid_request_error',
-        code: 'context_length_exceeded',
-      });
+      sendError(response, 400, error);
     });
 
     await expect(collect(modelFor(api.url))).rejects.toMatchObject({

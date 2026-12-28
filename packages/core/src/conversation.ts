@@ -60,13 +60,14 @@ export interface Turn {
   /**
    * Makes the conversation shorter for the model, up to the last of the
    * messages the turn added until now, or up to the person's message when it
-   * added none. `lead` gives what stands in place of the messages that go.
+   * added none. `lead` gives what stands in place of the messages that go,
+   * told all of them from the beginning and the bytes sent until now.
    * Gives what to send from now on, or nothing, and then changes nothing,
    * when that would be more than half of what was sent.
    */
   shorten(
     added: readonly ChatMessage[],
-    lead: (gone: readonly ChatMessage[]) => readonly string[],
+    lead: (gone: readonly ChatMessage[], sent: number) => readonly string[],
   ): { readonly messages: readonly ChatMessage[]; readonly lead: readonly string[] } | undefined;
   /**
    * Ends this turn. With a reply whose parts contain text, the user message
@@ -218,18 +219,19 @@ export class Conversation {
         const all = [...kept, user, ...added];
         const at = all.length - 1;
         const results = all[at]?.parts.filter(isOfResults) ?? [];
+        const sent = bytesOf(sentMessages(all, this.#shortening));
         const made: Shortening = {
           at,
-          lead: lead([
-            ...all.slice(0, at),
-            ...(results.length === 0 ? [] : [{ role: 'user' as const, parts: results }]),
-          ]),
+          lead: lead(
+            [
+              ...all.slice(0, at),
+              ...(results.length === 0 ? [] : [{ role: 'user' as const, parts: results }]),
+            ],
+            sent,
+          ),
         };
         const messages = sentMessages(all, made);
-        if (
-          this.#current !== turn ||
-          bytesOf(messages) * 2 > bytesOf(sentMessages(all, this.#shortening))
-        ) {
+        if (this.#current !== turn || bytesOf(messages) * 2 > sent) {
           return undefined;
         }
         this.#shortening = made;
