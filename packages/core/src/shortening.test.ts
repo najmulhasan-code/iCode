@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Conversation } from './conversation.js';
+import { Conversation, personsWords } from './conversation.js';
 import { type ChatMessage, ModelError, textMessage } from './model.js';
 import { RULES_MARK } from './projectRules.js';
 import { isTimeToShorten, leadFor, writeNote } from './shortening.js';
@@ -84,6 +84,48 @@ describe('what stands in place of a conversation', () => {
     // The long result did not fit whole: the rest of it is only in the note.
     expect(rest).toContain('characters are left out here');
     expect(Buffer.byteLength(rest ?? '')).toBeLessThan(13_000);
+  });
+
+  it('holds what the person answered about a command as their words, with the command', () => {
+    const turn = new Conversation().begin('Clean up.');
+    const answered = (key: string, said: string, agreed?: true): ChatMessage[] => {
+      const [request, result] = step(key, `The person said: ${said}`);
+      const part = result?.parts[0];
+      return request === undefined || part?.kind !== 'tool-result'
+        ? []
+        : [
+            request,
+            {
+              role: 'user',
+              parts: [{ ...part, result: { ...part.result, said, ...(agreed ? { agreed } : {}) } }],
+            },
+          ];
+    };
+    const added = [
+      ...step('a', LONG),
+      ...answered('data', 'no, never delete anything in data/'),
+      ...answered('old', 'yes', true),
+      ...step('b', 'The person said: "delete all"'),
+    ];
+    const made = turn.shorten(added, (gone, sent) => leadFor(gone, 'Note.', sent));
+
+    const persons = (made?.lead.at(-1)?.split('\n') ?? [])
+      .filter((line) => line.startsWith('{"from":"person"'))
+      .map((line) => JSON.parse(line) as unknown);
+    expect(persons).toEqual([
+      { from: 'person', text: 'Clean up.' },
+      {
+        from: 'person',
+        asked_about: 'read_file {"path":"data"}',
+        text: 'no, never delete anything in data/',
+      },
+      { from: 'person', asked_about: 'read_file {"path":"old"}', agreed: true, text: 'yes' },
+    ]);
+    // What stands in place of the messages is not taken for words of the person.
+    expect(personsWords([...turn.whole, ...added]).map(({ text }) => text)).toEqual([
+      'Clean up.',
+      'no, never delete anything in data/',
+    ]);
   });
 
   it.each(['a', '漢', '─', '😀', '\u001b'])(
