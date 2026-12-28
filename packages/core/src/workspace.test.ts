@@ -427,6 +427,9 @@ describe('a path through which a change can become something that runs by itself
     'packages/web/App.Code-Workspace',
     '.pre-commit-config.yaml',
     'lefthook.yml',
+    // Names programs that an editor starts.
+    '.mcp.json',
+    'packages/web/mcp.json',
     'AGENTS.md',
     'packages/web/agents.md',
   ])('is %s', (path) => {
@@ -451,6 +454,7 @@ describe('a path through which a change can become something that runs by itself
     'Makefile',
     'lefthook.yml/notes.md',
     'code-workspace',
+    'mcp.json.md',
     'AGENTS.md.bak',
   ])('is not %s', (path) => {
     expect(startsThings(path.split('/'))).toBe(false);

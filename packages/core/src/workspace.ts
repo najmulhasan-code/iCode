@@ -74,12 +74,17 @@ const COMMAND_FILES: ReadonlySet<string> = new Set([
   'hooks.json',
 ]);
 
-/** Files of the same kind that stand alone, by their whole name. */
+/**
+ * Files of the same kind that stand alone, by their whole name, in any
+ * folder. Those of MCP name programs that an editor starts to get tools.
+ */
 const STARTING_FILES: ReadonlySet<string> = new Set([
   '.devcontainer.json',
   '.pre-commit-config.yaml',
   'lefthook.yml',
   '.lefthook.yml',
+  'mcp.json',
+  '.mcp.json',
 ]);
 
 /**
