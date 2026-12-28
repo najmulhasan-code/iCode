@@ -458,8 +458,6 @@ export interface ModelLine {
   readonly name?: string;
   /** Set on the model iCode uses now. */
   readonly inUse?: true;
-  /** Set on the model that is used when none is chosen. */
-  readonly standard?: true;
   /** Set on a model that stands apart from the ones usually chosen. */
   readonly shelf?: 'older' | 'other';
   /** The day the provider takes the model away, when it says. */

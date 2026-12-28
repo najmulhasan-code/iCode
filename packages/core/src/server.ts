@@ -100,7 +100,6 @@ import {
   runTurn,
 } from './agentLoop.js';
 import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './answerReader.js';
-import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.js';
 import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
@@ -401,10 +400,8 @@ export type SavedChatsStore = SavingStore &
 
 /** Who a model chosen with `params` is. */
 function whoFor(params: SetModelParams): Who {
-  const name =
-    params.model ?? (params.provider === 'anthropic' ? DEFAULT_ANTHROPIC_MODEL : undefined);
-  if (name !== undefined) {
-    return { key: name, name };
+  if (params.model !== undefined) {
+    return { key: params.model, name: params.model };
   }
   return { key: JSON.stringify([params.provider, params.baseUrl ?? '']) };
 }
