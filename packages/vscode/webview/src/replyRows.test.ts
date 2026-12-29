@@ -12,8 +12,8 @@ const text = (words: string): ReplyPart => ({ kind: 'text', text: words });
 const done = { state: 'succeeded' } as const;
 
 /** The rows in short: words, the question after them, or the requests of a box. */
-const inShort = (parts: readonly ReplyPart[]) =>
-  rowsOf(parts).map((row) =>
+const inShort = (parts: readonly ReplyPart[], live = true) =>
+  rowsOf(parts, live).map((row) =>
     row.kind === 'text'
       ? [row.text, row.question].filter((words) => words !== undefined).join(' + ')
       : row.kind === 'answered'
@@ -38,6 +38,12 @@ describe('the rows of a reply', () => {
         tool(5, 'run_command'),
       ]),
     ).toEqual(['I will look.', 'box 0', 'reads 1 2', 'box 3', 'reads 4', 'Done.', 'box 5']);
+  });
+
+  it('keep a read that never ended apart from those that did', () => {
+    const reads = [tool(0, 'read_file', done), tool(1, 'read_file')];
+    expect(inShort(reads)).toEqual(['reads 0 1']);
+    expect(inShort(reads, false)).toEqual(['reads 0', 'box 1']);
   });
 
   it('join files once more than three were changed in a row', () => {
@@ -76,7 +82,9 @@ describe('the rows of a reply', () => {
       text('Now I '),
       text('know.'),
     ];
-    const keys = parts.map((_, count) => rowsOf(parts.slice(0, count + 1)).map((row) => row.key));
+    const keys = parts.map((_, count) =>
+      rowsOf(parts.slice(0, count + 1), true).map((row) => row.key),
+    );
     for (let at = 1; at < keys.length; at += 1) {
       expect(keys[at]?.slice(0, keys[at - 1]?.length)).toEqual(keys[at - 1]);
     }
@@ -93,7 +101,7 @@ describe('the rows of a reply', () => {
 
 describe('the line beside a row', () => {
   const colorOf = (step: Step, facts = {}, live = true) =>
-    rowsOf([step]).map((row) => lineOf(row, { live, answer: false, facts }))[0];
+    rowsOf([step], live).map((row) => lineOf(row, { live, answer: false, facts }))[0];
 
   it('has the colour of the work', () => {
     expect(colorOf(tool(0, 'read_file'))).toBe('look');

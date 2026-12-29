@@ -1337,6 +1337,13 @@ button.changed-row:hover {
   text-align: left;
 }
 
+.command-head > .more {
+  color: var(--talk-ink-3);
+  flex-shrink: 0;
+  align-self: flex-start;
+  font-weight: 400;
+}
+
 .prompt {
   color: var(--line-command);
 }

@@ -26,10 +26,12 @@ import {
   commandRan,
   countOf,
   endedWell,
+  endedWords,
   fileName,
   isFileStep,
   isLook,
   putBack,
+  putBackCount,
   readCount,
   shortPath,
   stateOf,
@@ -354,11 +356,37 @@ function NotDone({
   state: StepState;
   actions: BoxActions;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const id = useId();
   const file = note.name === 'read_file' || isFileStep(note);
   const what = aboutOf(note);
+  const code = codeOf(note);
+  const change = note.change?.change;
   return (
-    <div className={`box ${state === 'failed' ? '' : 'quiet'}`}>
-      <Head verb={verbOf(note, state)} tone={toneOf(state, 'tool')}>
+    <div
+      className={`box ${state === 'failed' ? '' : 'quiet'} ${change === undefined ? '' : 'file'}`}
+    >
+      <Head
+        verb={verbOf(note, state)}
+        tone={toneOf(state, 'tool')}
+        count={
+          change !== undefined && (
+            // What was not done can still be read, as when it was asked about.
+            <button
+              type="button"
+              className="more"
+              aria-expanded={open}
+              aria-controls={id}
+              onClick={() => {
+                actions.hold();
+                setOpen(!open);
+              }}
+            >
+              {plusMinus([note]) || 'change'}
+            </button>
+          )
+        }
+      >
         {file && what !== '' ? (
           <FileLink path={what} shown={fileName(what)} actions={actions} />
         ) : (
@@ -368,6 +396,9 @@ function NotDone({
         )}
       </Head>
       <Why note={note} state={state} />
+      {change !== undefined && code !== undefined && (
+        <div id={id}>{open && <WholeChange code={code} label={`Change to ${change.path}`} />}</div>
+      )}
     </div>
   );
 }
@@ -523,7 +554,7 @@ function FileBox({
                 setOpen(!open);
               }}
             >
-              {lines}
+              {(note.name === 'edit_file' && plusMinus([note])) || lines}
             </button>
           ) : (
             written
@@ -596,7 +627,23 @@ function changeHints({
   ];
 }
 
-/** The change the person is asked about: all of it, each line whole, before they answer. */
+/** All of a change, each line whole, with every character that would not be seen named. */
+function WholeChange({ code, label }: { code: CodeLines; label: string }): ReactNode {
+  return (
+    <div className="code">
+      <div className="code-whole" role="group" aria-label={label} dir="ltr" tabIndex={0}>
+        {code.lines.map((line, at) => (
+          <div key={at} className={`code-line ${line.kind}`}>
+            <span>{SIGNS[line.kind] ?? '  '}</span>
+            <Pieces pieces={linePieces(line.text)} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The change the person is asked about: all of it, before they answer. */
 function AskedChange({
   note,
   state,
@@ -613,25 +660,14 @@ function AskedChange({
   }
   return (
     <div className="box file">
-      <Head verb={verbOf(note, state)} tone="file">
+      <Head
+        verb={verbOf(note, state)}
+        tone="file"
+        count={change.kind === 'edit' ? `line ${String(change.line)}` : undefined}
+      >
         <FileLink path={change.path} shown={change.path} actions={actions} />
       </Head>
-      <div className="code">
-        <div
-          className="code-whole"
-          role="group"
-          aria-label={`Change to ${change.path}`}
-          dir="ltr"
-          tabIndex={0}
-        >
-          {code.lines.map((line, at) => (
-            <div key={at} className={`code-line ${line.kind}`}>
-              <span>{SIGNS[line.kind] ?? '  '}</span>
-              <Pieces pieces={linePieces(line.text)} />
-            </div>
-          ))}
-        </div>
-      </div>
+      <WholeChange code={code} label={`Change to ${change.path}`} />
       {state === 'asked' &&
         changeHints(change).map((hint) => (
           <p key={hint} className="why">
@@ -650,6 +686,9 @@ export const OUTPUT_LINES = 8;
 /** What the person should know of a command that does not end with the reply. */
 export const BACKGROUND_HINT =
   'It keeps running after this reply, until it is stopped or this chat is closed.';
+
+/** The most lines of a command that are sure to be in sight at once. */
+const COMMAND_LINES = 12;
 
 /** How a command stands, in words, when its output alone would not say it. */
 function standOf(
@@ -674,7 +713,7 @@ function standOf(
         return undefined;
       }
       return fact?.ended === undefined
-        ? { words: 'still running in the background', bad: false }
+        ? { words: 'started in the background', bad: false }
         : {
             words: `ran in the background, ${fact.ended}`,
             bad: !fact.ended.startsWith('stopped') && !endedWell(fact.ended),
@@ -715,39 +754,37 @@ function CommandBox({
   const stand = standOf(note, state, fact);
   const ended = note.state !== undefined;
   const hidden = ended && lines.length > (passed ? 1 : OUTPUT_LINES);
+  const typed = command.split('\n');
   const toggle = (): void => {
     actions.hold();
     setOpen(!open);
   };
-  const words = (
-    <>
-      <span className="prompt" aria-hidden="true">
-        $
-      </span>
-      <span className="command" role="group" aria-label="Command" dir="ltr">
-        {command.split('\n').map((line, at) => (
-          <span key={at} className="command-line">
-            <Pieces pieces={linePieces(line)} />
-          </span>
-        ))}
-      </span>
-    </>
-  );
   return (
     <div className={`box terminal ${state === 'asked' ? 'asked' : ''}`}>
-      {hidden ? (
-        <button
-          type="button"
-          className="command-head"
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={toggle}
-        >
-          {words}
-        </button>
-      ) : (
-        <div className="command-head">{words}</div>
-      )}
+      <div className="command-head">
+        <span className="prompt" aria-hidden="true">
+          $
+        </span>
+        <span className="command" role="group" aria-label="Command" dir="ltr">
+          {typed.map((line, at) => (
+            <span key={at} className="command-line">
+              <Pieces pieces={linePieces(line)} />
+            </span>
+          ))}
+        </span>
+        {hidden && (passed || open) && (
+          // Beside the command and not around it, so its text can be marked and copied.
+          <button
+            type="button"
+            className="more"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={toggle}
+          >
+            {open ? 'less' : whole ? `${String(lines.length)} lines` : 'more'}
+          </button>
+        )}
+      </div>
       <div
         id={id}
         className="output empty:hidden"
@@ -771,6 +808,10 @@ function CommandBox({
           <div key={above + at}>{line === '' ? '\u00a0' : line}</div>
         ))}
       </div>
+      {state === 'asked' && typed.length > COMMAND_LINES && (
+        // A yes is about all of it, also what is out of sight.
+        <div className="stand">{`The command has ${String(typed.length)} lines.`}</div>
+      )}
       {passed && <span className="sr-only">passed</span>}
       {stand !== undefined && (
         <div className={`stand ${stand.bad ? 'bad' : ''}`}>{stand.words}</div>
@@ -796,7 +837,13 @@ function UndoBox({
   actions: BoxActions;
 }): ReactNode {
   // The first line says to where, and the others are the files.
-  const [to = '', ...files] = note.command?.command.split('\n') ?? [];
+  const [to = '', ...told] = note.command?.command.split('\n') ?? [];
+  // The last line can say how many there are besides those it names.
+  const others = /^and \d+ more$/.exec(told.at(-1) ?? '')?.[0];
+  const named = others === undefined ? told : told.slice(0, -1);
+  // Of files put back only in part, which ones they were is not known here.
+  const files =
+    state === 'done' && (others !== undefined || putBackCount(note) !== named.length) ? [] : named;
   const words = verbOf(note, state);
   if (files.length === 0) {
     return (
@@ -825,6 +872,7 @@ function UndoBox({
         ) : (
           <PathRows rows={files.map((path) => ({ path, count: '' }))} actions={actions} />
         )}
+        {others !== undefined && <div className="box-count">{others}</div>}
       </div>
     </div>
   );
@@ -912,9 +960,15 @@ export const StepBox = memo(function StepBox({
     );
   }
   if (note.name === 'stop_command' && state !== 'failed') {
+    // One that was over already was not stopped by this: how it ended is said.
+    const over = state === 'done' && note.summary !== undefined && note.summary !== 'was stopped';
     return (
       <div className="box quiet">
-        <Head verb={verbOf(note, state)} tone="tool">
+        <Head
+          verb={over ? 'Checked on' : verbOf(note, state)}
+          tone="tool"
+          count={over ? endedWords(note.summary ?? '') : undefined}
+        >
           <span dir="ltr" className="what">
             <Pieces pieces={linePieces(fact?.command ?? aboutOf(note))} />
           </span>

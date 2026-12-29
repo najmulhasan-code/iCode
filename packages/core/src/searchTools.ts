@@ -53,13 +53,25 @@ const counted = (count: number, more: boolean, one: string, many: string): strin
   `${String(count)}${more ? '+' : ''} ${count === 1 && !more ? one : many}`;
 
 /** What a search found, in words. With the lines around them, the files of the matches are not told apart. */
-function found({ lines, more }: Ran, context: number): string {
+function found(lines: readonly string[], more: boolean): string {
   const words = counted(lines.length, more, 'line', 'lines');
-  if (context > 0 || more) {
+  if (more) {
     return words;
   }
   const files = new Set(lines.map((line) => /^(.+?):\d+:/.exec(line)?.[1]));
   return files.size < 2 || files.has(undefined) ? words : `${words} in ${String(files.size)} files`;
+}
+
+/**
+ * A line the search program gave, as it is read, and whether it matches: a
+ * line around a match has a dash after its number, and stretches that lie
+ * apart have one of dashes between them.
+ */
+function readable(line: string): { readonly text: string; readonly matches: boolean } {
+  const [whole = '', path = '', number = '', sign = ''] = /^([^\0]*)\0(\d+)([:-])/.exec(line) ?? [];
+  return whole === ''
+    ? { text: line, matches: line !== '--' }
+    : { text: `${path}${sign}${number}${sign}${line.slice(whole.length)}`, matches: sign === ':' };
 }
 
 /**
@@ -367,6 +379,8 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
         '--line-number',
         '--with-filename',
         '--no-heading',
+        // Nothing else tells a match from a line around it when a name holds a number.
+        '--null',
         '--path-separator=/',
         // Files whose names begin with a dot are searched too; links are not followed.
         '--hidden',
@@ -399,10 +413,13 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
       const tail = ran.more
         ? '\n[The search stopped here: there are more matches. Narrow the pattern or the path to see the rest.]'
         : '';
+      const lines = ran.lines.map(readable);
+      const matching = lines.filter(({ matches }) => matches).map(({ text }) => text);
       return {
-        content: `${ran.lines.join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
-        summary: found(ran, context),
-        output: shownLines(ran.lines.map((line) => line.replace(/^\.\//, ''))),
+        content: `${lines.map(({ text }) => text).join('\n')}${tail}${ran.code === 2 ? SOME_UNREAD : ''}`,
+        summary: found(matching, ran.more),
+        // The person sees which files matched: the lines around are for the model.
+        output: shownLines(matching.map((line) => line.replace(/^\.\//, ''))),
       };
     },
   };

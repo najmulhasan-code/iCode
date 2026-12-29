@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { Tool, ToolOutcome } from './agentLoop.js';
 import { SavedOutputs } from './savedOutput.js';
-import { shownLines } from './shownLines.js';
 import type { Workspace } from './workspace.js';
 
 // The tools that read the files of the workspace. Each result has a size
@@ -307,7 +306,6 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: S
       return {
         content: `${head}\n${given.join('\n')}${more}`,
         summary: `lines ${String(start)} to ${String(last)} of ${String(total)}`,
-        output: shownLines(given),
         // Noted when the lines reach the model whole, and not before: a
         // result that was cut or left out for want of room showed nothing
         // that an edit may rest on.

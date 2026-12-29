@@ -175,8 +175,18 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
 
     expect(summary).toBe('3 lines in 2 files');
     expect(sorted(output ?? '')).toEqual(['a.txt:1:needle', 'a.txt:2:needle', 'b.txt:1:needle']);
-    // Lines around a match are told apart by nothing certain.
-    expect((await find({ pattern: 'needle', context_lines: 1 })).summary).toBe('4 lines');
+  });
+
+  it('counts only what matches when the lines around are given as well', async () => {
+    const { find } = await project({ 'a-3-b.txt': 'http://h:80:x\nneedle\nhttp://h:80:y\n' });
+
+    const found = await find({ pattern: 'needle', context_lines: 1 });
+
+    expect(found).toStrictEqual({
+      content: './a-3-b.txt-1-http://h:80:x\n./a-3-b.txt:2:needle\n./a-3-b.txt-3-http://h:80:y',
+      summary: '1 line',
+      output: 'a-3-b.txt:2:needle',
+    });
   });
 
   it('says that nothing matches, which is an answer and no failure', async () => {

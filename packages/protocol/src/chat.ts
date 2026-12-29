@@ -449,9 +449,8 @@ export const MAX_WRITING_TAIL_CHARS = 4_000;
  * always the order the model asked in.
  *
  * `output` is given with the end of a tool that got something the person
- * can read: what a command wrote, as the model is given it, the names or
- * lines a search found, or the lines of a file that were read, each after
- * its number and a tab. It has many lines and is text of a program or a
+ * can read: what a command wrote, as the model is given it, or the names
+ * or lines a search found. It has many lines and is text of a program or a
  * file: a client draws it as plain text.
  * While a command runs, `output` steps tell the end of what it wrote so
  * far, each in place of the one before, a few times a second at most. They

@@ -3,7 +3,6 @@ import {
   ClientConnection,
   INITIALIZE_METHOD,
   type InitializeParams,
-  type InitializeResult,
   type NotificationMessage,
   PROTOCOL_VERSION,
   type StorageConfig,
@@ -42,8 +41,6 @@ export interface CoreProcessOptions {
    * and what a command changed cannot be put back.
    */
   readonly storage?: () => Promise<StorageConfig | undefined>;
-  /** Receives what the core says of itself, each time it has started. */
-  readonly onReady?: (result: InitializeResult) => void;
 }
 
 /**
@@ -208,8 +205,7 @@ export class CoreProcess {
       ...(storage === undefined ? {} : { storage }),
     };
     try {
-      const result = await connection.request(INITIALIZE_METHOD, params);
-      this.#options.onReady?.(result as InitializeResult);
+      await connection.request(INITIALIZE_METHOD, params);
     } catch (error) {
       child.kill();
       ended('the iCode core did not complete the handshake');

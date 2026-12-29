@@ -262,7 +262,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
     const { question = 'Waiting for your answer:', command, background } = asked.command;
-    const words = [question, command].map((line) =>
+    const words = [question, ...command.split(/\r?\n/)].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
         .join(''),

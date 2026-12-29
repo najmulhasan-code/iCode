@@ -961,8 +961,6 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
-  /** The name of the shell that commands run in. Sent once the engine told it, and when a page opens. */
-  | { readonly type: 'shell'; readonly name: string }
   /**
    * The effort the person chose, and the choices of the model in use. Sent
    * when a page opens and when either changes.

@@ -151,7 +151,6 @@ import {
   isCount,
 } from './model.js';
 import { oneLine } from './oneLine.js';
-import { findShell, shellName } from './shells.js';
 import { StorageRefused } from './storage.js';
 import { isToolName } from './tools.js';
 
@@ -624,7 +623,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       core: info,
       savedChats,
       tools: [...toolSet.names],
-      ...(toolSet.names.includes('run_command') ? { shell: shellName(findShell()) } : {}),
     };
     void reply(request.id, result);
   };
