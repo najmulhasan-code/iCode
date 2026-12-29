@@ -221,7 +221,7 @@ describe('taking a turn back at the request of the client', () => {
 
     expect(client.opened.result?.tools).toEqual(['read_file', 'edit_file', 'create_file']);
     await client.chat(3);
-    expect(client.model.asked[0]?.system).toContain('Your tools read and change the files');
+    expect(client.model.asked[0]?.system).toContain('When the person asks for a change, make it');
     await client.end();
   });
 

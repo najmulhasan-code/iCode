@@ -348,7 +348,7 @@ export function editFileTool(
     definition: {
       name: 'edit_file',
       description:
-        'Replaces one piece of text in a file of the workspace with another. Read the file first. old_text must be copied exactly from the file, without the line numbers, and must occur exactly once in it: when it occurs more often, include more of the lines around it. To insert, replace a line with itself and the new lines. To delete, give an empty new_text.',
+        'Replaces one piece of text in a file of the workspace with another. Read the file with read_file first: what a search showed of it does not count. old_text must be copied exactly from the file, without the line numbers, and must occur exactly once in it: when it occurs more often, include more of the lines around it. To insert, replace a line with itself and the new lines. To delete, give an empty new_text.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -651,7 +651,7 @@ export function createFileTool(
     definition: {
       name: 'create_file',
       description:
-        'Makes a new text file in the workspace with the content given. The folder must be there already, and the file must not: to change a file that is there, use edit_file.',
+        'Makes a new text file in the workspace with the content given. The folder must be there already, and the file must not: to change a file that is there, use edit_file. Give a large file a reply of its own: a reply that is cut off for its length writes none of its files.',
       inputSchema: {
         type: 'object',
         properties: {
