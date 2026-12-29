@@ -513,12 +513,21 @@ describe('the box of a command', () => {
           run(1, 'nosuch', { state: 'failed', summary: 'not started' }),
           run(2, 'rm x', { state: 'refused' }),
           run(3, 'sleep 9', { state: 'interrupted', output: 'zzz' }),
+          run(4, 'sleep 9', { state: 'interrupted', summary: 'stopped' }),
+          run(5, 'sleep 9', { state: 'interrupted', summary: 'took too long' }),
         ],
       },
     ]);
     await expect
       .poll(() => textsOf('.stand'))
-      .toEqual(['started in the background', 'not run: not started', 'not run', 'stopped']);
+      .toEqual([
+        'started in the background',
+        'not run: not started',
+        'not run',
+        'stopped',
+        'stopped',
+        'failed, took too long',
+      ]);
     expect(document.querySelector('.line .line-command')).toBeNull();
   });
 

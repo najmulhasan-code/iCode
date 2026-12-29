@@ -51,7 +51,11 @@ const RAN = /^(exit code|ended|stopped)/;
 
 /** Whether a command that failed ran at all. */
 export function commandRan(note: ToolNote): boolean {
-  return note.state === 'succeeded' || (note.state === 'failed' && RAN.test(note.summary ?? ''));
+  return (
+    note.state === 'succeeded' ||
+    note.state === 'interrupted' ||
+    (note.state === 'failed' && RAN.test(note.summary ?? ''))
+  );
 }
 
 /**
@@ -116,8 +120,8 @@ export function stateOf(note: ToolNote, live: boolean): StepState {
     case 'failed':
       return 'failed';
     case 'interrupted':
-      // Nobody stopped it when there is a reason: its time was over.
-      return note.summary === undefined ? 'stopped' : 'failed';
+      // Nobody stopped it when another reason is given: its time was over.
+      return note.summary === undefined || note.summary === 'stopped' ? 'stopped' : 'failed';
     case 'refused':
     case 'cancelled':
       return 'not';
