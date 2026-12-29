@@ -1,6 +1,6 @@
 // When several conversations work in the same folders, what changed while
 // a command of one of them ran may have been written by another: by its
-// tools that edit, by a discard of its changes, or by a command of its own.
+// tools that edit, by an undo of its changes, or by a command of its own.
 // The snapshots around the command cannot tell these apart. This record
 // can: it holds when each conversation wrote, so that a path another
 // conversation wrote while the command ran is never taken back as the

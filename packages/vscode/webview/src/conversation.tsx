@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { type ReplyPart, usedTools } from '../../src/panelProtocol';
 import { type BoxActions, Files, Pieces, Reads, StepBox } from './boxes';
-import { ChangesLine } from './changes';
+import { ChangedFiles } from './changes';
 import { CopyButton } from './copy';
 import { linePieces } from './diffLines';
 import { Markdown } from './markdown';
@@ -482,7 +482,7 @@ const TaskView = memo(
                       </div>
                       {entry.kind === 'reply' && entry.changes !== undefined && (
                         <LineRow line="file">
-                          <ChangesLine changes={entry.changes} store={store} />
+                          <ChangedFiles changes={entry.changes} store={store} actions={actions} />
                         </LineRow>
                       )}
                       {cut !== undefined && (

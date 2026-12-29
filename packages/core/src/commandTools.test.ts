@@ -595,6 +595,7 @@ describe('the tools of a workspace', () => {
       'read_file',
       'edit_file',
       'create_file',
+      'undo_changes',
       'run_command',
       'command_output',
       'stop_command',

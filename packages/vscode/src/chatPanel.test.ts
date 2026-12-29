@@ -2,9 +2,6 @@ import {
   type ApprovalAnswer,
   type ChangedByTurn,
   type ChatTurnReviewResult,
-  type ChatUndoFilesResult,
-  CoreErrorCode,
-  type ChatUndoResult,
   type ContextSize,
   type PastEntry,
   type ProposedChange,
@@ -18,9 +15,9 @@ import {
   ChatPanelController,
   type PanelMessage,
   type PanelPort,
-  questionOf,
-  type ShownReview,
+  type ShownChanges,
   type WorkingCount,
+  reviewOwner,
 } from './chatPanel';
 import {
   ChatError,
@@ -30,13 +27,10 @@ import {
   type ConversationRef,
   type ReplyEnd,
   type ThinkingStep,
-  type TurnRef,
 } from './chatSession';
 import type { ChangeDecision, ChangeQuestion } from './changeDecisions';
 import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import {
-  ASKED_PATHS,
-  ASKED_UNSURE_PATHS,
   type ChangeMode,
   type Effort,
   type EffortChoices,
@@ -77,20 +71,6 @@ function fakeChat() {
   }[] = [];
   let cancels = 0;
   let created = 0;
-  /** The turns asked to be discarded, and what the engine answers each time. */
-  const discards: {
-    turn: TurnRef;
-    kept: ChatUndoFilesResult;
-    unsaved: (root: string, path: string) => boolean;
-    uncertain: boolean;
-  }[] = [];
-  /** `kept`: what the engine keeps of a turn. */
-  const undo: { kept: () => Promise<ChatUndoFilesResult>; answer: () => Promise<ChatUndoResult> } =
-    {
-      kept: () =>
-        Promise.resolve({ checkpoint: 'k', files: [{ root: '/work', path: 'src/a.ts' }] }),
-      answer: () => Promise.resolve({ files: [], again: false }),
-    };
   const state: {
     /** Conversations the engine has lost. */
     lost: Set<string>;
@@ -129,7 +109,6 @@ function fakeChat() {
     }
     line.sending = true;
     const conversation = line.conversation.id;
-    const number = sends.length + 1;
     const savedAs = saved.chatOf.get(conversation);
     if (savedAs !== undefined) {
       onSaved?.(savedAs);
@@ -154,9 +133,10 @@ function fakeChat() {
             ...(chatId === undefined ? {} : { chatId }),
             ...(notSaved === undefined ? {} : { notSaved }),
             ...timing,
-            ...(changes === undefined ? {} : { changes }),
+            ...(changes === undefined
+              ? {}
+              : { changes, turn: { generation: 1, conversationId: conversation, requestId: 7 } }),
             ...(context === undefined ? {} : { context }),
-            turn: { generation: 1, conversationId: conversation, requestId: number },
           });
         },
         fail: (message, timing) => {
@@ -190,11 +170,6 @@ function fakeChat() {
         },
       };
     },
-    discardFiles: () => undo.kept(),
-    discard: (turn, kept, unsaved, uncertain) => {
-      discards.push({ turn, kept, unsaved, uncertain });
-      return undo.answer();
-    },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
     close: (conversation) => {
       closed.push(conversation.id);
@@ -224,7 +199,16 @@ function fakeChat() {
       });
     },
   };
-  return { backend, sends, state, saved, cancels: () => cancels, discards, undo, closed };
+  return { backend, sends, state, saved, cancels: () => cancels, closed };
+}
+
+/** A promise the test settles when it chooses to. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 /** Lets everything that is ready to run, run. */
@@ -357,6 +341,10 @@ async function setup(mode: ChangeMode = 'ask') {
   const working: WorkingCount[] = [];
   /** The files the panel opened in the editor, as root and path. */
   const opened: string[] = [];
+  /** What the panel showed side by side in the editor. */
+  const shown: ShownChanges[] = [];
+  /** The replies whose earlier files were let go of. */
+  const letGo: string[] = [];
   /** The places brought forward: the page of a tab, or undefined for the side view. */
   const revealed: (PanelPort | undefined)[] = [];
   /** The chats new tabs were opened for. */
@@ -367,19 +355,10 @@ async function setup(mode: ChangeMode = 'ask') {
     unsaved: new Set<string>(),
     allowed: [] as (readonly string[])[],
   };
-  /** The reviews shown in the editor, and the conversations whose reviews ended. */
-  const reviews = { shown: [] as ShownReview[], ended: [] as string[] };
   const controller = new ChatPanelController(chat.backend, {
     now: () => clock.now,
     elapsed: () => clock.elapsed,
     actions: {
-      showChanges: (review) => {
-        reviews.shown.push(review);
-        return Promise.resolve();
-      },
-      endReviews: (owner) => {
-        reviews.ended.push(owner);
-      },
       copy: () => Promise.resolve(),
       openLink: () => undefined,
       openFile: (root, path) => {
@@ -387,6 +366,13 @@ async function setup(mode: ChangeMode = 'ask') {
       },
       say: (message) => {
         said.push(message);
+      },
+      showChanges: (changes) => {
+        shown.push(changes);
+        return Promise.resolve();
+      },
+      endReviews: (owner) => {
+        letGo.push(owner);
       },
       working: (count) => {
         working.push(count);
@@ -412,7 +398,19 @@ async function setup(mode: ChangeMode = 'ask') {
   const port = page(controller);
   controller.attach(port);
   await settle();
-  return { ...chat, clock, controller, port, editor, said, opened, working, revealed, reviews };
+  return {
+    ...chat,
+    clock,
+    controller,
+    port,
+    editor,
+    said,
+    opened,
+    shown,
+    letGo,
+    working,
+    revealed,
+  };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -2849,69 +2847,41 @@ describe('a change to a file', () => {
 });
 
 describe('what a reply changed in the files', () => {
-  const CHANGE: ProposedChange = {
-    kind: 'edit',
-    root: '/work',
-    path: 'src/a.ts',
-    line: 1,
-    before: [],
-    removed: ['one'],
-    added: ['two'],
-    after: [],
-    undoable: true,
-    guarded: false,
-  };
-  /** A reply in which one file was changed, and one tool request was refused. */
-  async function changed(
-    context: Context,
-    id = 1,
-    // As an engine says it that keeps the changes of one turn only.
-    told: ChangedByTurn = { files: 1, only: true },
-  ) {
-    context.port.send(id, 'change it');
-    const send = context.sends.at(-1);
-    if (send === undefined) {
-      throw new Error('nothing was sent');
-    }
-    for (const [call, state] of [
-      [0, 'succeeded'],
-      [1, 'refused'],
-    ] as const) {
-      const path = `src/${call === 0 ? 'a' : 'b'}.ts`;
-      await send.change({
-        call,
-        name: 'edit_file',
-        change: { ...CHANGE, path },
-        mustAsk: false,
-      });
-      send.tool({ call, step: 'end', name: 'edit_file', state });
-    }
-    send.end('end', undefined, undefined, told);
-    await settle();
-  }
-  /** The person asks to discard, is shown the files, and says yes. */
-  async function discard(context: Context, key: number) {
-    context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key });
-    await settle();
-    context.controller.handle(context.port, {
-      type: 'discardConfirm',
-      chat: context.port.key,
-      key,
-      uncertain: false,
+  it('is told with the end of the reply: how many files, and the names of the first few', async () => {
+    const context = await setup('auto');
+    context.port.send(1, 'format it');
+    context.sends.at(-1)?.end('end', undefined, undefined, {
+      files: 3,
+      named: [
+        { root: '/work', path: 'src/a.ts' },
+        { root: '/work', path: 'b.ts' },
+      ],
     });
     await settle();
-  }
 
-  const noted = (context: Context) =>
-    context.port.posted.flatMap((message) => (message.type === 'changes' ? [message] : []));
+    const changes = { files: 3, named: ['src/a.ts', 'b.ts'] };
+    expect(context.port.posted.at(-1)).toMatchObject({ type: 'end', changes });
+    // Opened again, the reply still says so.
+    const chat = context.port.key;
+    await context.controller.newChat();
+    await context.controller.open(chat ?? -1);
+    expect(context.port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', changes });
+  });
 
-  it('is told with the end of the reply: as many files as the engine says', async () => {
+  it('names each file with its folder where there are several', async () => {
     const context = await setup('auto');
-    await changed(context);
+    context.port.send(1, 'format it');
+    context.sends.at(-1)?.end('end', undefined, undefined, {
+      files: 2,
+      named: [
+        { root: '/work/app', path: 'a.ts' },
+        { root: 'C:\\work\\lib', path: 'a.ts' },
+      ],
+    });
+    await settle();
 
     expect(context.port.posted.at(-1)).toMatchObject({
-      type: 'end',
-      changes: { key: 1, files: 1, state: 'kept' },
+      changes: { files: 2, named: ['app: a.ts', 'lib: a.ts'] },
     });
   });
 
@@ -2921,468 +2891,135 @@ describe('what a reply changed in the files', () => {
 
     expect(context.port.posted.at(-1)).not.toHaveProperty('changes');
   });
+});
 
-  it('is discarded when the person asks: the engine puts the files back, and the page is told', async () => {
-    const context = await setup('auto');
-    await changed(context);
-    context.editor.unsaved.add('src/a.ts');
-
-    await discard(context, 1);
-
-    expect(context.discards).toHaveLength(1);
-    expect(context.discards[0]?.turn).toEqual({
-      generation: 1,
-      conversationId: 'c1',
-      requestId: 1,
-    });
-    expect(context.discards[0]?.unsaved('/work', 'src/a.ts')).toBe(true);
-    expect(noted(context).at(-1)).toEqual({
-      type: 'changes',
-      chat: context.port.key,
-      changes: { key: 1, files: 1, state: 'discarded' },
-    });
-    // Discarded once, it is not asked for again.
-    await discard(context, 1);
-    expect(context.discards).toHaveLength(1);
-  });
-
-  describe('reviewed side by side', () => {
-    const REVIEW: ChatTurnReviewResult = {
-      checkpoint: 'k1',
-      files: [
-        {
-          root: '/work',
-          path: 'src/a.ts',
-          before: { state: 'file', size: 4, text: true },
-          now: { state: 'file', size: 4, text: true },
-        },
-        {
-          root: '/work',
-          path: 'logo.png',
-          before: { state: 'file', size: 9, text: false },
-          now: { state: 'file', size: 9, text: false },
-        },
-      ],
-      more: 0,
-    };
-    const review = async (context: Context) => {
-      context.controller.handle(context.port, { type: 'review', chat: context.port.key, key: 1 });
-      await settle();
-    };
-
-    it('opens each file that can be shown, and names in the note those that cannot', async () => {
-      const context = await setup('auto');
-      const asked: string[] = [];
-      context.backend.review = () => Promise.resolve(REVIEW);
-      context.backend.turnFile = (_turn, checkpoint, root, path) => {
-        asked.push(`${checkpoint}|${root}|${path}`);
-        return Promise.resolve(Buffer.from('one\n'));
-      };
-      await changed(context);
-
-      await review(context);
-
-      const shown = context.reviews.shown[0];
-      expect(
-        shown?.files.map(({ path, before, now }) => ({ path, before: before?.size, now })),
-      ).toEqual([{ path: 'src/a.ts', before: 4, now: true }]);
-      expect(Buffer.from((await shown?.files[0]?.before?.read()) ?? []).toString()).toBe('one\n');
-      expect(asked).toEqual(['k1|/work|src/a.ts']);
-      expect(noted(context).at(-1)?.changes).toMatchObject({
-        state: 'kept',
-        note: 'Not shown:\nlogo.png: it is not text',
-      });
-    });
-
-    it('says for good that nothing is kept once the engine keeps nothing of the reply', async () => {
-      const context = await setup('auto');
-      const gone = new ChatError('no changes of this turn are kept');
-      gone.code = CoreErrorCode.NothingToUndo;
-      context.backend.review = () => Promise.reject(gone);
-      context.backend.turnFile = () => Promise.reject(gone);
-      await changed(context);
-
-      await review(context);
-
-      expect(context.reviews.shown).toHaveLength(0);
-      expect(noted(context).at(-1)?.changes).toMatchObject({ final: true });
-      // Neither can be asked for again.
-      await discard(context, 1);
-      expect(context.discards).toHaveLength(0);
-    });
-
-    it('lets go of what a review reads once the changes are discarded', async () => {
-      const context = await setup('auto');
-      await changed(context);
-
-      await discard(context, 1);
-
-      expect(context.reviews.ended).toEqual(['[1,"c1",1]']);
-    });
-  });
-
-  describe('before any file is put back', () => {
-    const KEPT: ChatUndoFilesResult = {
-      checkpoint: 'k1',
-      files: [
-        { root: '/work', path: 'src/a.ts' },
-        { root: '/work', path: 'out/b.js', uncertain: true },
-      ],
-    };
-    const asking = {
-      sure: ['src/a.ts'],
-      sureCount: 1,
-      unsure: ['out/b.js'],
-      unsureCount: 1,
-    };
-
-    async function asked(context: Context) {
-      await changed(context);
-      context.undo.kept = () => Promise.resolve(KEPT);
-      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-      await settle();
-    }
-
-    it('the page is shown the files the engine keeps, those a command changed apart', async () => {
-      const context = await setup('auto');
-      await asked(context);
-
-      expect(context.discards).toEqual([]);
-      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept', asking });
-    });
-
-    it('they are put back when the person says so, without the uncertain ones unless said', async () => {
-      const context = await setup('auto');
-      await asked(context);
-
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: false,
-      });
-      await settle();
-
-      expect(context.discards).toHaveLength(1);
-      expect(context.discards[0]).toMatchObject({ kept: KEPT, uncertain: false });
-      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'discarded' });
-    });
-
-    it('the uncertain ones are put back too when the person ticked them', async () => {
-      const context = await setup('auto');
-      await asked(context);
-
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: true,
-      });
-      await settle();
-
-      expect(context.discards[0]).toMatchObject({ kept: KEPT, uncertain: true });
-    });
-
-    it('nothing is put back when the person says to leave them, and a late yes counts no longer', async () => {
-      const context = await setup('auto');
-      await asked(context);
-
-      context.controller.handle(context.port, {
-        type: 'discardCancel',
-        chat: context.port.key,
-        key: 1,
-      });
-      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept' });
-
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: true,
-      });
-      await settle();
-      expect(context.discards).toEqual([]);
-    });
-
-    it('a yes without the question having been asked puts nothing back', async () => {
-      const context = await setup('auto');
-      await changed(context);
-
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: true,
-      });
-      await settle();
-
-      expect(context.discards).toEqual([]);
-    });
-
-    it('the question goes away with what the engine says when it cannot name the files', async () => {
-      const context = await setup('auto');
-      await changed(context);
-      context.undo.kept = () => Promise.reject(new Error('Nothing is kept of this turn.'));
-
-      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-      await settle();
-
-      expect(context.discards).toEqual([]);
-      expect(noted(context).at(-1)?.changes).toEqual({
-        key: 1,
-        files: 1,
-        state: 'kept',
-        note: 'Nothing is kept of this turn.',
-      });
-    });
-
-    it('too many uncertain files to name are not named, and a yes to them does not count', async () => {
-      const context = await setup('auto');
-      await changed(context);
-      const many: ChatUndoFilesResult = {
-        checkpoint: 'k2',
-        files: Array.from({ length: ASKED_UNSURE_PATHS + 1 }, (_, at) => ({
-          root: '/work',
-          path: `out/${String(at)}.js`,
-          uncertain: true as const,
-        })),
-      };
-      context.undo.kept = () => Promise.resolve(many);
-      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-      await settle();
-
-      expect(noted(context).at(-1)?.changes.asking).toEqual({
-        sure: [],
-        sureCount: 0,
-        unsure: [],
-        unsureCount: ASKED_UNSURE_PATHS + 1,
-      });
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: true,
-      });
-      await settle();
-      expect(context.discards[0]).toMatchObject({ uncertain: false });
-    });
-
-    it('every uncertain file is named while they are not too many', () => {
-      const files = Array.from({ length: ASKED_UNSURE_PATHS }, (_, at) => ({
-        root: '/work',
-        path: `out/${String(at)}.js`,
-        uncertain: true as const,
-      }));
-
-      expect(questionOf({ checkpoint: 'k', files }).unsure).toHaveLength(ASKED_UNSURE_PATHS);
-    });
-
-    it('with several folders, each file is named with its folder', () => {
-      const question = questionOf({
-        checkpoint: 'k',
-        files: [
-          { root: '/work/app', path: 'a.ts' },
-          { root: 'C:\\work\\lib', path: 'a.ts' },
-        ],
-      });
-
-      expect(question.sure).toEqual(['app: a.ts', 'lib: a.ts']);
-    });
-
-    it('an engine that names no file is not asked to put anything back', async () => {
-      const context = await setup('auto');
-      await changed(context);
-      context.undo.kept = () => Promise.resolve({ checkpoint: 'k', files: [] });
-
-      context.controller.handle(context.port, { type: 'discard', chat: context.port.key, key: 1 });
-      await settle();
-
-      expect(context.discards).toEqual([]);
-      expect(noted(context).at(-1)?.changes).toMatchObject({ state: 'kept', final: true });
-    });
-
-    it('the question is taken back when a new message is sent, and a late yes counts no longer', async () => {
-      const context = await setup('auto');
-      await asked(context);
-
-      context.port.send(2, 'go on');
-      expect(noted(context).at(-1)?.changes).toEqual({ key: 1, files: 1, state: 'kept' });
-      context.sends.at(-1)?.end('end');
-      await settle();
-      context.controller.handle(context.port, {
-        type: 'discardConfirm',
-        chat: context.port.key,
-        key: 1,
-        uncertain: true,
-      });
-      await settle();
-
-      expect(context.discards).toEqual([]);
-    });
-
-    it('names at most so many paths of a kind, and counts them all', () => {
-      const files = Array.from({ length: ASKED_PATHS + 3 }, (_, at) => ({
-        root: '/work',
-        path: `f${String(at)}.ts`,
-      }));
-
-      const question = questionOf({ checkpoint: 'k', files });
-
-      expect(question.sure).toHaveLength(ASKED_PATHS);
-      expect(question.sureCount).toBe(ASKED_PATHS + 3);
-      expect(question.unsureCount).toBe(0);
-    });
-  });
-
-  it('says which files were left and why, and can be asked for again', async () => {
-    const context = await setup('auto');
-    await changed(context);
-    context.undo.answer = () =>
-      Promise.resolve({
-        files: [{ root: '/work', path: 'src/a.ts', state: 'left', why: 'it was changed since' }],
-        again: false,
-      });
-
-    await discard(context, 1);
-
-    // Asking again can put nothing more back, so it cannot be asked for again.
-    expect(noted(context).at(-1)?.changes).toEqual({
-      key: 1,
-      files: 1,
-      state: 'partly',
-      note: 'src/a.ts: it was changed since',
-      final: true,
-    });
-    await discard(context, 1);
-    expect(context.discards).toHaveLength(1);
-  });
-
-  it('goes on saying which file was given up, when a second try puts the others back', async () => {
-    const context = await setup('auto');
-    await changed(context);
-    const a = { root: '/work', path: 'src/a.ts' };
-    const b = { root: '/work', path: 'src/b.ts' };
-    context.undo.answer = () =>
-      Promise.resolve({
-        files: [
-          { ...a, state: 'left', why: 'it has unsaved changes in the editor' },
-          { ...b, state: 'left', why: 'it was changed since' },
-        ],
-        again: true,
-      });
-    await discard(context, 1);
-    expect(noted(context).at(-1)?.changes).not.toHaveProperty('final');
-
-    // The engine names only what it still keeps: the file it gave up is named no longer.
-    context.undo.answer = () =>
-      Promise.resolve({ files: [{ ...a, state: 'restored' }], again: false });
-    await discard(context, 1);
-
-    expect(noted(context).at(-1)?.changes).toEqual({
-      key: 1,
-      files: 1,
-      state: 'partly',
-      note: 'src/b.ts: it was changed since',
-      final: true,
-    });
-  });
-
-  it('is told for a reply in which only a command changed files', async () => {
-    const context = await setup('auto');
-    context.port.send(1, 'format it');
-    context.sends.at(-1)?.end('end', undefined, undefined, { files: 3 });
-    await settle();
-
-    expect(context.port.posted.at(-1)).toMatchObject({
-      type: 'end',
-      changes: { key: 1, files: 3, state: 'kept' },
-    });
-  });
-
-  it('can be discarded under every reply, with an engine that keeps the changes of every turn', async () => {
-    const context = await setup('auto');
-    await changed(context, 1, { files: 1 });
-    await changed(context, 2, { files: 1 });
-
-    expect(noted(context)).toEqual([]);
-    await discard(context, 1);
-    await discard(context, 2);
-
-    expect(context.discards.map((one) => one.turn.requestId)).toEqual([1, 2]);
-  });
-
-  it('can no longer be discarded once a later reply changed files, with an engine that keeps one turn', async () => {
-    const context = await setup('auto');
-    await changed(context, 1);
-    await changed(context, 2);
-
-    expect(noted(context)).toEqual([
+describe('the files a reply changed', () => {
+  const TEXT = { state: 'file', size: 4, text: true } as const;
+  const REVIEW: ChatTurnReviewResult = {
+    files: [
       {
-        type: 'changes',
-        chat: context.port.key,
-        changes: { key: 1, files: 1, state: 'kept', final: true },
+        root: '/work/app',
+        path: 'src/a.ts',
+        change: 'edited',
+        lines: { added: 2, removed: 1 },
+        before: TEXT,
+        now: TEXT,
       },
-    ]);
-    await discard(context, 1);
-    expect(context.discards).toEqual([]);
-    await discard(context, 2);
-    expect(context.discards).toHaveLength(1);
+      {
+        root: '/work/lib',
+        path: 'logo.png',
+        change: 'new',
+        before: { state: 'absent' },
+        now: { ...TEXT, text: false },
+      },
+    ],
+    more: 3,
+  };
+  const TURN = { generation: 1, conversationId: 'c1', requestId: 7 };
+  const LINES = {
+    added: 1,
+    removed: 0,
+    parts: [[{ kind: 'added' as const, number: 1, text: 'one' }]],
+  };
+  /** A chat with one finished reply that changed files, of which the engine can be asked. */
+  async function changed(review: () => Promise<ChatTurnReviewResult>) {
+    const context = await setup('auto');
+    context.backend.review = review;
+    context.backend.turnLines = (_turn, root, path) =>
+      path === 'src/a.ts'
+        ? Promise.resolve(LINES)
+        : Promise.reject(new ChatError(`${root}: it is not text`));
+    context.backend.turnFile = (_turn, _root, path) => Promise.resolve(Buffer.from(path));
+    context.port.send(1, 'format it');
+    context.sends.at(-1)?.end('end', undefined, undefined, { files: 5, named: [] });
+    await settle();
+    const ended = context.port.posted.find((message) => message.type === 'end');
+    const ask = (type: string, more: object) => {
+      const about = { type, chat: context.port.key, key: ended?.changes?.key, ...more };
+      context.controller.handle(context.port, about);
+      return settle();
+    };
+    return { ...context, ended, ask };
+  }
+
+  it('are listed once the engine has said what became of each, and stay with the reply', async () => {
+    const asked = deferred<ChatTurnReviewResult>();
+    const { ended, port, controller } = await changed(() => asked.promise);
+    // The reply ends without waiting for the list.
+    expect(ended?.changes).toEqual({ files: 5, named: [], key: expect.any(Number) as number });
+    asked.resolve(REVIEW);
+    await settle();
+
+    const changes = {
+      ...ended?.changes,
+      list: [
+        { path: 'src/a.ts', folder: 'app', change: 'edited', lines: { added: 2, removed: 1 } },
+        { path: 'logo.png', folder: 'lib', change: 'new' },
+      ],
+      more: 3,
+    };
+    const chat = port.key;
+    expect(port.posted.at(-1)).toEqual({ type: 'changes', chat, changes });
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', changes });
   });
 
-  it('stays kept, with the reason, when the engine cannot put the files back', async () => {
-    const context = await setup('auto');
-    await changed(context);
-    context.undo.answer = () => Promise.reject(new Error('The engine restarted.'));
+  it('leave the note as it is when the engine cannot say', async () => {
+    const { port, said } = await changed(() => Promise.reject(new ChatError('no')));
+    expect(port.posted.at(-1)?.type).toBe('end');
+    expect(said).toEqual([]);
+  });
 
-    await discard(context, 1);
-
-    expect(noted(context).at(-1)?.changes).toEqual({
-      key: 1,
-      files: 1,
-      state: 'kept',
-      note: 'The engine restarted.',
+  it('give their lines when the page asks, or the reason there are none', async () => {
+    const { port, ask, ended } = await changed(() => Promise.resolve(REVIEW));
+    await ask('changeLines', { file: 0 });
+    const answer = { type: 'changeLines', chat: port.key, key: ended?.changes?.key };
+    expect(port.posted.at(-1)).toEqual({ ...answer, file: 0, lines: LINES });
+    await ask('changeLines', { file: 1 });
+    expect(port.posted.at(-1)).toEqual({
+      ...answer,
+      file: 1,
+      lines: { why: '/work/lib: it is not text' },
     });
+    // A file that is not of the list, and a chat the page does not show, are asked in vain.
+    const count = port.posted.length;
+    await ask('changeLines', { file: 2 });
+    await ask('changeLines', { file: 0, chat: 99 });
+    expect(port.posted).toHaveLength(count);
   });
 
-  it.each([
-    ['of another chat', (key: number | undefined) => ({ chat: (key ?? 0) + 5, key: 1 })],
-    ['of no known reply', (key: number | undefined) => ({ chat: key, key: 7 })],
-    ['without a reply named', (key: number | undefined) => ({ chat: key })],
-  ])('is not discarded on a request %s', async (_, more) => {
-    const context = await setup('auto');
-    await changed(context);
+  it('open side by side in the editor, one or all, and tell what cannot be shown', async () => {
+    const { ask, shown, said } = await changed(() => Promise.resolve(REVIEW));
+    await ask('openChange', { file: 0 });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.owner).toBe(reviewOwner(TURN));
+    expect(shown[0]?.title).toContain('src/a.ts');
+    const [file] = shown[0]?.files ?? [];
+    expect(file).toMatchObject({ root: '/work/app', path: 'src/a.ts', now: true });
+    expect(Buffer.from((await file?.before?.read()) ?? []).toString()).toBe('src/a.ts');
+    expect(said).toEqual([]);
 
-    context.controller.handle(context.port, { type: 'discard', ...more(context.port.key) });
-    await settle();
-
-    expect(context.discards).toEqual([]);
+    await ask('openChange', {});
+    expect(shown[1]?.files.map(({ path }) => path)).toEqual(['src/a.ts']);
+    expect(said).toEqual(['Not shown: lib: logo.png: it is not text, 3 more files are not shown']);
+    await ask('openChange', { file: 1 });
+    await ask('openChange', { file: 9 });
+    expect(shown).toHaveLength(2);
   });
 
-  it('is not discarded while a reply is being written, and nothing is sent while it is discarded', async () => {
-    const context = await setup('auto');
-    await changed(context);
-
-    context.port.send(2, 'more');
-    await discard(context, 1);
-    expect(context.discards).toEqual([]);
-    context.sends.at(-1)?.end('end');
+  it('are let go of in the editor when their chat is deleted', async () => {
+    const { backend, controller, port, saved, sends, letGo } = await setup('auto');
+    backend.review = () => Promise.resolve(REVIEW);
+    saved.chatOf.set('c1', 'a'.repeat(32));
+    port.send(1, 'format it');
+    sends.at(-1)?.end('end', undefined, undefined, { files: 5, named: [] });
     await settle();
-
-    let finish: (result: ChatUndoResult) => void = () => undefined;
-    context.undo.answer = () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      });
-    await discard(context, 1);
-    const before = context.sends.length;
-    context.port.send(3, 'too early');
-    await settle();
-    expect(context.sends).toHaveLength(before);
-    expect(context.port.posted.at(-1)).toMatchObject({ type: 'error', id: 3, withdraw: true });
-
-    finish({ files: [], again: false });
-    await settle();
-    expect(noted(context).at(-1)?.changes.state).toBe('discarded');
+    const chat = port.key;
+    await controller.newChat();
+    expect(await controller.deleteChat(chat ?? -1)).toBe(true);
+    expect(saved.deleted).toHaveLength(1);
+    expect(letGo).toEqual([reviewOwner(TURN)]);
   });
 });
 

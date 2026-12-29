@@ -29,12 +29,10 @@ export function nameProblem(value: string): string | undefined {
 
 /**
  * What iCode has learned from a provider's list: the name of each model for
- * people, and the model that is used when none is chosen. Nothing of it
- * decides where a key is sent.
+ * people. Nothing of it decides where a key is sent.
  */
 export interface KnownModels {
   readonly names: Readonly<Record<string, string>>;
-  readonly default?: string;
 }
 
 /** What a list says that is worth keeping for the chat box. */
@@ -45,7 +43,7 @@ export function knownFrom(listed: ListModelsResult): KnownModels {
       names[model.id] = model.name;
     }
   }
-  return { names, ...(listed.default === undefined ? {} : { default: listed.default }) };
+  return { names };
 }
 
 /** Whether a value that was kept is what `knownFrom` makes. What was kept can be from an older iCode. */
@@ -53,34 +51,22 @@ export function isKnownModels(value: unknown): value is KnownModels {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { names, default: standard } = value as Record<string, unknown>;
+  const { names } = value as Record<string, unknown>;
   return (
     typeof names === 'object' &&
     names !== null &&
     !Array.isArray(names) &&
-    Object.values(names).every((name) => typeof name === 'string') &&
-    (standard === undefined || typeof standard === 'string')
+    Object.values(names).every((name) => typeof name === 'string')
   );
-}
-
-/** Whether a model must be chosen first: Anthropic alone has one that is used when none is. */
-export function needsModel(provider: ModelProvider, model: string | undefined): boolean {
-  return model === undefined && provider !== 'anthropic';
 }
 
 /**
  * The model as the chat box names it: by the name its provider gives it
- * when that is known, else by its id. Anthropic has a model that is used
- * when none is chosen. Another provider needs one to be chosen.
+ * when that is known, else by its id. iCode picks none for the person.
  */
-export function modelLabel(
-  provider: ModelProvider,
-  model: string | undefined,
-  known?: KnownModels,
-): string {
-  const id = model ?? (provider === 'anthropic' ? known?.default : undefined);
+export function modelLabel(id: string | undefined, known?: KnownModels): string {
   if (id === undefined) {
-    return needsModel(provider, id) ? 'Choose a model' : 'Default model';
+    return 'Choose a model';
   }
   // Only a name of the list itself: a model can be named like a part of every object.
   return known !== undefined && Object.hasOwn(known.names, id) ? (known.names[id] ?? id) : id;
@@ -101,7 +87,6 @@ function modelLines(
     id: model.id,
     ...(model.name === undefined ? {} : { name: model.name }),
     ...(model.id === inUse ? { inUse: true as const } : {}),
-    ...(model.id === listed.default ? { standard: true as const } : {}),
     ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
     ...(model.retires === undefined ? {} : { retires: model.retires }),
     ...(key === undefined ? {} : { key }),
@@ -137,7 +122,7 @@ export function combinedNote(
   for (const source of sources) {
     const listed = lists.get(source.id);
     if (listed !== undefined) {
-      const inUse = source.inUse === true ? (source.model ?? listed.default) : undefined;
+      const inUse = source.inUse === true ? source.model : undefined;
       // No more than the page takes: what is left out can be typed.
       const lines = modelLines(listed, inUse, source.id).slice(0, MOST_MODELS - items.length);
       items.push(...lines);
@@ -160,16 +145,14 @@ export function combinedNote(
   };
 }
 
-/** The list as the page shows it. The model in use and the one used when none is set are marked. */
-export function modelsNote(listed: ListModelsResult, current: string | undefined): ModelsNote {
-  const inUse = current ?? listed.default;
+/** The list as the page shows it. The model in use is marked. */
+export function modelsNote(listed: ListModelsResult, inUse: string | undefined): ModelsNote {
   return {
     state: 'ready',
     items: listed.models.map((model) => ({
       id: model.id,
       ...(model.name === undefined ? {} : { name: model.name }),
       ...(model.id === inUse ? { inUse: true as const } : {}),
-      ...(model.id === listed.default ? { standard: true as const } : {}),
       ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
       ...(model.retires === undefined ? {} : { retires: model.retires }),
     })),

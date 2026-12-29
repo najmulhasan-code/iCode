@@ -4,9 +4,8 @@ import { planReview } from './reviewPlan';
 
 const TEXT = { state: 'file', size: 4, text: true } as const;
 const ABSENT = { state: 'absent' } as const;
-const review = (files: ReviewFile[], more = 0): ChatTurnReviewResult => ({
-  checkpoint: 'k1',
-  files,
+const review = (files: Omit<ReviewFile, 'change'>[], more = 0): ChatTurnReviewResult => ({
+  files: files.map((file) => ({ ...file, change: 'edited' })),
   more,
 });
 const nothingOpen = () => false;

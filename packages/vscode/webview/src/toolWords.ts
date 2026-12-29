@@ -138,8 +138,37 @@ function openStateOf(note: ToolNote, live: boolean): StepState {
   return note.draft === 'written' ? 'soon' : 'going';
 }
 
+/** What a request to go back to earlier changes did or would do. Its words are whole without a target. */
+function undoWords(note: ToolNote, state: StepState): string {
+  switch (state) {
+    case 'done':
+      return putBack(note) ? (note.summary ?? '') : 'Looked at earlier changes';
+    case 'failed':
+      return 'Could not put files back';
+    case 'not':
+      return 'Did not put files back';
+    case 'stopped':
+      return 'Stopped looking at earlier changes';
+    case 'asked':
+    case 'reading':
+      return 'Wants to put files back';
+    case 'soon':
+      return 'About to look at earlier changes';
+    case 'going':
+      return 'Looking at earlier changes';
+  }
+}
+
+/** Whether a request to go back to earlier changes put files back, and did not only list them. */
+export function putBack(note: ToolNote): boolean {
+  return note.name === 'undo_changes' && / put back$/.test(note.summary ?? '');
+}
+
 /** The verb of a request as it stands. */
 export function verbOf(note: ToolNote, state: StepState): string {
+  if (note.name === 'undo_changes') {
+    return undoWords(note, state);
+  }
   const listing = note.name === 'list_files' && aboutOf(note).startsWith('all files');
   const [now, done, plain] = listing
     ? LISTING

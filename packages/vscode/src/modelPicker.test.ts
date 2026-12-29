@@ -16,7 +16,6 @@ import {
   knownFrom,
   listModelsVia,
   modelLabel,
-  needsModel,
   modelsNote,
   nameProblem,
 } from './modelPicker';
@@ -33,7 +32,6 @@ const OWN = 'https://own.example';
 
 const LISTED: ListModelsResult = {
   models: [{ id: 'model-b', name: 'Model B' }, { id: 'model-a' }],
-  default: 'model-b',
 };
 
 /** An editor and a core that answer as told, and a record of what was done. */
@@ -124,10 +122,10 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('the list of models as the page shows it', () => {
-  it('marks the default as in use when no model is set', () => {
+  it('marks no model when none is chosen', () => {
     expect(modelsNote(LISTED, undefined)).toEqual({
       state: 'ready',
-      items: [{ id: 'model-b', name: 'Model B', inUse: true, standard: true }, { id: 'model-a' }],
+      items: [{ id: 'model-b', name: 'Model B' }, { id: 'model-a' }],
     });
   });
 
@@ -135,7 +133,7 @@ describe('the list of models as the page shows it', () => {
     expect(modelsNote({ ...LISTED, more: true }, 'model-a')).toEqual({
       state: 'ready',
       items: [
-        { id: 'model-b', name: 'Model B', standard: true },
+        { id: 'model-b', name: 'Model B' },
         { id: 'model-a', inUse: true },
       ],
       more: true,
@@ -144,8 +142,8 @@ describe('the list of models as the page shows it', () => {
 });
 
 describe('what a list teaches', () => {
-  it('is the names of its models and the model used when none is set', () => {
-    expect(knownFrom(LISTED)).toEqual({ names: { 'model-b': 'Model B' }, default: 'model-b' });
+  it('is the names of its models', () => {
+    expect(knownFrom(LISTED)).toEqual({ names: { 'model-b': 'Model B' } });
     expect(knownFrom({ models: [] })).toEqual({ names: {} });
   });
 
@@ -154,31 +152,29 @@ describe('what a list teaches', () => {
     expect(isKnownModels(undefined)).toBe(false);
     expect(isKnownModels({ names: ['a'] })).toBe(false);
     expect(isKnownModels({ names: { a: 5 } })).toBe(false);
-    expect(isKnownModels({ names: {}, default: 5 })).toBe(false);
+    // An older iCode kept a model to use when none was chosen. Its names still count.
+    expect(isKnownModels({ names: { a: 'A' }, default: 'a' })).toBe(true);
   });
 });
 
 describe('the model as the chat box names it', () => {
-  const known: KnownModels = { names: { 'model-b': 'Model B' }, default: 'model-b' };
+  const known: KnownModels = { names: { 'model-b': 'Model B' } };
 
   it('is the name its provider gives it, or its id when no name is known', () => {
-    expect(modelLabel('anthropic', 'model-b', known)).toBe('Model B');
-    expect(modelLabel('anthropic', 'model-a', known)).toBe('model-a');
-    expect(modelLabel('anthropic', 'model-b')).toBe('model-b');
+    expect(modelLabel('model-b', known)).toBe('Model B');
+    expect(modelLabel('model-a', known)).toBe('model-a');
+    expect(modelLabel('model-b')).toBe('model-b');
   });
 
-  it('is the default of Anthropic when none is chosen, and words while that is not known', () => {
-    expect(modelLabel('anthropic', undefined, known)).toBe('Model B');
-    expect(modelLabel('anthropic', undefined)).toBe('Default model');
-    expect(modelLabel('openai-compatible', undefined, known)).toBe('Choose a model');
-    expect(needsModel('openai-compatible', undefined)).toBe(true);
-    expect(needsModel('openai-compatible', 'model-a')).toBe(false);
-    expect(needsModel('anthropic', undefined)).toBe(false);
+  it('is an invitation to choose when none is chosen, also where an older iCode kept a default', () => {
+    const older: unknown = { ...known, default: 'model-b' };
+    expect(modelLabel(undefined)).toBe('Choose a model');
+    expect(modelLabel(undefined, older as KnownModels)).toBe('Choose a model');
   });
 
   it('takes no name from what every object has', () => {
-    expect(modelLabel('anthropic', 'constructor', { names: {} })).toBe('constructor');
-    expect(modelLabel('anthropic', 'toString', { names: {} })).toBe('toString');
+    expect(modelLabel('constructor', { names: {} })).toBe('constructor');
+    expect(modelLabel('toString', { names: {} })).toBe('toString');
   });
 });
 
@@ -401,7 +397,10 @@ describe('the models of several saved keys', () => {
   };
 
   it('are one list, under the name of each key, with only the model in use marked', async () => {
-    const { made, shown, asked, state } = host({ provider: 'anthropic' }, { key: 'k-1' });
+    const { made, shown, asked, state } = host(
+      { provider: 'anthropic', model: 'model-b' },
+      { key: 'k-1' },
+    );
     state.others = [OTHER];
 
     await new ModelChoice(made).open(true);
@@ -411,10 +410,10 @@ describe('the models of several saved keys', () => {
     expect(shown.at(-1)).toEqual({
       state: 'ready',
       items: [
-        { id: 'model-b', name: 'Model B', inUse: true, standard: true, key: 'id-1' },
+        { id: 'model-b', name: 'Model B', inUse: true, key: 'id-1' },
         { id: 'model-a', key: 'id-1' },
         // The model last chosen with a key that is not in use is not marked.
-        { id: 'model-b', name: 'Model B', standard: true, key: 'id-2' },
+        { id: 'model-b', name: 'Model B', key: 'id-2' },
         { id: 'model-a', key: 'id-2' },
       ],
       groups: [

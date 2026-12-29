@@ -1205,6 +1205,11 @@ button.changed-row:hover {
   color: var(--talk-ink-3);
 }
 
+/* A file the person says yes or no to is named whole. */
+.whole-path {
+  overflow-wrap: anywhere;
+}
+
 /* ----------------------------------------------------------------- commands */
 
 .box.terminal {

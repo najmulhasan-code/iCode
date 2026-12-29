@@ -29,8 +29,7 @@ side bar, if you prefer it there.
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Files         | Reads, searches, edits and creates files in the folders you have open.                                                      |
 | Commands      | Runs them on your computer, with the output shown as it comes. A server or watcher can keep running while the chat goes on. |
-| Review        | Shows what a reply changed, side by side with the files as they were.                                                       |
-| Discard       | Puts your project's files back as they were before a reply. See the known limits below.                                     |
+| Undo          | Say in any words that you do not want a change, and your files are put back. See the known limits below.                    |
 | Chats         | Saves them on your computer. Several can work at the same time.                                                             |
 | Project rules | Follows the `AGENTS.md` files of your project.                                                                              |
 
@@ -40,7 +39,7 @@ The button under the message box sets how much iCode asks.
 
 |                                                                                  | Ask         | Auto (the default)                                                                                                                                                       |
 | -------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Changes to files                                                                 | Asked about | Made at once, except changes that cannot be undone and files that can make code run on your computer, such as those in `.vscode`: asked about, unless you asked for them |
+| Changes to files, and undoing them                                               | Asked about | Made at once, except changes that cannot be undone and files that can make code run on your computer, such as those in `.vscode`: asked about, unless you asked for them |
 | Commands that only look                                                          | Run         | Run                                                                                                                                                                      |
 | Known everyday commands, such as tests, builds, `git add` and `git commit`       | Asked about | Run                                                                                                                                                                      |
 | Installs, commands left running, and commands that are risky or unknown to iCode | Asked about | Asked about, unless you asked for exactly this                                                                                                                           |
@@ -93,7 +92,7 @@ iCode to work on files.
   read them, including one that Auto runs without asking, and its output goes to
   the provider.
 - Chats are saved on your computer until you delete them.
-- To make Discard work, iCode keeps copies of your project's files, except those
+- To be able to undo, iCode keeps copies of your project's files, except those
   Git ignores, in VS Code's storage folder on your computer. They can stay there
   for about 30 days after you last use the project.
 
@@ -103,14 +102,18 @@ iCode to work on files.
 - Windows, macOS or Linux. Commands run in PowerShell on Windows, and in your
   bash or zsh on macOS and Linux. With another shell, iCode uses bash or sh.
   Your shell's startup files are not loaded, so your aliases are missing.
-- Git 2.32 or newer, for all of Discard. Without it, only the edits iCode made
-  itself in the latest reply that changed files can be discarded.
+- Git 2.32 or newer, to undo what a command changed as well. Without it, only
+  the edits iCode made itself can be undone.
 
 ## Known limits
 
-- Discard works until VS Code is closed or reloaded. It covers the files of your
-  project. Of what a command changed, it leaves out files that Git ignores, new
-  files over 2 MB, and anything a command left running writes.
+- Undo works until VS Code is closed or reloaded. It covers the files of your
+  project. A file you changed since, or one that changed while a command ran, may
+  hold your own work, so it is put back only after you say yes, in both modes.
+  When one of the files is open with unsaved changes, nothing is undone until you
+  save it or give the changes up.
+- Of what a command changed, undo leaves out files that Git ignores, new files
+  over 2 MB, and anything a command left running writes.
 - The chat has no answer yet that allows a command for good. The setting
   `icode.allowedCommands` does.
 - In a remote window, model servers on your computer are not looked for.

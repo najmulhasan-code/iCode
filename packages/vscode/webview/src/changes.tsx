@@ -1,41 +1,10 @@
 import { type ReactNode, useId, useState, useSyncExternalStore } from 'react';
-import type { ChangesNote, DiscardQuestion } from '../../src/panelProtocol';
+import type { ChangedFile, ChangedLines, ChangesNote } from '../../src/panelProtocol';
 import type { BoxActions } from './boxes';
 import { Pieces } from './boxes';
-import { Icon, IconButton } from './controls';
 import { linePieces } from './diffLines';
-import type { ChatStore } from './store';
+import { type ChatStore, linesKey } from './store';
 import { fileName } from './toolWords';
-
-/** What is told of the files a reply changed. `named` are the first of them, before all is known of each. */
-export interface Changed {
-  readonly files: number;
-  readonly named: readonly string[];
-  readonly list?: readonly ChangedFile[];
-  /** How many files the list leaves out. */
-  readonly more?: number;
-}
-
-export interface ChangedFile {
-  readonly path: string;
-  /** The folder it is in, when the files are of more than one. */
-  readonly folder?: string;
-  readonly change: 'new' | 'edited' | 'deleted';
-  /** Left out when it is not known, such as for a picture. */
-  readonly lines?: { readonly added: number; readonly removed: number };
-}
-
-/** The lines changed in one file, in stretches that lie apart, or why they cannot be shown. */
-export type LinesOfFile =
-  | {
-      readonly parts: readonly (readonly {
-        readonly kind: 'context' | 'removed' | 'added';
-        readonly text: string;
-      }[])[];
-      /** There are more than these. */
-      readonly cut?: true;
-    }
-  | { readonly why: string };
 
 /** The most changed lines that open in the chat. A longer change opens in the editor. */
 const LINES_IN_PLACE = 20;
@@ -45,22 +14,19 @@ const LINES_IN_PLACE = 20;
  * put in and taken away. A click shows the lines.
  */
 export function ChangedFiles({
-  changed,
-  linesOf,
-  onAsk,
-  onOpen,
+  changes,
+  store,
   actions,
 }: {
-  changed: Changed;
-  /** The lines of a file by its place in the list: null while they are asked for. */
-  linesOf: (file: number) => LinesOfFile | null | undefined;
-  onAsk: (file: number) => void;
-  /** Shows the change of a file in the editor, or of all of them when none is named. */
-  onOpen: (file?: number) => void;
+  changes: ChangesNote;
+  store: ChatStore;
   actions: BoxActions;
 }): ReactNode {
-  const { list, named } = changed;
-  const more = list === undefined ? changed.files - named.length : (changed.more ?? 0);
+  const known = useSyncExternalStore(store.subscribe, () => store.getState().changedLines);
+  // Until the engine has said what became of each file, the names are all there is to show.
+  const { key, list: told, named, files } = changes;
+  const list = key === undefined ? undefined : told;
+  const more = list === undefined ? files - named.length : (changes.more ?? 0);
   return (
     <div className="box changed">
       <div className="box-head">
@@ -78,12 +44,16 @@ export function ChangedFiles({
             <ChangedRow
               key={`${file.folder ?? ''}\n${file.path}`}
               file={file}
-              lines={linesOf(at)}
+              lines={key === undefined ? undefined : known[linesKey(key, at)]}
               onAsk={() => {
-                onAsk(at);
+                if (key !== undefined) {
+                  store.askLines(key, at);
+                }
               }}
               onOpen={() => {
-                onOpen(at);
+                if (key !== undefined) {
+                  store.openChange(key, at);
+                }
               }}
               actions={actions}
             />
@@ -96,7 +66,9 @@ export function ChangedFiles({
             type="button"
             className="changed-row more"
             onClick={() => {
-              onOpen();
+              if (key !== undefined) {
+                store.openChange(key);
+              }
             }}
           >
             {`${String(more)} more`}
@@ -127,7 +99,7 @@ function ChangedRow({
   actions,
 }: {
   file: ChangedFile;
-  lines: LinesOfFile | null | undefined;
+  lines: ChangedLines | null | undefined;
   onAsk: () => void;
   onOpen: () => void;
   actions: BoxActions;
@@ -200,160 +172,3 @@ function ChangedRow({
 }
 
 const SIGNS = { context: '  ', removed: '\u2212 ', added: '+ ' } as const;
-
-/**
- * What a reply changed in the files, in one line, with the way to discard
- * it: every file is put back as it was before the message. The person is
- * shown the files first, and nothing is put back before they say so.
- */
-export function ChangesLine({
-  changes,
-  store,
-}: {
-  changes: ChangesNote;
-  store: ChatStore;
-}): ReactNode {
-  // While a reply is written, the changes of earlier replies are not reviewed.
-  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
-  const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
-  const words =
-    changes.state === 'discarded'
-      ? `${count} changed, discarded`
-      : changes.state === 'partly'
-        ? `${count} changed, not all could be put back`
-        : `${count} changed`;
-  return (
-    <div className="flex flex-col gap-0.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
-      <div className="flex items-center gap-1.5">
-        <Icon name="diff" className="text-[12px]" />
-        <span>{words}</span>
-        {changes.state !== 'discarded' &&
-          changes.final !== true &&
-          changes.asking === undefined &&
-          !busy && (
-            // An icon with the word: an icon alone does not say this.
-            <button
-              type="button"
-              title="Review: each file before this message beside what it is now"
-              onClick={() => {
-                store.review(changes.key);
-              }}
-              className="text-button flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
-            >
-              <Icon name="diff-multiple" className="text-[12px]" />
-              Review
-            </button>
-          )}
-        {changes.state !== 'discarded' &&
-          changes.final !== true &&
-          changes.asking === undefined && (
-            <IconButton
-              label="Discard these changes: put the files back as they were before this message"
-              icon="discard"
-              onClick={() => {
-                store.discard(changes.key);
-              }}
-            />
-          )}
-      </div>
-      {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
-      {changes.asking !== undefined && (
-        // A new question begins with the box unticked: a tick never carries over.
-        <DiscardAsk
-          key={[String(changes.key), ...changes.asking.sure, '', ...changes.asking.unsure].join(
-            '\n',
-          )}
-          asking={changes.asking}
-          onConfirm={(uncertain) => {
-            store.confirmDiscard(changes.key, uncertain);
-          }}
-          onCancel={() => {
-            store.cancelDiscard(changes.key);
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-/** Paths of files, one to a line, and how many more there are than are named. */
-function Paths({ paths, count }: { paths: readonly string[]; count: number }): ReactNode {
-  return (
-    <ul className="max-h-40 overflow-y-auto pl-4" dir="ltr">
-      {paths.map((path, at) => (
-        <li key={at}>{path}</li>
-      ))}
-      {count > paths.length && <li>and {String(count - paths.length)} more</li>}
-    </ul>
-  );
-}
-
-/**
- * The files that would be put back, before any is. Files that changed
- * while a command ran are put back only when the person ticks them: the
- * engine cannot tell their own work in such a file from the command's.
- */
-function DiscardAsk({
-  asking,
-  onConfirm,
-  onCancel,
-}: {
-  asking: DiscardQuestion;
-  onConfirm: (uncertain: boolean) => void;
-  onCancel: () => void;
-}): ReactNode {
-  const [uncertain, setUncertain] = useState(false);
-  // The box is offered only when every file it stands for is named under it.
-  const named = asking.unsure.length === asking.unsureCount;
-  const files = (count: number): string => (count === 1 ? '1 file' : `${String(count)} files`);
-  return (
-    <div
-      className="flex flex-col gap-1"
-      role="group"
-      aria-label="Put the files back as they were before this message?"
-    >
-      {asking.sureCount > 0 && (
-        <>
-          <span>Will be put back: {files(asking.sureCount)}</span>
-          <Paths paths={asking.sure} count={asking.sureCount} />
-        </>
-      )}
-      {asking.unsureCount > 0 && !named && (
-        <span>
-          {files(asking.unsureCount)} changed while a command ran. That is too many to name here, so
-          they are left as they are.
-        </span>
-      )}
-      {asking.unsureCount > 0 && named && (
-        <>
-          <label className="flex items-start gap-1.5">
-            <input
-              type="checkbox"
-              checked={uncertain}
-              onChange={(event) => {
-                setUncertain(event.target.checked);
-              }}
-            />
-            <span>
-              Also put back {files(asking.unsureCount)} that changed while a command ran. If you
-              saved one of them yourself in that time, your work in it is undone too.
-            </span>
-          </label>
-          <Paths paths={asking.unsure} count={asking.unsureCount} />
-        </>
-      )}
-      <div className="flex items-center gap-1">
-        {(asking.sureCount > 0 || uncertain) && (
-          <IconButton
-            label="Put these files back"
-            icon="check"
-            onClick={() => {
-              onConfirm(uncertain);
-            }}
-          />
-        )}
-        <IconButton label="Leave the files as they are" icon="close" onClick={onCancel} />
-      </div>
-    </div>
-  );
-}

@@ -1,9 +1,7 @@
 import {
   type ChangedByTurn,
+  type ChatTurnLinesResult,
   type ChatTurnReviewResult,
-  type ChatUndoFilesResult,
-  CoreErrorCode,
-  type ChatUndoResult,
   type ChatsListResult,
   type ChatsOpenResult,
   EFFORT_CHOICES,
@@ -11,6 +9,7 @@ import {
   type RulesInUse,
   type SavedChatItem,
   type StopReason,
+  type TurnFile,
 } from '@icode/protocol';
 import { type ChangeDecision, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import { chatListItems } from './chatList';
@@ -28,10 +27,8 @@ import {
   EFFORTS,
   type Effort,
   type EffortChoices,
-  ASKED_PATHS,
-  ASKED_UNSURE_PATHS,
+  type ChangedLines,
   type ChangesNote,
-  type DiscardQuestion,
   KEY_PROVIDERS,
   type KeyProvider,
   type KeysNote,
@@ -69,7 +66,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
-import { planReview } from './reviewPlan';
+import { folderNames, planReview } from './reviewPlan';
 import { rulesLine } from './rulesLine';
 import { chatEntriesOf, notSavedWords } from './savedChats';
 
@@ -108,22 +105,12 @@ export interface ChatBackend {
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
   /** Lets the engine go of a conversation; its saved chat stays. */
   close?(conversation: ConversationRef): Promise<void>;
-  /** Says which files are kept of a turn. Changes nothing. */
-  discardFiles?(turn: TurnRef): Promise<ChatUndoFilesResult>;
-  /** Says what each file kept of a turn was before it and is now. Changes nothing. */
+  /** Which files a turn changed, by how many lines, and what is there now. */
   review?(turn: TurnRef): Promise<ChatTurnReviewResult>;
-  /** What one file of a turn held before it, as `review` named it under `checkpoint`. */
-  turnFile?(turn: TurnRef, checkpoint: string, root: string, path: string): Promise<Uint8Array>;
-  /**
-   * Puts back the files of a turn that `kept` lists, and says what became
-   * of each. Those that changed while a command ran only with `uncertain`.
-   */
-  discard?(
-    turn: TurnRef,
-    kept: ChatUndoFilesResult,
-    unsaved: (root: string, path: string) => boolean,
-    uncertain: boolean,
-  ): Promise<ChatUndoResult>;
+  /** What one file of a turn held before it. */
+  turnFile?(turn: TurnRef, root: string, path: string): Promise<Uint8Array>;
+  /** Which lines a turn changed in one of its files. */
+  turnLines?(turn: TurnRef, root: string, path: string): Promise<ChatTurnLinesResult>;
 }
 
 /** A chat as the chat list shows it. */
@@ -183,9 +170,9 @@ export interface PanelActions {
   openNamed?(path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
-  /** Shows files as they were before a reply beside what they are now, in the editor. */
-  showChanges?(review: ShownReview): Promise<void>;
-  /** Lets go of the earlier files of a conversation's reviews: none is read from then on. */
+  /** Shows files side by side in the editor: each before a reply, and now. */
+  showChanges?(shown: ShownChanges): Promise<void>;
+  /** Lets go of the earlier files shown of a reply: none is read from then on. */
   endReviews?(owner: string): void;
   /** Brings forward the place of a page, or the side view when no page is named. */
   reveal?(port: PanelPort | undefined): void;
@@ -233,8 +220,8 @@ export interface PanelActions {
   };
 }
 
-/** What a review of a reply's changes shows in the editor. */
-export interface ShownReview {
+/** What is shown side by side in the editor of the files a reply changed. */
+export interface ShownChanges {
   readonly title: string;
   /** The reply, as `reviewOwner` names it. */
   readonly owner: string;
@@ -252,7 +239,7 @@ export interface ShownReview {
   readonly failed: (line: string) => void;
 }
 
-/** The name a review of one reply's changes is known by, which no other reply's has. */
+/** The name the earlier files of one reply are known by, which no other reply's have. */
 export function reviewOwner(turn: TurnRef): string {
   return JSON.stringify([turn.generation, turn.conversationId, turn.requestId]);
 }
@@ -386,12 +373,13 @@ interface ChatRecord {
   lost: boolean;
   /** How full the context is, once a reply has ended. */
   context: ContextState | undefined;
-  /** The turns of the core whose changes can be discarded, by the key of their note. */
-  readonly turns: Map<number, TurnRef>;
-  /** What earlier discards left of them, by the same key. */
-  readonly left: Map<number, LeftFiles>;
-  /** What the engine keeps of them, while the person is asked whether to put it back. */
-  readonly asked: Map<number, { kept: ChatUndoFilesResult; question: DiscardQuestion }>;
+  /**
+   * The replies that changed files, by the number their notes carry: the
+   * turn in the engine, and the files as the page has them listed.
+   */
+  readonly changed: Map<number, { readonly turn: TurnRef; files: readonly TurnFile[] }>;
+  /** A reply of it changed files: the engine keeps how they were for as long as it has the conversation. */
+  changedFiles: boolean;
   /** The saved chat the engine keeps it in, once the engine said so. */
   savedId: string | undefined;
   /** Why the chat is not saved, as the engine said with its last answer, when it is not. */
@@ -410,69 +398,33 @@ interface ChatRecord {
 /** How long the list waits for the saved chats before it shows the chats of this window alone. */
 const SAVED_LIST_WAIT_MS = 2000;
 
-/**
- * What the person is shown of the files the engine keeps of a reply. With
- * more than one folder, each file is named with its folder.
- */
-export function questionOf(kept: ChatUndoFilesResult): DiscardQuestion {
-  const several = new Set(kept.files.map((file) => file.root)).size > 1;
-  const name = (file: { root: string; path: string }): string =>
-    several
-      ? `${file.root.split(/[\\/]/).filter(Boolean).at(-1) ?? file.root}: ${file.path}`
-      : file.path;
-  const sure = kept.files.filter((file) => file.uncertain !== true).map(name);
-  const unsure = kept.files.filter((file) => file.uncertain === true).map(name);
+/** What a chat says of the files a reply changed. With more than one folder, each is named with its own. */
+function changesNote({ files, named = [] }: ChangedByTurn): ChangesNote {
+  const folderOf = folderNames(named);
   return {
-    sure: sure.slice(0, ASKED_PATHS),
-    sureCount: sure.length,
-    unsure: unsure.length > ASKED_UNSURE_PATHS ? [] : unsure,
-    unsureCount: unsure.length,
+    files,
+    named: named.map(({ root, path }) => {
+      const folder = folderOf(root);
+      return folder === undefined ? path : `${folder}: ${path}`;
+    }),
   };
 }
 
-/** The note without the question to the person. */
-function settled(note: ChangesNote): ChangesNote {
+/** The files of a note, as the engine said what became of each. */
+function listOf({ files, more }: ChatTurnReviewResult): Pick<ChangesNote, 'list' | 'more'> {
+  const folderOf = folderNames(files);
   return {
-    key: note.key,
-    files: note.files,
-    state: note.state,
-    ...(note.note === undefined ? {} : { note: note.note }),
-    ...(note.final === true ? { final: true } : {}),
+    list: files.map(({ root, path, change, lines }) => {
+      const folder = folderOf(root);
+      return {
+        path,
+        ...(folder === undefined ? {} : { folder }),
+        change,
+        ...(lines === undefined ? {} : { lines }),
+      };
+    }),
+    ...(more === 0 ? {} : { more }),
   };
-}
-
-/**
- * The files of a reply that were not put back, each as a line for the
- * person. `forGood`: the engine has given them up. `forNow`: asking again
- * can still put them back, by the name the engine knows them by.
- */
-interface LeftFiles {
-  readonly forGood: readonly string[];
-  readonly forNow: ReadonlyMap<string, string>;
-}
-
-/**
- * What is left of a reply's changes after the engine answered a discard.
- * The engine names only the files it still kept when it was asked: a file
- * that was left before and is named no longer was given up, and still
- * holds the changes of the reply.
- */
-export function leftAfter(before: LeftFiles | undefined, undone: ChatUndoResult): LeftFiles {
-  const name = (file: { root: string; path: string }): string => `${file.root}\n${file.path}`;
-  const named = new Set(undone.files.map(name));
-  const forGood = [...(before?.forGood ?? [])];
-  for (const [file, line] of before?.forNow ?? []) {
-    if (!named.has(file)) {
-      forGood.push(line);
-    }
-  }
-  const left = undone.files
-    .filter((file) => file.state === 'left')
-    .map((file) => [name(file), `${file.path}: ${file.why ?? 'it was left as it is'}`] as const);
-  // When asking again can put nothing more back, what is left is left for good.
-  return undone.again
-    ? { forGood, forNow: new Map(left) }
-    : { forGood: [...forGood, ...left.map(([, line]) => line)], forNow: new Map() };
 }
 
 /**
@@ -591,11 +543,8 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * unsent text of the chat it shows, to open a chat from the list, to copy
  * text, to open a link that passes the link check, to answer a change that
  * waits in the reply being written, to switch the mode in which changes
- * are made, to be asked for the key of the provider in the editor's own
- * box, and to discard what a reply changed in the files. A discard is
- * two requests: one that makes the panel ask the engine for the files and
- * show them, and one that says yes to the list the panel holds from that.
- * The page is iCode's own, and the yes of the person is taken from it.
+ * are made, and to be asked for the key of the provider in the editor's own
+ * box. The page is iCode's own, and the yes of the person is taken from it.
  *
  * Changes to files are decided here, one set of decisions for each request,
  * which ends with the request on every way it ends. Until changes are set
@@ -621,11 +570,6 @@ export class ChatPanelController {
   #mode: ChangeMode;
   readonly #displayTimeout: number;
   #nextToken = 1;
-  #nextChanges = 1;
-  /** Changes are being put back. Nothing is sent meanwhile. */
-  #discarding = false;
-  /** The replies whose review is being worked out: a second press waits for nothing. */
-  readonly #reviewing = new Set<TurnRef>();
   #access: ModelAccess | undefined;
   /** The name of the shell that commands run in, once the engine told it. */
   #shell: string | undefined;
@@ -651,6 +595,8 @@ export class ChatPanelController {
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
+  /** The number of the next note of what a reply changed. */
+  #nextChanges = 1;
   #nextSeq = 1;
   /** Switches run one after another. While one runs, no message is sent. */
   #switches: Promise<unknown> = Promise.resolve();
@@ -933,8 +879,7 @@ export class ChatPanelController {
       record.notSaved !== undefined ||
       record.lost ||
       // Changes that can still be put back live only in the engine.
-      record.turns.size > 0 ||
-      record.asked.size > 0 ||
+      record.changedFiles ||
       fullDraft(record) !== ''
     ) {
       return;
@@ -1110,14 +1055,6 @@ export class ChatPanelController {
       this.#models = undefined;
       this.#modelsPage = undefined;
       this.#actions?.models?.close();
-    } else if (message.type === 'discard' && typeof message.key === 'number') {
-      void this.#askDiscard(page, message.chat, message.key);
-    } else if (message.type === 'review' && typeof message.key === 'number') {
-      void this.#review(page, message.chat, message.key);
-    } else if (message.type === 'discardConfirm' && typeof message.key === 'number') {
-      void this.#confirmDiscard(page, message.chat, message.key, message.uncertain === true);
-    } else if (message.type === 'discardCancel' && typeof message.key === 'number') {
-      this.#cancelDiscard(place, message.chat, message.key);
     } else if (message.type === 'send') {
       this.#handleSend(page, message);
     } else if (message.type === 'answer') {
@@ -1152,6 +1089,10 @@ export class ChatPanelController {
       if (file !== undefined) {
         this.#actions?.openFile?.(file.root, file.path);
       }
+    } else if (message.type === 'changeLines') {
+      void this.#giveLines(page, message);
+    } else if (message.type === 'openChange') {
+      void this.#openChange(page, message);
     } else if (message.type === 'deleteChat' && typeof message.key === 'number') {
       // A chat the page asked to delete, after the person confirmed it there.
       void this.deleteChat(message.key).catch((error: unknown) => {
@@ -1303,303 +1244,6 @@ export class ChatPanelController {
   }
 
   /**
-   * The turn of a reply of the current chat whose changes can be discarded
-   * now: only while nothing else runs, no reply, no switch, no other discard.
-   */
-  #discardable(
-    page: PageState,
-    chat: unknown,
-    key: number,
-  ): { record: ChatRecord; turn: TurnRef } | undefined {
-    const record = page.place.current;
-    const turn = record.turns.get(key);
-    const note = this.#noteOf(record, key);
-    return chat !== record.key ||
-      chat !== page.key ||
-      turn === undefined ||
-      note === undefined ||
-      note.state === 'discarded' ||
-      note.final === true ||
-      record.running !== undefined ||
-      this.#switching > 0 ||
-      this.#discarding
-      ? undefined
-      : { record, turn };
-  }
-
-  /** The note of what a reply changed, as the chat holds it now. */
-  #noteOf(record: ChatRecord, key: number): ChangesNote | undefined {
-    const entry = record.entries.find((one) => one.kind === 'reply' && one.changes?.key === key);
-    return entry?.kind === 'reply' ? entry.changes : undefined;
-  }
-
-  /** Changes the note of what a reply changed, and tells the page. */
-  #renote(record: ChatRecord, key: number, make: (now: ChangesNote) => ChangesNote): void {
-    const at = record.entries.findIndex(
-      (entry) => entry.kind === 'reply' && entry.changes?.key === key,
-    );
-    const entry = record.entries[at];
-    if (entry?.kind === 'reply' && entry.changes !== undefined) {
-      const changes = make(entry.changes);
-      record.entries[at] = { ...entry, changes };
-      this.#tellChanges(record, changes);
-    }
-  }
-
-  /** Says in the note of a reply that its changes could not be put back. What was said before is kept. */
-  #discardFailed(record: ChatRecord, key: number, error: unknown): void {
-    const failed = error instanceof Error ? error.message : 'The changes could not be put back.';
-    this.#renote(record, key, (now) => {
-      const said = now.note;
-      const note =
-        said === undefined || said.endsWith(failed) ? (said ?? failed) : `${said}\n${failed}`;
-      return { ...settled(now), note };
-    });
-  }
-
-  /**
-   * The person asked to discard what a reply changed. Nothing is put back
-   * yet: the engine is asked which files it keeps of the reply, and the
-   * page shows them with the question. When the engine names no file,
-   * nothing more is asked of it, and the note says that nothing is kept.
-   */
-  async #askDiscard(page: PageState, chat: unknown, key: number): Promise<void> {
-    const found = this.#discardable(page, chat, key);
-    if (found === undefined || this.#chat.discardFiles === undefined) {
-      return;
-    }
-    const { record, turn } = found;
-    this.#discarding = true;
-    let kept: ChatUndoFilesResult;
-    try {
-      kept = await this.#chat.discardFiles(turn);
-    } catch (error) {
-      this.#discardFailed(record, key, error);
-      return;
-    } finally {
-      this.#discarding = false;
-    }
-    if (kept.files.length === 0) {
-      // Nothing to show, so nothing to say yes to, and nothing is put back.
-      record.turns.delete(key);
-      record.left.delete(key);
-      this.#renote(record, key, (now) => ({
-        ...settled(now),
-        note: 'Nothing is kept of this reply that could be put back.',
-        final: true,
-      }));
-      return;
-    }
-    const question = questionOf(kept);
-    record.asked.set(key, { kept, question });
-    this.#renote(record, key, (now) => ({ ...now, asking: question }));
-  }
-
-  /**
-   * Reviews the changes of the latest reply of the side view's chat that
-   * still has them, as its Review button does. For the extension's own tests.
-   */
-  async reviewLatest(): Promise<void> {
-    const page = this.#side.page;
-    const record = this.#side.current;
-    const key = Math.max(...record.turns.keys());
-    if (page !== undefined && Number.isFinite(key)) {
-      await this.#review(page, record.key, key);
-    }
-  }
-
-  /** Adds a line to the note of a reply's changes, unless the note ends with it already. */
-  #addNote(record: ChatRecord, key: number, line: string): void {
-    this.#renote(record, key, (now) => {
-      const said = now.note;
-      const note = said === undefined ? line : said.includes(line) ? said : `${said}\n${line}`;
-      return { ...now, note };
-    });
-  }
-
-  /**
-   * The person asked to see what a reply changed, each file before the
-   * reply beside what it is now, in the editor. The engine is asked what
-   * each file was and is; what cannot be shown is named in the note. When
-   * the engine keeps nothing of the reply any more, nothing can be
-   * reviewed or discarded, and the note says so for good.
-   */
-  async #review(page: PageState, chat: unknown, key: number): Promise<void> {
-    const found = this.#discardable(page, chat, key);
-    const backend = this.#chat;
-    const actions = this.#actions;
-    if (
-      found === undefined ||
-      backend.review === undefined ||
-      backend.turnFile === undefined ||
-      actions?.showChanges === undefined ||
-      found.record.asked.has(key) ||
-      this.#reviewing.has(found.turn)
-    ) {
-      return;
-    }
-    const { record, turn } = found;
-    let result: ChatTurnReviewResult;
-    this.#reviewing.add(turn);
-    try {
-      result = await backend.review(turn);
-    } catch (error) {
-      // A discard that ended meanwhile has said what it has to say.
-      if (record.turns.get(key) !== turn) {
-        return;
-      }
-      if (error instanceof ChatError && error.code === CoreErrorCode.NothingToUndo) {
-        record.turns.delete(key);
-        record.left.delete(key);
-        this.#renote(record, key, (now) => ({
-          ...settled(now),
-          note: 'iCode no longer keeps what this reply changed, so it cannot be shown or put back.',
-          final: true,
-        }));
-      } else {
-        this.#addNote(
-          record,
-          key,
-          error instanceof Error ? error.message : 'The changes could not be shown.',
-        );
-      }
-      return;
-    } finally {
-      this.#reviewing.delete(turn);
-    }
-    // Looked at again: a reply, a switch or a discard may have begun meanwhile.
-    if (this.#discardable(page, chat, key)?.turn !== turn) {
-      return;
-    }
-    const plan = planReview(result, (root, path) => this.#changes?.unsaved(root, path) ?? false);
-    if (plan.skipped.length > 0) {
-      this.#addNote(
-        record,
-        key,
-        `${plan.rows.length === 0 ? 'Nothing of this reply can be shown side by side' : 'Not shown'}:\n${plan.skipped.join('\n')}`,
-      );
-    }
-    if (plan.rows.length === 0) {
-      return;
-    }
-    try {
-      await actions.showChanges({
-        title: 'Changes of this message',
-        owner: reviewOwner(turn),
-        files: plan.rows.map((row) => ({
-          root: row.root,
-          path: row.path,
-          name: row.name,
-          now: row.now,
-          before:
-            row.before === undefined
-              ? undefined
-              : {
-                  size: row.before,
-                  read: () =>
-                    backend.turnFile?.(turn, result.checkpoint, row.root, row.path) ??
-                    Promise.reject(new Error('it cannot be read')),
-                },
-        })),
-        failed: (line) => {
-          // A read that fails because a later reply runs says nothing of this one.
-          if (record.running === undefined && record.turns.get(key) === turn) {
-            this.#addNote(record, key, `Not shown: ${line}`);
-          }
-        },
-      });
-    } catch {
-      this.#addNote(record, key, 'The changes could not be shown.');
-    }
-  }
-
-  /** Takes back every question about a discard that is shown in a chat. */
-  #withdrawQuestions(record: ChatRecord): void {
-    for (const key of [...record.asked.keys()]) {
-      record.asked.delete(key);
-      this.#renote(record, key, settled);
-    }
-  }
-
-  /** The person saw the files and said to put them back, with or without the uncertain ones. */
-  async #confirmDiscard(
-    page: PageState,
-    chat: unknown,
-    key: number,
-    uncertain: boolean,
-  ): Promise<void> {
-    const found = this.#discardable(page, chat, key);
-    const asked = found?.record.asked.get(key);
-    if (found === undefined || asked === undefined) {
-      return;
-    }
-    found.record.asked.delete(key);
-    // A yes to the uncertain files counts only when every one of them was named.
-    const named = asked.question.unsure.length === asked.question.unsureCount;
-    await this.#discard(found.record, key, found.turn, asked.kept, uncertain && named);
-  }
-
-  /** The person saw the files and said to leave them. */
-  #cancelDiscard(place: Place, chat: unknown, key: number): void {
-    const record = place.current;
-    if (chat === record.key && record.asked.delete(key)) {
-      this.#renote(record, key, settled);
-    }
-  }
-
-  /**
-   * Puts back the files of a reply that `kept` lists, and tells the page
-   * what became of them.
-   */
-  async #discard(
-    record: ChatRecord,
-    key: number,
-    turn: TurnRef,
-    kept: ChatUndoFilesResult,
-    uncertain: boolean,
-  ): Promise<void> {
-    if (this.#chat.discard === undefined) {
-      return;
-    }
-    // What a review shows of the reply's earlier files is read no more.
-    this.#actions?.endReviews?.(reviewOwner(turn));
-    this.#discarding = true;
-    try {
-      const undone = await this.#chat.discard(
-        turn,
-        kept,
-        (root, path) => this.#changes?.unsaved(root, path) ?? false,
-        uncertain,
-      );
-      const left = leftAfter(record.left.get(key), undone);
-      const lines = [...left.forGood, ...left.forNow.values()];
-      const over = left.forNow.size === 0;
-      if (over) {
-        record.turns.delete(key);
-        record.left.delete(key);
-      } else {
-        record.left.set(key, left);
-      }
-      this.#renote(record, key, (now) => ({
-        key,
-        files: now.files,
-        ...(lines.length === 0
-          ? { state: 'discarded' }
-          : { state: 'partly', note: lines.join('\n'), ...(over ? { final: true } : {}) }),
-      }));
-    } catch (error) {
-      this.#discardFailed(record, key, error);
-    } finally {
-      this.#discarding = false;
-    }
-  }
-
-  /** Tells the page what became of the changes of a reply, when it shows that chat. */
-  #tellChanges(record: ChatRecord, changes: ChangesNote): void {
-    this.#postFor(record, { type: 'changes', chat: record.key, changes });
-  }
-
-  /**
    * Posts a message about a chat to the page while it shows that chat, or
    * will show it once it reads the message: the page reads them in order.
    */
@@ -1642,28 +1286,6 @@ export class ChatPanelController {
       }
     }
     this.#actions?.working?.({ working: working + waiting, waiting });
-  }
-
-  /**
-   * For an engine that keeps what is needed to discard the changes of the
-   * latest reply that changed files, and of no reply before it: the notes
-   * of the earlier replies say so from now on.
-   */
-  #closeEarlierChanges(record: ChatRecord): void {
-    for (const key of record.turns.keys()) {
-      const at = record.entries.findIndex(
-        (entry) => entry.kind === 'reply' && entry.changes?.key === key,
-      );
-      const entry = record.entries[at];
-      if (entry?.kind === 'reply' && entry.changes !== undefined) {
-        const changes: ChangesNote = { ...settled(entry.changes), final: true };
-        record.entries[at] = { ...entry, changes };
-        this.#tellChanges(record, changes);
-      }
-    }
-    record.turns.clear();
-    record.left.clear();
-    record.asked.clear();
   }
 
   /** Stops the reply a chat is writing. Its waiting changes are refused first. */
@@ -1811,9 +1433,8 @@ export class ChatPanelController {
       lastUsed: this.#now(),
       lost: false,
       context: opened.context === undefined ? undefined : { kind: 'known', ...opened.context },
-      turns: new Map(),
-      left: new Map(),
-      asked: new Map(),
+      changed: new Map(),
+      changedFiles: false,
       savedId: chatId,
       ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
       ...(theirs ? { theirs: true } : {}),
@@ -1863,9 +1484,13 @@ export class ChatPanelController {
       this.#saved.delete(key);
       this.#savedKeys.delete(chatId);
       // The engine's conversation ended with its chat.
-      this.#records.delete(key);
-      if (holder !== undefined) {
-        this.#records.delete(holder.key);
+      for (const one of new Set([record, holder])) {
+        if (one !== undefined) {
+          this.#records.delete(one.key);
+          for (const { turn } of one.changed.values()) {
+            this.#actions?.endReviews?.(reviewOwner(turn));
+          }
+        }
       }
       return true;
     });
@@ -2036,9 +1661,8 @@ export class ChatPanelController {
       lastUsed: this.#now(),
       lost: false,
       context: undefined,
-      turns: new Map(),
-      left: new Map(),
-      asked: new Map(),
+      changed: new Map(),
+      changedFiles: false,
       savedId: undefined,
     };
     this.#nextKey += 1;
@@ -2216,8 +1840,6 @@ export class ChatPanelController {
       refuse('A reply is still being written. Wait for it or stop it first.');
     } else if (this.#switching > 0) {
       refuse('The chat is being switched. Send the message again in a moment.');
-    } else if (this.#discarding) {
-      refuse('Changes are being put back. Send the message again in a moment.');
     } else if (chat !== place.current.key || chat !== page.key) {
       refuse('The chat was switched before this message arrived. Send it again.');
     } else if (place.current.lost) {
@@ -2230,8 +1852,6 @@ export class ChatPanelController {
       );
     } else {
       const record = place.current;
-      // A question about a discard is not left open over a new reply.
-      this.#withdrawQuestions(record);
       // A chat is sent whole with its next message. When that goes to
       // another place than its last one did, the person is told, however
       // the chat was reached: after another key was chosen, or from the list.
@@ -2378,6 +1998,7 @@ export class ChatPanelController {
       allowed: (root) => this.#changes?.commands?.allowed(root) ?? [],
       allow: (root, allowed) => this.#changes?.commands?.allow(root, allowed),
       unasked: () => this.#mode === 'auto',
+      unsaved: (root, path) => this.#changes?.unsaved(root, path) ?? false,
       showPerson: (question, answer) => {
         // One tool request runs one command, and is asked about once.
         if (askedCommands.has(question.call) || asked.has(question.call)) {
@@ -2443,23 +2064,24 @@ export class ChatPanelController {
     /** The parts, for a reply in which a tool was asked for. */
     const steps = (): { parts?: readonly ReplyPart[] } =>
       usedTools(running.parts) ? { parts: running.parts } : {};
-    /** The note of what the reply changed in the files, kept with the turn it can be discarded by. */
+    /** The note of what the reply changed in the files. */
     const changed = (
-      turn: TurnRef | undefined,
       told: ChangedByTurn | undefined,
+      turn: TurnRef | undefined,
     ): { changes?: ChangesNote } => {
       // The engine says what the reply changed: it also knows what a command did.
-      if (told === undefined || turn === undefined) {
+      if (told === undefined) {
         return {};
       }
-      const { files } = told;
-      if (told.only === true) {
-        this.#closeEarlierChanges(record);
+      record.changedFiles = true;
+      const note = changesNote(told);
+      if (turn === undefined || this.#chat.review === undefined) {
+        return { changes: note };
       }
       const key = this.#nextChanges;
       this.#nextChanges += 1;
-      record.turns.set(key, turn);
-      return { changes: { key, files, state: 'kept' } };
+      record.changed.set(key, { turn, files: [] });
+      return { changes: { ...note, key } };
     };
     let kept: { changes?: ChangesNote } = {};
     let outcome: ChatOutcome;
@@ -2568,7 +2190,7 @@ export class ChatPanelController {
       notes = thought();
       useTiming(ended);
       outcome = { text: reply, stopReason };
-      kept = changed(ended.turn, ended.changes);
+      kept = changed(ended.changes, ended.turn);
       record.entries.push({
         kind: 'reply',
         text: reply,
@@ -2618,10 +2240,8 @@ export class ChatPanelController {
       } else {
         // What was written, thought and done before the failure stays readable.
         if (reply !== '' || notes.thinking !== undefined || usedTools(running.parts)) {
-          kept =
-            error instanceof ChatError
-              ? changed(error.turn, error.changes)
-              : changed(undefined, undefined);
+          const failed = error instanceof ChatError ? error : undefined;
+          kept = changed(failed?.changes, failed?.turn);
           record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps(), ...kept });
         }
         record.entries.push({ kind: 'error', text: message, elapsedMs });
@@ -2644,7 +2264,14 @@ export class ChatPanelController {
         record.draft = joinDraft(text, record.draft);
       }
     }
+    // Which files they are takes the engine a moment: the chat does not wait for it.
+    const list = (): void => {
+      if (kept.changes?.key !== undefined) {
+        void this.#listChanges(record, kept.changes.key);
+      }
+    };
     if (!told) {
+      list();
       return;
     }
     this.#recordOutcome(page, id, outcome);
@@ -2679,6 +2306,135 @@ export class ChatPanelController {
         ...known,
         ...kept,
       });
+    }
+    list();
+  }
+
+  /**
+   * Asks the engine which files a finished reply changed, and gives them to
+   * the note of the reply. When the engine cannot say, the note stays as it
+   * is: it names the first files all the same.
+   */
+  async #listChanges(record: ChatRecord, key: number): Promise<void> {
+    const changed = record.changed.get(key);
+    let result: ChatTurnReviewResult | undefined;
+    try {
+      result = changed && (await this.#chat.review?.(changed.turn));
+    } catch {
+      return;
+    }
+    const at = record.entries.findIndex(
+      (entry) => entry.kind === 'reply' && entry.changes?.key === key,
+    );
+    const entry = record.entries[at];
+    if (
+      changed === undefined ||
+      result === undefined ||
+      entry?.kind !== 'reply' ||
+      entry.changes === undefined
+    ) {
+      return;
+    }
+    changed.files = result.files.map(({ root, path }) => ({ root, path }));
+    const changes: ChangesNote = { ...entry.changes, ...listOf(result) };
+    record.entries[at] = { ...entry, changes };
+    this.#postFor(record, { type: 'changes', chat: record.key, changes });
+  }
+
+  /** The changes a page asks about: of a reply of the chat it shows, by the number of their note. */
+  #changedOf(page: PageState, { chat, key }: Record<string, unknown>) {
+    return typeof chat === 'number' && chat === page.key && typeof key === 'number'
+      ? this.#records.get(chat)?.changed.get(key)
+      : undefined;
+  }
+
+  /** The page asked for the lines a reply changed in one of its files. */
+  async #giveLines(page: PageState, message: Record<string, unknown>): Promise<void> {
+    const changed = this.#changedOf(page, message);
+    const { chat, key, file: index } = message;
+    const file = typeof index === 'number' ? changed?.files[index] : undefined;
+    if (changed === undefined || file === undefined || this.#chat.turnLines === undefined) {
+      return;
+    }
+    let lines: ChangedLines;
+    try {
+      lines = await this.#chat.turnLines(changed.turn, file.root, file.path);
+    } catch (error) {
+      lines = { why: error instanceof Error ? error.message : 'the lines could not be read' };
+    }
+    page.port.post({
+      type: 'changeLines',
+      chat: chat as number,
+      key: key as number,
+      file: index as number,
+      lines,
+    });
+  }
+
+  /**
+   * The page asked to see what a reply changed in the editor: one file, or
+   * all of them when it names none. Each is shown as it was before the reply
+   * beside what it is now. What cannot be shown is told with its reason.
+   */
+  async #openChange(page: PageState, message: Record<string, unknown>): Promise<void> {
+    const changed = this.#changedOf(page, message);
+    const backend = this.#chat;
+    const actions = this.#actions;
+    const { file: index } = message;
+    const one = typeof index === 'number' ? changed?.files[index] : undefined;
+    if (
+      changed === undefined ||
+      (index !== undefined && one === undefined) ||
+      backend.review === undefined ||
+      actions?.showChanges === undefined
+    ) {
+      return;
+    }
+    const { turn } = changed;
+    const say = (line: string): void => actions.say?.(line);
+    try {
+      const all = await backend.review(turn);
+      const result =
+        one === undefined
+          ? all
+          : {
+              files: all.files.filter(({ root, path }) => root === one.root && path === one.path),
+              more: 0,
+            };
+      const plan = planReview(result, (root, path) => this.#changes?.unsaved(root, path) ?? false);
+      if (plan.skipped.length > 0) {
+        say(`Not shown: ${plan.skipped.join(', ')}`);
+      }
+      if (plan.rows.length === 0) {
+        return;
+      }
+      await actions.showChanges({
+        title:
+          one === undefined
+            ? 'Changes of this message'
+            : `${plan.rows[0]?.name ?? one.path} (before the message and now)`,
+        owner: reviewOwner(turn),
+        files: plan.rows.map(({ root, path, name, before, now }) => ({
+          root,
+          path,
+          name,
+          now,
+          before:
+            before === undefined
+              ? undefined
+              : {
+                  size: before,
+                  read: () =>
+                    backend.turnFile?.(turn, root, path) ??
+                    Promise.reject(new Error('it cannot be read')),
+                },
+        })),
+        failed: (line) => {
+          say(`Not shown: ${line}`);
+        },
+      });
+    } catch (error) {
+      say(error instanceof ChatError ? error.message : 'The changes could not be shown.');
     }
   }
 

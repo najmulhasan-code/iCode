@@ -10,7 +10,7 @@ The first release.
   running while the chat goes on.
 - Ask and Auto modes. Questions about commands are asked and answered in the
   chat.
-- Review and Discard for what a reply changed.
+- Undo by saying so: in any words, for any earlier reply, whole or only some files.
 - Saved chats, and several chats at the same time.
 - Anthropic, OpenAI, providers with an API in OpenAI's format, and model servers
   on your computer.

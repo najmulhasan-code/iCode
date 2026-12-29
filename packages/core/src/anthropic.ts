@@ -39,8 +39,8 @@ import { InputWatch } from './toolInputProgress.js';
 
 export interface AnthropicModelOptions {
   readonly apiKey: string;
-  /** Model id. Defaults to `DEFAULT_ANTHROPIC_MODEL`. */
-  readonly model?: string;
+  /** Model id, as the provider names it. */
+  readonly model: string;
   /** Upper limit on the tokens of one reply. */
   readonly maxTokens?: number;
   /** Address of the API, for a proxy or a test server. */
@@ -62,8 +62,6 @@ export interface AnthropicModelOptions {
   /** Writes a line to the core's log. Never given content from a reply. */
   readonly log?: (text: string) => void;
 }
-
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
 
 /** Streaming has no response timeout to fit under, so the reply gets room. */
 const DEFAULT_MAX_TOKENS = 64_000;
@@ -260,7 +258,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
         ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
       }),
   );
-  const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
+  const { model } = options;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
   const log = options.log ?? (() => undefined);

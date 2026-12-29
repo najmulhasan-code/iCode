@@ -60,10 +60,7 @@ describe('isListModelsResult', () => {
 
   it.each([
     ['no models', { models: [] }],
-    [
-      'ids, a name, a default and more',
-      { models: [{ id: 'a', name: 'A' }, { id: 'b' }], default: 'a', more: true },
-    ],
+    ['ids, a name and more', { models: [{ id: 'a', name: 'A' }, { id: 'b' }], more: true }],
     ['the most models', { models: most }],
     ['the longest id', { models: [{ id: 'x'.repeat(MAX_MODEL_TEXT) }] }],
   ])('accepts %s', (_name, value) => {
@@ -80,7 +77,6 @@ describe('isListModelsResult', () => {
     ['an id that is too long', { models: [{ id: 'x'.repeat(MAX_MODEL_TEXT + 1) }] }],
     ['an empty name', { models: [{ id: 'a', name: '' }] }],
     ['a name that is too long', { models: [{ id: 'a', name: 'x'.repeat(MAX_MODEL_TEXT + 1) }] }],
-    ['an empty default', { models: [], default: '' }],
     ['more that is not true', { models: [], more: false }],
   ])('rejects %s', (_name, value) => {
     expect(isListModelsResult(value)).toBe(false);

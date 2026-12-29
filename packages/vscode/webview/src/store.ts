@@ -5,6 +5,7 @@ import {
   type Effort,
   type EffortChoices,
   type ChangeMode,
+  type ChangedLines,
   type ChangesNote,
   type ChatEntry,
   type ChatListItem,
@@ -14,7 +15,8 @@ import {
   type ModelAccess,
   type ModelsNote,
   type OldKeyPlace,
-  isDiscardQuestion,
+  isChangedLines,
+  isChangesNote,
   isKeysNote,
   isModelsNote,
   type PanelMessage,
@@ -100,6 +102,11 @@ export interface ChatState {
   readonly keysOpen: boolean;
   /** Whether the form for a new key stands where the list of keys does. */
   readonly keyForm: boolean;
+  /**
+   * The changed lines the page asked for, by `linesKey`: null while they are
+   * asked for. They go when another chat is shown.
+   */
+  readonly changedLines: Readonly<Record<string, ChangedLines | null>>;
   /** Grows each time the composer should take the cursor. */
   readonly focusComposer: number;
   /** The page is a chat tab, which shows its own buttons for a new chat and the chat list. */
@@ -118,6 +125,9 @@ export interface ChatState {
    */
   readonly toReport: readonly Outcome[];
 }
+
+/** The name the changed lines of one file are kept under: the key of the note, and the file's place in its list. */
+export const linesKey = (key: number, file: number): string => `${String(key)}:${String(file)}`;
 
 /** A request whose outcome is drawn by the entry at `index`. */
 export interface Outcome {
@@ -145,6 +155,7 @@ const INITIAL: ChatState = {
   keys: null,
   keysOpen: false,
   keyForm: false,
+  changedLines: {},
   focusComposer: 0,
   inTab: false,
   replyEnded: 0,
@@ -371,6 +382,32 @@ export class ChatStore {
       case 'chatState':
         this.#noteChatState(data.key, data.state);
         return;
+      case 'changes':
+        if (data.chat === this.#state.chatKey && isChangesNote(data.changes)) {
+          const { changes } = data;
+          this.#set({
+            entries: this.#state.entries.map((entry) =>
+              entry.kind === 'reply' &&
+              entry.changes?.key !== undefined &&
+              entry.changes.key === changes.key
+                ? { ...entry, changes }
+                : entry,
+            ),
+          });
+        }
+        return;
+      case 'changeLines': {
+        const at = linesKey(data.key, data.file);
+        // Only what was asked for since this chat is shown.
+        if (
+          data.chat === this.#state.chatKey &&
+          at in this.#state.changedLines &&
+          isChangedLines(data.lines)
+        ) {
+          this.#set({ changedLines: { ...this.#state.changedLines, [at]: data.lines } });
+        }
+        return;
+      }
       case 'inTab':
         this.#set({ inTab: true });
         return;
@@ -453,9 +490,6 @@ export class ChatStore {
           this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }
         return;
-      case 'changes':
-        this.#noteChanges(data);
-        return;
       case 'text':
       case 'end':
       case 'error':
@@ -529,59 +563,6 @@ export class ChatStore {
   /** The person stopped a chat from its row in the list. */
   stopChat(key: number): void {
     this.#post({ type: 'stopChat', key });
-  }
-
-  /** The person asked to see what a reply changed, each file before beside now, in the editor. */
-  review(key: number): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'review', chat: chatKey, key });
-    }
-  }
-
-  /** The person asked to discard what a reply changed in the files. They are shown the files first. */
-  discard(key: number): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'discard', chat: chatKey, key });
-    }
-  }
-
-  /**
-   * The person saw the files and said to put them back. With `uncertain`,
-   * also those that changed while a command ran.
-   */
-  confirmDiscard(key: number, uncertain: boolean): void {
-    const { chatKey, pending } = this.#state;
-    if (chatKey !== null && pending === null) {
-      this.#post({ type: 'discardConfirm', chat: chatKey, key, uncertain });
-    }
-  }
-
-  /** The person saw the files and said to leave them. */
-  cancelDiscard(key: number): void {
-    const { chatKey } = this.#state;
-    if (chatKey !== null) {
-      this.#post({ type: 'discardCancel', chat: chatKey, key });
-    }
-  }
-
-  /** What became of the changes of a reply, as the extension says. */
-  #noteChanges(data: Extract<PanelMessage, { type: 'changes' }>): void {
-    if (
-      data.chat !== this.#state.chatKey ||
-      typeof data.changes.key !== 'number' ||
-      (data.changes.asking !== undefined && !isDiscardQuestion(data.changes.asking))
-    ) {
-      return;
-    }
-    this.#set({
-      entries: this.#state.entries.map((entry) =>
-        entry.kind === 'reply' && entry.changes?.key === data.changes.key
-          ? { ...entry, changes: data.changes }
-          : entry,
-      ),
-    });
   }
 
   /** The person asked for their saved keys. The list opens above the message box. */
@@ -786,6 +767,31 @@ export class ChatStore {
     this.#post({ type: 'openFile', path });
   }
 
+  /**
+   * Asks for the lines a reply changed in one file, by the key of its note
+   * and the file's place in the list. They arrive in `changedLines`. Lines
+   * that are there, or are asked for already, are not asked for again.
+   */
+  askLines(key: number, file: number): void {
+    const at = linesKey(key, file);
+    const known = this.#state.changedLines[at];
+    if (known !== undefined && (known === null || !('why' in known))) {
+      return;
+    }
+    this.#set({ changedLines: { ...this.#state.changedLines, [at]: null } });
+    this.#post({ type: 'changeLines', chat: this.#state.chatKey, key, file });
+  }
+
+  /** Asks the extension to show what a reply changed in the editor: one file, or all when none is named. */
+  openChange(key: number, file?: number): void {
+    this.#post({
+      type: 'openChange',
+      chat: this.#state.chatKey,
+      key,
+      ...(file === undefined ? {} : { file }),
+    });
+  }
+
   /** Asks the extension to open a link. The extension checks it again. */
   openLink(url: string): void {
     this.#post({ type: 'openLink', url });
@@ -889,8 +895,9 @@ export class ChatStore {
     // Without them no tool was used: a request that was only ever written is not kept.
     const text =
       data.parts === undefined ? textOf(withoutDrafts(pending.parts)) : textOf(data.parts);
-    const changed: { changes?: ChangesNote } =
-      data.changes === undefined ? {} : { changes: data.changes };
+    const changed: { changes?: ChangesNote } = isChangesNote(data.changes)
+      ? { changes: data.changes }
+      : {};
     // The extension's own record of the thinking, with every block ended.
     const thought: { thinking?: readonly ThinkingNote[] } =
       data.thinking === undefined ? {} : { thinking: data.thinking };
@@ -998,6 +1005,7 @@ export class ChatStore {
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
       pending: this.#runningOf(data.running),
+      changedLines: {},
       focusComposer: this.#state.focusComposer + 1,
     });
   }

@@ -29,6 +29,7 @@ import {
   fileName,
   isFileStep,
   isLook,
+  putBack,
   readCount,
   shortPath,
   stateOf,
@@ -769,6 +770,60 @@ function CommandBox({
   );
 }
 
+// ------------------------------------------------------- going back to before
+
+/**
+ * Files put back to what they held before a reply. While the person is asked
+ * they are all named, each on a line of its own, since that is what a yes is
+ * about.
+ */
+function UndoBox({
+  note,
+  state,
+  actions,
+}: {
+  note: ToolNote;
+  state: StepState;
+  actions: BoxActions;
+}): ReactNode {
+  // The first line says to where, and the others are the files.
+  const [to = '', ...files] = note.command?.command.split('\n') ?? [];
+  const words = verbOf(note, state);
+  if (files.length === 0) {
+    return (
+      <div className={`box ${state === 'failed' ? '' : 'quiet'}`}>
+        <Head
+          verb={words}
+          tone={putBack(note) ? 'file' : toneOf(state, 'look')}
+        />
+        <Why note={note} state={state} />
+      </div>
+    );
+  }
+  return (
+    <div className="box">
+      <Head verb={words} tone={toneOf(state, 'file')} />
+      <Why note={note} state={state} />
+      {(state === 'asked' || state === 'reading') && (
+        <div className="box-count">
+          <Pieces pieces={linePieces(to)} />
+        </div>
+      )}
+      <div role="group" aria-label="Files" dir="ltr">
+        {state === 'asked' || state === 'reading' ? (
+          files.map((file, at) => (
+            <div key={at} className="whole-path">
+              <Pieces pieces={linePieces(file)} />
+            </div>
+          ))
+        ) : (
+          <PathRows rows={files.map((path) => ({ path, count: '' }))} actions={actions} />
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------ any other tool
 
 /** A tool without a box of its own: its name, what went in and what came out. */
@@ -821,6 +876,9 @@ export const StepBox = memo(function StepBox({
   const state = stateOf(note, live);
   if (note.name === 'run_command') {
     return <CommandBox note={note} state={state} fact={fact} actions={actions} />;
+  }
+  if (note.name === 'undo_changes') {
+    return <UndoBox note={note} state={state} actions={actions} />;
   }
   if (note.change !== undefined && (state === 'asked' || state === 'reading')) {
     return <AskedChange note={note} state={state} actions={actions} />;

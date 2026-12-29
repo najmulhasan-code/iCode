@@ -117,6 +117,20 @@ export function startsThings(names: readonly string[]): boolean {
   );
 }
 
+/**
+ * Whether a path is guarded: under any name it has, from any folder of the
+ * workspace it is in, and with the names of the folder itself.
+ */
+function guardedIn(folders: readonly string[], views: readonly (readonly string[])[]): boolean {
+  const roots = folders.map((root) => root.split(/[\\/]/).filter((name) => name !== ''));
+  return (
+    views.some(
+      (view) =>
+        startsThings(view) || roots.some((root) => startsThings([...root.slice(-1), ...view])),
+    ) || roots.some((root) => startsThings([...root, '']))
+  );
+}
+
 /** Why a path is not used. Written for the model to read and act on. */
 export interface Refused {
   readonly refused: string;
@@ -421,14 +435,26 @@ export class Workspace {
     // Judged under every name the path has, and with the names of the
     // folder of the workspace itself: a folder that is opened as the
     // workspace keeps what it is.
-    const roots = [inside.root, folder].map((root) =>
-      root.split(/[\\/]/).filter((name) => name !== ''),
-    );
-    const guarded =
-      views.some(
-        (view) =>
-          startsThings(view) || roots.some((root) => startsThings([...root.slice(-1), ...view])),
-      ) || roots.some((root) => startsThings([...root, '']));
+    const guarded = guardedIn([inside.root, folder], views);
     return { real, relative: names.join('/'), exists, root: inside.root, folder, guarded };
+  }
+
+  /**
+   * Whether a file of the workspace is guarded, by the rule of `locate`. For
+   * a file that was changed before: it and its folder may be gone now.
+   *
+   * @param folder A folder of the workspace, as it was given.
+   * @param relative The path from there, with forward slashes.
+   */
+  guards(folder: string, relative: string): boolean {
+    const at = this.#given.indexOf(folder);
+    const written = this.#path.resolve(folder, relative);
+    const views = [
+      relative.split('/'),
+      ...this.#within(this.#given, written).map((found) =>
+        found.relative.split(this.#path.sep).filter((name) => name !== ''),
+      ),
+    ];
+    return guardedIn([this.#roots[at] ?? folder, folder], views);
   }
 }

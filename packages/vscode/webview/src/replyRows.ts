@@ -1,5 +1,5 @@
 import type { ChatEntry, ReplyPart, ToolNote } from '../../src/panelProtocol';
-import { aboutOf, endedWell, endedWords, isFileStep, isLook, stateOf } from './toolWords';
+import { aboutOf, endedWell, endedWords, isFileStep, isLook, putBack, stateOf } from './toolWords';
 
 /** A tool request of a reply. */
 export type Step = Extract<ReplyPart, { kind: 'tool' }>;
@@ -161,6 +161,10 @@ function lineOfStep(step: Step, live: boolean, fact: BackgroundFact | undefined)
   }
   if (state === 'not' || state === 'stopped') {
     return 'tool';
+  }
+  if (step.name === 'undo_changes') {
+    // It either put files back, which changes them, or looked at what could be.
+    return state !== 'done' ? 'tool' : putBack(step) ? 'file' : 'look';
   }
   if (isLook(step)) {
     return 'look';

@@ -1158,7 +1158,7 @@ describe('the model, chosen above the message box', () => {
       state: 'ready',
       items: [
         { id: 'model-c', name: 'Model C' },
-        { id: 'model-b', name: 'Model B', inUse: true, standard: true },
+        { id: 'model-b', name: 'Model B', inUse: true },
         { id: 'model-a' },
       ],
     },
@@ -1187,7 +1187,7 @@ describe('the model, chosen above the message box', () => {
 
     store.receive(READY);
     await expect.element(row(/Model B/)).toHaveAttribute('aria-selected', 'true');
-    await expect.element(page.getByText('model-b, default')).toBeVisible();
+    await expect.element(page.getByText('model-b')).toBeVisible();
     // The tick is a picture. The words say the same to who cannot see it.
     await expect.element(row(/Model B.*in use/)).toBeVisible();
   });
@@ -1944,6 +1944,24 @@ describe('a question about a command', () => {
     await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
   });
 
+  it('shows the files when what is asked is to put them back', async () => {
+    const { ask, store } = await open();
+    const id = await ask('undo that');
+    store.receive({
+      type: 'tool',
+      id,
+      ...allowable,
+      name: 'undo_changes',
+      command: 'Put back to before reply 1:\nsrc/a.ts',
+      question: 'Your own edit would be lost. Go on?',
+    });
+
+    await expect.element(page.getByRole('group', { name: 'Files' })).toBeVisible();
+    // Each file stands on a line of its own.
+    await expect.element(page.getByText('src/a.ts', { exact: true })).toBeVisible();
+    expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(0);
+  });
+
   it('is answered by the message the person sends while it waits, which is shown as theirs', async () => {
     const { ask, store, posted, sends, box } = await open();
     const id = await ask('Run the tests');
@@ -2169,19 +2187,12 @@ describe('a question about a change', () => {
 });
 
 describe('the changes of a reply', () => {
-  it('can be reviewed beside Discard, but not while another reply is written', async () => {
-    const { posted, exchange, ask } = await open();
-    await exchange('change it', { changes: { key: 1, files: 2, state: 'kept' } });
-    const review = page.getByRole('button', { name: /^Review/ });
-    await expect.element(review).toBeVisible();
-    await expect
-      .element(page.getByRole('button', { name: /^Discard these changes/ }))
-      .toBeVisible();
+  it('are one quiet line with the names, and nothing to press', async () => {
+    const { exchange } = await open();
+    const buttons = () => page.getByRole('button', { name: /Review|Discard|Undo/i }).elements();
+    await exchange('change it', { changes: { files: 5, named: ['src/a.ts', 'b.css'] } });
 
-    await review.click();
-    expect(posted.at(-1)).toEqual({ type: 'review', chat: 1, key: 1 });
-
-    await ask('more');
-    await expect.element(review).not.toBeInTheDocument();
+    await expect.element(page.getByText('Changed src/a.ts, b.css and 3 more')).toBeVisible();
+    expect(buttons()).toHaveLength(0);
   });
 });

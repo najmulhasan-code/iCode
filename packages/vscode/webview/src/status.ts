@@ -39,7 +39,9 @@ function statusOfStep(step: Step, command: string | undefined): Status {
   }
   // What only looks begins the moment it is written.
   const now = state === 'soon' && isLook(step) ? 'going' : state;
-  const target = step.command?.command ?? command ?? aboutOf(step);
+  // The command of a request to put files back is a list of them, which its box shows.
+  const target =
+    (step.name === 'undo_changes' ? undefined : step.command?.command) ?? command ?? aboutOf(step);
   const named = step.name === 'read_file' || isFileStep(step) ? fileName(target) : short(target);
   const what = VERB_ALONE.has(step.name) ? named : `${step.name} ${named}`;
   return {
@@ -60,6 +62,7 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'run_command',
   'command_output',
   'stop_command',
+  'undo_changes',
 ]);
 
 /** What goes on in a reply that is being written. */

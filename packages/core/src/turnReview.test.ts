@@ -2,7 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { isText, nowAt } from './turnReview.js';
+import {
+  type KeptSide,
+  type KeptSides,
+  changeOf,
+  changedLinesOf,
+  countOf,
+  isText,
+  nowAt,
+} from './turnReview.js';
 
 const base = mkdtempSync(join(tmpdir(), 'icode-review-'));
 afterAll(() => {
@@ -64,5 +72,60 @@ describe('what is at a path now', () => {
       state: 'unsafe',
       why: 'it is not a plain file',
     });
+  });
+});
+
+describe('the lines a turn changed in a file', () => {
+  const text = (content: string | Uint8Array): KeptSide => ({
+    state: 'file',
+    bytes: Buffer.from(content),
+  });
+  const file = (before: KeptSide, after: KeptSide): KeptSides => ({
+    folder: '/work',
+    path: 'a.ts',
+    before,
+    after,
+  });
+  const absent: KeptSide = { state: 'absent' };
+
+  it('are counted, and each is given with its number', () => {
+    const edited = file(text('one\ntwo\n'), text('one\nTWO\nthree\n'));
+    expect(changeOf(edited)).toBe('edited');
+    expect(countOf(edited)).toEqual({ added: 2, removed: 1 });
+    expect(changedLinesOf(edited)).toEqual({
+      added: 2,
+      removed: 1,
+      parts: [
+        [
+          { kind: 'context', number: 1, text: 'one' },
+          { kind: 'removed', number: 2, text: 'two' },
+          { kind: 'added', number: 2, text: 'TWO' },
+          { kind: 'added', number: 3, text: 'three' },
+        ],
+      ],
+    });
+  });
+
+  it('are all of a new file, and all of a deleted one', () => {
+    const [made, gone] = [file(absent, text('one\ntwo\n')), file(text('one\n'), absent)];
+    expect([changeOf(made), countOf(made)]).toEqual(['new', { added: 2, removed: 0 }]);
+    expect([changeOf(gone), countOf(gone)]).toEqual(['deleted', { added: 0, removed: 1 }]);
+  });
+
+  it('are read in UTF-16 when the file says it is that', () => {
+    const utf16 = (content: string) => Buffer.from(`\ufeff${content}`, 'utf16le');
+    expect(countOf(file(text(utf16('one\n')), text(utf16('one\ntwo\n'))))).toEqual({
+      added: 1,
+      removed: 0,
+    });
+  });
+
+  it('are not given for what is no text or is not kept, with the reason', () => {
+    const picture = file(text('one\n'), text(Buffer.from([0x89, 0, 0x47])));
+    expect(countOf(picture)).toBeUndefined();
+    expect(changedLinesOf(picture)).toEqual({ why: 'it is not text' });
+    const lost = file({ state: 'unavailable', why: 'not kept' }, text('one\n'));
+    expect(changeOf(lost)).toBe('edited');
+    expect(changedLinesOf(lost)).toEqual({ why: 'not kept' });
   });
 });
