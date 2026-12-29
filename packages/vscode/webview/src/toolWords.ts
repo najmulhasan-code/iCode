@@ -161,7 +161,7 @@ function undoWords(note: ToolNote, state: StepState): string {
 
 /** Whether a request to go back to earlier changes put files back, and did not only list them. */
 export function putBack(note: ToolNote): boolean {
-  return note.name === 'undo_changes' && / put back$/.test(note.summary ?? '');
+  return note.name === 'undo_changes' && (note.summary ?? '').endsWith(" put back");
 }
 
 /** The verb of a request as it stands. */

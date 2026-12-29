@@ -1205,6 +1205,12 @@ button.changed-row:hover {
   color: var(--talk-ink-3);
 }
 
+.conversation .changed-why .more {
+  color: var(--talk-ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* A file the person says yes or no to is named whole. */
 .whole-path {
   overflow-wrap: anywhere;

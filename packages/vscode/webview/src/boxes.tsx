@@ -206,11 +206,11 @@ export const QUIET_AFTER_MS = 900;
 
 /**
  * Whether a look is over for the person as well: a moment after it ended.
- * One that was over before it was first drawn, as in a chat opened again,
- * is quiet at once.
+ * One of a reply that has ended, as in a chat opened again, is quiet at once.
  */
-function useQuiet(going: boolean): boolean {
-  const [quiet, setQuiet] = useState(!going);
+function useQuiet(going: boolean, live: boolean): boolean {
+  // Many a look is over before it is first drawn, and is shown all the same.
+  const [quiet, setQuiet] = useState(!live);
   useEffect(() => {
     if (going) {
       setQuiet(false);
@@ -229,14 +229,16 @@ function useQuiet(going: boolean): boolean {
 /** A box that is there while something is looked at, and one quiet line that keeps its names after. */
 function LookBox({
   going,
+  live,
   head,
   children,
 }: {
   going: boolean;
+  live: boolean;
   head: (quiet: boolean) => ReactNode;
   children: ReactNode;
 }): ReactNode {
-  const quiet = useQuiet(going);
+  const quiet = useQuiet(going, live);
   return (
     <div className={`box look ${quiet ? 'quiet' : ''}`}>
       {head(quiet)}
@@ -262,6 +264,7 @@ export const Reads = memo(function Reads({
   return (
     <LookBox
       going={going}
+      live={live}
       head={(quiet) => (
         <Head verb="Read" tone="look">
           {quiet
@@ -287,11 +290,13 @@ export const Reads = memo(function Reads({
 function Look({
   note,
   state,
+  live,
   fact,
   actions,
 }: {
   note: ToolNote;
   state: StepState;
+  live: boolean;
   fact: BackgroundFact | undefined;
   actions: BoxActions;
 }): ReactNode {
@@ -301,6 +306,7 @@ function Look({
   return (
     <LookBox
       going={state === 'going' || state === 'soon'}
+      live={live}
       head={() => (
         <Head
           verb={verbOf(note, state === 'soon' ? 'going' : state)}
@@ -792,10 +798,7 @@ function UndoBox({
   if (files.length === 0) {
     return (
       <div className={`box ${state === 'failed' ? '' : 'quiet'}`}>
-        <Head
-          verb={words}
-          tone={putBack(note) ? 'file' : toneOf(state, 'look')}
-        />
+        <Head verb={words} tone={putBack(note) ? 'file' : toneOf(state, 'look')} />
         <Why note={note} state={state} />
       </div>
     );
@@ -885,7 +888,7 @@ export const StepBox = memo(function StepBox({
   }
   if (isLook(note)) {
     return state === 'going' || state === 'soon' || state === 'done' ? (
-      <Look note={note} state={state} fact={fact} actions={actions} />
+      <Look note={note} state={state} live={live} fact={fact} actions={actions} />
     ) : (
       <NotDone note={note} state={state} actions={actions} />
     );

@@ -289,7 +289,7 @@ describe('the chat page', () => {
 
     expect(page.state().pending).toBeNull();
     expect(page.state().entries).toEqual([
-      { kind: 'user', text: 'hello' },
+      { kind: 'user', text: 'hello', at: expect.any(Number) as number },
       { kind: 'reply', text: '**Hi** there', stopReason: 'max_tokens' },
     ]);
     // What was displayed is reported by the view, once it has drawn the reply.
@@ -370,7 +370,7 @@ describe('the chat page', () => {
     page.store.receive({ type: 'error', id, message: 'The provider could not be reached.' });
 
     expect(page.state().entries).toEqual([
-      { kind: 'user', text: 'hello' },
+      { kind: 'user', text: 'hello', at: expect.any(Number) as number },
       { kind: 'reply', text: 'Half' },
       { kind: 'error', text: 'The provider could not be reached.' },
     ]);
@@ -457,16 +457,18 @@ describe('the chat page', () => {
     expect(page.state().rules).toBeNull();
   });
 
-  it('asks the extension to stop and to open a link', () => {
+  it('asks the extension to stop, and to open a link or a file', () => {
     const page = open();
     page.show(3);
     page.posted.length = 0;
     page.store.stop();
     page.store.openLink('https://example.com/');
+    page.store.openFile('src/a.ts');
 
     expect(page.posted).toEqual([
       { type: 'cancel', chat: 3 },
       { type: 'openLink', url: 'https://example.com/' },
+      { type: 'openFile', path: 'src/a.ts' },
     ]);
   });
 

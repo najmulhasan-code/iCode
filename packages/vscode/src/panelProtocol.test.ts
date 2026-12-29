@@ -154,6 +154,14 @@ describe('the parts of a reply', () => {
     expect(withoutDrafts(whole)).toBe(whole);
   });
 
+  it('name what a request works on in full once it starts, whatever was told while it was written', () => {
+    const run = { call: 0, name: 'run_command' } as const;
+    const written = withTool([], { ...run, step: 'writing', target: 'npm te' });
+    expect(withTool(written, { ...run, step: 'start', target: 'npm test' })).toEqual([
+      { kind: 'tool', ...run, target: 'npm test' },
+    ]);
+  });
+
   it('take a request once: a second start and an end after the end change nothing', () => {
     const started = withTool([], start);
 

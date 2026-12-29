@@ -645,6 +645,10 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     const written: ReplyPart = { ...known };
     delete (written as { lines?: number }).lines;
     delete (written as { draft?: string }).draft;
+    if (step.step === 'start' && step.target !== undefined) {
+      // What was told while it was written can be a part of what it works on.
+      delete (written as { target?: string }).target;
+    }
     return withTool(
       parts.map((part) => (part === known ? written : part)),
       step,
@@ -734,9 +738,8 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, ...target }];
     }
-    // What it works on is known in full only now: what was told while it was
-    // written can be a part of it.
-    if (known.kind !== 'tool' || known.state !== undefined) {
+    // A request known only by its change so far learns what it works on.
+    if (known.kind !== 'tool' || known.state !== undefined || known.target !== undefined) {
       return parts;
     }
     return parts.map((part) => (part === known ? { ...known, ...target } : part));

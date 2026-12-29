@@ -10,8 +10,9 @@ import { fileName } from './toolWords';
 const LINES_IN_PLACE = 20;
 
 /**
- * What a reply changed in the files, at its end: each file with the lines
- * put in and taken away. A click shows the lines.
+ * The files that changed while a reply was written, at its end: each with the
+ * lines put in and taken away. A click shows the lines. The person may have
+ * saved some of them in that time, so the box does not say whose they are.
  */
 export function ChangedFiles({
   changes,
@@ -31,7 +32,8 @@ export function ChangedFiles({
     <div className="box changed">
       <div className="box-head">
         <span className="box-title">
-          <span className="verb file">What I changed</span>
+          <span className="verb file">Changed</span>{' '}
+          {files === 1 ? '1 file' : `${String(files)} files`}
         </span>
       </div>
       {list === undefined
@@ -159,9 +161,14 @@ function ChangedRow({
                 ))}
               </div>
               {lines.cut === true && (
-                <button type="button" className="more changed-why" onClick={onOpen}>
-                  the rest is in the editor
-                </button>
+                <p className="changed-why">
+                  {lines.parts.some((part) => part.length > 0)
+                    ? 'There is more than fits here. '
+                    : 'The changed lines are too long to show here. '}
+                  <button type="button" className="more" onClick={onOpen}>
+                    Open in the editor
+                  </button>
+                </p>
               )}
             </div>
           )}

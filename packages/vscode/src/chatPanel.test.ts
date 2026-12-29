@@ -364,6 +364,9 @@ async function setup(mode: ChangeMode = 'ask') {
       openFile: (root, path) => {
         opened.push(`${root}|${path}`);
       },
+      openNamed: (path) => {
+        opened.push(path);
+      },
       say: (message) => {
         said.push(message);
       },
@@ -1167,7 +1170,7 @@ describe('a new chat', () => {
     ]);
     await controller.open(first);
     expect(port.shows.at(-1)?.entries).toEqual([
-      { kind: 'user', text: 'hello' },
+      { kind: 'user', text: 'hello', at: 1_000_000 },
       { kind: 'reply', text: 'later', stopReason: 'end', elapsedMs: 0 },
     ]);
   });
@@ -1279,7 +1282,7 @@ describe('the chat list', () => {
     expect(port.shows.at(-1)).toMatchObject({
       key: first,
       entries: [
-        { kind: 'user', text: 'the word is apple' },
+        { kind: 'user', text: 'the word is apple', at: 1_000_000 },
         { kind: 'reply', text: 'Noted.', stopReason: 'end' },
       ],
       draft: 'draft of the first',
@@ -1454,7 +1457,7 @@ describe("a chat that iCode's engine has lost", () => {
     controller.attach(second);
     await settle();
     expect(second.shows[0]?.entries).toEqual([
-      { kind: 'user', text: 'topic A' },
+      { kind: 'user', text: 'topic A', at: 1_000_000 },
       { kind: 'reply', text: 'ok', stopReason: 'end', elapsedMs: 0 },
       { kind: 'error', text: new ConversationLostError().message },
     ]);
@@ -1691,6 +1694,10 @@ describe('the chat list in the panel', () => {
     controller.handle(port, { type: 'openRules', index: 3 });
     controller.handle(port, { type: 'openRules', index: '0' });
     expect(opened).toEqual(['/work/web|AGENTS.md', '/work/app|lib/AGENTS.md']);
+    // A file named in the chat is given as it was named: only the extension knows the folders.
+    controller.handle(port, { type: 'openFile', path: 'src/a.ts' });
+    controller.handle(port, { type: 'openFile', path: 5 });
+    expect(opened.splice(2)).toEqual(['src/a.ts']);
     // That they changed is said with the answer that told it, and no longer after.
     saved.rules.set('c1', { files: [file('/work/app')] });
     await exchange(context, 2, 'topic B');
@@ -3314,7 +3321,7 @@ describe('several chats at once', () => {
     await settle();
     await controller.open(a);
     expect(port.shows.at(-1)?.entries).toEqual([
-      { kind: 'user', text: 'topic A' },
+      { kind: 'user', text: 'topic A', at: 1_000_000 },
       { kind: 'reply', text: 'for A', stopReason: 'end', elapsedMs: 0 },
     ]);
     // Chat B goes on while chat A is shown, and is shown running when opened again.
@@ -3494,7 +3501,7 @@ describe('chats in tabs', () => {
     expect(cancels()).toBe(0);
     expect(await controller.open(a)).toBe('opened');
     expect(port.shows.at(-1)?.entries).toEqual([
-      { kind: 'user', text: 'topic A' },
+      { kind: 'user', text: 'topic A', at: 1_000_000 },
       { kind: 'reply', text: 'first second', stopReason: 'end', elapsedMs: 0 },
     ]);
     // A message from the closed tab changes nothing.

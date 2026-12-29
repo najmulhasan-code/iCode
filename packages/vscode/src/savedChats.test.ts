@@ -16,7 +16,7 @@ describe('a saved chat as the panel draws it', () => {
           stopReason: 'end',
           elapsedMs: 900,
         },
-        { kind: 'user', text: 'Again' },
+        { kind: 'user', text: 'Again', at: 1_700_000_000_000 },
         { kind: 'notice', notice: 'interrupted' },
         { kind: 'notice', notice: 'not-saved', why: 'full' },
       ]),
@@ -33,7 +33,7 @@ describe('a saved chat as the panel draws it', () => {
           { kind: 'text', text: 'Fixed.' },
         ],
       },
-      { kind: 'user', text: 'Again' },
+      { kind: 'user', text: 'Again', at: 1_700_000_000_000 },
       { kind: 'notice', text: 'This reply broke off before it ended, as when the editor closes.' },
       {
         kind: 'notice',
