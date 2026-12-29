@@ -1,4 +1,4 @@
-import type { ProposedCommand } from '@icode/protocol';
+import type { ProposedCommand, TurnFile } from '@icode/protocol';
 import type { CommandAnswer } from './panelProtocol';
 
 /** A command the engine wants to run, as it asks the client about it. */
@@ -23,7 +23,13 @@ export interface CommandQuestion {
  * accepted here, also not by a plain yes: the engine has the person's words
  * read, and runs the command only when they clearly agree to it.
  */
-export type CommandDecision = 'accept' | 'refuse' | 'read' | { readonly said: string };
+export type CommandDecision =
+  | 'accept'
+  | 'refuse'
+  | 'read'
+  | { readonly said: string }
+  /** Of the files that would be put back, those with changes that are not saved. */
+  | { readonly unsaved: readonly TurnFile[] };
 
 /** One plain command the person allowed, as its words. */
 export type AllowedCommand = readonly string[];
@@ -121,6 +127,8 @@ export interface CommandDecisionDependencies {
   readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
   /** Whether the person lets work go on unasked, as they have it set now. */
   readonly unasked: () => boolean;
+  /** Whether a file is open in the editor with changes that are not saved. */
+  readonly unsaved: (root: string, path: string) => boolean;
   /**
    * Asks the person about a command. `answer` is called with what they
    * said: `{ typed }` with the message they wrote, which goes to the engine
@@ -157,10 +165,17 @@ export class TurnCommandDecisions {
 
   /** What the engine is answered about a command. */
   async decide(question: CommandQuestion): Promise<CommandDecision> {
-    const { allowed, allow, unasked } = this.#dependencies;
-    const { root } = question.command;
+    const { allowed, allow, unasked, unsaved } = this.#dependencies;
+    const { root, restores } = question.command;
     if (this.#ended) {
       return 'refuse';
+    }
+    /** Of the files that would be put back, those the editor would go on showing unsaved over it. */
+    const notSaved = (): readonly TurnFile[] =>
+      restores?.filter((file) => unsaved(file.root, file.path)) ?? [];
+    const open = notSaved();
+    if (open.length > 0) {
+      return { unsaved: open };
     }
     if (onTheList(question, allowed(root)) || (ordinaryWork(question) && unasked())) {
       return 'accept';
@@ -189,6 +204,11 @@ export class TurnCommandDecisions {
     }
     if (this.#hasEnded() || said === 'refuse') {
       return 'refuse';
+    }
+    // Looked at again: the person may have typed into a file while they were asked.
+    const now = notSaved();
+    if (now.length > 0) {
+      return { unsaved: now };
     }
     if (typeof said === 'object') {
       return said;

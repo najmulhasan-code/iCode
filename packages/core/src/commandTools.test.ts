@@ -74,6 +74,27 @@ describe('the tool that runs a command', () => {
     expect(runs).toEqual([]);
   });
 
+  it('is not begun when something came up while its snapshot was taken', async () => {
+    const runs: CommandRun[] = [];
+    let mayBegin = true;
+    const made = runCommandTool(WORK, {
+      shell: 'posix',
+      run: (run) => {
+        runs.push(run);
+        return Promise.resolve(EXITED);
+      },
+      around: async (run) => {
+        mayBegin = false;
+        await Promise.resolve();
+        return run();
+      },
+    });
+    const asked = await proposal(made, { command: 'npm test' });
+
+    await expect(asked.apply(undefined, undefined, () => mayBegin)).rejects.toThrow('not begun');
+    expect(runs).toEqual([]);
+  });
+
   it('carries what the model says to the person, on one line of a bounded length', async () => {
     const { made } = tool();
     const ask = async (question: string) =>
@@ -595,6 +616,7 @@ describe('the tools of a workspace', () => {
       'read_file',
       'edit_file',
       'create_file',
+      'undo_changes',
       'run_command',
       'command_output',
       'stop_command',
@@ -1053,6 +1075,46 @@ describe('a command that waits for the person', () => {
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
     expect(steps.map((one) => one.step).slice(-3)).toEqual(['start', 'start', 'end']);
+    client.say(7, last.approval, '');
+    await client.end();
+  });
+
+  it('that ran already is asked for again only by what they wrote since', async () => {
+    const { made } = tool((run) => {
+      if (run.command === 'npm publish') {
+        client.send({
+          jsonrpc: '2.0',
+          id: 20,
+          method: 'chat/add',
+          params: { conversationId: 'c1', text: 'thanks, go on' },
+        });
+      }
+      return new Promise((resolve) => setTimeout(resolve, 20, EXITED));
+    });
+    const said = (text: string): ScriptedReply => ({ steps: [{ text }] });
+    const model = createScriptedModel([
+      wants('npm publish'),
+      said('yes'),
+      wants('npm publish'),
+      said('no'),
+      said('Done.'),
+    ]);
+    const client = connect(made, '', model);
+    client.read(4, (await client.question()).approval);
+    client.send({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'chat/approve',
+      params: { approval: (await client.question(1)).approval, decision: 'accept' },
+    });
+    client.read(6, (await client.question(2)).approval);
+    const last = await client.question(3);
+
+    const read = model.asked[3]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
+      messages: [{ text: 'thanks, go on' }],
+    });
+    expect(last.wanted).toBe(false);
     client.say(7, last.approval, '');
     await client.end();
   });

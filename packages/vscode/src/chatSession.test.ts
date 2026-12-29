@@ -644,6 +644,24 @@ describe('ChatSession.cancel', () => {
       await reply;
     });
 
+    it('names the files that are not saved, when a command would put them back', async () => {
+      const context = setup();
+      const unsaved = [{ root: '/work', path: 'a.ts' }];
+      const none = undefined;
+      const onCommand = () => Promise.resolve({ unsaved });
+      const reply = context.chat.send('hi', () => none, none, none, none, onCommand);
+      const id = await prepare(context);
+      const command = { kind: 'command', command: 'Put back', root: '/work', restores: unsaved };
+      const call = { requestId: id, call: 0, approval: APPROVAL, name: 'undo_changes' };
+
+      context.fromCore({ method: 'chat/approval', params: { ...call, command, mustAsk: true } });
+      await settle();
+
+      expect(answers(context)).toEqual([{ approval: APPROVAL, decision: 'unsaved', unsaved }]);
+      context.fromCore({ id, result: { stopReason: 'end' } });
+      await reply;
+    });
+
     it('is refused when what was decided is none of the answers the core takes', async () => {
       const context = setup();
       const reply = context.chat.send(
@@ -964,110 +982,17 @@ describe('ChatSession.setAside and resume', () => {
   });
 });
 
-describe('the files a reply changed', () => {
-  const CHECKPOINT = 'a'.repeat(24);
-  const FILES = [
-    { root: '/work', path: 'a.ts' },
-    { root: '/work', path: 'b.ts' },
-  ];
-
-  async function replied(context: ReturnType<typeof setup>) {
+describe('closing a conversation', () => {
+  it('lets the core go of it, unless the core started again since', async () => {
+    const context = setup();
     const reply = context.chat.send('hi', () => undefined);
-    const id = await prepare(context);
-    context.fromCore({ id, result: { stopReason: 'end' } });
-    const { turn } = await reply;
-    if (turn === undefined) {
-      throw new Error('the reply names no turn');
-    }
-    return { id, turn };
-  }
-  const last = (context: ReturnType<typeof setup>) => {
-    const message = context.sent.at(-1);
-    if (message === undefined || !('id' in message) || !('method' in message)) {
-      throw new Error('nothing was asked');
-    }
-    return message as { id: number; method: string; params: unknown };
-  };
-
-  it('are named by the turn of the reply, also when the reply failed', async () => {
-    const context = setup();
-    const { id, turn } = await replied(context);
-    expect(turn).toEqual({ generation: 1, conversationId: 'c1', requestId: id });
-
-    const failing = context.chat.send('again', () => undefined);
-    await settle();
-    const second = last(context).id;
-    context.fromCore({ id: second, error: { code: -32000, message: 'It broke.' } });
-    await expect(failing).rejects.toMatchObject({
-      turn: { generation: 1, conversationId: 'c1', requestId: second },
-    });
-  });
-
-  it('are put back by asking the core which they are, and then for all but the unsaved', async () => {
-    const context = setup();
-    const { id, turn } = await replied(context);
-
-    const asking = context.chat.discardFiles(turn);
-    await settle();
-    const first = last(context);
-    expect(first).toMatchObject({
-      method: 'chat/undoFiles',
-      params: { conversationId: 'c1', requestId: id },
-    });
-    context.fromCore({ id: first.id, result: { checkpoint: CHECKPOINT, files: FILES } });
-    const kept = await asking;
-    expect(kept).toEqual({ checkpoint: CHECKPOINT, files: FILES });
-
-    const discarding = context.chat.discard(turn, kept, (_root, path) => path === 'b.ts', false);
-    await settle();
-    const second = last(context);
-    expect(second).toMatchObject({
-      method: 'chat/undo',
-      params: {
-        conversationId: 'c1',
-        requestId: id,
-        checkpoint: CHECKPOINT,
-        unsaved: [{ root: '/work', path: 'b.ts' }],
-      },
-    });
-    expect(second.params).not.toHaveProperty('uncertain');
-    const result = {
-      files: [
-        { root: '/work', path: 'a.ts', state: 'restored' },
-        { root: '/work', path: 'b.ts', state: 'left', why: 'it has unsaved changes in the editor' },
-      ],
-      again: false,
-    };
-    context.fromCore({ id: second.id, result });
-
-    expect(await discarding).toEqual(result);
-  });
-
-  it('are put back also where a command changed them only when that is said', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-
-    const discarding = context.chat.discard(
-      turn,
-      { checkpoint: CHECKPOINT, files: FILES },
-      () => false,
-      true,
-    );
-    await settle();
-    const asked = last(context);
-    expect(asked).toMatchObject({ method: 'chat/undo', params: { uncertain: true } });
-    context.fromCore({ id: asked.id, result: { files: [], again: false } });
-    await discarding;
-  });
-
-  it('let the core go of their conversation when closed, unless the core started again since', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-    const conversation = { generation: turn.generation, id: turn.conversationId };
+    context.fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
+    await reply;
+    const conversation = { generation: 1, id: 'c1' };
 
     const closing = context.chat.close(conversation);
     await settle();
-    const asked = last(context);
+    const asked = context.sent.at(-1) as { id: number };
     expect(asked).toMatchObject({ method: 'chat/close', params: { conversationId: 'c1' } });
     context.fromCore({ id: asked.id, result: {} });
     await closing;
@@ -1076,38 +1001,6 @@ describe('the files a reply changed', () => {
     context.state.generation = 2;
     await context.chat.close(conversation);
     expect(context.sent).toHaveLength(before);
-  });
-
-  it('are not asked about once the core was started again', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-    const before = context.sent.length;
-    context.state.generation = 2;
-
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/restarted/);
-    await expect(
-      context.chat.discard(turn, { checkpoint: CHECKPOINT, files: FILES }, () => false, false),
-    ).rejects.toThrow(/restarted/);
-    expect(context.sent).toHaveLength(before);
-  });
-
-  it('are not put back while a reply is being written, and a refusal of the core is passed on', async () => {
-    const context = setup();
-    const { turn } = await replied(context);
-
-    const writing = context.chat.send('more', () => undefined);
-    await settle();
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
-    context.fromCore({ id: last(context).id, result: { stopReason: 'end' } });
-    await writing;
-
-    const discarding = context.chat.discardFiles(turn);
-    await settle();
-    context.fromCore({
-      id: last(context).id,
-      error: { code: -32009, message: 'Nothing is kept of this turn.' },
-    });
-    await expect(discarding).rejects.toThrow('Nothing is kept of this turn.');
   });
 });
 
@@ -1172,16 +1065,13 @@ describe('several chats of one window', () => {
     expect(a.conversation).toEqual({ generation: 1, id: 'c1' });
   });
 
-  it('are stopped one by one, and the files of one are put back while another writes', async () => {
+  it('are stopped one by one', async () => {
     const context = setup();
     const a = context.chat.chat();
     const firstReply = a.send('one', () => undefined);
     const [toA] = await sendsOf(context, 1);
     context.fromCore({ id: toA?.id, result: { stopReason: 'end' } });
-    const { turn } = await firstReply;
-    if (turn === undefined) {
-      throw new Error('the reply names no turn');
-    }
+    await firstReply;
     const b = context.chat.chat();
     const writing = b.send('two', () => undefined);
     const again = a.send('three', () => undefined);
@@ -1193,19 +1083,8 @@ describe('several chats of one window', () => {
       (message) => 'method' in message && message.method === '$/cancel',
     );
     expect(cancels).toEqual([expect.objectContaining({ params: { id: sends[1]?.id } })]);
-    // While chat A writes, its files wait; once it ended, they are asked
-    // about though chat B still writes.
-    await expect(context.chat.discardFiles(turn)).rejects.toThrow(/still being written/);
     context.fromCore({ id: sends[2]?.id, result: { stopReason: 'end' } });
     await again;
-    const asking = context.chat.discardFiles(turn);
-    await settle();
-    expect(context.sent.at(-1)).toMatchObject({ method: 'chat/undoFiles' });
-    context.fromCore({
-      id: (context.sent.at(-1) as { id: number }).id,
-      result: { checkpoint: 'a'.repeat(24), files: [] },
-    });
-    await asking;
     context.fromCore({ id: sends[1]?.id, result: { stopReason: 'cancelled' } });
     await writing;
   });
@@ -1251,5 +1130,66 @@ describe('ChatSession saved chats after the core started again', () => {
     expect(sent.at(-1)).toMatchObject({ method: 'chats/open', params: { chatId: A } });
     fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
     await expect(second).rejects.toBeInstanceOf(ChatError);
+  });
+});
+
+describe('ChatSession what a reply changed', () => {
+  const FILE = { root: '/work', path: 'a.ts' };
+  const answer = async (context: ReturnType<typeof setup>, method: string, result: unknown) => {
+    await settle();
+    const last = context.sent.at(-1) as { id: number; method: string; params: unknown };
+    expect(last.method).toBe(method);
+    context.fromCore({ id: last.id, result });
+    return last.params;
+  };
+
+  it('names the turn of a reply that changed files, also of one that failed, and of no other', async () => {
+    const context = setup();
+    const { chat, fromCore } = context;
+    const run = async (id: () => Promise<number>, ending: object) => {
+      const reply = chat.send('hi', () => undefined);
+      reply.catch(() => undefined);
+      fromCore({ id: await id(), ...ending });
+      return reply.catch((error: unknown) => error as ChatError);
+    };
+    const next = () => prepare(context);
+    const turn = { generation: 1, conversationId: 'c1' };
+    const changed = await run(next, { result: { stopReason: 'end', changes: { files: 1 } } });
+    expect(changed.turn).toMatchObject(turn);
+    const failed = await run(next, {
+      error: { code: -32603, message: 'no', data: { changes: { files: 1 } } },
+    });
+    expect(failed).toBeInstanceOf(ChatError);
+    expect(failed.turn).toMatchObject(turn);
+    expect(failed.turn?.requestId).not.toBe(changed.turn?.requestId);
+    expect((await run(next, { result: { stopReason: 'end' } })).turn).toBeUndefined();
+  });
+
+  it('asks the core about the turn, and refuses an answer that is not well formed', async () => {
+    const context = setup();
+    const { chat, state } = context;
+    const turn = { generation: 1, conversationId: 'c1', requestId: 3 };
+    const about = { conversationId: 'c1', requestId: 3 };
+
+    const review = chat.review(turn);
+    expect(await answer(context, 'chat/turnReview', { files: [], more: 0 })).toEqual(about);
+    expect(await review).toEqual({ files: [], more: 0 });
+
+    const file = chat.turnFile(turn, FILE.root, FILE.path);
+    expect(await answer(context, 'chat/turnFile', { content: 'b25l' })).toEqual({
+      ...about,
+      ...FILE,
+    });
+    expect(Buffer.from(await file).toString()).toBe('one');
+
+    const lines = chat.turnLines(turn, FILE.root, FILE.path);
+    await answer(context, 'chat/turnLines', { added: 1 });
+    await expect(lines).rejects.toBeInstanceOf(ChatError);
+
+    // A core started again knows nothing of the turn, and is not asked.
+    state.generation = 2;
+    const count = context.sent.length;
+    await expect(chat.review(turn)).rejects.toThrow('restarted');
+    expect(context.sent).toHaveLength(count);
   });
 });

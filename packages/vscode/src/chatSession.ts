@@ -10,16 +10,18 @@ import {
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
-  isChatSavedParams,
-  CHAT_CLOSE_METHOD,
   CHAT_TURN_FILE_METHOD,
+  CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
-  CHAT_UNDO_FILES_METHOD,
   type ChatTurnFileParams,
+  type ChatTurnLinesResult,
+  type ChatTurnParams,
   type ChatTurnReviewResult,
   isChatTurnFileResult,
+  isChatTurnLinesResult,
   isChatTurnReviewResult,
-  CHAT_UNDO_METHOD,
+  isChatSavedParams,
+  CHAT_CLOSE_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChangedByTurn,
@@ -28,10 +30,6 @@ import {
   type ChatSendParams,
   type ChatSendResult,
   type ChatCloseParams,
-  type ChatUndoFilesParams,
-  type ChatUndoFilesResult,
-  type ChatUndoParams,
-  type ChatUndoResult,
   type ContextSize,
   CHATS_DELETE_METHOD,
   CHATS_LIST_METHOD,
@@ -62,8 +60,6 @@ import {
   type StopReason,
   isChatThinkingParams,
   isChatToolParams,
-  isChatUndoFilesResult,
-  isChatUndoResult,
   isConversationCreateResult,
   readChangedByTurn,
   readRequestTiming,
@@ -77,10 +73,10 @@ import type { ToolStep } from './panelProtocol';
 export class ChatError extends Error {
   /** What the core measured about the request, when the failure came from it. */
   readonly timing: Partial<RequestTiming>;
-  /** The turn the request was in the core, when it had reached the core. */
-  turn: TurnRef | undefined;
   /** What the core said the turn changed in the files, when it said so. */
   changes: ChangedByTurn | undefined;
+  /** The turn in the core, when it changed files: what they were can be asked for by it. */
+  turn: TurnRef | undefined;
   /** The saved chat the conversation is kept in, when the core said so. */
   chatId: string | undefined;
   /** Why the conversation is not saved, when the core said so. */
@@ -124,10 +120,7 @@ export class ConversationLostError extends ChatError {
   }
 }
 
-/**
- * One turn of a conversation in the core: what is needed to ask the core
- * to put back the files the turn changed.
- */
+/** One turn of a conversation in the core: what is needed to ask the core what it changed. */
 export interface TurnRef {
   readonly generation: number;
   readonly conversationId: string;
@@ -259,10 +252,10 @@ interface ReplyListener {
 export interface ReplyEnd extends Partial<RequestTiming> {
   readonly stopReason: StopReason;
   readonly context?: ContextSize;
-  /** The turn in the core. Left out when the message never reached it. */
-  readonly turn?: TurnRef;
   /** What the turn changed in the files that the core can put back. */
   readonly changes?: ChangedByTurn;
+  /** The turn in the core, when it changed files: what they were can be asked for by it. */
+  readonly turn?: TurnRef;
   /** The saved chat the conversation is kept in, once it has one. */
   readonly chatId?: string;
   /** Why the conversation is not saved, when it is not. */
@@ -490,6 +483,10 @@ export class ChatSession {
           });
           return;
         }
+        if ('unsaved' in decision) {
+          listener.answer({ approval, decision: 'unsaved', unsaved: decision.unsaved });
+          return;
+        }
         // The person answered with a message. Nothing is accepted here: the
         // core has their words read, as many as it takes.
         const said = saidOf(decision);
@@ -595,11 +592,11 @@ export class ChatSession {
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
     const effort = this.#dependencies.effort?.();
+    let turn: TurnRef | undefined;
     let ended!: () => void;
     line.sendDone = new Promise((resolve) => {
       ended = resolve;
     });
-    let turn: TurnRef | undefined;
     try {
       const { core, readModel } = this.#dependencies;
       const params = await readModel();
@@ -655,14 +652,13 @@ export class ChatSession {
           waitedMs: Math.max(0, Math.floor(clock() - accepted)),
           ...(effort === undefined ? {} : { effort }),
         };
-        return { conversation, sent: session.connection.send(CHAT_SEND_METHOD, chat) };
+        return session.connection.send(CHAT_SEND_METHOD, chat);
       });
       this.#handing = handed.catch(() => undefined);
-      const handedOver = await handed;
-      if (handedOver === undefined) {
+      const sent = await handed;
+      if (sent === undefined) {
         return { stopReason: 'cancelled' };
       }
-      const { conversation, sent } = handedOver;
       this.#listeners.set(sent.id, {
         onText,
         onThinking,
@@ -678,19 +674,14 @@ export class ChatSession {
         waiting: () => session.connection.isWaiting(sent.id),
       });
       line.active = { session, id: sent.id };
+      if (sent.id !== null && line.conversation !== undefined) {
+        const { generation, id: conversationId } = line.conversation;
+        turn = { generation, conversationId, requestId: sent.id };
+      }
       // A stop asked for while the message was handed over reaches it now.
       if (cancelled()) {
         this.#cancelLine(line);
       }
-      const made: TurnRef | undefined =
-        sent.id === null
-          ? undefined
-          : {
-              generation: session.generation,
-              conversationId: conversation.id,
-              requestId: sent.id,
-            };
-      turn = made;
       try {
         const result = (await sent.response) as ChatSendResult;
         const context = readContext(result.context);
@@ -702,20 +693,22 @@ export class ChatSession {
           ...(rules === undefined ? {} : { rules }),
           ...(notSaved === undefined ? {} : { notSaved }),
           ...(changes === undefined ? {} : { changes }),
+          ...(changes === undefined || turn === undefined ? {} : { turn }),
           ...(chatId === undefined ? {} : { chatId }),
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),
-          ...(made === undefined ? {} : { turn: made }),
         };
       } finally {
         this.#listeners.delete(sent.id);
         line.active = undefined;
       }
     } catch (error) {
-      const failure = toChatError(error);
-      failure.turn = turn;
-      throw failure;
+      const failed = toChatError(error);
+      if (failed.changes !== undefined) {
+        failed.turn = turn;
+      }
+      throw failed;
     } finally {
       line.sending = false;
       this.#sendingLines.delete(line);
@@ -835,134 +828,64 @@ export class ChatSession {
   }
 
   /**
-   * Asks the core which files it keeps of a turn, so that the person can
-   * see them before any is put back. Nothing is changed by asking.
+   * Asks the core which files a turn changed, by how many lines, and what is
+   * there now. Nothing is changed by asking, and a later reply may run.
    *
-   * @throws ChatError when a reply is being written, or the core that knew
-   *   the turn has stopped since.
-   */
-  async discardFiles(turn: TurnRef): Promise<ChatUndoFilesResult> {
-    try {
-      const session = await this.#sessionOf(turn);
-      const about: ChatUndoFilesParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-      };
-      const kept = await session.connection.request(CHAT_UNDO_FILES_METHOD, about);
-      if (!isChatUndoFilesResult(kept)) {
-        throw new ChatError('The core did not say which files the reply changed.');
-      }
-      return kept;
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core to put back the files of a turn that `kept` lists, as
-   * `discardFiles` answered. A file that is open with changes that are not
-   * saved is left as it is, and so is a file that was changed again since:
-   * the core says which, and why. A file that changed while a command ran
-   * is put back only with `uncertain`: the person said so, knowing that
-   * work of their own from that time would be undone with it.
-   *
-   * @throws ChatError when a reply is being written, the core that knew the
-   *   turn has stopped since, or what it keeps is no longer what `kept` lists.
-   */
-  async discard(
-    turn: TurnRef,
-    kept: ChatUndoFilesResult,
-    unsaved: (root: string, path: string) => boolean,
-    uncertain: boolean,
-  ): Promise<ChatUndoResult> {
-    try {
-      const session = await this.#sessionOf(turn);
-      const params: ChatUndoParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-        checkpoint: kept.checkpoint,
-        unsaved: kept.files.filter((file) => unsaved(file.root, file.path)),
-        ...(uncertain ? { uncertain: true } : {}),
-      };
-      const undone = await session.connection.request(CHAT_UNDO_METHOD, params);
-      if (!isChatUndoResult(undone)) {
-        throw new ChatError('The core did not say what became of the files.');
-      }
-      return undone;
-    } catch (error) {
-      throw toChatError(error);
-    }
-  }
-
-  /**
-   * Asks the core what each file kept of a turn was before it and is now,
-   * to show the changes side by side. Nothing is changed by asking.
-   *
-   * @throws ChatError when a reply is being written, the core that knew the
-   *   turn has stopped since, or the core keeps nothing of the turn.
+   * @throws ChatError when the core that knew the turn has stopped since, or
+   *   keeps nothing of the turn.
    */
   async review(turn: TurnRef): Promise<ChatTurnReviewResult> {
-    try {
-      const session = await this.#sessionOf(turn);
-      const about: ChatUndoFilesParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-      };
-      const review = await session.connection.request(CHAT_TURN_REVIEW_METHOD, about);
-      if (!isChatTurnReviewResult(review)) {
-        throw new ChatError('The core did not say what the reply changed.');
-      }
-      return review;
-    } catch (error) {
-      throw toChatError(error);
+    const review = await this.#askOf(turn, CHAT_TURN_REVIEW_METHOD);
+    if (!isChatTurnReviewResult(review)) {
+      throw new ChatError('The core did not say what the reply changed.');
     }
+    return review;
   }
 
   /**
-   * Asks the core what one file of a turn held before it, as `review`
-   * named it under `checkpoint`.
+   * Asks the core what one file of a turn held before it, as `review` named it.
    *
    * @throws ChatError as `review` does, and when the file is not given.
    */
-  async turnFile(
-    turn: TurnRef,
-    checkpoint: string,
-    root: string,
-    path: string,
-  ): Promise<Uint8Array> {
+  async turnFile(turn: TurnRef, root: string, path: string): Promise<Uint8Array> {
+    const file = await this.#askOf(turn, CHAT_TURN_FILE_METHOD, { root, path });
+    if (!isChatTurnFileResult(file)) {
+      throw new ChatError('The core did not give what the file held before.');
+    }
+    return Buffer.from(file.content, 'base64');
+  }
+
+  /**
+   * Asks the core which lines a turn changed in one file, as `review` named it.
+   *
+   * @throws ChatError as `review` does, and when the lines are not given.
+   */
+  async turnLines(turn: TurnRef, root: string, path: string): Promise<ChatTurnLinesResult> {
+    const lines = await this.#askOf(turn, CHAT_TURN_LINES_METHOD, { root, path });
+    if (!isChatTurnLinesResult(lines)) {
+      throw new ChatError('The core did not give the lines the reply changed.');
+    }
+    return lines;
+  }
+
+  /** Asks the core about a turn, or one file of it, when it is still the core that knew the turn. */
+  async #askOf(
+    { generation, conversationId, requestId }: TurnRef,
+    method: string,
+    file?: Pick<ChatTurnFileParams, 'root' | 'path'>,
+  ): Promise<unknown> {
     try {
-      const session = await this.#sessionOf(turn);
-      const params: ChatTurnFileParams = {
-        conversationId: turn.conversationId,
-        requestId: turn.requestId,
-        checkpoint,
-        root,
-        path,
-      };
-      const file = await session.connection.request(CHAT_TURN_FILE_METHOD, params);
-      if (!isChatTurnFileResult(file)) {
-        throw new ChatError('The core did not give what the file held before.');
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== generation) {
+        throw new ChatError(
+          "iCode's engine restarted since, and no longer knows what this reply changed.",
+        );
       }
-      return Buffer.from(file.content, 'base64');
+      const params: ChatTurnParams = { conversationId, requestId, ...file };
+      return await session.connection.request(method, params);
     } catch (error) {
       throw toChatError(error);
     }
-  }
-
-  /** The running core, when it is still the one that knew the turn and its chat writes no reply. */
-  async #sessionOf(turn: TurnRef): Promise<CoreSession> {
-    for (const line of this.#sendingLines) {
-      if (line.conversation?.id === turn.conversationId) {
-        throw new ChatError('A reply is still being written. Wait for it or stop it first.');
-      }
-    }
-    const session = await this.#dependencies.core.session();
-    if (session.generation !== turn.generation) {
-      throw new ChatError(
-        "iCode's engine restarted since, and no longer knows what this reply changed.",
-      );
-    }
-    return session;
   }
 
   /**

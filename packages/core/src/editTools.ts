@@ -66,12 +66,14 @@ export interface ChangeRecorder {
     readonly folder: string;
     readonly path: string;
     readonly before: Uint8Array | undefined;
-    /** What the file holds now. */
-    readonly after: Uint8Array;
+    /** What the file holds now, or nothing when it was taken away. */
+    readonly after: Uint8Array | undefined;
     readonly hashBefore: string | undefined;
-    readonly hashAfter: string;
+    readonly hashAfter: string | undefined;
     /** The mark taken when the change was worked out. */
     readonly mark: unknown;
+    /** The number of the reply whose change was taken back by this one, when it was. */
+    readonly takesBack?: number;
   }): void;
 }
 

@@ -1,15 +1,24 @@
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { MAX_REVIEW_FILE_BYTES, type ReviewBefore, type ReviewNow } from '@icode/protocol';
+import {
+  type ChatTurnLinesResult,
+  type FileChange,
+  type LineCount,
+  MAX_SHOWN_CHARS,
+  MAX_SHOWN_LINES,
+  type ReviewBefore,
+  type ReviewNow,
+} from '@icode/protocol';
+import { keptLines, shownLines, wholeLines } from './lineDiff.js';
 
-// What a review of a turn's changes needs beside what the keepers hold:
-// whether bytes read as text, and what is at a path now, looked at by the
-// same rules that guard taking a turn back.
+// What showing a turn's changes needs beside what the keepers hold: whether
+// bytes read as text, which lines of a file changed, and what is at a path
+// now, looked at by the same rules that guard taking a turn back.
 
 /** How many bytes from the start of a file decide whether it reads as text. */
 export const TEXT_PROBE_BYTES = 8 * 1024;
 
-/** The most bytes from before the turns that one review reads in all. */
+/** The most bytes one review reads in all, of what files held before and after the turn. */
 export const MAX_REVIEW_BYTES = 64 * 1024 * 1024;
 
 export const NOT_A_FILE = 'it is not a plain file';
@@ -86,38 +95,100 @@ export const TOO_LARGE_TO_SHOW = 'it is larger than a review shows';
 export const PAST_WHAT_IS_SHOWN = 'the review already holds as much as it shows';
 export const NOT_KEPT_BEFORE = 'what it held before is not kept';
 export const NOT_OF_TURN = 'it is not a file this message changed';
+export const NOT_THERE_BEFORE = 'it was not there before the message';
 export const NAME_NOT_READ = 'its name cannot be read';
-export const LEFT_OUT_BEFORE = 'it was left out of what was kept before the message';
+export const LEFT_OUT = 'it was left out of what is kept';
+const NOT_TEXT = 'it is not text';
+const TOO_MUCH = 'too much of it changed';
 
-/** What a keeper says of a turn's files before it, for a review. */
-export interface KeptReview {
-  readonly stamp: string;
-  readonly files: readonly {
-    readonly folder: string;
-    readonly path: string;
-    readonly uncertain?: true;
-    readonly before: ReviewBefore;
-  }[];
+/** What a file held at one end of a turn. Content that is missing is never taken for absence. */
+export type KeptSide =
+  | { readonly state: 'file'; readonly bytes: Uint8Array }
+  | { readonly state: 'absent' }
+  | { readonly state: 'unavailable'; readonly why: string };
+
+/** What a file held before a turn, and when the turn had ended. */
+export interface KeptSides {
+  /** The folder of the workspace, as the client gave it, and the path from there. */
+  readonly folder: string;
+  readonly path: string;
+  readonly before: KeptSide;
+  readonly after: KeptSide;
+}
+
+/** What a keeper says of the files of a turn, by folder, and by path in each. */
+export interface TurnSides {
+  readonly files: readonly KeptSides[];
   /** How many files are not named, past the most one review names. */
   readonly more: number;
 }
 
-/** The bytes a file held before a turn, or why they are not given. */
-export type BeforeBytes =
-  Uint8Array | 'running' | 'nothing-kept' | 'out-of-date' | { readonly why: string };
+/** What a turn did to a file. */
+export const changeOf = ({ before, after }: KeptSides): FileChange =>
+  before.state === 'absent' ? 'new' : after.state === 'absent' ? 'deleted' : 'edited';
 
-/**
- * The side from before of a file whose bytes are at hand, within the most
- * one file and one review show. `budget` is what is left of the review's
- * bytes, and is lowered by what this file takes.
- */
-export function beforeOfBytes(bytes: Uint8Array, budget: { left: number }): ReviewBefore {
-  if (bytes.length > MAX_REVIEW_FILE_BYTES) {
-    return { state: 'unavailable', why: TOO_LARGE_TO_SHOW };
+/** The side from before as a client is told it: without its content. */
+export const beforeOf = ({ before }: KeptSides): ReviewBefore =>
+  before.state === 'file'
+    ? { state: 'file', size: before.bytes.length, text: isText(before.bytes) }
+    : before;
+
+/** The lines of one side, or why they are not given. */
+function linesOf(side: KeptSide): string[] | { readonly why: string } {
+  if (side.state === 'absent') {
+    return [];
   }
-  if (bytes.length > budget.left) {
-    return { state: 'unavailable', why: PAST_WHAT_IS_SHOWN };
+  if (side.state === 'unavailable') {
+    return { why: side.why };
   }
-  budget.left -= bytes.length;
-  return { state: 'file', size: bytes.length, text: isText(bytes) };
+  const { bytes } = side;
+  if (!isText(bytes)) {
+    return { why: NOT_TEXT };
+  }
+  const encoding =
+    bytes[0] === 0xff && bytes[1] === 0xfe
+      ? 'utf-16le'
+      : bytes[0] === 0xfe && bytes[1] === 0xff
+        ? 'utf-16be'
+        : 'utf-8';
+  return wholeLines(new TextDecoder(encoding).decode(bytes));
+}
+
+/** The lines of a file before and after the turn, and those that stayed, or why they are not given. */
+function compared(file: KeptSides) {
+  const [before, after] = [linesOf(file.before), linesOf(file.after)];
+  if ('why' in before) {
+    return before;
+  }
+  if ('why' in after) {
+    return after;
+  }
+  const kept = keptLines(before, after);
+  return kept === undefined
+    ? { why: TOO_MUCH }
+    : {
+        before,
+        after,
+        kept,
+        count: { added: after.length - kept.length, removed: before.length - kept.length },
+      };
+}
+
+/** How many lines a turn changed in a file, when that is known. */
+export function countOf(file: KeptSides): LineCount | undefined {
+  const found = compared(file);
+  return 'why' in found ? undefined : found.count;
+}
+
+/** The lines a turn changed in a file, or why they are not given. */
+export function changedLinesOf(file: KeptSides): ChatTurnLinesResult | { readonly why: string } {
+  const found = compared(file);
+  if ('why' in found) {
+    return found;
+  }
+  const { parts, cut } = shownLines(found.before, found.after, found.kept, {
+    lines: MAX_SHOWN_LINES,
+    chars: MAX_SHOWN_CHARS,
+  });
+  return { ...found.count, parts, ...(cut ? { cut } : {}) };
 }

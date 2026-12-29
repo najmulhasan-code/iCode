@@ -1,4 +1,12 @@
-import type { EffortChoices, ProposedChange, StopReason, ToolState } from '@icode/protocol';
+import type {
+  ChatTurnLinesResult,
+  EffortChoices,
+  FileChange,
+  LineCount,
+  ProposedChange,
+  StopReason,
+  ToolState,
+} from '@icode/protocol';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which
@@ -207,60 +215,74 @@ export type ToolStep =
       readonly output?: string;
     };
 
-/**
- * What a reply changed in the person's files, as a chat shows it under the
- * reply. `key` names it when the person asks to discard the changes.
- * `kept`: the files hold the changes. `discarded`: every file was put back.
- * `partly`: some were put back, and `note` says which were not and why.
- * With `final`, the changes can no longer be discarded: the engine gave
- * up what it kept of the reply, or a file it cannot put back.
- */
+/** What a reply changed in the person's files, as a chat says it in one line under the reply. */
 export interface ChangesNote {
-  readonly key: number;
   /** How many files the reply changed, as the engine counted them: also those a command changed. */
   readonly files: number;
-  readonly state: 'kept' | 'discarded' | 'partly';
-  readonly note?: string;
-  readonly final?: true;
-  /** Set while the person is asked whether to put the files back. */
-  readonly asking?: DiscardQuestion;
+  /** The names of the first of them. */
+  readonly named: readonly string[];
+  /** The number the page asks about the changes by. Left out when nothing can be asked. */
+  readonly key?: number;
+  /**
+   * The files, once the engine has said what became of each: that takes a
+   * moment after the reply has ended. The page names a file by its place here.
+   */
+  readonly list?: readonly ChangedFile[];
+  /** How many files the list does not name, when it does not name them all. */
+  readonly more?: number;
 }
 
-/** The most files only the reply's edits changed that a question about a discard names. */
-export const ASKED_PATHS = 20;
-
-/**
- * The most files that changed while a command ran that a question names.
- * Where there are more, none is named and none can be chosen: the person's
- * yes is all that protects such a file, and a yes to names not shown is none.
- */
-export const ASKED_UNSURE_PATHS = 200;
-
-/**
- * What the person is shown before the files of a reply are put back.
- * `sure`: files only the reply's own edits changed, the first of them by
- * name. `unsure`: files that changed while a command of the reply ran. The
- * engine cannot tell whose change that was, so they are put back only when
- * the person says so, and only when every one of them is named here:
- * `unsure` then has `unsureCount` names, and otherwise none.
- */
-export interface DiscardQuestion {
-  readonly sure: readonly string[];
-  readonly sureCount: number;
-  readonly unsure: readonly string[];
-  readonly unsureCount: number;
+/** One file a reply changed. */
+export interface ChangedFile {
+  /** From its folder, with `/` between the names. */
+  readonly path: string;
+  /** The name of its folder, when the files are of more than one. */
+  readonly folder?: string;
+  readonly change: FileChange;
+  /** How many lines the reply put in and took out. Left out when that is not known, such as for a picture. */
+  readonly lines?: LineCount;
 }
 
-/** Whether a value from the extension is a question about a discard. */
-export function isDiscardQuestion(value: unknown): value is DiscardQuestion {
+/** The lines a reply changed in one file, or why they are not given, in words. */
+export type ChangedLines = ChatTurnLinesResult | { readonly why: string };
+
+const isAmount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const isLineCount = (value: unknown): value is LineCount => {
+  const { added, removed } = (value ?? {}) as Record<string, unknown>;
+  return isAmount(added) && isAmount(removed);
+};
+
+function isChangedFile(value: unknown): value is ChangedFile {
+  const { path, folder, change, lines } = (value ?? {}) as Record<string, unknown>;
+  return (
+    typeof path === 'string' &&
+    (folder === undefined || typeof folder === 'string') &&
+    (change === 'new' || change === 'edited' || change === 'deleted') &&
+    (lines === undefined || isLineCount(lines))
+  );
+}
+
+/** Whether a value from the extension is the changed lines of a file, or why there are none. */
+export function isChangedLines(value: unknown): value is ChangedLines {
+  const { why, parts } = (value ?? {}) as Record<string, unknown>;
+  return typeof why === 'string' || (isLineCount(value) && Array.isArray(parts));
+}
+
+/** Whether a value from the extension is a note of what a reply changed. */
+export function isChangesNote(value: unknown): value is ChangesNote {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { sure, sureCount, unsure, unsureCount } = value as Record<string, unknown>;
-  const paths = (list: unknown): boolean =>
-    Array.isArray(list) && list.every((one) => typeof one === 'string');
+  const { files, named, key, list, more } = value as Record<string, unknown>;
   return (
-    paths(sure) && paths(unsure) && typeof sureCount === 'number' && typeof unsureCount === 'number'
+    typeof files === 'number' &&
+    Array.isArray(named) &&
+    named.every((name) => typeof name === 'string') &&
+    (key === undefined || isAmount(key)) &&
+    (list === undefined || (Array.isArray(list) && list.every(isChangedFile))) &&
+    (more === undefined || isAmount(more))
   );
 }
 
@@ -908,10 +930,18 @@ export type PanelMessage =
        */
       readonly leftRunning?: number;
     }
+  /** What a finished reply of chat `chat` changed, now with its files. It takes the place of the note with its key. */
+  | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
+  /** The answer to the page asking for the changed lines of a file, by the key of the note and the file's place in it. */
+  | {
+      readonly type: 'changeLines';
+      readonly chat: number;
+      readonly key: number;
+      readonly file: number;
+      readonly lines: ChangedLines;
+    }
   /** What chat `key` is doing now: nothing, when `state` is left out. */
   | { readonly type: 'chatState'; readonly key: number; readonly state?: ChatActivity }
-  /** What became of the changes of a reply of chat `chat` that the person asked to discard. */
-  | { readonly type: 'changes'; readonly chat: number; readonly changes: ChangesNote }
   /** Show the chat list in the panel, in place of the chat. */
   | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
   /**

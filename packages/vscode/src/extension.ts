@@ -35,11 +35,11 @@ import {
   readEffort,
   readModelSettings,
 } from './settings';
+import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
-import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 
 /** Where the model and effort choices the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
@@ -75,8 +75,6 @@ export interface TestApi {
   stopEngine(): Promise<void>;
   /** Asks the engine for the saved chats again, as showing the chat list does, and fails when it cannot. */
   refreshChats(): Promise<void>;
-  /** Reviews the changes of the latest reply in the side view, as its Review button does. */
-  reviewLatest(): Promise<void>;
   /** Whether the side view is seen now. */
   sideViewVisible(): boolean;
 }
@@ -237,7 +235,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let showWorking: (count: WorkingCount) => void = () => undefined;
   // The tabs are made after the panel too.
   let tabs: ChatTabs | undefined = undefined;
-  // What files held before a reply, read-only, for the diff of a review.
+  // What files held before a reply, read-only, for the editor's diff.
   const reviewFiles = new ReviewFiles();
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(REVIEW_SCHEME, reviewFiles, {
@@ -328,15 +326,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       },
       say: (message) => void vscode.window.showInformationMessage(message),
       showChanges: async ({ title, owner, files, failed }) => {
-        // Each entry is the file now, what it was before, and what it is now:
-        // a side that is not there is left out, and the editor shows the
-        // file as added or removed.
-        const resources = files.map((file) => {
-          const now = vscode.Uri.joinPath(vscode.Uri.file(file.root), file.path);
+        const sides = files.map((file) => {
+          const uri = vscode.Uri.joinPath(vscode.Uri.file(file.root), file.path);
           const before =
             file.before === undefined
               ? undefined
-              : reviewFiles.issue(now, {
+              : reviewFiles.issue(uri, {
                   owner,
                   size: file.before.size,
                   read: file.before.read,
@@ -344,9 +339,20 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
                     failed(`${file.name}: ${why}`);
                   },
                 });
-          return [now, before, file.now ? now : undefined] as const;
+          return { uri, before, now: file.now ? uri : undefined };
         });
-        await vscode.commands.executeCommand('vscode.changes', title, resources);
+        const [first] = sides;
+        if (sides.length === 1 && first?.before !== undefined && first.now !== undefined) {
+          await vscode.commands.executeCommand('vscode.diff', first.before, first.now, title);
+          return;
+        }
+        // A side that is not there is left out, and the editor shows the
+        // file as added or removed.
+        await vscode.commands.executeCommand(
+          'vscode.changes',
+          title,
+          sides.map(({ uri, before, now }) => [uri, before, now] as const),
+        );
       },
       endReviews: (owner) => {
         reviewFiles.drop(owner);
@@ -701,7 +707,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     newChat: () => panel.newChat(),
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
-    reviewLatest: () => panel.reviewLatest(),
     sideViewVisible: () => chatView.visible,
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),

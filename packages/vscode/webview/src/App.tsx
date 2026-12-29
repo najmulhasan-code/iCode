@@ -18,7 +18,6 @@ import {
   type ChangeNote,
   type CommandNote,
   type ChangesNote,
-  type DiscardQuestion,
   type KeysNote,
   keyOwner,
   type ModelLine,
@@ -542,24 +541,7 @@ export function Reply({
           startedAt={startedAt}
         />
       )}
-      {changes !== undefined && (
-        <ChangesLine
-          changes={changes}
-          store={store}
-          onReview={() => {
-            store.review(changes.key);
-          }}
-          onDiscard={() => {
-            store.discard(changes.key);
-          }}
-          onConfirm={(uncertain) => {
-            store.confirmDiscard(changes.key, uncertain);
-          }}
-          onCancel={() => {
-            store.cancelDiscard(changes.key);
-          }}
-        />
-      )}
+      {changes !== undefined && <ChangesLine changes={changes} />}
       {note !== undefined && <EndNote text={note} />}
       {!live && text !== '' && <ReplyActions text={text} store={store} />}
     </div>
@@ -615,7 +597,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.kind === 'tool' && asked.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
     const { question = 'Waiting for your answer:', command, background } = asked.command;
-    const words = [question, command].map((line) =>
+    const words = [question, ...linesOf(command, asked.name)].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
         .join(''),
@@ -781,7 +763,7 @@ function Stretch({
           item.kind === 'tool' &&
           item.command?.said !== undefined && (
             <Fragment key={`answered ${String(item.call)}`}>
-              <CommandQuestion note={item.command} />
+              <CommandQuestion note={item.command} name={item.name} />
               <UserMessage text={item.command.said} />
             </Fragment>
           ),
@@ -794,7 +776,7 @@ function Stretch({
           ),
       )}
       {asked?.kind === 'tool' && asked.command !== undefined && (
-        <CommandQuestion note={asked.command} />
+        <CommandQuestion note={asked.command} name={asked.name} />
       )}
       {questions.map(
         (item) =>
@@ -883,7 +865,7 @@ function ToolStepLine({
       )}
       {/* Always in the page, so the line names a part that exists. */}
       <div id={body} className="flex flex-col gap-1">
-        {shown && note.command !== undefined && <Command note={note.command} />}
+        {shown && note.command !== undefined && <Command note={note.command} name={note.name} />}
         {shown && note.change !== undefined && <Change note={note.change} />}
         {/* Before its end, output is only the last of it: never shown as all it wrote. */}
         {open && note.state !== undefined && note.output !== undefined && (
@@ -896,159 +878,17 @@ function ToolStepLine({
 }
 
 /**
- * What a reply changed in the files, in one line, with the way to discard
- * it: every file is put back as it was before the message. The person is
- * shown the files first, and nothing is put back before they say so.
+ * Which files a reply changed, in one quiet line. It holds no control: to
+ * have a change put back or shown, the person says so in the chat.
  */
-function ChangesLine({
-  changes,
-  store,
-  onReview,
-  onDiscard,
-  onConfirm,
-  onCancel,
-}: {
-  changes: ChangesNote;
-  store: ChatStore;
-  onReview: () => void;
-  onDiscard: () => void;
-  onConfirm: (uncertain: boolean) => void;
-  onCancel: () => void;
-}): ReactNode {
-  // While a reply is written, the changes of earlier replies are not reviewed.
-  const busy = useSyncExternalStore(store.subscribe, () => store.getState().pending !== null);
-  const count = changes.files === 1 ? '1 file' : `${String(changes.files)} files`;
-  const words =
-    changes.state === 'discarded'
-      ? `${count} changed, discarded`
-      : changes.state === 'partly'
-        ? `${count} changed, not all could be put back`
-        : `${count} changed`;
+function ChangesLine({ changes: { files, named } }: { changes: ChangesNote }): ReactNode {
+  const more = files - named.length;
   return (
-    <div className="flex flex-col gap-0.5 text-[12px] text-[var(--vscode-descriptionForeground)]">
-      <div className="flex items-center gap-1.5">
-        <Icon name="diff" className="text-[12px]" />
-        <span>{words}</span>
-        {changes.state !== 'discarded' &&
-          changes.final !== true &&
-          changes.asking === undefined &&
-          !busy && (
-            // An icon with the word: an icon alone does not say this.
-            <button
-              type="button"
-              title="Review: each file before this message beside what it is now"
-              onClick={onReview}
-              className="text-button flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
-            >
-              <Icon name="diff-multiple" className="text-[12px]" />
-              Review
-            </button>
-          )}
-        {changes.state !== 'discarded' &&
-          changes.final !== true &&
-          changes.asking === undefined && (
-            <IconButton
-              label="Discard these changes: put the files back as they were before this message"
-              icon="discard"
-              onClick={onDiscard}
-            />
-          )}
-      </div>
-      {changes.note !== undefined && <p className="whitespace-pre-wrap">{changes.note}</p>}
-      {changes.asking !== undefined && (
-        // A new question begins with the box unticked: a tick never carries over.
-        <DiscardAsk
-          key={[String(changes.key), ...changes.asking.sure, '', ...changes.asking.unsure].join(
-            '\n',
-          )}
-          asking={changes.asking}
-          onConfirm={onConfirm}
-          onCancel={onCancel}
-        />
-      )}
-    </div>
-  );
-}
-
-/** Paths of files, one to a line, and how many more there are than are named. */
-function Paths({ paths, count }: { paths: readonly string[]; count: number }): ReactNode {
-  return (
-    <ul className="max-h-40 overflow-y-auto pl-4" dir="ltr">
-      {paths.map((path, at) => (
-        <li key={at}>{path}</li>
-      ))}
-      {count > paths.length && <li>and {String(count - paths.length)} more</li>}
-    </ul>
-  );
-}
-
-/**
- * The files that would be put back, before any is. Files that changed
- * while a command ran are put back only when the person ticks them: the
- * engine cannot tell their own work in such a file from the command's.
- */
-function DiscardAsk({
-  asking,
-  onConfirm,
-  onCancel,
-}: {
-  asking: DiscardQuestion;
-  onConfirm: (uncertain: boolean) => void;
-  onCancel: () => void;
-}): ReactNode {
-  const [uncertain, setUncertain] = useState(false);
-  // The box is offered only when every file it stands for is named under it.
-  const named = asking.unsure.length === asking.unsureCount;
-  const files = (count: number): string => (count === 1 ? '1 file' : `${String(count)} files`);
-  return (
-    <div
-      className="flex flex-col gap-1"
-      role="group"
-      aria-label="Put the files back as they were before this message?"
-    >
-      {asking.sureCount > 0 && (
-        <>
-          <span>Will be put back: {files(asking.sureCount)}</span>
-          <Paths paths={asking.sure} count={asking.sureCount} />
-        </>
-      )}
-      {asking.unsureCount > 0 && !named && (
-        <span>
-          {files(asking.unsureCount)} changed while a command ran. That is too many to name here, so
-          they are left as they are.
-        </span>
-      )}
-      {asking.unsureCount > 0 && named && (
-        <>
-          <label className="flex items-start gap-1.5">
-            <input
-              type="checkbox"
-              checked={uncertain}
-              onChange={(event) => {
-                setUncertain(event.target.checked);
-              }}
-            />
-            <span>
-              Also put back {files(asking.unsureCount)} that changed while a command ran. If you
-              saved one of them yourself in that time, your work in it is undone too.
-            </span>
-          </label>
-          <Paths paths={asking.unsure} count={asking.unsureCount} />
-        </>
-      )}
-      <div className="flex items-center gap-1">
-        {(asking.sureCount > 0 || uncertain) && (
-          <IconButton
-            label="Put these files back"
-            icon="check"
-            onClick={() => {
-              onConfirm(uncertain);
-            }}
-          />
-        )}
-        <IconButton label="Leave the files as they are" icon="close" onClick={onCancel} />
-      </div>
-    </div>
+    <p className="text-[12px] break-words text-[var(--vscode-descriptionForeground)]">
+      {named.length === 0
+        ? `Changed ${files === 1 ? '1 file' : `${String(files)} files`}`
+        : `Changed ${named.join(', ')}${more > 0 ? ` and ${String(more)} more` : ''}`}
+    </p>
   );
 }
 
@@ -1089,16 +929,26 @@ function Output({ text }: { text: string }): ReactNode {
   );
 }
 
-/**
- * The command a tool request would run, whole, with every character that
- * would not be seen named by its number. Its step's line opens and closes it.
- */
-function Command({ note }: { note: CommandNote }): ReactNode {
+/** Files that would be put back stand on a line each. A command stays one piece. */
+const linesOf = (command: string, name: string): readonly string[] =>
+  name === 'undo_changes' ? command.split('\n') : [command];
+
+/** The text of a command, with every character that would not be seen named by its number. */
+function CommandWords({ note, name }: { note: CommandNote; name: string }): ReactNode {
+  return linesOf(note.command, name).map((line, index) => (
+    <div key={index}>
+      <Pieces pieces={linePieces(line)} />
+    </div>
+  ));
+}
+
+/** The command a tool request would run, whole. Its step's line opens and closes it. */
+function Command({ note, name }: { note: CommandNote; name: string }): ReactNode {
   return (
     <div className="change flex flex-col gap-1 text-[12px]">
       <div className="diff" role="group" aria-label="Command">
         <div className="command-text" dir="ltr" tabIndex={0}>
-          <Pieces pieces={linePieces(note.command)} />
+          <CommandWords note={note} name={name} />
         </div>
       </div>
     </div>
@@ -1113,7 +963,9 @@ function Command({ note }: { note: CommandNote }): ReactNode {
  * the model can draw, so a block of code in a reply never passes for it.
  * The page adds no words of its own: without a sentence, the box stands alone.
  */
-function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
+function CommandQuestion({ note, name }: { note: CommandNote; name: string }): ReactNode {
+  // Nothing runs then: the box names the files that would be put back.
+  const files = name === 'undo_changes';
   return (
     <div className="command-question flex flex-col gap-1.5">
       {note.question !== undefined && (
@@ -1123,7 +975,7 @@ function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
       )}
       <div className="diff flex items-baseline">
         <Icon
-          name="terminal"
+          name={files ? 'discard' : 'terminal'}
           className="flex-none translate-y-[2px] pl-2 text-[12px] text-[var(--vscode-descriptionForeground)]"
         />
         <div
@@ -1131,9 +983,9 @@ function CommandQuestion({ note }: { note: CommandNote }): ReactNode {
           dir="ltr"
           tabIndex={0}
           role="group"
-          aria-label="Command"
+          aria-label={files ? 'Files' : 'Command'}
         >
-          <Pieces pieces={linePieces(note.command)} />
+          <CommandWords note={note} name={name} />
         </div>
       </div>
       {note.waiting && note.background === true && (

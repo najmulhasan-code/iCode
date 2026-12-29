@@ -5,6 +5,7 @@ import {
   MAX_LIVE_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   MAX_RULE_FILES,
+  MAX_NAMED_FILES,
   MAX_UNDONE_FILES,
   isChatApprovalParams,
   isChatCommandApprovalParams,
@@ -12,13 +13,12 @@ import {
   MAX_APPROVE_SAID,
   isChatApproveParams,
   isChatCloseParams,
-  isChatUndoFilesParams,
+  MAX_SHOWN_LINES,
   isChatTurnFileParams,
   isChatTurnFileResult,
+  isChatTurnLinesResult,
+  isChatTurnParams,
   isChatTurnReviewResult,
-  isChatUndoFilesResult,
-  isChatUndoParams,
-  isChatUndoResult,
   isChatThinkingParams,
   isChatSavedParams,
   isChatToolParams,
@@ -295,6 +295,16 @@ describe('isProposedChange', () => {
     expect(isChatApproveParams({ ...answer, said: 'x'.repeat(MAX_APPROVE_SAID + 1) })).toBe(false);
     expect(isChatApproveParams({ ...answer, said: 7 })).toBe(false);
   });
+
+  it('takes the files that are not saved, only with the answer that says so', () => {
+    const unsaved = [{ root: '/work', path: 'src/a.ts' }];
+    const answer = { approval: 'a'.repeat(32), decision: 'unsaved' };
+    expect(isChatApproveParams({ ...answer, unsaved })).toBe(true);
+    expect(isChatApproveParams({ ...answer, unsaved: [{ root: '/work', path: '../a' }] })).toBe(
+      false,
+    );
+    expect(isChatApproveParams({ ...answer, decision: 'accept', unsaved })).toBe(false);
+  });
 });
 
 describe('a change as it is sent on', () => {
@@ -368,174 +378,12 @@ describe('a change as it is sent on', () => {
   });
 });
 
-describe('a request to take a turn back', () => {
-  const file = { root: '/work', path: 'src/a.ts' };
-
-  it.each([
-    ['a number as the turn', { conversationId: 'c1', requestId: 3, checkpoint: 'k1', unsaved: [] }],
-    [
-      'a text as the turn',
-      { conversationId: 'c1', requestId: 'r3', checkpoint: 'k1', unsaved: [] },
-    ],
-    [
-      'files that are not saved',
-      { conversationId: 'c1', requestId: 3, checkpoint: 'k1', unsaved: [file] },
-    ],
-  ])('is whole with %s', (_, params) => {
-    expect(isChatUndoParams(params)).toBe(true);
-  });
-
-  it.each([
-    ['nothing', undefined],
-    ['no conversation', { requestId: 3, checkpoint: 'k1', unsaved: [] }],
-    ['an empty conversation', { conversationId: '', requestId: 3, checkpoint: 'k1', unsaved: [] }],
-    ['no turn', { conversationId: 'c1', checkpoint: 'k1', unsaved: [] }],
-    ['a turn that is no id', { conversationId: 'c1', requestId: null, unsaved: [] }],
-    ['a turn that is no number', { conversationId: 'c1', requestId: Number.NaN, unsaved: [] }],
-    // Never asked for without having looked which files are not saved.
-    ['no word about what is not saved', { conversationId: 'c1', requestId: 3, checkpoint: 'k1' }],
-    ['no name of the list that was looked at', { conversationId: 'c1', requestId: 3, unsaved: [] }],
-    [
-      'an empty name of the list',
-      { conversationId: 'c1', requestId: 3, checkpoint: '', unsaved: [] },
-    ],
-    [
-      'a name of the list that is too long',
-      { conversationId: 'c1', requestId: 3, checkpoint: 'k'.repeat(65), unsaved: [] },
-    ],
-    [
-      'what is not saved as no list',
-      { conversationId: 'c1', requestId: 3, checkpoint: 'k1', unsaved: file },
-    ],
-    [
-      'a file without a folder',
-      { conversationId: 'c1', requestId: 3, checkpoint: 'k1', unsaved: [{ path: 'a' }] },
-    ],
-    [
-      'a file whose path leaves the folder',
-      {
-        conversationId: 'c1',
-        requestId: 3,
-        checkpoint: 'k1',
-        unsaved: [{ root: '/work', path: '../a' }],
-      },
-    ],
-    [
-      'a gap in the list',
-      { conversationId: 'c1', requestId: 3, checkpoint: 'k1', unsaved: new Array<unknown>(1) },
-    ],
-    [
-      'more files than a turn is answered with',
-      {
-        conversationId: 'c1',
-        requestId: 3,
-        unsaved: new Array<unknown>(MAX_UNDONE_FILES + 1).fill(file),
-      },
-    ],
-  ])('is not whole with %s', (_, params) => {
-    expect(isChatUndoParams(params)).toBe(false);
-  });
-});
-
 describe('closing a conversation', () => {
   it('takes a conversation to close, and nothing else', () => {
     expect(isChatCloseParams({ conversationId: 'c1' })).toBe(true);
     expect(isChatCloseParams({ conversationId: '' })).toBe(false);
     expect(isChatCloseParams({})).toBe(false);
     expect(isChatCloseParams(undefined)).toBe(false);
-  });
-});
-
-describe('asking which files are kept of a turn', () => {
-  it('names a conversation and a turn, and nothing else is needed', () => {
-    expect(isChatUndoFilesParams({ conversationId: 'c1', requestId: 3 })).toBe(true);
-    expect(isChatUndoFilesParams({ conversationId: 'c1', requestId: 'r3' })).toBe(true);
-    expect(isChatUndoFilesParams({ conversationId: 'c1' })).toBe(false);
-    expect(isChatUndoFilesParams({ requestId: 3 })).toBe(false);
-    expect(isChatUndoFilesParams(undefined)).toBe(false);
-  });
-
-  it('is reviewed with each file as it was before and is now', () => {
-    const file = {
-      root: '/work',
-      path: 'src/a.ts',
-      before: { state: 'file', size: 4, text: true },
-      now: { state: 'absent' },
-    };
-    const result = { checkpoint: 'k1', files: [file], more: 0 };
-    expect(isChatTurnReviewResult(result)).toBe(true);
-    expect(
-      isChatTurnReviewResult({
-        ...result,
-        files: [{ ...file, before: { state: 'unavailable', why: 'too large' } }],
-      }),
-    ).toBe(true);
-    // Each side has only its own way of being missing.
-    expect(
-      isChatTurnReviewResult({
-        ...result,
-        files: [{ ...file, now: { state: 'unavailable', why: 'x' } }],
-      }),
-    ).toBe(false);
-    expect(
-      isChatTurnReviewResult({ ...result, files: [{ ...file, before: { state: 'file' } }] }),
-    ).toBe(false);
-    expect(isChatTurnReviewResult({ ...result, more: -1 })).toBe(false);
-    const turn = { conversationId: 'c1', requestId: 3, checkpoint: 'k1' };
-    expect(isChatTurnFileParams({ ...turn, root: '/work', path: 'src/a.ts' })).toBe(true);
-    expect(isChatTurnFileParams({ ...turn, root: '/work', path: '../a.ts' })).toBe(false);
-    expect(isChatTurnFileParams({ ...turn, path: 'src/a.ts' })).toBe(false);
-    expect(isChatTurnFileResult({ content: 'b25lCg==' })).toBe(true);
-    expect(isChatTurnFileResult({ content: 'not base64!' })).toBe(false);
-  });
-
-  it('is answered with the files, each by its folder and its path', () => {
-    const file = { root: '/work', path: 'src/a.ts' };
-    const checkpoint = 'k1';
-    expect(isChatUndoFilesResult({ checkpoint, files: [file] })).toBe(true);
-    expect(isChatUndoFilesResult({ checkpoint, files: [] })).toBe(true);
-    expect(isChatUndoFilesResult({ files: [file] })).toBe(false);
-    expect(isChatUndoFilesResult({ checkpoint: '', files: [file] })).toBe(false);
-    expect(isChatUndoFilesResult({ checkpoint })).toBe(false);
-    expect(isChatUndoFilesResult({ checkpoint, files: [{ root: '', path: 'src/a.ts' }] })).toBe(
-      false,
-    );
-    expect(
-      isChatUndoFilesResult({ checkpoint, files: [{ root: '/work', path: '/src/a.ts' }] }),
-    ).toBe(false);
-    expect(isChatUndoFilesResult({ checkpoint, files: [file, 'src/b.ts'] })).toBe(false);
-  });
-});
-
-describe('the answer about a turn that was taken back', () => {
-  const restored = { root: '/work', path: 'src/a.ts', state: 'restored' };
-  const left = { root: '/work', path: 'src/b.ts', state: 'left', why: 'it was changed' };
-
-  it('names each file with what became of it', () => {
-    expect(isChatUndoResult({ files: [restored, left], again: false })).toBe(true);
-    expect(isChatUndoResult({ files: [{ ...restored, state: 'removed' }], again: true })).toBe(
-      true,
-    );
-    expect(isChatUndoResult({ files: [], again: false })).toBe(true);
-  });
-
-  it.each([
-    ['nothing', undefined],
-    ['no list', { again: false }],
-    ['no word about asking again', { files: [] }],
-    ['a state that is none', { files: [{ ...restored, state: 'gone' }], again: false }],
-    ['a path that leads out', { files: [{ ...restored, path: '../a.ts' }], again: false }],
-    ['a path from the root of the disk', { files: [{ ...restored, path: '/a.ts' }], again: false }],
-    ['no folder', { files: [{ ...restored, root: '' }], again: false }],
-    ['a file left without a reason', { files: [{ ...left, why: undefined }], again: false }],
-    ['a reason for a file put back', { files: [{ ...restored, why: 'x' }], again: false }],
-    ['a reason that is no text', { files: [{ ...left, why: 7 }], again: false }],
-    [
-      'a gap in the list',
-      { files: Object.assign(new Array<unknown>(2), { 1: restored }), again: false },
-    ],
-  ])('is not taken with %s', (_, result) => {
-    expect(isChatUndoResult(result)).toBe(false);
   });
 });
 
@@ -637,6 +485,27 @@ describe('a question about a command', () => {
     );
     expect(wholeCommand({ ...running, more: 'x' })).toStrictEqual(running);
   });
+
+  it('may name the files that are put back instead of a command that runs', () => {
+    const files = [{ root: '/work', path: 'src/a.ts' }];
+    const back = {
+      kind: command.kind,
+      command: 'Put back to before reply 1',
+      root: command.root,
+      restores: files,
+    };
+
+    expect(wholeCommand({ ...back, restores: [{ ...files[0], more: 'x' }] })).toStrictEqual(back);
+    for (const broken of [
+      { ...back, restores: [] },
+      { ...back, restores: [{ root: '/work', path: '../a.ts' }] },
+      { ...back, restores: 'src/a.ts' },
+      { ...back, toAllow: [['npm', 'test']] },
+      { ...back, background: true },
+    ]) {
+      expect(wholeCommand(broken)).toBeUndefined();
+    }
+  });
 });
 
 describe('what a command wrote, told with the end of its tool', () => {
@@ -651,12 +520,10 @@ describe('what a command wrote, told with the end of its tool', () => {
 });
 
 describe('readChangedByTurn', () => {
-  it('takes a count of files, and the word that earlier turns are given up', () => {
+  it('takes a count of files, and the names of a few of them', () => {
+    const named = [{ root: '/work', path: 'a.ts' }];
     expect(readChangedByTurn({ files: 3 })).toEqual({ files: 3 });
-    expect(readChangedByTurn({ files: 1, only: true, more: 'x' })).toEqual({
-      files: 1,
-      only: true,
-    });
+    expect(readChangedByTurn({ files: 2, named, more: 'x' })).toStrictEqual({ files: 2, named });
     expect(readChangedByTurn({ files: MAX_UNDONE_FILES })).toEqual({ files: MAX_UNDONE_FILES });
   });
 
@@ -671,28 +538,17 @@ describe('readChangedByTurn', () => {
       { files: 1.5 },
       { files: '1' },
       { files: MAX_UNDONE_FILES + 1 },
-      { files: 1, only: false },
-      { files: 1, only: 'yes' },
+      { files: 1, named: 'a.ts' },
+      { files: 1, named: [{ root: '/work', path: '../a.ts' }] },
+      // More names than files, and more than are ever named.
+      { files: 1, named: ['a', 'b'].map((path) => ({ root: '/work', path })) },
+      {
+        files: 9,
+        named: Array.from({ length: MAX_NAMED_FILES + 1 }, () => ({ root: '/work', path: 'a' })),
+      },
     ]) {
       expect(readChangedByTurn(value)).toBeUndefined();
     }
-  });
-});
-
-describe('a file of which it is not known that the turn changed it', () => {
-  it('is marked in the answer about the files of a turn, and asked for in so many words', () => {
-    const file = { root: '/work', path: 'a.ts' };
-
-    expect(
-      isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: true }, file] }),
-    ).toBe(true);
-    expect(isChatUndoFilesResult({ checkpoint: 'x', files: [{ ...file, uncertain: false }] })).toBe(
-      false,
-    );
-    const params = { conversationId: 'c', requestId: 1, checkpoint: 'x', unsaved: [] };
-    expect(isChatUndoParams({ ...params, uncertain: true })).toBe(true);
-    expect(isChatUndoParams({ ...params, uncertain: 'yes' })).toBe(false);
-    expect(isChatUndoParams({ ...params, uncertain: false })).toBe(false);
   });
 });
 
@@ -703,18 +559,70 @@ describe('the project rules a turn told', () => {
     expect(isRulesInUse({ files: [file] })).toBe(true);
     expect(isRulesInUse({ files: [], unread: [file], cut: true, changed: true })).toBe(true);
     expect(isRulesInUse({ files: [], nested: [{ ...file, path: 'web/AGENTS.md' }] })).toBe(true);
-    expect(isRulesInUse({ files: [], nested: [{ ...file, uncertain: true }] })).toBe(false);
   });
 
   it('refuses what is not of that shape, or names too many files', () => {
     expect(isRulesInUse(undefined)).toBe(false);
     expect(isRulesInUse({})).toBe(false);
     expect(isRulesInUse({ files: [{ root: '', path: 'AGENTS.md' }] })).toBe(false);
-    expect(isRulesInUse({ files: [{ ...file, uncertain: true }] })).toBe(false);
     expect(isRulesInUse({ files: [file], cut: false })).toBe(false);
     expect(isRulesInUse({ files: [file], unread: 'x' })).toBe(false);
     expect(isRulesInUse({ files: Array.from({ length: MAX_RULE_FILES + 1 }, () => file) })).toBe(
       false,
     );
+  });
+});
+
+describe('showing what a turn changed', () => {
+  const turn = { conversationId: 'c1', requestId: 3 };
+  const file = {
+    root: '/work',
+    path: 'src/a.ts',
+    change: 'edited',
+    lines: { added: 2, removed: 1 },
+    before: { state: 'file', size: 4, text: true },
+    now: { state: 'absent' },
+  };
+  const line = { kind: 'added', number: 2, text: '' };
+
+  it('names a conversation and a turn, and one file by its folder and path', () => {
+    expect(isChatTurnParams(turn)).toBe(true);
+    expect(isChatTurnParams({ ...turn, requestId: 'r3' })).toBe(true);
+    expect(isChatTurnParams({ conversationId: 'c1' })).toBe(false);
+    expect(isChatTurnParams({ requestId: 3 })).toBe(false);
+    expect(isChatTurnParams(undefined)).toBe(false);
+    expect(isChatTurnFileParams({ ...turn, root: '/work', path: 'src/a.ts' })).toBe(true);
+    expect(isChatTurnFileParams({ ...turn, root: '/work', path: '../a.ts' })).toBe(false);
+    expect(isChatTurnFileParams({ ...turn, path: 'src/a.ts' })).toBe(false);
+  });
+
+  it('is answered with what became of each file', () => {
+    const result = { files: [file], more: 0 };
+    expect(isChatTurnReviewResult(result)).toBe(true);
+    const of = (changed: object) =>
+      isChatTurnReviewResult({ ...result, files: [{ ...file, ...changed }] });
+    expect(of({ lines: undefined, before: { state: 'unavailable', why: 'too large' } })).toBe(true);
+    // Each side has only its own way of being missing.
+    expect(of({ now: { state: 'unavailable', why: 'x' } })).toBe(false);
+    expect(of({ before: { state: 'file' } })).toBe(false);
+    expect(of({ change: 'renamed' })).toBe(false);
+    expect(of({ lines: { added: 1 } })).toBe(false);
+    expect(isChatTurnReviewResult({ ...result, more: -1 })).toBe(false);
+  });
+
+  it('is answered with the content of a file, or with its changed lines', () => {
+    expect(isChatTurnFileResult({ content: 'b25lCg==' })).toBe(true);
+    expect(isChatTurnFileResult({ content: 'not base64!' })).toBe(false);
+    const lines = { added: 1, removed: 0, parts: [[line]] };
+    expect(isChatTurnLinesResult(lines)).toBe(true);
+    expect(isChatTurnLinesResult({ ...lines, cut: true })).toBe(true);
+    expect(isChatTurnLinesResult({ ...lines, cut: false })).toBe(false);
+    expect(isChatTurnLinesResult({ ...lines, parts: [[{ ...line, number: 0 }]] })).toBe(false);
+    expect(
+      isChatTurnLinesResult({
+        ...lines,
+        parts: [Array.from({ length: MAX_SHOWN_LINES + 1 }, () => line)],
+      }),
+    ).toBe(false);
   });
 });

@@ -20,6 +20,7 @@ import {
   textMessage,
 } from './model.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
+import type { SentMessage } from './sentMessages.js';
 import { MAX_TOOL_REQUESTS, unpairedTools } from './tools.js';
 
 const QUESTION = textMessage('user', 'Do the task.');
@@ -2164,5 +2165,146 @@ describe('the hooks of a turn', () => {
       content: 'Not run: the chat was taken over in another window.',
       failed: true,
     });
+  });
+});
+
+/** Messages of the person that wait, with what the loop said was given. */
+function mailbox() {
+  const waiting: SentMessage[] = [];
+  const given: number[] = [];
+  let count = 0;
+  return {
+    given,
+    put: (text: string) => {
+      count += 1;
+      waiting.push({ number: count, text });
+    },
+    sent: {
+      get waiting() {
+        return waiting.length > 0;
+      },
+      read: () => waiting.splice(0),
+      given: (messages: readonly SentMessage[]) => {
+        given.push(...messages.map(({ number }) => number));
+      },
+    },
+  };
+}
+
+describe('a message sent while a command is about to run', () => {
+  const RUNS: readonly ScriptedReply[] = [
+    { steps: [{ tool: 'run_command' }, { tool: 'run_command' }] },
+    { steps: [{ text: 'Not pushed.' }] },
+  ];
+  /** A command that gets something ready before it begins, and then notes that it ran. */
+  const command = (ready?: () => void) => {
+    const made = { ran: 0 };
+    return Object.assign(made, {
+      tool: {
+        ...tool('run_command', { changes: true }),
+        prepare: () =>
+          Promise.resolve({
+            ask: { kind: 'command' },
+            apply: async (_stop?: AbortSignal, _told?: unknown, mayBegin?: () => boolean) => {
+              await Promise.resolve();
+              ready?.();
+              if (mayBegin?.() === false) {
+                throw new Error('not begun');
+              }
+              made.ran += 1;
+              return { content: 'pushed' };
+            },
+          }),
+      } satisfies Tool,
+    });
+  };
+
+  it('holds it back, though it was allowed, with what follows it in the step', async () => {
+    const mail = mailbox();
+    const run = command();
+    const { outcome } = await turn(RUNS, [run.tool], {
+      approve: () => {
+        mail.put('wait');
+        return Promise.resolve({ accept: true, said: 'yes, to the test server' });
+      },
+      sent: mail.sent,
+    });
+
+    expect(run.ran).toBe(0);
+    expect(states(outcome.invocations)).toEqual(['run_command refused', 'run_command refused']);
+    // What they agreed with is not lost.
+    expect(resultsOf(outcome.messages[1])[0]?.content).toContain('yes, to the test server');
+    expect(outcome.messages[1]?.parts.at(-1)).toEqual({ kind: 'text', text: 'wait', sent: 1 });
+    expect(sendable(outcome.messages)).toBeUndefined();
+  });
+
+  it('holds it back until the very moment it begins', async () => {
+    const mail = mailbox();
+    const run = command(() => {
+      mail.put('wait');
+    });
+    const { outcome } = await turn(RUNS, [run.tool], {
+      approve: () => Promise.resolve({ accept: true }),
+      sent: mail.sent,
+    });
+
+    expect(run.ran).toBe(0);
+    expect(resultsOf(outcome.messages[1])[0]?.content).toContain('Not run yet');
+  });
+
+  it('leaves a refusal a refusal', async () => {
+    const mail = mailbox();
+    const { outcome } = await turn(RUNS, [command().tool], {
+      approve: () => {
+        mail.put('fix the typo too');
+        return Promise.resolve({ accept: false });
+      },
+      sent: mail.sent,
+    });
+
+    expect(resultsOf(outcome.messages[1])[0]?.content).toContain('the person refused');
+  });
+});
+
+describe('a message no request of the turn can hold', () => {
+  const READS: readonly ScriptedReply[] = [
+    { steps: [{ tool: 'read_file' }] },
+    { steps: [{ tool: 'read_file' }] },
+  ];
+
+  it('is left waiting in the last step', async () => {
+    const mail = mailbox();
+    const read = tool('read_file', {
+      run: () => {
+        mail.put('and b.ts');
+        return Promise.resolve({ content: 'x' });
+      },
+    });
+    const { outcome } = await turn(READS, [read], { sent: mail.sent, bounds: { maxSteps: 2 } });
+
+    expect(outcome.end).toEqual({ kind: 'bound', bound: 'steps' });
+    expect(mail.given).toEqual([1]);
+    expect(mail.sent.waiting).toBe(true);
+  });
+
+  it('is not told as given when the request with it fails', async () => {
+    const mail = mailbox();
+    const read = tool('read_file', {
+      run: () => {
+        mail.put('and b.ts');
+        return Promise.resolve({ content: 'x' });
+      },
+    });
+    const { outcome } = await turn(
+      [
+        { steps: [{ tool: 'read_file' }] },
+        { steps: [], fail: new ModelError('connection', 'gone') },
+      ],
+      [read],
+      { sent: mail.sent },
+    );
+
+    expect(outcome.end.kind).toBe('failed');
+    expect(mail.given).toEqual([]);
   });
 });

@@ -31,18 +31,22 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
       case 'user':
         return { kind: 'user', text: entry.text };
       case 'reply': {
-        const parts = entry.parts.map((part): ReplyPart =>
-          part.kind === 'text'
-            ? { kind: 'text', text: part.text }
-            : {
-                kind: 'tool',
-                call: part.call,
-                name: part.name,
-                state: part.state,
-                ...(part.target === undefined ? {} : { target: part.target }),
-                ...(part.summary === undefined ? {} : { summary: part.summary }),
-                ...(part.output === undefined ? {} : { output: part.output }),
-              },
+        const parts = entry.parts.flatMap((part): ReplyPart[] =>
+          part.kind === 'sent'
+            ? []
+            : part.kind === 'text'
+              ? [{ kind: 'text', text: part.text }]
+              : [
+                  {
+                    kind: 'tool',
+                    call: part.call,
+                    name: part.name,
+                    state: part.state,
+                    ...(part.target === undefined ? {} : { target: part.target }),
+                    ...(part.summary === undefined ? {} : { summary: part.summary }),
+                    ...(part.output === undefined ? {} : { output: part.output }),
+                  },
+                ],
         );
         return {
           kind: 'reply',
