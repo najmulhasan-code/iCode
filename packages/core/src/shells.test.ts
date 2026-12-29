@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findShell, posixArgs, powerShellArgs, shellName } from './shells.js';
+import { findShell, posixArgs, powerShellArgs } from './shells.js';
 
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
 const DESKTOP = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -36,13 +36,6 @@ describe('the shell commands run in', () => {
       edition: 'desktop',
     });
     expect(findShell('win32', env, holds())).toBe('cmd');
-  });
-
-  it('has the name a person knows it by', () => {
-    expect(shellName(findShell('win32', env, holds(PWSH)))).toBe('PowerShell');
-    expect(shellName(findShell('win32', env, holds()))).toBe('cmd');
-    expect(shellName(findShell('darwin', { SHELL: '/bin/zsh' }, holds('/bin/zsh')))).toBe('zsh');
-    expect(shellName(findShell('linux', {}, holds()))).toBe('sh');
   });
 
   it('is never found at a path that is not whole, which could point into the project', () => {

@@ -27,7 +27,7 @@ import {
 } from './replyRows';
 import { statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
-import { type Shown, daysOf, tasksOf } from './tasks';
+import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
 import { cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
@@ -106,6 +106,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
   const facts = backgroundFacts(shown.map(partsOf));
   const tasks = tasksOf(shown);
   const days = daysOf(tasks, Date.now());
+  const newest = newestOf(tasks);
   return (
     <div
       ref={scroller}
@@ -124,14 +125,14 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
             entries={entries}
             facts={facts.slice(first, first + entries.length)}
             day={days[index]}
-            past={index < tasks.length - 1}
+            past={index < newest}
             store={store}
             actions={actions}
             register={register}
           />
         ))}
         {pending === null ? (
-          <Resting last={shown.at(-1)} />
+          <Resting last={shown.findLast((entry) => entry.kind !== 'notice')} />
         ) : (
           <StatusLine key={pending.id} pending={pending} />
         )}
@@ -275,8 +276,8 @@ function rowsOfTask(entries: readonly Shown[], facts: readonly BackgroundFacts[]
         : entry.text === ''
           ? []
           : [{ kind: 'text', text: entry.text }];
-    const rows = rowsOf(parts);
     const live = entry.kind === 'live';
+    const rows = rowsOf(parts, live);
     // Only once the reply ended is it known which of its words were the last.
     const ended = entry.kind === 'reply' && entry.stopReason !== undefined;
     return rows.map((row, index) => ({

@@ -571,8 +571,6 @@ export class ChatPanelController {
   readonly #displayTimeout: number;
   #nextToken = 1;
   #access: ModelAccess | undefined;
-  /** The name of the shell that commands run in, once the engine told it. */
-  #shell: string | undefined;
   readonly #lastSeen: LastSeenStore | undefined;
   readonly #effortSetting: EffortSetting | undefined;
   /** The effort the person chose, sent with each message. */
@@ -728,9 +726,6 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
-    if (this.#shell !== undefined) {
-      port.post({ type: 'shell', name: this.#shell });
-    }
     port.post({ type: 'effort', effort: this.#effort, choices: this.#choices });
     if (this.#choicesWanted) {
       this.refreshEffortChoices();
@@ -1151,12 +1146,6 @@ export class ChatPanelController {
     this.#models = models;
     this.#modelsPage ??= this.#side.page;
     this.#modelsPage?.port.post({ type: 'models', models });
-  }
-
-  /** The engine has started, and told which shell it runs commands in. */
-  setShell(name: string): void {
-    this.#shell = name;
-    this.#broadcast({ type: 'shell', name });
   }
 
   /** Whether a model can be reached has changed, or is known for the first time. */

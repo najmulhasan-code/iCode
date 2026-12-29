@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEntry } from '../../src/panelProtocol';
-import { dayWords, daysOf, tasksOf } from './tasks';
+import { dayWords, daysOf, newestOf, tasksOf } from './tasks';
 
 const user = (text: string, at?: number): ChatEntry => ({
   kind: 'user',
@@ -25,6 +25,11 @@ describe('the tasks of a conversation', () => {
     // A reply that broke off has no reason to stop: the failure is its end.
     const broken: ChatEntry = { kind: 'reply', text: 'half' };
     expect(tasksOf([user('a'), broken, error])).toHaveLength(1);
+  });
+
+  it('have as their newest the last one the person began, whatever failed after it', () => {
+    expect(newestOf(tasksOf([user('a'), reply, error, error]))).toBe(0);
+    expect(newestOf(tasksOf([user('a'), reply, error, user('b')]))).toBe(2);
   });
 });
 

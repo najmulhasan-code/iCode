@@ -90,8 +90,6 @@ export interface ChatState {
    * the extension last said. Null until then.
    */
   readonly effort: { readonly effort: Effort; readonly choices: EffortChoices } | null;
-  /** The name of the shell that commands run in. Null until the engine told it. */
-  readonly shell: string | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
@@ -149,7 +147,6 @@ const INITIAL: ChatState = {
   history: null,
   mode: null,
   effort: null,
-  shell: null,
   access: null,
   models: null,
   keys: null,
@@ -446,11 +443,6 @@ export class ChatStore {
       case 'mode':
         if (CHANGE_MODES.includes(data.mode)) {
           this.#set({ mode: data.mode });
-        }
-        return;
-      case 'shell':
-        if (typeof data.name === 'string') {
-          this.#set({ shell: data.name });
         }
         return;
       case 'effort':

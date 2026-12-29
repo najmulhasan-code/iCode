@@ -41,6 +41,14 @@ export function tasksOf(shown: readonly Shown[]): readonly Task[] {
   return tasks;
 }
 
+/**
+ * The place of the newest task that the person began. A failure after it, as
+ * when a message could not be sent, is no reason to fold what was just done.
+ */
+export function newestOf(tasks: readonly Task[]): number {
+  return tasks.findLastIndex(({ entries: [first] }) => first?.kind !== 'error');
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The day of a moment as people say it, seen from now. Both are read on the clock of this computer. */

@@ -49,7 +49,7 @@ export interface ToolOutcome {
   readonly summary?: string;
   /**
    * What the tool got, for the person to read with its end: what a command
-   * wrote, the lines of a file that were read, or what a search found.
+   * wrote, or what a search found.
    */
   readonly output?: string;
   /**
@@ -898,21 +898,14 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           const got = await orStopped(running, own.signal);
           // Whatever a tool answers once it was stopped is not relied on.
           if (got === 'aborted' || own.signal.aborted) {
-            await settle(request, 'interrupted', time.over ? TIMED_OUT : STOPPED_DURING);
+            await cutOff(request, time.over);
           } else {
-            await settle(
-              request,
-              got.failed === true ? 'failed' : 'succeeded',
-              // A tool is code like any other, and may answer with what is no text.
-              typeof got.content === 'string' ? got.content : 'The tool gave no text.',
-              got.summary,
-              got.delivered,
-            );
+            await settleOutcome(request, got);
           }
         } catch {
           // What a tool throws is not passed on: it may hold anything.
           if (own.signal.aborted) {
-            await settle(request, 'interrupted', time.over ? TIMED_OUT : STOPPED_DURING);
+            await cutOff(request, time.over);
           } else {
             await settle(request, 'failed', 'The tool failed.');
           }
@@ -1002,10 +995,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         signal.removeEventListener('abort', stop);
       }
     };
+    /** Ends a run that was cut off. That its time was over is said, since nobody stopped it. */
+    const cutOff = (request: ToolRequest, late: boolean): Promise<void> =>
+      late
+        ? settle(request, 'interrupted', TIMED_OUT, 'took too long')
+        : settle(request, 'interrupted', STOPPED_DURING);
     const settleOutcome = (request: ToolRequest, got: ToolOutcome, before = ''): Promise<void> =>
       settle(
         request,
         got.failed === true ? 'failed' : 'succeeded',
+        // A tool is code like any other, and may answer with what is no text.
         `${before}${typeof got.content === 'string' ? got.content : 'The tool gave no text.'}`,
         got.summary,
         got.delivered,

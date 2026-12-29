@@ -66,7 +66,6 @@ describe('read_file', () => {
     expect(await read({ path: 'src/a.ts' })).toStrictEqual({
       content: 'src/a.ts, lines 1 to 3 of 3\n1\tone\n2\ttwo\n3\tthree',
       summary: 'lines 1 to 3 of 3',
-      output: '1\tone\n2\ttwo\n3\tthree',
     });
     expect(await receipt('src/a.ts')).toStrictEqual({
       hash: createHash('sha256').update('one\ntwo\r\nthree\n').digest('hex'),

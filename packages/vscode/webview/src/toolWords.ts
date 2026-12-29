@@ -116,7 +116,8 @@ export function stateOf(note: ToolNote, live: boolean): StepState {
     case 'failed':
       return 'failed';
     case 'interrupted':
-      return 'stopped';
+      // Nobody stopped it when there is a reason: its time was over.
+      return note.summary === undefined ? 'stopped' : 'failed';
     case 'refused':
     case 'cancelled':
       return 'not';
@@ -246,6 +247,12 @@ export function readCount(note: ToolNote): string {
 /** How the engine says a command in the background ended, as the end of a line. */
 export function endedWords(summary: string): string {
   return summary.replace(/^was /, '').replace(/\. Exit code/, ', exit code');
+}
+
+/** How many files a request put back, from the words of the engine. */
+export function putBackCount(note: ToolNote): number {
+  const [, count = '0'] = /^(\d+) files? put back$/.exec(note.summary ?? '') ?? [];
+  return Number(count);
 }
 
 /** Whether what ended in the background ended well: only an exit code of 0 says so. */

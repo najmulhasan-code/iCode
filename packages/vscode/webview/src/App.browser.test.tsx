@@ -384,6 +384,22 @@ describe('the box of a file', () => {
     await expect.poll(() => textsOf('.code-line')).toEqual(['\u2212 one', '+ two']);
   });
 
+  it('counts the lines that changed, and not those around them', async () => {
+    const { store } = await open();
+    const { change, ...more } = edit('a.ts', ['one'], ['two']);
+    const around = { ...change, before: ['a', 'b', 'c'], after: ['d', 'e', 'f'] };
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [step(0, 'edit_file', 'a.ts', { change: { ...more, change: around } })],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['Edited a.ts+1 \u22121']);
+  });
+
   it('says why a file was not made, and never shows its lines as if they were there', async () => {
     const { store } = await open();
     const make = { change: edit('a.ts', [], ['let a;']) };
@@ -399,9 +415,12 @@ describe('the box of a file', () => {
         ],
       },
     ]);
-    await expect.poll(heads).toEqual(['Could not edit a.ts', 'Did not edit b.ts']);
+    await expect.poll(heads).toEqual(['Could not edit a.ts+1', 'Did not edit b.ts+1']);
     await expect.element(page.getByText('the file is gone')).toBeVisible();
     expect(document.querySelectorAll('.code-line')).toHaveLength(0);
+    // What was refused can still be read, once it is asked for.
+    await page.getByRole('button', { name: '+1' }).nth(1).click();
+    await expect.poll(() => textsOf('.code-line')).toEqual(['+ let a;']);
   });
 
   it('is shared by more than three files changed in a row, each with its lines', async () => {
@@ -499,7 +518,7 @@ describe('the box of a command', () => {
     ]);
     await expect
       .poll(() => textsOf('.stand'))
-      .toEqual(['still running in the background', 'not run: not started', 'not run', 'stopped']);
+      .toEqual(['started in the background', 'not run: not started', 'not run', 'stopped']);
     expect(document.querySelector('.line .line-command')).toBeNull();
   });
 
@@ -520,6 +539,44 @@ describe('the box of a command', () => {
 });
 
 describe('the box of any other tool', () => {
+  it('says of a command that was over already how it ended, and not that it was stopped', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          step(0, 'stop_command', 'command 1', { summary: 'ended. Exit code 1' }),
+          step(1, 'stop_command', 'command 2', { summary: 'was stopped' }),
+        ],
+      },
+    ]);
+    await expect
+      .poll(heads)
+      .toEqual(['Checked on command 1ended, exit code 1', 'Stopped command 2']);
+  });
+
+  it('names the files that were put back only when all of them were', async () => {
+    const { store } = await open();
+    const command = { command: 'Put back:\na.ts\nb.ts', waiting: false, always: false };
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          step(0, 'undo_changes', 'reply 1', { command, summary: '2 files put back' }),
+          step(1, 'undo_changes', 'reply 1', { command, summary: '1 file put back' }),
+        ],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['2 files put back ', '1 file put back ']);
+    expect(textsOf('.box-row')).toEqual(['a.ts', 'b.ts']);
+  });
+
   it('names the tool, what went in and what came out', async () => {
     const { store } = await open();
     show(store, [

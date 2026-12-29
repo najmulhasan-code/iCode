@@ -37,8 +37,8 @@ function isShown(step: Step): boolean {
   );
 }
 
-/** The rows of a reply, in the order things happened. */
-export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
+/** The rows of a reply, in the order things happened. `live`: it is still being written. */
+export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
   const rows: ReplyRow[] = [];
   let texts = 0;
   // White space waits: it is kept only when more text follows it.
@@ -81,7 +81,7 @@ export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
     }
     if (isShown(part)) {
       const before = rows.at(-1);
-      const joins = part.name === 'read_file' && goesOn(part);
+      const joins = part.name === 'read_file' && goesOn(part, live);
       if (joins && before?.kind === 'reads') {
         rows[rows.length - 1] = { ...before, steps: [...before.steps, part] };
       } else {
@@ -98,8 +98,9 @@ export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
   return filesTogether(rows);
 }
 
-/** Whether a read goes well so far. One that did not has a row of its own, which says why. */
-const goesOn = ({ state }: Step): boolean => state === undefined || state === 'succeeded';
+/** Whether a read goes well so far. One that did not, or never ended, has a row of its own. */
+const goesOn = ({ state }: Step, live: boolean): boolean =>
+  state === undefined ? live : state === 'succeeded';
 
 /** Puts files that were changed one straight after another in one row, once there are many. */
 function filesTogether(rows: readonly ReplyRow[]): readonly ReplyRow[] {

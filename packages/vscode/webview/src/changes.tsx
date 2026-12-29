@@ -86,9 +86,13 @@ function Path({ path }: { path: string }): ReactNode {
   return (
     <span className="path" dir="ltr">
       <span className="path-front">
-        <bdi dir="ltr">{path.slice(0, path.length - name.length)}</bdi>
+        <bdi dir="ltr">
+          <Pieces pieces={linePieces(path.slice(0, path.length - name.length))} />
+        </bdi>
       </span>
-      <span className="path-name">{name}</span>
+      <span className="path-name">
+        <Pieces pieces={linePieces(name)} />
+      </span>
     </span>
   );
 }
