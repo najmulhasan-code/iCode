@@ -487,9 +487,9 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The word is heron.');
-            // The page drew the stretch of work as one folded row, and then the answer.
-            assert.match(outcome.shown ?? '', /Read notes\.md lines 1/);
-            assert.doesNotMatch(outcome.shown ?? '', /lines 1 to 3 of 3/);
+            // The page drew the step, and then the answer. What was read stays
+            // open for a moment, with a count of the files before their names.
+            assert.match(outcome.shown ?? '', /Read (1 file)?notes\.md/);
             assert.match(outcome.shown ?? '', /The word is heron\./);
             // The model was offered the tools, with the search program of the editor.
             const [first, second] = server.requests;
@@ -540,7 +540,7 @@ export const engineTests: readonly TestCase[] = [
 
             assert.equal(outcome.stopReason, 'end');
             assert.equal(outcome.text, 'The folder holds notes.md.');
-            assert.match(outcome.shown ?? '', /ls worked/);
+            assert.match(outcome.shown ?? '', /\$ls[\s\S]*passed/);
             // The shell of this system listed the folder, and the model was told.
             const sent = server.requests[1]?.body.messages as { role: string; content?: string }[];
             const result = sent.find((message) => message.role === 'tool');
@@ -759,8 +759,8 @@ export const engineTests: readonly TestCase[] = [
             assert.equal(outcome.text, 'The file is made.');
             const written = Buffer.from(await vscode.workspace.fs.readFile(made)).toString('utf8');
             assert.equal(written, 'first line\nsecond line\n');
-            // The page drew the stretch of work as one folded row, and then the answer.
-            assert.match(outcome.shown ?? '', /New file made-by-test\.txt/);
+            // The page drew the file that was written, and then the answer.
+            assert.match(outcome.shown ?? '', /Wrote made-by-test\.txt/);
             assert.match(outcome.shown ?? '', /The file is made\./);
           },
         );
