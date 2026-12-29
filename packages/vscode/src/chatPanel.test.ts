@@ -1,4 +1,5 @@
 import {
+  type AddedState,
   type ApprovalAnswer,
   type ChangedByTurn,
   type ChatTurnReviewResult,
@@ -61,6 +62,10 @@ function fakeChat() {
     command: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>;
     /** Tells the saved chat of the turn, as the engine does when the turn begins. */
     saved: (chatId: string) => void;
+    /** Tells what became of a message sent meanwhile, by its number. */
+    added: (message: number, state: AddedState) => void;
+    /** The number of the message this one was kept as. */
+    kept: number | undefined;
     end: (
       stopReason: StopReason,
       context?: ContextSize,
@@ -71,6 +76,9 @@ function fakeChat() {
   }[] = [];
   let cancels = 0;
   let created = 0;
+  /** What was sent into a reply that is written, and what was taken back, in order. */
+  const adds: string[] = [];
+  const takes: number[] = [];
   const state: {
     /** Conversations the engine has lost. */
     lost: Set<string>;
@@ -78,6 +86,10 @@ function fakeChat() {
     late?: Promise<void> | undefined;
     /** Set when the engine refuses to let go of a conversation. */
     closeRefused?: boolean;
+    /** The engine takes no more messages into the reply, which has just ended. */
+    notWorking?: boolean;
+    /** The messages the model has read, which cannot be taken back. */
+    read?: ReadonlySet<number>;
   } = { lost: new Set() };
   /** What the engine has saved: the list, each chat's past turns, and each conversation's chat. */
   const saved = {
@@ -98,7 +110,7 @@ function fakeChat() {
   const sendIn = (
     line: { conversation: ConversationRef | undefined; sending: boolean },
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept]: SendRest,
   ): Promise<ReplyEnd> => {
     if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
       return Promise.reject(new ConversationLostError());
@@ -123,6 +135,8 @@ function fakeChat() {
         change: (question) => onChange?.(question) ?? Promise.resolve('refuse'),
         command: (question) => onCommand?.(question) ?? Promise.resolve('refuse'),
         saved: (chatId) => onSaved?.(chatId),
+        added: (message, state) => onAdded?.(message, state),
+        kept,
         end: (stopReason, context, timing, changes) => {
           const chatId = saved.chatOf.get(conversation);
           const notSaved = saved.notSaved.get(conversation);
@@ -168,6 +182,14 @@ function fakeChat() {
         cancel: () => {
           cancels += 1;
         },
+        add: (text) => {
+          adds.push(text);
+          return Promise.resolve(state.notWorking === true ? undefined : adds.length);
+        },
+        take: (message) => {
+          takes.push(message);
+          return Promise.resolve(state.read?.has(message) !== true);
+        },
       };
     },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
@@ -199,7 +221,7 @@ function fakeChat() {
       });
     },
   };
-  return { backend, sends, state, saved, cancels: () => cancels, closed };
+  return { backend, sends, state, saved, cancels: () => cancels, closed, adds, takes };
 }
 
 /** A promise the test settles when it chooses to. */
@@ -248,6 +270,8 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
   const modes: ChangeMode[] = [];
   /** What the page was told each chat is doing, in order. */
   const states: Extract<PanelMessage, { type: 'chatState' }>[] = [];
+  /** What the page was told of messages sent while a reply is written, in order. */
+  const waits: Extract<PanelMessage, { type: 'waiting' | 'began' | 'back' }>[] = [];
   /** The efforts and choices the page was told, in order. */
   const efforts: Omit<Extract<PanelMessage, { type: 'effort' }>, 'type'>[] = [];
   const port = {
@@ -256,6 +280,7 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
     modes,
     efforts,
     states,
+    waits,
     get key() {
       return state.key;
     },
@@ -281,6 +306,14 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       }
       if (message.type === 'chatState') {
         states.push(message);
+        return;
+      }
+      if (message.type === 'waiting' || message.type === 'began' || message.type === 'back') {
+        waits.push(message);
+        if (message.type === 'back' && options.deaf !== true) {
+          state.returned.push(message.id);
+          port.type(state.draft === '' ? message.text : `${message.text}\n${state.draft}`);
+        }
         return;
       }
       posted.push(message);
@@ -311,6 +344,21 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       state.waiting = { id, text: text.trim() };
       state.draft = '';
       controller.handle(port, { type: 'send', chat: state.key, id, text, draft: '' });
+    },
+    /** Sends a message while a reply is written. */
+    add: (id: number, text: string) => {
+      state.draft = '';
+      controller.handle(port, { type: 'send', chat: state.key, id, text, draft: '', adds: true });
+    },
+    /** Asks for a message that waits. */
+    takeBack: (key: number, edit: boolean) => {
+      controller.handle(port, { type: 'takeBack', chat: state.key, key, edit });
+    },
+    /** What waits, as the page was told last. */
+    get waiting() {
+      return (waits.at(-1)?.waiting.items ?? []).map(
+        ({ text, state: now, late }) => `${text}: ${now}${late === true ? ', late' : ''}`,
+      );
     },
   };
   function confirm(message: ShowMessage): void {
@@ -857,25 +905,6 @@ describe('a message from the page', () => {
     ]);
   });
 
-  it('is refused at once when a reply is still being written', async () => {
-    const { port, sends } = await setup();
-    port.send(1, 'first');
-    port.send(2, 'second');
-
-    expect(sends).toHaveLength(1);
-    expect(port.posted).toEqual([
-      {
-        type: 'error',
-        id: 2,
-        message: 'A reply is still being written. Wait for it or stop it first.',
-        withdraw: true,
-      },
-    ]);
-    sends[0]?.end('end');
-    await settle();
-    expect(port.posted.at(-1)).toMatchObject({ type: 'end', id: 1, stopReason: 'end' });
-  });
-
   it.each([
     ['nothing', undefined],
     ['text', 'send'],
@@ -1178,12 +1207,11 @@ describe('a new chat', () => {
   it('refuses a message sent while the chat is being switched, and accepts one right after', async () => {
     const context = await setup();
     const { controller, port, sends } = context;
-    port.send(1, 'hello');
+    await exchange(context, 1, 'hello');
     const started = controller.newChat();
     port.send(2, 'during the switch');
     expect(port.posted.at(-1)).toMatchObject({ type: 'error', id: 2, withdraw: true });
 
-    sends[0]?.end('cancelled');
     await started;
     port.send(3, 'after the switch');
     expect(sends.at(-1)?.text).toBe('after the switch');
@@ -1546,18 +1574,19 @@ describe('text of a message that was not sent', () => {
   it('is kept once, not twice, when the page put it back', async () => {
     const context = await setup();
     const { controller, port } = context;
-    port.send(1, 'first');
-    port.send(2, 'second, too soon');
-    expect(port.draft).toBe('second, too soon');
-    port.type('second, too soon, and more');
-    context.sends[0]?.end('end');
+    await exchange(context, 1, 'first');
+    // Sent in a chat the engine has lost.
+    context.state.lost.add('c1');
+    port.send(2, 'second');
     await settle();
+    expect(port.draft).toBe('second');
+    port.type('second, and more');
     controller.detach(port);
 
     const second = page(controller);
     controller.attach(second);
     await settle();
-    expect(second.draft).toBe('second, too soon, and more');
+    expect(second.draft).toBe('second, and more');
   });
 });
 
@@ -3754,5 +3783,360 @@ describe('a chat another window is in', () => {
     await exchange(context, 1, 'topic A');
 
     expect(controller.chats()[0]?.elsewhere).toBe('taken');
+  });
+});
+
+describe('a message sent while a reply is written', () => {
+  /** A chat whose first message is being answered. */
+  const working = async () => {
+    const context = await setup();
+    context.port.send(1, 'add a discount');
+    return context;
+  };
+  /** What the chat shows, in short: the messages of the person, and the words of the model. */
+  const shown = ({ controller }: Context) => {
+    const again = page(controller);
+    controller.attach(again);
+    return settle().then(() =>
+      (again.shows.at(-1)?.entries ?? []).flatMap((entry) =>
+        entry.kind !== 'reply'
+          ? [`${entry.kind}: ${entry.text}`]
+          : (entry.parts ?? []).flatMap((part) =>
+              part.kind === 'sent'
+                ? [`sent: ${part.text}${part.state === undefined ? '' : `, ${part.state}`}`]
+                : [],
+            ),
+      ),
+    );
+  };
+
+  it('is given to the engine at once, waits, and stands where the model read it', async () => {
+    const context = await working();
+    const { port, sends, adds } = context;
+    port.add(2, 'not for students');
+    expect(port.waiting).toEqual(['not for students: unread']);
+    await settle();
+    expect(adds).toEqual(['not for students']);
+
+    sends[0]?.added(1, 'read');
+    expect(port.waits.at(-1)).toEqual({
+      type: 'waiting',
+      chat: port.key,
+      waiting: { items: [], taken: 2 },
+      read: { id: 1, parts: [{ kind: 'sent', key: 2, text: 'not for students' }] },
+    });
+    sends[0]?.piece('Understood.');
+    sends[0]?.end('end');
+    await settle();
+    expect(sends).toHaveLength(1);
+    expect(await shown(context)).toEqual(['user: add a discount', 'sent: not for students']);
+  });
+
+  it('is read all the same when that is told together with its number', async () => {
+    const { port, sends } = await working();
+    port.add(2, 'not for students');
+    sends[0]?.added(1, 'read');
+    await settle();
+    expect(port.waiting).toEqual([]);
+    sends[0]?.end('end');
+    await settle();
+    expect(sends).toHaveLength(1);
+  });
+
+  it('begins the next reply when it was not read, with all that were not, in order', async () => {
+    const context = await working();
+    const { port, sends, clock } = context;
+    port.add(2, 'not for students');
+    port.add(3, 'and round it down');
+    clock.now = 2_000_000;
+    sends[0]?.end('end');
+    await settle();
+
+    const text = 'not for students\n\nand round it down';
+    expect(sends[1]).toMatchObject({ text, conversation: 'c1', kept: undefined });
+    expect(port.waits.at(-1)).toMatchObject({ type: 'began', text, at: 2_000_000 });
+    expect(port.waiting).toEqual([]);
+    // The page goes on showing that reply by the number it was told.
+    sends[1]?.end('end');
+    await settle();
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'end',
+      id: (port.waits.at(-1) as { id: number }).id,
+    });
+    expect(sends).toHaveLength(2);
+  });
+
+  it('is sent once when the engine no longer takes it, because the reply had just ended', async () => {
+    const { port, sends, state } = await working();
+    state.notWorking = true;
+    port.add(2, 'and the tests');
+    sends[0]?.end('end');
+    await settle();
+    expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'and the tests']);
+
+    // The page had not heard yet that the reply ended.
+    sends[1]?.end('end');
+    await settle();
+    port.add(3, 'and the docs');
+    expect(sends.map(({ text }) => text).at(-1)).toBe('and the docs');
+    expect(port.waits.at(-1)).toMatchObject({ type: 'began', text: 'and the docs' });
+  });
+
+  it('that the model keeps for later begins a reply of its own, after what was not read', async () => {
+    const context = await working();
+    const { port, sends, working: count } = context;
+    port.add(2, 'then update the README');
+    port.add(3, 'then the changelog');
+    await settle();
+    for (const message of [1, 2]) {
+      sends[0]?.added(message, 'read');
+      sends[0]?.added(message, 'next');
+    }
+    port.add(4, 'round it down');
+    expect(port.waiting).toEqual([
+      'then update the README: next',
+      'then the changelog: next',
+      'round it down: unread',
+    ]);
+    for (let reply = 0; reply < 4; reply += 1) {
+      sends[reply]?.end('end');
+      await settle();
+    }
+    expect(sends.map(({ text, kept }) => [text, kept])).toEqual([
+      ['add a discount', undefined],
+      ['round it down', undefined],
+      ['then update the README', 1],
+      ['then the changelog', 2],
+    ]);
+    // The chat worked all the while, as far as the editor was told.
+    expect(count).toEqual([
+      { working: 1, waiting: 0 },
+      { working: 0, waiting: 0 },
+    ]);
+  });
+
+  it('that is not needed any more stays in the chat, and begins nothing', async () => {
+    const context = await working();
+    const { port, sends } = context;
+    port.add(2, 'then update the README');
+    port.add(3, 'then the changelog');
+    await settle();
+    for (const message of [1, 2]) {
+      sends[0]?.added(message, 'read');
+      sends[0]?.added(message, 'next');
+    }
+    sends[0]?.added(1, 'dropped');
+    expect(port.waiting).toEqual(['then the changelog: next']);
+    sends[0]?.end('end');
+    await settle();
+    // Also when the model says so in a later reply.
+    port.add(4, 'and after that the site');
+    await settle();
+    sends[1]?.added(3, 'read');
+    sends[1]?.added(3, 'next');
+    sends[1]?.end('end');
+    await settle();
+    expect(sends.map(({ text }) => text)).toEqual([
+      'add a discount',
+      'then the changelog',
+      'and after that the site',
+    ]);
+    expect(await shown(context)).toEqual([
+      'user: add a discount',
+      'sent: then update the README, dropped',
+      'sent: then the changelog, next',
+      'user: then the changelog',
+      'sent: and after that the site, next',
+    ]);
+  });
+
+  it('goes back into the message box when the person wants to change it, and away when they remove it', async () => {
+    const context = await working();
+    const { port, sends, takes } = context;
+    port.add(2, 'not for students');
+    port.add(3, 'and round it down');
+    port.add(4, 'then update the README');
+    await settle();
+    sends[0]?.added(3, 'read');
+    sends[0]?.added(3, 'next');
+    port.type('typed');
+    port.takeBack(2, true);
+    port.takeBack(3, false);
+    port.takeBack(4, true);
+    await settle();
+
+    expect(takes).toEqual([1, 2, 3]);
+    expect(port.waiting).toEqual([]);
+    expect(port.draft).toBe('then update the README\nnot for students\ntyped');
+    sends[0]?.end('end');
+    await settle();
+    expect(sends).toHaveLength(1);
+    expect(await shown(context)).toEqual([
+      'user: add a discount',
+      'sent: then update the README, taken',
+    ]);
+  });
+
+  it('that the model has read already stays, and the page is told', async () => {
+    const context = await working();
+    const { port, sends, state } = context;
+    port.add(2, 'not for students');
+    port.add(3, 'and round it down');
+    state.read = new Set([1, 2]);
+    port.takeBack(2, true);
+    await settle();
+    expect(port.waiting).toEqual(['not for students: unread, late', 'and round it down: unread']);
+
+    // Once it is known as read, its place in the chat says so too, and also
+    // of one that the person reached for in that moment.
+    sends[0]?.added(1, 'read');
+    sends[0]?.added(2, 'read');
+    port.takeBack(3, false);
+    const late = port.waits.flatMap((one) =>
+      one.type === 'waiting' ? (one.read?.parts ?? []).filter((part) => part.late === true) : [],
+    );
+    expect(late.map(({ text }) => text)).toEqual(['not for students', 'and round it down']);
+    sends[0]?.end('end');
+    await settle();
+    expect(port.draft).toBe('');
+    expect(sends).toHaveLength(1);
+  });
+
+  it('that was asked back as the reply ended goes back, and is not sent', async () => {
+    const { port, sends, state } = await working();
+    port.add(2, 'not for students');
+    port.add(3, 'and round it down');
+    // The turn is over for the engine: it no longer knows of them.
+    state.read = new Set([1, 2]);
+    port.takeBack(2, true);
+    port.takeBack(3, false);
+    sends[0]?.end('end');
+    await settle();
+    expect(port.draft).toBe('not for students');
+    expect(port.waiting).toEqual([]);
+    expect(sends).toHaveLength(1);
+  });
+
+  it.each(['stopped', 'failed', 'lost'] as const)(
+    'goes back into the message box, in order and before what is typed, when the reply is %s',
+    async (how) => {
+      const { controller, port, sends, state } = await working();
+      if (how === 'lost') {
+        sends[0]?.end('end');
+        await settle();
+        state.lost.add('c1');
+        let leave = (): void => undefined;
+        state.late = new Promise((resolve) => {
+          leave = resolve;
+        });
+        port.send(2, 'go on');
+        port.add(3, 'not for students');
+        port.type('typed');
+        leave();
+        await settle();
+        expect(port.draft).toBe('go on\nnot for students\ntyped');
+        return;
+      }
+      port.add(2, 'then update the README');
+      port.add(3, 'not for students');
+      await settle();
+      sends[0]?.added(1, 'read');
+      sends[0]?.added(1, 'next');
+      port.type('typed');
+      if (how === 'stopped') {
+        controller.handle(port, { type: 'cancel', chat: port.key });
+        sends[0]?.end('cancelled');
+      } else {
+        sends[0]?.fail('The provider could not be reached.');
+      }
+      await settle();
+      expect(port.draft).toBe('then update the README\n\nnot for students\ntyped');
+      expect(port.waiting).toEqual([]);
+      expect(sends).toHaveLength(1);
+    },
+  );
+
+  it('begins the next reply when it was sent after the person had stopped this one', async () => {
+    const { controller, port, sends, adds } = await working();
+    port.add(2, 'not for students');
+    controller.handle(port, { type: 'cancel', chat: port.key });
+    port.add(3, 'use a coupon in its place');
+    await settle();
+    expect(adds).toEqual(['not for students']);
+    sends[0]?.end('cancelled');
+    await settle();
+    expect(port.draft).toBe('not for students');
+    expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'use a coupon in its place']);
+  });
+
+  it('goes back when the reply ended by itself as the person stopped it', async () => {
+    const { controller, port, sends } = await working();
+    port.add(2, 'not for students');
+    sends[0]?.end('end');
+    controller.handle(port, { type: 'cancel', chat: port.key });
+    await settle();
+    expect(port.draft).toBe('not for students');
+    expect(sends).toHaveLength(1);
+  });
+
+  it('waits with its chat while another chat is shown, and begins its reply there', async () => {
+    const { controller, port, sends } = await working();
+    port.add(2, 'then update the README');
+    await settle();
+    sends[0]?.added(1, 'read');
+    sends[0]?.added(1, 'next');
+    port.add(3, 'not for students');
+    const first = port.key ?? 0;
+    await controller.newChat();
+    expect(port.waiting).toEqual(['then update the README: next', 'not for students: unread']);
+    // The page can go as well.
+    controller.detach(port);
+    sends[0]?.end('end');
+    await settle();
+    expect(sends[1]?.text).toBe('not for students');
+
+    const later = page(controller);
+    controller.attach(later);
+    await settle();
+    await controller.open(first);
+    expect(later.shows.at(-1)).toMatchObject({
+      running: { text: 'not for students' },
+      waiting: { items: [{ key: 2, text: 'then update the README', state: 'next' }], taken: 3 },
+    });
+    // Given back without a page, it is unsent text of its chat.
+    controller.detach(later);
+    sends[1]?.fail('The provider could not be reached.');
+    await settle();
+    const last = page(controller);
+    controller.attach(last);
+    await settle();
+    expect(last.draft).toBe('then update the README');
+  });
+
+  it('is part of the reply that has just begun by itself, when the page thought that none was written', async () => {
+    const { port, sends, adds } = await working();
+    port.add(2, 'not for students');
+    sends[0]?.end('end');
+    await settle();
+    port.send(3, 'and round it down');
+    await settle();
+    expect(adds).toEqual(['not for students', 'and round it down']);
+    expect(port.waiting).toEqual(['and round it down: unread']);
+    expect(port.posted.some((message) => message.type === 'error')).toBe(false);
+  });
+
+  it('goes back with the reason when it cannot begin a reply', async () => {
+    const { controller, port, sends } = await working();
+    sends[0]?.end('end');
+    await settle();
+    const held = controller.newChat();
+    port.add(2, 'and the tests');
+    await held;
+    expect(sends).toHaveLength(1);
+    expect(port.waits.at(-1)).toMatchObject({
+      type: 'back',
+      text: 'and the tests',
+      why: expect.stringContaining('being switched') as unknown,
+    });
   });
 });

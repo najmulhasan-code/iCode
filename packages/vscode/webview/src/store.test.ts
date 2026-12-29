@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { OWN_NUMBERS } from '../../src/panelProtocol';
 import { ChatStore, type PageMessage, askedAbout, linesKey } from './store';
 
 function open() {
@@ -1178,5 +1179,143 @@ describe('a chat that writes a reply while the page shows another', () => {
       { type: 'stopChat', key: 4 },
       { type: 'cancel', chat: 1 },
     ]);
+  });
+});
+
+describe('a message sent while a reply is written', () => {
+  const waiting = (items: object[] = [], taken = 0) => ({ items, taken });
+  const texts = (page: ReturnType<typeof open>) =>
+    page.state().waiting.map(({ text, state }) => `${text}: ${state}`);
+
+  it('is shown at once, and stays shown until the extension has told of it', () => {
+    const page = open();
+    page.show(1);
+    page.send('add a discount');
+    expect(page.send('not for students')).toMatchObject({ id: 2, chat: 1, adds: true });
+    page.send('round it down');
+    expect(page.state().draft).toBe('');
+    expect(texts(page)).toEqual(['not for students: unread', 'round it down: unread']);
+
+    // The extension has taken the first, and the model has read it, before it heard of the second.
+    page.store.receive({ type: 'waiting', chat: 1, waiting: waiting([], 2) });
+    expect(texts(page)).toEqual(['round it down: unread']);
+    page.store.receive({ type: 'waiting', chat: 9, waiting: waiting([], 3) });
+    expect(texts(page)).toEqual(['round it down: unread']);
+  });
+
+  it('takes its place in the reply once it is read', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('add a discount');
+    page.send('not for students');
+    page.store.receive({ type: 'text', id, text: 'On it.' });
+    const part = { kind: 'sent', key: 2, text: 'not for students' };
+    const read = (parts: object[], request = id) => {
+      page.store.receive({
+        type: 'waiting',
+        chat: 1,
+        waiting: waiting([], 2),
+        read: { id: request, parts },
+      });
+    };
+    read([part]);
+    read([{ ...part, state: 'dropped' }]);
+    read([{ ...part, key: 'x' }]);
+    read([{ ...part, key: 3 }], 99);
+    expect(page.state().pending?.parts).toEqual([
+      { kind: 'text', text: 'On it.' },
+      { ...part, state: 'dropped' },
+    ]);
+  });
+
+  it('begins the next reply when the extension says so, also as the person sends another', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('add a discount');
+    page.store.receive({ type: 'end', id, stopReason: 'end' });
+    // Sent as the first of a reply, since the page had not heard of the one that began.
+    page.send('and the docs');
+    page.store.receive({
+      type: 'began',
+      chat: 1,
+      id: OWN_NUMBERS,
+      text: 'not for students',
+      at: 5,
+      waiting: waiting([], 1),
+    });
+    expect(page.state().pending).toMatchObject({
+      id: OWN_NUMBERS,
+      text: 'not for students',
+      at: 5,
+    });
+    expect(texts(page)).toEqual(['and the docs: unread']);
+    page.store.receive({ type: 'end', id: OWN_NUMBERS, stopReason: 'end' });
+    // The numbers of the page stay its own.
+    expect(page.send('more').id).toBe(3);
+  });
+
+  it('comes back before what is typed, and the extension is told that the text is here', () => {
+    const page = open();
+    page.show(1);
+    page.send('add a discount');
+    page.send('not for students');
+    page.store.setDraft('typed');
+    const forced = page.state().focusComposer;
+    const back = { type: 'back', chat: 1, id: OWN_NUMBERS, text: 'not for students' };
+    page.store.receive({ ...back, waiting: waiting([], 2) });
+    expect(page.state().draft).toBe('not for students\ntyped');
+    expect(page.state().waiting).toEqual([]);
+    expect(page.state().focusComposer).toBe(forced);
+    expect(page.posted.at(-1)).toMatchObject({
+      type: 'draft',
+      text: 'not for students\ntyped',
+      returned: [OWN_NUMBERS],
+    });
+
+    page.store.receive({ ...back, id: 1, waiting: waiting([], 2), why: 'Not now.' });
+    expect(page.state().entries.at(-1)).toEqual({ kind: 'error', text: 'Not now.' });
+    expect(page.state().focusComposer).toBe(forced + 1);
+    // Of another chat, it is not for this message box.
+    const { draft } = page.state();
+    page.store.receive({ ...back, chat: 9, waiting: waiting([], 2) });
+    expect(page.state().draft).toBe(draft);
+  });
+
+  it('is asked back by its number, the last one from an empty message box only', () => {
+    const page = open();
+    page.show(1);
+    page.send('add a discount');
+    expect(page.store.takeLast()).toBe(false);
+    page.send('not for students');
+    page.send('round it down');
+    page.store.setDraft('typed');
+    expect(page.store.takeLast()).toBe(false);
+    page.store.setDraft('');
+    expect(page.store.takeLast()).toBe(true);
+    expect(page.posted.at(-1)).toEqual({ type: 'takeBack', chat: 1, key: 3, edit: true });
+    page.store.takeBack(2, false);
+    expect(page.posted.at(-1)).toEqual({ type: 'takeBack', chat: 1, key: 2, edit: false });
+  });
+
+  it('goes with its chat when another is shown, and the next number is a new one', () => {
+    const page = open();
+    page.show(1);
+    page.send('add a discount');
+    page.send('not for students');
+    page.show(2);
+    expect(page.state().waiting).toEqual([]);
+    const item = { key: 7, text: 'then the README', state: 'next' };
+    page.store.receive({
+      type: 'show',
+      seq: 9,
+      key: 1,
+      entries: [],
+      draft: '',
+      carry: false,
+      running: { id: OWN_NUMBERS + 3, text: 'go on', parts: [], thinking: [], elapsedMs: 5 },
+      waiting: waiting([item], 7),
+    });
+    expect(page.state().waiting).toEqual([item]);
+    expect(page.send('and the docs').id).toBe(8);
   });
 });

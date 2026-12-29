@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { chatEntriesOf } from './savedChats';
 
 describe('a saved chat as the panel draws it', () => {
-  it('keeps the order of text and tools, and words each notice', () => {
+  it('keeps the order of text, tools and messages, and words each notice', () => {
     expect(
       chatEntriesOf([
         { kind: 'user', text: 'Fix a.ts' },
@@ -11,6 +11,7 @@ describe('a saved chat as the panel draws it', () => {
           parts: [
             { kind: 'text', text: 'I will look.' },
             { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
+            { kind: 'sent', text: 'And b.ts' },
             { kind: 'text', text: 'Fixed.' },
           ],
           stopReason: 'end',
@@ -30,6 +31,7 @@ describe('a saved chat as the panel draws it', () => {
         parts: [
           { kind: 'text', text: 'I will look.' },
           { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
+          { kind: 'sent', key: 2, text: 'And b.ts' },
           { kind: 'text', text: 'Fixed.' },
         ],
       },
