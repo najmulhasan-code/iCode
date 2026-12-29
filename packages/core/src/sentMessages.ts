@@ -69,6 +69,8 @@ export class SentMessages {
     const others = (list: SentMessage[]): SentMessage[] =>
       list.filter((message) => message.number !== number);
     const before = this.#unread.length + this.#next.length;
+    // One the model has read already cannot be kept as next again.
+    this.#read = others(this.#read);
     this.#unread = others(this.#unread);
     this.#next = others(this.#next);
     return this.#unread.length + this.#next.length < before;

@@ -163,7 +163,7 @@ export interface ChatTakeResult {
 }
 
 /**
- * - `read`: the model was given it with the results of the last tools.
+ * - `read`: the model was given it, and has begun to answer.
  * - `next`: the model keeps it as a job of its own, for after this turn.
  * - `dropped`: it is no longer kept as next.
  */

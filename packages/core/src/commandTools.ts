@@ -558,11 +558,16 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
         apply: async (
           stop?: AbortSignal,
           progress?: (output: string) => void,
+          mayBegin?: () => boolean,
         ): Promise<ToolOutcome> => {
           const live = progress === undefined ? undefined : new LiveOutput(progress);
           const saving = options.saved?.begin(COMMAND_LIMITS.outputBytes);
-          const start = (): Promise<CommandResult> =>
-            run({
+          const start = async (): Promise<CommandResult> => {
+            // Asked here: the snapshot before the command can take a while.
+            if (mayBegin?.() === false) {
+              throw new Error('the command was not begun');
+            }
+            return run({
               command,
               cwd: workspace.root,
               env: env(),
@@ -585,6 +590,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
                     },
                   }),
             });
+          };
           let result: CommandResult;
           try {
             result = await (decided.decision === 'run' || options.around === undefined

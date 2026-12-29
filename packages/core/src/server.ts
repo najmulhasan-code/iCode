@@ -1325,7 +1325,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     /** The replies and results this turn added so far, which hold the answers of the person in it. */
     const steps: ChatMessage[] = [];
     /** The commands of this turn for which the person's messages were read, by the key of their request. */
-    const readBefore = new Map<string, string>();
+    const readBefore = new Map<string, { readonly line: string; readonly words: number }>();
     /** Tells a request as started once more: until now words of the person were read, and nothing was done. */
     const startsNow = (asked: ApprovalRequest): void => {
       if (controller.signal.aborted) {
@@ -1434,22 +1434,22 @@ export async function serve(options: ServerOptions): Promise<void> {
       let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
       if (first === 'read' && !asksFirst) {
         const line = command?.command.trim();
+        const words = personsWords([...turn.whole, ...steps]);
         // They asked for it once, and it is done: a second time, such as
-        // to publish again, is for them to say. One that failed is tried again.
-        const done = [...readBefore].some(
-          ([key, before]) => before === line && facts.get(key)?.state === 'succeeded',
+        // to publish again, is for them to say, by what they wrote since.
+        // One that failed is tried again.
+        const done = [...readBefore].findLast(
+          ([key, before]) => before.line === line && facts.get(key)?.state === 'succeeded',
         );
+        const since = done === undefined ? words : words.slice(done[1].words);
         if (line !== undefined) {
-          readBefore.set(asked.key, line);
+          readBefore.set(asked.key, { line, words: words.length });
         }
-        const meant = done
-          ? 'other'
-          : await readRequest(model, personsWords([...turn.whole, ...steps]), about, signal, {
-              log,
-            });
+        const meant =
+          since.length === 0 ? 'other' : await readRequest(model, since, about, signal, { log });
         // They wrote something meanwhile: the model hears that before anything is asked.
         if (command !== undefined && sent.waiting) {
-          return { accept: false };
+          return { accept: false, held: true };
         }
         const second = await askClient(meant === 'yes');
         decision = second === 'read' ? { accept: false } : second;
@@ -1582,7 +1582,17 @@ export async function serve(options: ServerOptions): Promise<void> {
         model,
         tools:
           adds && own.tools.length > 0 ? [...own.tools, doNextTool(sent, tellAdded)] : own.tools,
-        sent,
+        sent: {
+          get waiting() {
+            return sent.waiting;
+          },
+          read: () => sent.read(),
+          given: (messages) => {
+            for (const { number } of messages) {
+              void tellAdded(number, 'read');
+            }
+          },
+        },
         ...(toolSet.system === undefined ? {} : { system: toolSet.system }),
         messages: turn.messages,
         signal: controller.signal,
@@ -1610,13 +1620,6 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(approvals ? { approve } : {}),
         onMessage: (message: ChatMessage) => {
           steps.push(message);
-          for (const part of message.parts) {
-            if (part.kind === 'text' && part.sent !== undefined) {
-              // The person may ask for the same command again.
-              readBefore.clear();
-              void tellAdded(part.sent, 'read');
-            }
-          }
           if (saver === undefined) {
             return undefined;
           }
@@ -1650,9 +1653,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       });
       const acted = outcome.invocations.length > 0;
       const end = outcome.end;
-      // Before anything is answered: what comes from here on is for the next turn.
-      sentEnded = true;
-      sent.end(!controller.signal.aborted && end.kind !== 'stopped' && end.kind !== 'failed');
       // Decided before anything is answered.
       const kept = turn.endWith(outcome.messages, acted);
       if (kept) {
@@ -1707,6 +1707,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       if (kept && wrote !== undefined) {
         repliedBy.set(conversation, wrote);
       }
+      // In the step in which the answer is made up: what comes from here on is for the next turn.
+      sentEnded = true;
+      sent.end(!controller.signal.aborted && end.kind !== 'stopped' && end.kind !== 'failed');
       if (end.kind === 'failed' && !controller.signal.aborted) {
         keptThoughFailed = kept;
         throw end.error;

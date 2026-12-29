@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
 import type { ModelRequest } from './model.js';
+import { SentMessages } from './sentMessages.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -318,4 +319,15 @@ describe('a message that is a job of its own', () => {
     expect(client.model.asked[0]?.tools.map((tool) => tool.name)).toEqual(['read_file']);
     await client.end();
   });
+});
+
+it('a message taken back while it is next cannot be kept again in the same turn', () => {
+  const sent = new SentMessages();
+  sent.begin();
+  sent.add('after this, update the README');
+  sent.read();
+
+  expect(sent.keep(1)).toBe(true);
+  expect(sent.take(1)).toBe(true);
+  expect(sent.keep(1)).toBe(false);
 });
