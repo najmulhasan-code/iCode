@@ -41,7 +41,8 @@ body {
   margin: 0;
   padding: 0;
   color: var(--vscode-foreground);
-  background: transparent;
+  /* The same ground as the conversation, so no edge shows around the message box. */
+  background: var(--talk-ground);
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
   line-height: 1.55;

@@ -625,12 +625,6 @@ function sameRow(
   );
 }
 
-/** What the model asks with, in two parts: what leads to the question, and the question itself. */
-function questionParts(text: string): readonly [string, string] {
-  const [, lead = '', question = text] = /^([\s\S]*[.!?:。！？]\s+)?(\S[\s\S]*)$/.exec(text) ?? [];
-  return /[?？]\s*$/.test(question) ? [lead, question] : ['', text];
-}
-
 /**
  * Words of the model. A question comes last and is bold: it is the only bold
  * thing the page itself makes. It is drawn as plain text, in the model's own
@@ -647,17 +641,15 @@ function Words({
   files: string;
   store: ChatStore;
 }): ReactNode {
-  const [lead, question] = row.question === undefined ? ['', ''] : questionParts(row.question);
   return (
     <div className="words">
       {row.text !== '' && (
         <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
       )}
-      {question !== '' && (
+      {row.question !== undefined && row.question !== '' && (
         <p className="question" dir="auto">
-          <Pieces pieces={linePieces(lead)} />
           <strong>
-            <Pieces pieces={linePieces(question)} />
+            <Pieces pieces={linePieces(row.question)} />
           </strong>
         </p>
       )}
