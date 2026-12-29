@@ -9,7 +9,7 @@ import {
   type TokenUsage,
   type ToolState,
 } from '@icode/protocol';
-import { userMessage } from './conversation.js';
+import { type Shortening, userMessage } from './conversation.js';
 import { endpointId } from './endpoint.js';
 import {
   EMPTY_STATE,
@@ -27,6 +27,7 @@ import {
   sourceOf,
   textMessage,
 } from './model.js';
+import { SHORTEN_STEP } from './shortening.js';
 import { type ToolRequest, toolRequestsOf } from './tools.js';
 
 // What the lines of a session's journal hold, in format 1, and how a session
@@ -348,6 +349,33 @@ export function stepBody(step: Step): Readonly<Record<string, unknown>> {
   return checkedBody(step, readStep, (read) =>
     read.message.parts.map((part) => sourceOf(part)?.endpoint),
   );
+}
+
+/**
+ * The body of the line that says the conversation was made shorter for the
+ * model in the open turn, with the texts that stand for all before the line.
+ * They are kept as they were sent, so that a chat that is opened again goes
+ * on from the very same.
+ *
+ * @throws SessionRecordError when it would not be read back.
+ */
+export function shortenedBody(
+  turn: number,
+  lead: readonly string[],
+): Readonly<Record<string, unknown>> {
+  return checkedBody({ turn, lead }, readShortened, () => []);
+}
+
+function readShortened(
+  body: Readonly<Record<string, unknown>>,
+): { readonly turn: number; readonly lead: readonly string[] } | string {
+  const { turn, lead } = body;
+  return isCount(turn) &&
+    Array.isArray(lead) &&
+    lead.length > 0 &&
+    lead.every((text): text is string => typeof text === 'string' && text !== '')
+    ? { turn, lead }
+    : 'a shortening does not say what stands in place of the conversation';
 }
 
 /** The body of the line that keeps a note to tell the model with the next message. */
@@ -926,6 +954,8 @@ export interface SessionReading {
   readonly pending: readonly string[];
   /** What the adapters remember about the conversation, each key as last written. */
   readonly memory: ReadonlyMap<string, string>;
+  /** Where the conversation was last made shorter for the model. */
+  readonly shortening?: Shortening;
   /** The turns up to this one go to the model as their text only. */
   readonly textOnlyThrough?: number;
   /** What a person is shown. */
@@ -975,6 +1005,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   const turns: { start: TurnStart; steps: Step[]; end?: TurnEnd }[] = [];
   let file: string | undefined;
   let textOnlyThrough: number | undefined;
+  let shortening: Shortening | undefined;
   let open: TurnStart | undefined;
   let end: SessionEnd | undefined;
   let context: ContextSize | 'unavailable' | undefined;
@@ -1252,6 +1283,28 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       for (const fact of step.tools ?? []) {
         display.push({ kind: 'tool', turn: step.turn, ...fact });
       }
+    } else if (t === 'shortened') {
+      const read = readShortened(body);
+      if (typeof read === 'string') {
+        return read;
+      }
+      const steps = turns.at(-1)?.steps ?? [];
+      if (open === undefined || steps.at(-1)?.message.role === 'assistant') {
+        return 'a conversation is made shorter where no request can follow';
+      }
+      // The person's message, which takes the place of results it joins, and
+      // the steps after it: where they will stand once the turn is kept.
+      shortening = {
+        at: messages.length - (open.joins === true ? 1 : 0) + steps.length,
+        lead: read.lead,
+      };
+      display.push({
+        kind: 'tool',
+        turn: read.turn,
+        key: SHORTEN_STEP,
+        name: SHORTEN_STEP,
+        state: 'succeeded',
+      });
     } else if (t === 'pending') {
       if (typeof body.text !== 'string' || body.text === '') {
         return 'a note to tell holds no text';
@@ -1313,6 +1366,9 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
     const steps = turns.at(-1)?.steps ?? [];
     damage = keepWhatActed(unended, steps);
   }
+  if (shortening !== undefined && shortening.at > messages.length) {
+    damage ??= 'a conversation was made shorter after steps that were not kept';
+  }
   if (unended !== undefined) {
     // A turn with no end. After a line that said saving stopped, its outcome
     // was not saved. Otherwise the file does not say what became of it.
@@ -1328,6 +1384,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
     turnOf,
     pending,
     memory,
+    shortening,
     textOnlyThrough,
     display,
     turns,

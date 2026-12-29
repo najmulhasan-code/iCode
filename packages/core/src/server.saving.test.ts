@@ -8,6 +8,7 @@ import type { Tool } from './agentLoop.js';
 import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
 import { ChatStore } from './chatStore.js';
 import { openBuiltinTools } from './builtinTools.js';
+import { ModelError } from './model.js';
 import {
   NESTED_MARK,
   NestedRules,
@@ -347,28 +348,30 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     ]);
   });
 
+  /** A tool whose change the person is asked about. */
+  const hook: Tool = {
+    definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
+    changes: true,
+    run: () => Promise.resolve({ content: 'never' }),
+    prepare: () =>
+      Promise.resolve({
+        ask: {
+          kind: 'edit',
+          root: '/work',
+          path: '.husky/pre-push',
+          line: 1,
+          before: [],
+          removed: ['one'],
+          added: ['two'],
+          after: [],
+          undoable: true,
+          guarded: true,
+        },
+        apply: () => Promise.resolve({ content: 'Edited.' }),
+      }),
+  };
+
   it('has what the person answered read again after a restart, for what they ask next', async () => {
-    const hook: Tool = {
-      definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
-      changes: true,
-      run: () => Promise.resolve({ content: 'never' }),
-      prepare: () =>
-        Promise.resolve({
-          ask: {
-            kind: 'edit',
-            root: '/work',
-            path: '.husky/pre-push',
-            line: 1,
-            before: [],
-            removed: ['one'],
-            added: ['two'],
-            after: [],
-            undoable: true,
-            guarded: true,
-          },
-          apply: () => Promise.resolve({ content: 'Edited.' }),
-        }),
-    };
     const edits: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
     const no: ScriptedReply = { steps: [{ text: 'no' }] };
     const done: ScriptedReply = { steps: [{ text: 'Fine.' }] };
@@ -496,6 +499,156 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const web = { root: project, path: 'packages/web/AGENTS.md' };
     expect(told).toMatchObject({ result: { rules: { files: [], nested: [web] } } });
     expect(sent).toMatchObject({ result: { rules: { files: [], nested: [web] } } });
+  });
+
+  /** A chat of one task in which the provider refused the second request, and the model wrote a note. */
+  const longTask = async (openChats?: ServerOptions['openChats']) => {
+    const long: Tool = { ...reading, run: () => Promise.resolve({ content: 'x'.repeat(20_000) }) };
+    const replies: ScriptedReply[] = [
+      { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+      { steps: [], fail: new ModelError('context_overflow', 'too long') },
+      { steps: [{ text: 'The note.' }] },
+      { steps: [{ text: 'Done.' }], usage: { inputTokens: 40, outputTokens: 2 } },
+      { steps: [{ text: 'Yes.' }], usage: { inputTokens: 50, outputTokens: 2 } },
+    ];
+    return { client: await connect(replies, [long], openChats), long };
+  };
+
+  it('goes on from the note in the middle of a task and after a restart, and shows the whole chat', async () => {
+    const { client: first, long } = await longTask();
+    const told = await first.chat(3, 'Call me Kim, and fix a.ts.');
+    await first.chat(4, 'Sure?');
+    await first.end();
+    const client = await connect([{ steps: [{ text: 'Kim.' }] }], [long], undefined, first.root);
+    const listed = await client.ask(10, 'chats/list');
+    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    const opened = await client.ask(11, 'chats/open', { chatId });
+    await client.chat(12, 'What is my name?', 'c2');
+    await client.end();
+
+    // The answer tells the size of what is sent now.
+    expect(told).toMatchObject({ result: { stopReason: 'end', context: { usedTokens: 42 } } });
+    const after = first.model.asked[3]?.messages ?? [];
+    expect(after).toHaveLength(1);
+    expect(JSON.stringify(after)).toContain('Call me Kim');
+    expect(JSON.stringify(after)).toContain('The note.');
+    // Every later request begins with the very same, also after the restart, and no new note is asked for.
+    expect(first.model.asked[4]?.messages.slice(0, 1)).toEqual(after);
+    expect(client.model.asked).toHaveLength(1);
+    expect(client.model.asked[0]?.messages.slice(0, 3)).toEqual(first.model.asked[4]?.messages);
+    expect(opened).toMatchObject({
+      result: {
+        entries: [
+          { kind: 'user', text: 'Call me Kim, and fix a.ts.' },
+          {
+            kind: 'reply',
+            parts: [
+              { kind: 'tool', call: 0, name: 'read_file' },
+              { kind: 'tool', call: 1, name: 'shorten_chat', state: 'succeeded' },
+              { kind: 'text', text: 'Done.' },
+            ],
+          },
+          { kind: 'user', text: 'Sure?' },
+          { kind: 'reply' },
+        ],
+        context: { usedTokens: 52 },
+      },
+    });
+  });
+
+  it('takes only what the person wrote for their words after a note, when it reads what they asked for', async () => {
+    const long: Tool = { ...reading, run: () => Promise.resolve({ content: 'x'.repeat(20_000) }) };
+    const client = await connect(
+      [
+        { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
+        { steps: [], fail: new ModelError('context_overflow', 'too long') },
+        { steps: [{ text: 'The person wants the hooks changed.' }] },
+        { steps: [{ text: 'Done.' }] },
+        { steps: [{ tool: 'edit_file' }] },
+        { steps: [{ text: 'no' }] },
+        { steps: [{ text: 'Fine.' }] },
+      ],
+      [long, hook],
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    await client.chat(3, 'Fix a.ts.');
+    const next = client.chat(4, 'Go on.');
+    await client.answer(5, 0, { decision: 'read' });
+    await client.answer(6, 1, { decision: 'refuse' });
+    await next;
+    await client.end();
+
+    const read = client.model.asked[5]?.messages[0]?.parts[0];
+    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
+      messages: [{ text: 'Fix a.ts.' }, { text: 'Go on.' }],
+    });
+  });
+
+  it('makes a long chat shorter when the next message begins a turn, and keeps that when the turn fails', async () => {
+    const replies: ScriptedReply[] = [
+      { steps: [{ text: 'x'.repeat(9000) }], usage: { inputTokens: 200_000, outputTokens: 10 } },
+      { steps: [{ text: 'The note.' }] },
+      { steps: [], fail: new ModelError('overloaded', 'busy') },
+      { steps: [{ text: 'Here.' }] },
+    ];
+    const client = await connect(replies, []);
+    await client.chat(3, 'Hello');
+    const failed = await client.chat(4, 'Still there?');
+    await client.chat(5, 'Still there?');
+    await client.end();
+    const saved = await savedChat(client.root);
+
+    expect(failed).toMatchObject({ error: { data: { kind: 'overloaded' } } });
+    // The note is not asked for again, and the message of the person comes after it once.
+    expect(client.model.asked).toHaveLength(4);
+    expect(client.model.asked[3]?.messages).toEqual(client.model.asked[2]?.messages);
+    expect(client.model.asked[3]?.messages).toHaveLength(1);
+    expect(client.model.asked[3]?.messages[0]?.parts.at(-1)).toEqual({
+      kind: 'text',
+      text: 'Still there?',
+    });
+    expect(saved.reading.messages.map(({ role }) => role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+  });
+
+  it('writes nothing of the note into a chat another window took over while it was written', async () => {
+    let own: ChatStore | undefined;
+    const { client } = await longTask(async (at) => {
+      own = await ChatStore.open({ root: at, workerFile });
+      const store = own;
+      // The other window comes right before the note is stored.
+      const append = store.appendShortening.bind(store);
+      store.appendShortening = async (...args) => {
+        const other = await ChatStore.open({ root: at, workerFile });
+        stores.push(other);
+        const theirs = await other.readChat(args[0].identity.chat);
+        if (theirs.outcome === 'done') {
+          await other.takeOver(
+            theirs.value,
+            { turn: 0, outcome: 'interrupted', why: 'core-stopped' },
+            { turn: 1, user: 'Mine now.', request: { adapter: 'given', builder: 1 } },
+          );
+        }
+        return append(...args);
+      };
+      return store;
+    });
+    const answer = await client.chat(3, 'Fix a.ts.');
+    await client.end();
+    const saved = await savedChat(client.root);
+
+    // The turn was stopped here, and the chat is the other window's, whole.
+    expect(answer).toMatchObject({ result: { stopReason: 'cancelled', notSaved: 'taken' } });
+    expect(saved.reading.shortening).toBeUndefined();
+    expect(saved.reading.display.map(({ kind }) => kind)).toContain('user');
+    expect(saved.reading.turns).toHaveLength(2);
   });
 
   it('deletes a saved chat, and opens none that its list did not give', async () => {

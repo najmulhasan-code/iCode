@@ -17,6 +17,23 @@ describe('the line of a tool request', () => {
     expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
   });
 
+  it('says when the chat is summarized, when it was, and why it could not be', () => {
+    const own = { call: 0, name: 'shorten_chat' };
+    expect(toolLine(own, true)).toMatchObject({
+      label: 'Summarizing the chat to make room',
+      running: true,
+    });
+    expect(toolLine({ ...own, state: 'succeeded' }, false).label).toBe(
+      'Summarized the chat to make room',
+    );
+    expect(
+      toolLine({ ...own, state: 'failed', summary: 'the model wrote no whole note' }, false),
+    ).toMatchObject({
+      label: 'Could not summarize the chat',
+      detail: 'the model wrote no whole note',
+    });
+  });
+
   it('says that a request written whole is about to run, and not that it runs', () => {
     expect(
       toolLine(

@@ -108,7 +108,16 @@ export function stretchesOf(
 }
 
 /** What the folded line counts, in the order it says it. */
-const KINDS = ['read', 'searched', 'listed', 'created', 'changed', 'ran', 'other'] as const;
+const KINDS = [
+  'read',
+  'searched',
+  'listed',
+  'created',
+  'changed',
+  'ran',
+  'summarized',
+  'other',
+] as const;
 type Kind = (typeof KINDS)[number];
 
 const KIND_OF: Readonly<Record<string, Kind>> = {
@@ -118,6 +127,7 @@ const KIND_OF: Readonly<Record<string, Kind>> = {
   create_file: 'created',
   edit_file: 'changed',
   run_command: 'ran',
+  shorten_chat: 'summarized',
 };
 
 /** The last part of a path, which names a file in a line. */
@@ -237,6 +247,9 @@ export function stretchWords(
         break;
       case 'ran':
         words.push(`ran ${counted(count, 'command')}`);
+        break;
+      case 'summarized':
+        words.push('summarized the chat');
         break;
       case 'other': {
         const [only] = others;

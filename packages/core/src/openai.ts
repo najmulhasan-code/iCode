@@ -772,6 +772,8 @@ export const KIND_BY_ERROR_CODE: ReadonlyMap<string, ModelErrorKind> = new Map([
   ['insufficient_quota', 'permission'],
   ['invalid_api_key', 'authentication'],
   ['context_length_exceeded', 'context_overflow'],
+  // How a server on the person's own computer may name the same.
+  ['exceed_context_size_error', 'context_overflow'],
   ['model_not_found', 'not_found'],
   ['rate_limit_exceeded', 'rate_limit'],
   ['server_error', 'overloaded'],
@@ -789,8 +791,13 @@ export function toModelError(error: unknown, apiKey: string): ModelError {
   if (error instanceof OpenAI.APIError) {
     const rawStatus: unknown = error.status;
     const status = typeof rawStatus === 'number' ? rawStatus : undefined;
+    // Some servers name a request that is too long by no code, only in words.
+    const tooLong =
+      status === 400 && /maximum context length|maximum model length of/.test(message);
     const named =
-      KIND_BY_ERROR_CODE.get(error.code ?? '') ?? KIND_BY_ERROR_CODE.get(error.type ?? '');
+      KIND_BY_ERROR_CODE.get(error.code ?? '') ??
+      KIND_BY_ERROR_CODE.get(error.type ?? '') ??
+      (tooLong ? 'context_overflow' : undefined);
     const kind = named ?? (status === undefined ? 'unexpected' : kindForStatus(status));
     // What the server wrote, without the status the SDK puts before it.
     const body = (error.error as { message?: unknown } | null | undefined)?.message;

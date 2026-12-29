@@ -9,6 +9,8 @@ import {
   type ModelUsage,
   messageText,
 } from './model.js';
+import { MAX_TIMER_MS, orStopped, readReply } from './replyReader.js';
+import { SHORTEN_STEP, isTimeToShorten, writeNote } from './shortening.js';
 import {
   type ToolDefinition,
   type ToolRequest,
@@ -234,9 +236,6 @@ export const DEFAULT_BOUNDS: LoopBounds = {
   replyReserveTokens: 8_000,
 };
 
-/** The longest time a timer takes. A longer one would fire at once. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
-
 /**
  * How many bytes of text are counted as one token when room is worked out.
  * Low on purpose: text that takes more tokens than its bytes suggest must
@@ -258,8 +257,6 @@ const CUT_WORDS_BYTES = 96;
  * of the model covers it.
  */
 const MIN_RESULT_BYTES = 256;
-
-const SILENT = 'The model sent nothing for longer than a request may be silent.';
 
 /** The bounds to use: each one given is taken when it is a whole number above zero. */
 function checkedBounds(given: Partial<LoopBounds> | undefined): LoopBounds {
@@ -299,6 +296,8 @@ export interface TurnOutcome {
    * request to the model, not of the whole turn.
    */
   readonly usage?: ModelUsage;
+  /** About how many tokens the conversation takes now, when the model has counted it. */
+  readonly size?: number;
 }
 
 export interface TurnOptions {
@@ -314,8 +313,20 @@ export interface TurnOptions {
   /** The effort the person chose for the turn, the same in every request of it. */
   readonly effort?: Effort;
   readonly bounds?: Partial<LoopBounds>;
-  /** The most input tokens the model takes, when that is known. */
-  readonly contextTokens?: number;
+  /** The most input tokens the model takes, when that is known. Read anew before each request. */
+  readonly contextTokens?: number | undefined;
+  /** About how many tokens `messages` take, when that is known. */
+  readonly size?: number | undefined;
+  /**
+   * Makes the conversation shorter for the model, given the note the model
+   * wrote about it and the messages the turn added until now. Gives what to
+   * send in place of all of them, or nothing when that is not shorter.
+   * Without it no note is asked for.
+   */
+  readonly shorten?: (
+    note: string,
+    added: readonly ChatMessage[],
+  ) => Promise<readonly ChatMessage[] | undefined>;
   /**
    * The runs of tools that were stopped or timed out and have not ended
    * yet. Given by whoever runs several turns of one conversation, so that a
@@ -404,29 +415,6 @@ function bounded(text: string, maxBytes: number): string {
   return `${kept}\n[The result was cut here: ${String(Buffer.byteLength(kept))} of its ${String(bytes.length)} bytes are given.]`;
 }
 
-/**
- * Waits for work or for the signal, whichever comes first. Nothing stays
- * behind on the signal afterwards, however often this is done in a turn.
- */
-async function orStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T | 'aborted'> {
-  if (signal.aborted) {
-    work.catch(() => undefined);
-    return 'aborted';
-  }
-  let stop: () => void = () => undefined;
-  const stopped = new Promise<'aborted'>((resolve) => {
-    stop = (): void => {
-      resolve('aborted');
-    };
-  });
-  signal.addEventListener('abort', stop, { once: true });
-  try {
-    return await Promise.race([work, stopped]);
-  } finally {
-    signal.removeEventListener('abort', stop);
-  }
-}
-
 /** The parts of a reply that are kept: text that says something, and what belongs to the provider. */
 function keptParts(parts: readonly MessagePart[], withRequests: boolean): MessagePart[] {
   return parts.filter((part) =>
@@ -475,8 +463,20 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   const invocations: Invocation[] = [];
   /** The counts of the last reply, for the room that is left. */
   let counted: ModelUsage | undefined;
-  /** The bytes of the results that were added since those counts. */
+  /** About how many tokens the conversation took when it was last counted, when that is known. */
+  let size = options.size;
+  /** The bytes of the results that were added since then. */
   let since = 0;
+  const used = (): number | undefined =>
+    size === undefined ? undefined : size + Math.ceil(since / BYTES_PER_TOKEN);
+  /** What the model is sent, before the messages of this turn from `from` on. */
+  let before = options.messages;
+  let from = 0;
+  const sent = (): readonly ChatMessage[] => [...before, ...added.slice(from)];
+  /** Whether making the conversation shorter failed. It is then left as it is in this turn. */
+  let staysLong = options.shorten === undefined;
+  /** One message alone holds nothing that could go. */
+  const canShorten = (): boolean => !staysLong && sent().length > 1;
   let failedSteps = 0;
   /** Whether the person answered a question with neither yes nor no in this step. */
   let talked = false;
@@ -486,7 +486,14 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       added.pop();
     }
     const usage = end.kind === 'reply' || end.kind === 'bound' ? counted : undefined;
-    return { end, messages: added, invocations, ...(usage === undefined ? {} : { usage }) };
+    const now = used();
+    return {
+      end,
+      messages: added,
+      invocations,
+      ...(usage === undefined ? {} : { usage }),
+      ...(now === undefined ? {} : { size: now }),
+    };
   };
   const failure = (words: string): TurnOutcome =>
     outcome({ kind: 'failed', error: new Error(words) });
@@ -501,7 +508,60 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     return outcome({ kind: 'failed', error });
   }
 
+  /** What every request of the turn holds beside the messages. */
+  function common() {
+    return {
+      ...(options.system === undefined ? {} : { system: options.system }),
+      ...(definitions.length === 0 ? {} : { tools: definitions }),
+      ...(options.memory === undefined ? {} : { memory: options.memory }),
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
+      reply: replyName,
+    };
+  }
+
+  /**
+   * Has the model write a note of the conversation, and goes on from it.
+   * When it cannot be done nothing has changed, the person is told why, and
+   * it is not tried again in this turn. Says whether it was done.
+   */
+  async function shorten(step: number, refused: boolean): Promise<boolean> {
+    const about = { key: randomUUID(), name: SHORTEN_STEP, step };
+    await tell({ type: 'tool-started', ...about });
+    const wrote = await writeNote(
+      model,
+      { ...common(), messages: sent() },
+      refused,
+      signal,
+      bounds.modelSilenceMs,
+    );
+    let why: string | undefined;
+    if (wrote !== 'stopped') {
+      const shorter = 'note' in wrote ? await options.shorten?.(wrote.note, added) : undefined;
+      if (shorter === undefined) {
+        why = 'failed' in wrote ? wrote.failed : 'the note did not make it shorter';
+      } else {
+        before = shorter;
+        from = added.length;
+        size = undefined;
+        since = 0;
+      }
+    }
+    staysLong = why !== undefined;
+    await tell({
+      type: 'tool-ended',
+      step,
+      invocation: {
+        ...about,
+        state: wrote === 'stopped' ? 'interrupted' : staysLong ? 'failed' : 'succeeded',
+      },
+      ...(why === undefined ? {} : { summary: why }),
+    });
+    return wrote !== 'stopped' && !staysLong;
+  }
+
   async function steps(): Promise<TurnOutcome> {
+    /** The step whose request the provider refused as too long. */
+    let refusedAt: number | undefined;
     for (let step = 0; ; step += 1) {
       if (isStopped()) {
         return outcome({ kind: 'stopped' });
@@ -510,16 +570,25 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return outcome({ kind: 'bound', bound: 'steps' });
       }
       // What the last reply counted is what the next request will carry,
-      // with the results added since. When that leaves no room for a reply,
-      // the turn ends here.
+      // with the results added since.
+      const carried = used();
+      if (
+        canShorten() &&
+        carried !== undefined &&
+        isTimeToShorten(carried, options.contextTokens, step === 0)
+      ) {
+        await shorten(step, false);
+        if (isStopped()) {
+          return outcome({ kind: 'stopped' });
+        }
+      }
+      // When that leaves no room for a reply, the turn ends here.
+      const asks = used();
       if (
         options.contextTokens !== undefined &&
         counted !== undefined &&
-        counted.inputTokens +
-          counted.outputTokens +
-          Math.ceil(since / BYTES_PER_TOKEN) +
-          bounds.replyReserveTokens >
-          options.contextTokens
+        asks !== undefined &&
+        asks + bounds.replyReserveTokens > options.contextTokens
       ) {
         return outcome({ kind: 'bound', bound: 'context' });
       }
@@ -528,74 +597,39 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       let written = '';
       let parts: readonly MessagePart[] | undefined;
       let reason: 'end' | 'max_tokens' | 'refusal' | 'tool_use' | undefined;
-      let events: AsyncIterator<ModelEvent> | undefined;
-      // The request is ended by the stop of the person, and by its own silence.
-      const request = new AbortController();
-      const forward = (): void => {
-        request.abort();
-      };
-      signal.addEventListener('abort', forward, { once: true });
       try {
-        const stream = model.stream({
-          ...(options.system === undefined ? {} : { system: options.system }),
-          messages: [...options.messages, ...added],
-          signal: request.signal,
-          ...(definitions.length === 0 ? {} : { tools: definitions }),
-          ...(options.memory === undefined ? {} : { memory: options.memory }),
-          ...(options.effort === undefined ? {} : { effort: options.effort }),
-          reply: replyName,
-        });
-        events = stream[Symbol.asyncIterator]();
-        // Once the turn is stopped the provider is not asked for anything more.
-        while (reason === undefined && !isStopped()) {
-          // A provider may never answer, so its progress is raced against
-          // the stop, and against the time it may send nothing.
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const silence = new Promise<'silent'>((resolve) => {
-            timer = setTimeout(
-              () => {
-                resolve('silent');
-              },
-              Math.min(bounds.modelSilenceMs, MAX_TIMER_MS),
-            );
-          });
-          let got: IteratorResult<ModelEvent> | 'silent' | 'aborted';
-          try {
-            got = await orStopped(Promise.race([events.next(), silence]), signal);
-          } finally {
-            clearTimeout(timer);
-          }
-          if (got === 'aborted') {
-            break;
-          }
-          if (got === 'silent') {
-            // The request is given up. What tools did before it stays, and
-            // nothing is asked again by itself.
-            request.abort();
-            throw new ModelError('connection', SILENT);
-          }
-          if (got.done === true) {
-            throw new Error('the model reply ended without an end event');
-          }
-          const event = got.value;
-          if (event.type === 'text') {
-            written += event.text;
-          } else if (event.type === 'end') {
-            reason = event.reason;
-            parts = event.parts;
-            counted = event.usage;
-            since = 0;
-          }
-          await tell({ type: 'model', step, event });
+        const end = await readReply(
+          model,
+          { ...common(), messages: sent() },
+          signal,
+          bounds.modelSilenceMs,
+          (event) => {
+            if (event.type === 'text') {
+              written += event.text;
+            }
+            return tell({ type: 'model', step, event });
+          },
+        );
+        if (end !== undefined) {
+          reason = end.reason;
+          parts = end.parts;
+          counted = end.usage;
+          size = counted === undefined ? undefined : counted.inputTokens + counted.outputTokens;
+          since = 0;
         }
       } catch (error) {
+        // Refused as too long: asked once more when it can be made shorter.
+        const tooLong = error instanceof ModelError && error.kind === 'context_overflow';
+        if (tooLong && written === '' && canShorten() && refusedAt !== step) {
+          refusedAt = step;
+          if (await shorten(step, true)) {
+            step -= 1;
+            continue;
+          }
+        }
         if (!isStopped()) {
           return outcome({ kind: 'failed', error });
         }
-      } finally {
-        signal.removeEventListener('abort', forward);
-        // Not awaited: a provider that ignores the stop must not hold the turn open.
-        void Promise.resolve(events?.return?.()).catch(() => undefined);
       }
       if (isStopped() || reason === undefined) {
         // What had been written is kept as text. A request that was being

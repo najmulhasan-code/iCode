@@ -15,6 +15,16 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
   ['edit_file', ['Editing', 'Edited', 'Did not edit', 'About to edit']],
   ['create_file', ['Creating', 'Created', 'Did not create', 'About to create']],
   ['run_command', ['Running', 'Ran', 'Did not run', 'About to run']],
+  // No tool of the model: iCode does it when the chat has grown long.
+  [
+    'shorten_chat',
+    [
+      'Summarizing the chat to make room',
+      'Summarized the chat to make room',
+      'Could not summarize the chat',
+      'About to summarize the chat',
+    ],
+  ],
 ]);
 
 /**
@@ -32,6 +42,7 @@ const ICONS: ReadonlyMap<string, string> = new Map([
   ['edit_file', 'edit'],
   ['create_file', 'new-file'],
   ['run_command', 'terminal'],
+  ['shorten_chat', 'fold'],
 ]);
 
 /** What a request that was never run, or not to its end, is said to be. */
