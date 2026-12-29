@@ -217,6 +217,8 @@ describe('getting back what files held before an earlier reply', () => {
     const tools = client.opened.result?.tools as string[];
     expect(tools.filter((name) => name.includes('changes'))).toEqual(['undo_changes']);
     expect(other.opened.result?.tools).toEqual(['read_file', 'edit_file', 'create_file']);
+    await client.chat(3);
+    expect(client.model.asked[0]?.system).toContain('When the person asks for a change, make it');
     await client.end();
     await other.end();
   });
