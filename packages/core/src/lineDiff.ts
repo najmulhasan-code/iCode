@@ -13,6 +13,8 @@ export const DIFF_LIMITS = {
    * Past it the work and the memory grow with its square, and no lines are given.
    */
   maxSteps: 2000,
+  /** The most comparisons of two lines: a text of few lines that come again and again needs many. */
+  maxCompared: 10_000_000,
   /** How many lines around a change are shown with it, on each side. */
   context: 3,
 } as const;
@@ -69,8 +71,15 @@ function keptBetween(before: readonly string[], after: readonly string[]): Kept 
   const [inBefore, inAfter] = [new Set(before), new Set(after)];
   const a = [...before.keys()].filter((at) => inAfter.has(before[at] ?? ''));
   const b = [...after.keys()].filter((at) => inBefore.has(after[at] ?? ''));
-  const same = (x: number, y: number): boolean =>
-    x < a.length && y < b.length && before[a[x] ?? 0] === after[b[y] ?? 0];
+  // A number for each different line, so that long lines are compared once.
+  const numbers = new Map([...inBefore].map((line, at) => [line, at]));
+  const lineA = Int32Array.from(a, (at) => numbers.get(before[at] ?? '') ?? -1);
+  const lineB = Int32Array.from(b, (at) => numbers.get(after[at] ?? '') ?? -1);
+  let compared = 0;
+  const same = (x: number, y: number): boolean => {
+    compared += 1;
+    return x < lineA.length && y < lineB.length && lineA[x] === lineB[y];
+  };
   // For each number of steps, how far each diagonal got before that step.
   const reached: Int32Array[] = [];
   const most = Math.min(a.length + b.length, DIFF_LIMITS.maxSteps);
@@ -80,6 +89,9 @@ function keptBetween(before: readonly string[], after: readonly string[]): Kept 
   const comesDown = (from: Int32Array, center: number, k: number, steps: number): boolean =>
     k === -steps || (k !== steps && (from[center + k - 1] ?? 0) < (from[center + k + 1] ?? 0));
   for (let steps = 0; steps <= most; steps += 1) {
+    if (compared > DIFF_LIMITS.maxCompared) {
+      return undefined;
+    }
     reached.push(ends.slice(middle - steps, middle + steps + 1));
     for (let k = -steps; k <= steps; k += 2) {
       let x = comesDown(ends, middle, k, steps)

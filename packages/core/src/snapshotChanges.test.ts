@@ -1184,12 +1184,19 @@ describe('taking back, as a change of the turn that does it', SLOW, () => {
     expect(told.content.split('\n')).toEqual([
       `a.txt: left as it is, ${NOT_KEPT_NOW}`,
       `b.txt: left as it is, ${CHANGED_WHILE_ASKED}`,
-      // What the command wrote there is known, so the yes counts for it.
-      'c.txt: restored',
+      // It could hold what the person saved while the command ran.
+      `c.txt: left as it is, ${NOT_KEPT_NOW}`,
     ]);
     expect(work.text('a.txt')).toBe('saved before the question\n');
     expect(work.text('b.txt')).toBe('saved while the question stood\n');
+    const written = work.text('c.txt');
+    expect(written).not.toBe('one\n');
+    // The next turn puts it back, and can give back what it held.
+    work.changes.end('t2');
+    await work.back('t1', 'anyway');
     expect(work.text('c.txt')).toBe('one\n');
+    await work.back('back t1', 'none');
+    expect(work.text('c.txt')).toBe(written);
   });
 
   it('is itself taken back, so that every file is again as the first turn left it', async () => {
