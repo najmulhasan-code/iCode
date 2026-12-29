@@ -179,6 +179,8 @@ export interface PanelActions {
   openLink(url: string): void;
   /** Opens a file of the workspace in the editor: a folder as the engine was given it, and the path from it. */
   openFile?(root: string, path: string): void;
+  /** Opens a file by its name in a chat: a path from the first folder of the workspace, or a whole one. */
+  openNamed?(path: string): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
   /** Shows files as they were before a reply beside what they are now, in the editor. */
@@ -1137,6 +1139,10 @@ export class ChatPanelController {
       if (url !== '') {
         this.#actions?.openLink(url);
       }
+    } else if (message.type === 'openFile' && typeof message.path === 'string') {
+      // A name of a file in the chat. The page is not trusted, so what opens
+      // it takes only files inside the folders of the workspace.
+      this.#actions?.openNamed?.(message.path);
     } else if (message.type === 'openRules' && typeof message.index === 'number') {
       // A file of the rules line, by its place in the line. The page names no
       // path, so it can open only a rules file the engine named.
@@ -2238,8 +2244,9 @@ export class ChatPanelController {
         }
         record.sentTo = to;
       }
-      record.entries.push({ kind: 'user', text: trimmed });
-      record.lastUsed = this.#now();
+      const now = this.#now();
+      record.entries.push({ kind: 'user', text: trimmed, at: now });
+      record.lastUsed = now;
       record.done = this.#run(id, trimmed, record, this.#elapsed()).finally(() => {
         this.refreshEffortChoices();
       });

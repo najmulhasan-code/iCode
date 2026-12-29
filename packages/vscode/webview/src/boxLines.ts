@@ -3,40 +3,23 @@ import type { ToolNote } from '../../src/panelProtocol';
 import { plainOutput } from './toolWords';
 
 // What is in the box of a step: the file as the model writes it, the lines
-// that a change takes away and puts in, what a command writes, or the lines
-// that a read or a search got.
-
-/** The most lines of a box that are seen at once. More are reached by scrolling. */
-export const BOX_LINES = 9;
+// that a change takes away and puts in, what a command wrote, or the files
+// that a search found.
 
 /** The most characters of one line that are drawn: a file made by a program can be one long line. */
 const MAX_LINE_CHARS = 1000;
 
-/** One line of a box. */
-export interface BoxLine {
+/** One line of a file in a box. */
+export interface CodeLine {
   readonly kind: 'plain' | 'removed' | 'added';
   readonly text: string;
-  /** The number of the line in its file, where it is known. */
-  readonly number?: number;
 }
 
-export type BoxBody =
-  /** The last lines of a file while the model writes it, with the number of the first. */
-  | {
-      readonly kind: 'writing';
-      readonly from: number;
-      readonly lines: readonly string[];
-      readonly numbered: boolean;
-    }
-  /** Lines that are all there. `end`: the last of them are seen first. */
-  | {
-      readonly kind: 'lines';
-      readonly label: string;
-      readonly lines: readonly BoxLine[];
-      readonly end: boolean;
-    }
-  /** What a command wrote, which grows while it runs. */
-  | { readonly kind: 'output'; readonly text: string };
+/** The lines of a file in a box, and the number of the first of them among all that were written. */
+export interface CodeLines {
+  readonly from: number;
+  readonly lines: readonly CodeLine[];
+}
 
 /** A line as it is drawn: cut when it is very long, and saying so. */
 export function shownText(text: string): string {
@@ -45,95 +28,96 @@ export function shownText(text: string): string {
     : `${text.slice(0, MAX_LINE_CHARS)} [${String(text.length - MAX_LINE_CHARS)} more characters]`;
 }
 
-/** What a command wrote, each line as it was drawn last, without the empty ones around it. */
-export function outputText(output: string): string {
-  const text = plainOutput(output)
-    .replace(/^\s*\n/, '')
-    .trimEnd();
-  // A line that a program draws again after a carriage return, such as a
-  // bar of progress, shows as it was drawn last.
-  return text.includes('\r')
-    ? text
-        .split('\n')
-        .map((line) => line.slice(line.lastIndexOf('\r') + 1))
-        .join('\n')
-    : text;
-}
-
 /** The lines of a change, without the text of any being looked at: a change can have very many. */
-function changeLines(change: ProposedChange, created: boolean): readonly BoxLine[] {
-  const row = (kind: BoxLine['kind'], first: number) => (text: string, at: number) => ({
-    kind,
-    text,
-    number: first + at,
-  });
-  return created
-    ? change.added.map(row('plain', 1))
-    : [
-        ...change.before.map(row('plain', change.line - change.before.length)),
-        ...change.removed.map(row('removed', change.line)),
-        ...change.added.map(row('added', change.line)),
-        ...change.after.map(row('plain', change.line + change.removed.length)),
-      ];
+function changeLines(change: ProposedChange): CodeLines {
+  const row = (kind: CodeLine['kind']) => (text: string) => ({ kind, text });
+  return {
+    from: 1,
+    lines:
+      change.kind === 'create'
+        ? change.added.map(row('plain'))
+        : [
+            ...change.before.map(row('plain')),
+            ...change.removed.map(row('removed')),
+            ...change.added.map(row('added')),
+            ...change.after.map(row('plain')),
+          ],
+  };
 }
 
 /** Kept for each change, which never changes itself: a reply is drawn many times while it grows. */
-const known = new WeakMap<ProposedChange, readonly BoxLine[]>();
+const known = new WeakMap<ProposedChange, CodeLines>();
 
-/** The lines that a read gave, each after its number and a tab. */
-function readLines(output: string): readonly BoxLine[] {
-  return output.split('\n').map((line) => {
-    const [, number, text] = /^ *(\d+)\t([\s\S]*)$/.exec(line) ?? [];
-    return number === undefined || text === undefined
-      ? { kind: 'plain', text: line }
-      : { kind: 'plain', text, number: Number(number) };
-  });
-}
-
-/** What is in the box of a step, or nothing when it has nothing to show. */
-export function bodyOf(note: ToolNote): BoxBody | undefined {
+/** The lines a step writes to its file, or nothing when they are not known, as in a chat opened again. */
+export function codeOf(note: ToolNote): CodeLines | undefined {
   if (note.tail !== undefined && note.state === undefined) {
     return {
-      kind: 'writing',
       from: note.tail.from,
-      lines: note.tail.text.split('\n'),
-      // The new text of an edit says nothing of its place in the file yet.
-      numbered: note.name === 'create_file',
+      lines: note.tail.text.split('\n').map((text) => ({ kind: 'plain', text })),
     };
   }
-  if (note.change !== undefined) {
-    const { change } = note.change;
-    const created = note.name === 'create_file';
-    let lines = known.get(change);
-    if (lines === undefined) {
-      lines = changeLines(change, created);
-      known.set(change, lines);
-    }
-    const done = note.state === undefined || note.state === 'succeeded';
-    const label = created
-      ? `What ${done ? 'was' : 'would have been'} written`
-      : `What ${done ? 'changes' : 'would have changed'}`;
-    return lines.length === 0 ? undefined : { kind: 'lines', label, lines, end: created };
-  }
-  if (note.output === undefined) {
+  if (note.change === undefined) {
     return undefined;
   }
-  if (note.name === 'read_file' && note.state !== undefined) {
-    return {
-      kind: 'lines',
-      label: 'The lines that were read',
-      lines: readLines(note.output),
-      end: false,
-    };
+  const { change } = note.change;
+  const lines = known.get(change) ?? changeLines(change);
+  known.set(change, lines);
+  return lines;
+}
+
+/** Where the engine left out the middle of what a command wrote. */
+const LEFT_OUT = '[... output left out here ...]';
+
+/** What a command wrote, line by line, and whether all of its lines are there. */
+export interface OutputLines {
+  readonly lines: readonly string[];
+  readonly whole: boolean;
+}
+
+/** The lines of what a command wrote, each as it was drawn last, without the empty ones around them. */
+export function outputLines(output: string): OutputLines {
+  const lines = plainOutput(output)
+    .replace(/^\s*\n/, '')
+    .trimEnd()
+    .split('\n')
+    // A line that a program draws again after a carriage return, such as a
+    // bar of progress, shows as it was drawn last.
+    .map((line) => line.slice(line.lastIndexOf('\r') + 1));
+  return {
+    lines: lines.length === 1 && lines[0] === '' ? [] : lines,
+    whole: !lines.includes(LEFT_OUT),
+  };
+}
+
+/** A file that a search or a list found, with how many lines of it match, where that is known. */
+export interface FoundFile {
+  readonly path: string;
+  readonly count?: number;
+}
+
+/** What a list of lines ends with when there were more than are kept to be shown. */
+const CUT = /^\[(\d+) more lines?, not shown here\]$/;
+
+/** The files a search or a list found, and whether there were others. */
+export function foundFiles(note: ToolNote): { files: readonly FoundFile[]; others: boolean } {
+  const lines = note.output === undefined || note.output === '' ? [] : note.output.split('\n');
+  const cut = CUT.test(lines.at(-1) ?? '');
+  const others = cut || /^\d+\+/.test(note.summary ?? '');
+  const taken = cut ? lines.slice(0, -1) : lines;
+  if (note.name === 'list_files') {
+    return { files: taken.map((path) => ({ path })), others };
   }
-  if ((note.name === 'search_text' || note.name === 'list_files') && note.state !== undefined) {
-    return {
-      kind: 'lines',
-      label: note.name === 'list_files' ? 'The files' : 'The lines that were found',
-      lines: note.output.split('\n').map((text) => ({ kind: 'plain', text })),
-      end: false,
-    };
+  const counts = new Map<string, number>();
+  for (const line of taken) {
+    // The lines around a match have a dash in place of the colon.
+    const path = /^(.+?):\d+:/.exec(line)?.[1];
+    if (path !== undefined) {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
   }
-  const text = outputText(note.output);
-  return text === '' ? undefined : { kind: 'output', text };
+  return {
+    // With some left out, a count of the rest would say too little.
+    files: [...counts].map(([path, count]) => (others ? { path } : { path, count })),
+    others,
+  };
 }

@@ -9,18 +9,37 @@ import {
   useState,
 } from 'react';
 import type { ToolNote } from '../../src/panelProtocol';
-import { BOX_LINES, type BoxBody, type BoxLine as Line, bodyOf, shownText } from './boxLines';
+import {
+  type CodeLine,
+  type CodeLines,
+  codeOf,
+  foundFiles,
+  outputLines,
+  shownText,
+} from './boxLines';
 import { type LinePiece, linePieces } from './diffLines';
-import type { BackgroundFacts, Step } from './replyBlocks';
-import { isGoing } from './replyBlocks';
-import { formatElapsed } from './timing';
-import { type BoxHead, boxHead, isLook, pathEnds } from './toolWords';
+import { type BackgroundFact, type Step, isInBackground } from './replyRows';
+import { tinted } from './tint';
+import {
+  type StepState,
+  aboutOf,
+  commandRan,
+  countOf,
+  endedWell,
+  fileName,
+  isFileStep,
+  isLook,
+  readCount,
+  shortPath,
+  stateOf,
+  verbOf,
+} from './toolWords';
 
 /** Text of a file or a command, with every character that would not be seen named by its number. */
 export function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {
   return pieces.map((piece, at) =>
     piece.odd ? (
-      <span key={at} className="diff-odd" title="A character that is not seen">
+      <span key={at} className="odd" title="A character that is not seen">
         {piece.text}
       </span>
     ) : (
@@ -29,76 +48,419 @@ export function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode 
   );
 }
 
-// ------------------------------------------------------------ what is in a box
+/** What a box asks of the page around it. */
+export interface BoxActions {
+  /** Opens a file of the workspace in the editor. */
+  readonly openFile: (path: string) => void;
+  /**
+   * The person opened or shut something: what they look at stays where it is,
+   * and the end of the conversation is not followed for it.
+   */
+  readonly hold: () => void;
+}
 
-const SIGNS = { plain: undefined, removed: '-', added: '+' } as const;
+// ------------------------------------------------------------- parts of a box
 
-/** One line of a file, a change or a search. Drawn again only when it says something else. */
-const Row = memo(function Row({
-  kind,
-  text,
-  number,
-  signed,
-  top,
+/** The name of a file. A click opens it, which is a shortcut and never needed. */
+function FileLink({
+  path,
+  shown,
+  actions,
 }: {
-  kind: Line['kind'];
-  text: string;
-  number?: number | undefined;
-  /** Whether the lines around it are marked as added or removed. */
-  signed: boolean;
-  /** Its place, for a line that others move under. */
-  top?: number;
+  path: string;
+  shown: string;
+  actions: BoxActions;
 }): ReactNode {
   return (
-    <div
-      className={`box-line ${kind}`}
-      {...(top === undefined ? {} : { style: { top: `calc(${String(top)} * 1lh)` } })}
+    <button
+      type="button"
+      className="file-link"
+      dir="ltr"
+      title={path}
+      onClick={() => {
+        actions.openFile(path);
+      }}
     >
-      {number !== undefined && (
-        <span className="box-number" aria-hidden="true">
-          {number}
+      <Pieces pieces={linePieces(shown)} />
+    </button>
+  );
+}
+
+/** A path that gives up its beginning where there is little room, and never the name of the file. */
+function PathRow({
+  path,
+  count,
+  actions,
+}: {
+  path: string;
+  count: string;
+  actions: BoxActions;
+}): ReactNode {
+  const name = fileName(path);
+  const front = path.slice(0, path.length - name.length);
+  return (
+    <div className="box-row">
+      <button
+        type="button"
+        className="file-link path"
+        dir="ltr"
+        title={path}
+        aria-label={path}
+        onClick={() => {
+          actions.openFile(path);
+        }}
+      >
+        <span className="path-front">
+          <bdi dir="ltr">
+            <Pieces pieces={linePieces(front)} />
+          </bdi>
         </span>
+        <span className="path-name">
+          <Pieces pieces={linePieces(name)} />
+        </span>
+      </button>
+      <span className="box-count">{count}</span>
+    </div>
+  );
+}
+
+/** The rows a box shows of a list, before it only says how many more there are. */
+const ROWS = 5;
+
+/** The files of a box, a row for each. More than a few are shown once the person asks for them. */
+function PathRows({
+  rows,
+  others = false,
+  actions,
+}: {
+  rows: readonly { readonly path: string; readonly count: string }[];
+  /** There were more than are known here. */
+  others?: boolean;
+  actions: BoxActions;
+}): ReactNode {
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, ROWS);
+  const left = rows.length - shown.length;
+  return (
+    <>
+      {shown.map(({ path, count }, at) => (
+        <PathRow key={at} path={path} count={count} actions={actions} />
+      ))}
+      {left > 0 && (
+        <button
+          type="button"
+          className="more"
+          onClick={() => {
+            actions.hold();
+            setAll(true);
+          }}
+        >
+          {others ? 'more' : `${String(left)} more`}
+        </button>
       )}
-      {signed && <span className="box-sign">{SIGNS[kind] ?? ' '}</span>}
-      <Pieces pieces={linePieces(shownText(text))} />
+      {left === 0 && others && <div className="box-count">and more</div>}
+    </>
+  );
+}
+
+/** The first line of a box: the verb in its colour, what it works on, and a count at the right. */
+function Head({
+  verb,
+  tone,
+  children,
+  count,
+}: {
+  verb: string;
+  tone: 'look' | 'file' | 'tool' | 'bad' | 'quiet';
+  children?: ReactNode;
+  count?: ReactNode;
+}): ReactNode {
+  return (
+    <div className="box-head">
+      <span className="box-title">
+        <span className={`verb ${tone}`}>{verb}</span> {children}
+      </span>
+      {count !== undefined && <span className="box-count">{count}</span>}
+    </div>
+  );
+}
+
+/** The colour of a verb: what did not happen never has the colour of what did. */
+function toneOf(state: StepState, tone: 'look' | 'file' | 'tool'): 'bad' | 'quiet' | typeof tone {
+  return state === 'failed' ? 'bad' : state === 'not' || state === 'stopped' ? 'quiet' : tone;
+}
+
+/** Why something was not done, when the engine said more than that it was not. */
+function Why({ note, state }: { note: ToolNote; state: StepState }): ReactNode {
+  if ((state !== 'failed' && state !== 'not') || note.summary === undefined) {
+    return null;
+  }
+  return <p className={`why ${state === 'failed' ? 'bad' : ''}`}>{note.summary}</p>;
+}
+
+// ------------------------------------------------------- searching and reading
+
+/** How long what was found or read stays in sight once it is there. */
+export const QUIET_AFTER_MS = 900;
+
+/**
+ * Whether a look is over for the person as well: a moment after it ended.
+ * One that was over before it was first drawn, as in a chat opened again,
+ * is quiet at once.
+ */
+function useQuiet(going: boolean): boolean {
+  const [quiet, setQuiet] = useState(!going);
+  useEffect(() => {
+    if (going) {
+      setQuiet(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setQuiet(true);
+    }, QUIET_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [going]);
+  return quiet && !going;
+}
+
+/** A box that is there while something is looked at, and one quiet line that keeps its names after. */
+function LookBox({
+  going,
+  head,
+  children,
+}: {
+  going: boolean;
+  head: (quiet: boolean) => ReactNode;
+  children: ReactNode;
+}): ReactNode {
+  const quiet = useQuiet(going);
+  return (
+    <div className={`box look ${quiet ? 'quiet' : ''}`}>
+      {head(quiet)}
+      <div className={`roll ${quiet ? '' : 'open'}`} inert={quiet}>
+        <div>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Files that were read one straight after another. */
+export const Reads = memo(function Reads({
+  steps,
+  live,
+  actions,
+}: {
+  steps: readonly Step[];
+  live: boolean;
+  actions: BoxActions;
+}): ReactNode {
+  const going = live && steps.some((step) => step.state === undefined);
+  const files = steps.filter((step) => step.target !== undefined);
+  return (
+    <LookBox
+      going={going}
+      head={(quiet) => (
+        <Head verb="Read" tone="look">
+          {quiet
+            ? files.map(({ call, target = '' }, at) => (
+                <span key={call}>
+                  {at > 0 && ', '}
+                  <FileLink path={target} shown={shortPath(target)} actions={actions} />
+                </span>
+              ))
+            : `${String(files.length)} ${files.length === 1 ? 'file' : 'files'}`}
+        </Head>
+      )}
+    >
+      <PathRows
+        rows={files.map((step) => ({ path: step.target ?? '', count: readCount(step) }))}
+        actions={actions}
+      />
+    </LookBox>
+  );
+});
+
+/** A search, a list of files, or a look at a command in the background. */
+function Look({
+  note,
+  state,
+  fact,
+  actions,
+}: {
+  note: ToolNote;
+  state: StepState;
+  fact: BackgroundFact | undefined;
+  actions: BoxActions;
+}): ReactNode {
+  const output = note.name === 'command_output';
+  const found = useMemo(() => foundFiles(note), [note]);
+  const what = fact?.command ?? aboutOf(note);
+  return (
+    <LookBox
+      going={state === 'going' || state === 'soon'}
+      head={() => (
+        <Head
+          verb={verbOf(note, state === 'soon' ? 'going' : state)}
+          tone="look"
+          count={output ? note.summary : countOf(note)}
+        >
+          <span dir="ltr" className="what">
+            <Pieces pieces={linePieces(what)} />
+          </span>
+        </Head>
+      )}
+    >
+      {output
+        ? outputLines(note.output ?? '')
+            .lines.slice(-ROWS)
+            .map((line, at) => (
+              <div key={at} className="box-row out">
+                {line}
+              </div>
+            ))
+        : note.state !== undefined && (
+            <PathRows
+              rows={found.files.map(({ path, count }) => ({
+                path,
+                count: count === undefined ? '' : String(count),
+              }))}
+              others={found.others}
+              actions={actions}
+            />
+          )}
+    </LookBox>
+  );
+}
+
+/** A step that did not come to anything: what it would have been, and why. It never goes quiet by itself. */
+function NotDone({
+  note,
+  state,
+  actions,
+}: {
+  note: ToolNote;
+  state: StepState;
+  actions: BoxActions;
+}): ReactNode {
+  const file = note.name === 'read_file' || isFileStep(note);
+  const what = aboutOf(note);
+  return (
+    <div className={`box ${state === 'failed' ? '' : 'quiet'}`}>
+      <Head verb={verbOf(note, state)} tone={toneOf(state, 'tool')}>
+        {file && what !== '' ? (
+          <FileLink path={what} shown={fileName(what)} actions={actions} />
+        ) : (
+          <span dir="ltr" className="what">
+            <Pieces pieces={linePieces(what)} />
+          </span>
+        )}
+      </Head>
+      <Why note={note} state={state} />
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------- files
+
+/** How many lines of a file are in sight while it is written, and once it is done. */
+export const LINES_LIVE = 11;
+export const LINES_DONE = 5;
+/** The most lines of a file that open in place. */
+const LINES_OPEN = 20;
+/** How many lines are drawn at once, however long a file is. */
+const DRAWN = 400;
+
+const SIGNS = { plain: undefined, removed: '\u2212 ', added: '+ ' } as const;
+
+/** One line of a file. Drawn again only when it says something else. */
+const CodeRow = memo(function CodeRow({
+  kind,
+  text,
+  path,
+  signed,
+  caret,
+}: {
+  kind: CodeLine['kind'];
+  text: string;
+  path: string;
+  /** Whether the lines around it are marked as added or removed. */
+  signed: boolean;
+  /** The model writes here. */
+  caret: boolean;
+}): ReactNode {
+  const words = shownText(text);
+  return (
+    <div className={`code-line ${kind}`}>
+      {signed && <span>{SIGNS[kind] ?? '  '}</span>}
+      {kind === 'plain' ? (
+        tinted(words, path).map((piece, at) =>
+          piece.odd ? (
+            <Pieces key={at} pieces={[piece]} />
+          ) : (
+            <span key={at} className={piece.tint}>
+              {piece.text}
+            </span>
+          ),
+        )
+      ) : (
+        <Pieces pieces={linePieces(words)} />
+      )}
+      {caret && <span className="caret" aria-hidden="true" />}
     </div>
   );
 });
 
 /**
- * A file while the model writes it: its last lines, which move up as more
- * come. Each line has a place of its own and only the window moves over
- * them, so nothing that is already there is drawn again. It is not read out
- * as it moves: the head of the box is.
+ * The lines of a file, the last of them in sight: up to eleven while they are
+ * written, and five once they are there. It always holds whole lines, and its
+ * height changes slowly, so nothing around it jumps.
  */
-function Writing({ body }: { body: Extract<BoxBody, { kind: 'writing' }> }): ReactNode {
-  const { from: first, lines, numbered } = body;
-  const end = first + lines.length;
-  // Where the lines began when the box opened: until there are more than
-  // fit, it grows with them.
-  const [from] = useState(first);
-  const height = Math.min(BOX_LINES, end - Math.min(from, first));
+function Code({
+  code,
+  path,
+  going,
+  open,
+}: {
+  code: CodeLines;
+  path: string;
+  going: boolean;
+  open: boolean;
+}): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  const { from, lines } = code;
+  const height = Math.min(lines.length, going ? LINES_LIVE : open ? LINES_OPEN : LINES_DONE);
+  const start = Math.max(0, lines.length - (open ? DRAWN : going ? LINES_LIVE * 2 : height));
+  const signed = lines.some((line) => line.kind !== 'plain');
+  useLayoutEffect(() => {
+    if (box.current !== null) {
+      box.current.scrollTop = box.current.scrollHeight;
+    }
+  }, [open, lines]);
   return (
-    <div
-      className="box-writing"
-      role="group"
-      aria-label="What is being written"
-      aria-live="off"
-      dir="ltr"
-    >
-      <div className="box-window" style={{ height: `${String(height)}lh` }}>
-        <div
-          className="box-moving"
-          style={{ transform: `translateY(calc(${String(height - end)} * 1lh))` }}
-        >
-          {lines.map((text, index) => (
-            <Row
-              key={first + index}
-              top={first + index}
-              kind="plain"
-              text={text}
-              number={numbered ? first + index : undefined}
-              signed={false}
+    <div className="code">
+      <div
+        ref={box}
+        className={`code-window ${open ? 'open' : ''}`}
+        style={{ height: `${String(height)}lh` }}
+        role="group"
+        aria-label={going ? 'What is being written' : 'What was written'}
+        aria-live="off"
+        dir="ltr"
+        tabIndex={0}
+      >
+        <div className="code-lines">
+          {start > 0 && open && (
+            <div className="code-line">{`${String(start)} lines above, open the file to see them`}</div>
+          )}
+          {lines.slice(start).map((line, at) => (
+            <CodeRow
+              key={from + start + at}
+              {...line}
+              path={path}
+              signed={signed}
+              caret={going && start + at === lines.length - 1}
             />
           ))}
         </div>
@@ -107,409 +469,386 @@ function Writing({ body }: { body: Extract<BoxBody, { kind: 'writing' }> }): Rea
   );
 }
 
-/** How many lines are drawn at first, and with each time the person scrolls past them. */
-const DRAWN = 200;
-
-/** Lines that are all there, a few at once: the first of them, or with `end` the last. */
-function Lines({ body }: { body: Extract<BoxBody, { kind: 'lines' }> }): ReactNode {
-  const { label, lines, end } = body;
-  const box = useRef<HTMLDivElement>(null);
-  const [drawn, setDrawn] = useState(DRAWN);
-  const from = end ? Math.max(0, lines.length - drawn) : 0;
-  // How far the view is from the end, which lines put in before it do not change.
-  const below = useRef(0);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (end && element !== null) {
-      element.scrollTop = element.scrollHeight - below.current;
-    }
-  }, [end, lines, from]);
-  const signed = lines.some((line) => line.kind !== 'plain');
-  const digits = String(lines.findLast((line) => line.number !== undefined)?.number ?? '').length;
+/** A file that is written or changed, with its lines as they come. */
+function FileBox({
+  note,
+  state,
+  actions,
+}: {
+  note: ToolNote;
+  state: StepState;
+  actions: BoxActions;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const going = state === 'going' || state === 'soon';
+  const code = useMemo(() => codeOf(note), [note]);
+  const path = note.target ?? note.change?.change.path ?? '';
+  const count = code?.lines.length ?? 0;
+  const lines = `${String(count)} ${count === 1 ? 'line' : 'lines'}`;
+  // Of a file being written, the engine tells how many lines there are so far.
+  const written =
+    note.name === 'create_file'
+      ? going && note.lines !== undefined
+        ? `${String(note.lines)} ${note.lines === 1 ? 'line' : 'lines'}`
+        : code === undefined
+          ? note.summary
+          : lines
+      : undefined;
   return (
-    <div
-      ref={box}
-      className="box-lines"
-      role="group"
-      aria-label={label}
-      dir="ltr"
-      tabIndex={0}
-      onScroll={({ currentTarget: element }) => {
-        below.current = element.scrollHeight - element.scrollTop;
-        const near = end
-          ? element.scrollTop < element.clientHeight
-          : below.current < 2 * element.clientHeight;
-        if (near && drawn < lines.length) {
-          setDrawn(drawn + DRAWN);
+    <div className="box file">
+      <Head
+        verb={verbOf(note, state)}
+        tone="file"
+        count={
+          !going && count > LINES_DONE ? (
+            // What is out of sight can be seen here, without leaving the chat.
+            <button
+              type="button"
+              className="more"
+              aria-expanded={open}
+              aria-controls={id}
+              onClick={() => {
+                actions.hold();
+                setOpen(!open);
+              }}
+            >
+              {lines}
+            </button>
+          ) : (
+            written
+          )
         }
-      }}
-    >
-      <div className="box-rows" style={{ '--digits': `${String(digits)}ch` } as object}>
-        {lines.slice(from, from + drawn).map((line, index) => (
-          <Row key={from + index} {...line} signed={signed} />
-        ))}
+      >
+        <FileLink path={path} shown={fileName(path)} actions={actions} />
+      </Head>
+      <div id={id}>
+        {code !== undefined && count > 0 && (
+          <Code code={code} path={path} going={going} open={open} />
+        )}
       </div>
     </div>
   );
 }
 
-/** What a command wrote. Its end stays in sight until the person moves up in it. */
-function Output({ text }: { text: string }): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element !== null && following.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [text]);
-  return (
-    <div
-      ref={box}
-      className="box-lines"
-      role="group"
-      aria-label="Output of the command"
-      aria-live="off"
-      dir="ltr"
-      tabIndex={0}
-      onScroll={({ currentTarget: element }) => {
-        following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 4;
-      }}
-    >
-      <pre className="box-rows">{text}</pre>
-    </div>
-  );
+/** How many lines a change puts in and takes away, where that is known. */
+function plusMinus(notes: readonly ToolNote[]): string {
+  if (notes.some((note) => note.change === undefined)) {
+    return '';
+  }
+  const sum = (of: 'added' | 'removed'): number =>
+    notes.reduce((count, note) => count + (note.change?.change[of].length ?? 0), 0);
+  return [
+    ...(sum('added') > 0 ? [`+${String(sum('added'))}`] : []),
+    ...(sum('removed') > 0 ? [`\u2212${String(sum('removed'))}`] : []),
+  ].join(' ');
 }
 
-/** The whole command, each line of it on a line of its own. */
-function WholeCommand({ command }: { command: string }): ReactNode {
+/** Many files that were changed one straight after another. */
+export const Files = memo(function Files({
+  steps,
+  actions,
+}: {
+  steps: readonly Step[];
+  actions: BoxActions;
+}): ReactNode {
+  // A file can be changed more than once.
+  const byPath = new Map<string, Step[]>();
+  for (const step of steps) {
+    const path = step.target ?? '';
+    byPath.set(path, [...(byPath.get(path) ?? []), step]);
+  }
   return (
-    <div className="box-command" role="group" aria-label="Command" dir="ltr" tabIndex={0}>
-      {command.split('\n').map((line, index) => (
-        <div key={index} className="box-command-line">
-          <Pieces pieces={linePieces(line)} />
+    <div className="box">
+      <Head
+        verb={steps.every((step) => step.name === 'create_file') ? 'Wrote' : 'Edited'}
+        tone="file"
+        count={plusMinus(steps)}
+      >
+        {`${String(byPath.size)} ${byPath.size === 1 ? 'file' : 'files'}`}
+      </Head>
+      <PathRows
+        rows={[...byPath].map(([path, own]) => ({ path, count: plusMinus(own) }))}
+        actions={actions}
+      />
+    </div>
+  );
+});
+
+/** What the person should know of a change before they agree, each on a line of its own. */
+function changeHints({
+  undoable,
+  guarded,
+}: NonNullable<ToolNote['change']>['change']): readonly string[] {
+  return [
+    ...(undoable ? [] : ["iCode can't undo this change."]),
+    ...(guarded ? ['This file can make code run on your computer or guide later chats.'] : []),
+  ];
+}
+
+/** The change the person is asked about: all of it, each line whole, before they answer. */
+function AskedChange({
+  note,
+  state,
+  actions,
+}: {
+  note: ToolNote;
+  state: StepState;
+  actions: BoxActions;
+}): ReactNode {
+  const code = codeOf(note);
+  const change = note.change?.change;
+  if (code === undefined || change === undefined) {
+    return null;
+  }
+  return (
+    <div className="box file">
+      <Head verb={verbOf(note, state)} tone="file">
+        <FileLink path={change.path} shown={change.path} actions={actions} />
+      </Head>
+      <div className="code">
+        <div
+          className="code-whole"
+          role="group"
+          aria-label={`Change to ${change.path}`}
+          dir="ltr"
+          tabIndex={0}
+        >
+          {code.lines.map((line, at) => (
+            <div key={at} className={`code-line ${line.kind}`}>
+              <span>{SIGNS[line.kind] ?? '  '}</span>
+              <Pieces pieces={linePieces(line.text)} />
+            </div>
+          ))}
         </div>
-      ))}
+      </div>
+      {state === 'asked' &&
+        changeHints(change).map((hint) => (
+          <p key={hint} className="why">
+            {hint}
+          </p>
+        ))}
     </div>
   );
 }
 
-// ------------------------------------------------------------------- the box
+// ------------------------------------------------------------------ commands
 
-/** The longest command that is whole in the head of its box. A longer one is whole under it. */
-const HEAD_COMMAND_CHARS = 48;
-
-const PATHS: ReadonlySet<string> = new Set(['read_file', 'edit_file', 'create_file']);
-
-/** The path a step works on, or nothing. */
-export function pathOf(note: ToolNote): string | undefined {
-  return PATHS.has(note.name) ? note.target : undefined;
-}
+/** The most lines of what a command wrote that are in sight. */
+export const OUTPUT_LINES = 8;
 
 /** What the person should know of a command that does not end with the reply. */
 export const BACKGROUND_HINT =
   'It keeps running after this reply, until it is stopped or this chat is closed.';
 
-/** What a step works on: a path keeps the end that tells it from the others. */
-function What({
-  what,
-  paths,
-  cut,
-  asked,
-}: {
-  what: string;
-  /** The paths of the reply, when this is one of them. */
-  paths?: readonly string[] | undefined;
-  cut: boolean;
-  /** It is the whole command the person is asked about. */
-  asked: boolean;
-}): ReactNode {
-  if (paths !== undefined) {
-    const [front, end] = pathEnds(what, paths);
-    return (
-      <span className="box-what path" dir="ltr" title={what}>
-        <span className="box-front">
-          <Pieces pieces={linePieces(front)} />
-        </span>
-        <span className="box-tail">
-          <Pieces pieces={linePieces(end)} />
-        </span>
-      </span>
-    );
+/** How a command stands, in words, when its output alone would not say it. */
+function standOf(
+  note: ToolNote,
+  state: StepState,
+  fact: BackgroundFact | undefined,
+): { readonly words: string; readonly bad: boolean } | undefined {
+  const { summary } = note;
+  switch (state) {
+    case 'failed':
+      return commandRan(note)
+        ? { words: `failed${summary === undefined ? '' : `, ${summary}`}`, bad: true }
+        : { words: `not run${summary === undefined ? '' : `: ${summary}`}`, bad: true };
+    case 'not':
+      return { words: `not run${summary === undefined ? '' : `: ${summary}`}`, bad: false };
+    case 'stopped':
+      return { words: 'stopped', bad: false };
+    case 'asked':
+      return note.command?.background === true ? { words: BACKGROUND_HINT, bad: false } : undefined;
+    case 'done':
+      if (!isInBackground(note)) {
+        return undefined;
+      }
+      return fact?.ended === undefined
+        ? { words: 'still running in the background', bad: false }
+        : {
+            words: `ran in the background, ${fact.ended}`,
+            bad: !fact.ended.startsWith('stopped') && !endedWell(fact.ended),
+          };
+    default:
+      return undefined;
   }
-  const [line = ''] = what.split('\n');
-  return (
-    <span
-      className={`box-what ${cut ? 'cut' : ''}`}
-      dir="ltr"
-      title={what}
-      {...(asked ? { role: 'group', 'aria-label': 'Command' } : {})}
-    >
-      <Pieces pieces={linePieces(cut ? line : what)} />
-    </span>
-  );
 }
 
 /**
- * One tool request in its box: a head that says what it is, what it works on
- * and how it stands, and under it the work itself. While it goes on it is
- * open. What only looked shuts once something comes after it; what changed
- * or ran something stays open. The person opens and shuts it at its head, and
- * it stays as they left it.
+ * A command as it was typed, and what it wrote. While it runs, and when it
+ * failed, its last lines are in sight. Once it passed only the last one stays.
+ * The rest opens at the command.
  */
-export const StepRow = memo(function StepRow({
+function CommandBox({
   note,
-  live,
-  asked,
-  shell,
-  command: about,
-  ended,
-  paths,
-  latest,
-  clock,
-  chosen,
-  onToggle,
-  change,
+  state,
+  fact,
+  actions,
 }: {
   note: ToolNote;
-  live: boolean;
-  asked: boolean;
-  shell: string | null;
-  /** The command in the background that the request is about. */
-  command?: string | undefined;
-  ended?: string | undefined;
-  paths: readonly string[];
-  /** Nothing came after it yet. */
-  latest: boolean;
-  /** Whether it is known when it began. */
-  clock: boolean;
-  /** What the person chose, once they opened or shut it. */
-  chosen: boolean | undefined;
-  onToggle: (call: number, open: boolean) => void;
-  /** The change the person is asked about, with its answers. */
-  change?: ReactNode;
+  state: StepState;
+  fact: BackgroundFact | undefined;
+  actions: BoxActions;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   const id = useId();
-  const head = boxHead(note, { live, asked, shell, command: about, ended });
-  // Of a request whose end was never told, what it got so far is not all it got.
-  const told = live || note.state !== undefined;
-  const body = useMemo(() => (told ? bodyOf(note) : undefined), [note, told]);
-  const asking = head.kind === 'waiting';
-  const command = note.name === 'run_command' || note.command !== undefined ? head.what : undefined;
-  const long =
-    command !== undefined && (command.length > HEAD_COMMAND_CHARS || command.includes('\n'));
-  const hint = asking && note.command?.background === true;
-  const has =
-    long || body !== undefined || head.reason !== undefined || hint || change !== undefined;
-  // A change that was not made is not shown as if it were, unless the person looks.
-  const made = note.change === undefined || note.state === undefined || note.state === 'succeeded';
-  const byItself = isLook(note) ? latest : made || head.reason !== undefined;
-  const open = has && (asking || (chosen ?? byItself));
-  const inside = (
+  const command = note.command?.command ?? aboutOf(note);
+  // Before its end, output is only the last of it. Without an end it is not known to be all.
+  const told = note.state !== undefined || state === 'going';
+  const { lines, whole } = useMemo(
+    () => (told ? outputLines(note.output ?? '') : { lines: [], whole: true }),
+    [note.output, told],
+  );
+  const passed = state === 'done' && !isInBackground(note);
+  const seen = open ? lines.length : passed ? 1 : OUTPUT_LINES;
+  const above = Math.max(0, lines.length - seen);
+  const stand = standOf(note, state, fact);
+  const ended = note.state !== undefined;
+  const hidden = ended && lines.length > (passed ? 1 : OUTPUT_LINES);
+  const toggle = (): void => {
+    actions.hold();
+    setOpen(!open);
+  };
+  const words = (
     <>
-      <span className="box-word">{head.word}</span>{' '}
-      <What
-        what={head.what}
-        paths={pathOf(note) === undefined ? undefined : paths}
-        cut={long || (command === undefined && !asking)}
-        asked={asking && command !== undefined && !long}
-      />{' '}
-      <End head={head} clock={clock} reading={note.command?.reading === true} />
+      <span className="prompt" aria-hidden="true">
+        $
+      </span>
+      <span className="command" role="group" aria-label="Command" dir="ltr">
+        {command.split('\n').map((line, at) => (
+          <span key={at} className="command-line">
+            <Pieces pieces={linePieces(line)} />
+          </span>
+        ))}
+      </span>
     </>
   );
   return (
-    <div className={`box-step ${head.kind}`}>
-      {has && !asking ? (
+    <div className={`box terminal ${state === 'asked' ? 'asked' : ''}`}>
+      {hidden ? (
         <button
           type="button"
-          className="box-head"
-          // Said whole: a path is drawn in two parts, and would be read as two.
-          aria-label={`${head.word} ${head.what.slice(0, 200)}, ${head.end}`}
+          className="command-head"
           aria-expanded={open}
           aria-controls={id}
-          onClick={() => {
-            onToggle(note.call, !open);
-          }}
+          onClick={toggle}
         >
-          {inside}
+          {words}
         </button>
       ) : (
-        <div className="box-head">{inside}</div>
+        <div className="command-head">{words}</div>
       )}
-      {has && (
-        // Always in the page, so the head names a part that exists.
-        <div id={id} className="box-body empty:hidden">
-          {open && (
+      <div
+        id={id}
+        className="output empty:hidden"
+        {...(lines.length === 0
+          ? {}
+          : { role: 'group', 'aria-label': 'Output of the command', 'aria-live': 'off' })}
+        dir="ltr"
+      >
+        {ended && !passed && above > 0 && whole && (
+          <button type="button" className="more" onClick={toggle}>
+            {`${String(above)} ${above === 1 ? 'line' : 'lines'} above`}
+          </button>
+        )}
+        {ended && !passed && above > 0 && !whole && (
+          // How many were left out by the engine is not known.
+          <button type="button" className="more" onClick={toggle}>
+            more above
+          </button>
+        )}
+        {lines.slice(above).map((line, at) => (
+          <div key={above + at}>{line === '' ? '\u00a0' : line}</div>
+        ))}
+      </div>
+      {passed && <span className="sr-only">passed</span>}
+      {stand !== undefined && (
+        <div className={`stand ${stand.bad ? 'bad' : ''}`}>{stand.words}</div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ any other tool
+
+/** A tool without a box of its own: its name, what went in and what came out. */
+function ToolBox({ note, state }: { note: ToolNote; state: StepState }): ReactNode {
+  const out = note.output ?? note.summary;
+  return (
+    <div className="box">
+      <Head verb={verbOf(note, state)} tone={toneOf(state, 'tool')}>
+        {note.name}
+      </Head>
+      {(note.target !== undefined || out !== undefined) && (
+        <dl className="in-out">
+          {note.target !== undefined && (
             <>
-              {long && <WholeCommand command={command} />}
-              {head.reason !== undefined && <p className="box-note">{head.reason}</p>}
-              {change}
-              {change === undefined && body?.kind === 'writing' && <Writing body={body} />}
-              {change === undefined && body?.kind === 'lines' && <Lines body={body} />}
-              {change === undefined && body?.kind === 'output' && <Output text={body.text} />}
-              {hint && <p className="box-note">{BACKGROUND_HINT}</p>}
+              <dt>in</dt>
+              <dd>{note.target}</dd>
             </>
           )}
-        </div>
+          {out !== undefined && (
+            <>
+              <dt>out</dt>
+              <dd className={state === 'failed' ? 'bad' : undefined}>{plain(out)}</dd>
+            </>
+          )}
+        </dl>
       )}
     </div>
   );
-});
-
-function End({
-  head,
-  clock,
-  reading,
-}: {
-  head: BoxHead;
-  clock: boolean;
-  reading: boolean;
-}): ReactNode {
-  const working = head.kind === 'working';
-  return (
-    <span className="box-end">
-      <span className={working ? 'shimmer' : undefined}>{head.end}</span>
-      {working && clock && (
-        // How long an answer was read is not how long the command runs.
-        <Clock key={reading ? 'reading' : 'work'} />
-      )}
-    </span>
-  );
 }
 
-/** How many looks one box shows at once, once they are shut. */
-const LOOKS_SEEN = 8;
+const plain = (text: string): string => outputLines(text).lines.join('\n');
+
+// ------------------------------------------------------------------- the box
 
 /**
- * A box with one step, or with several that only looked, a line for each.
- * With many of them the box keeps its height and follows its end, so that a
- * long look around does not push the rest away.
+ * One tool request in its box. Which box is chosen by the tool and by how the
+ * request stands, never by what the work is about.
  */
-export function StepsBox({
-  steps,
+export const StepBox = memo(function StepBox({
+  note,
   live,
-  latest,
-  asked,
-  shell,
-  facts,
-  paths,
-  known,
-  chosen,
-  onToggle,
-  change,
+  fact,
+  actions,
 }: {
-  steps: readonly Step[];
+  note: Step;
   live: boolean;
-  /** Nothing came after it yet. */
-  latest: boolean;
-  /** The request the person is asked about now. */
-  asked: number | undefined;
-  shell: string | null;
-  facts: BackgroundFacts;
-  paths: readonly string[];
-  /** Whether it was there when the reply was first drawn: how long it goes on is not known. */
-  known: (call: number) => boolean;
-  chosen: ReadonlyMap<number, boolean>;
-  onToggle: (call: number, open: boolean) => void;
-  change: (step: Step) => ReactNode;
+  fact: BackgroundFact | undefined;
+  actions: BoxActions;
 }): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const last = steps.at(-1);
-  const many = steps.length > LOOKS_SEEN;
-  // A line the person opened is seen whole, and the box is as high as it needs.
-  const free = steps.some((step) => step !== last && chosen.get(step.call) === true);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element !== null && many && !free && following.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [steps, latest, many, free]);
-  // One that waits for its turn is not at work: only the one the person is asked about.
-  const now =
-    live &&
-    steps.some(
-      (step) =>
-        step.call === asked ||
-        (isGoing(step) && step.command?.waiting !== true && step.change?.waiting !== true),
+  const state = stateOf(note, live);
+  if (note.name === 'run_command') {
+    return <CommandBox note={note} state={state} fact={fact} actions={actions} />;
+  }
+  if (note.change !== undefined && (state === 'asked' || state === 'reading')) {
+    return <AskedChange note={note} state={state} actions={actions} />;
+  }
+  if (isLook(note)) {
+    return state === 'going' || state === 'soon' || state === 'done' ? (
+      <Look note={note} state={state} fact={fact} actions={actions} />
+    ) : (
+      <NotDone note={note} state={state} actions={actions} />
     );
-  return (
-    <div
-      ref={box}
-      tabIndex={-1}
-      className={`box ${now ? 'now' : ''} ${many && !free ? 'many' : ''}`}
-      onScroll={({ currentTarget: element }) => {
-        following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 4;
-      }}
-    >
-      {steps.map((step) => {
-        const fact = facts[String(step.call)];
-        return (
-          <StepRow
-            key={step.call}
-            note={step}
-            live={live}
-            asked={step.call === asked}
-            shell={shell}
-            command={fact?.command}
-            ended={fact?.ended}
-            paths={paths}
-            latest={latest && step === last}
-            clock={!known(step.call)}
-            chosen={chosen.get(step.call)}
-            onToggle={onToggle}
-            change={change(step)}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ what goes on now
-
-/** How long one thing goes on before its time is shown: what ends sooner needs none. */
-export const CLOCK_AFTER_MS = 3000;
-
-/**
- * How long the thing at work has gone on, counting up, once it takes a
- * while. Without a moment it began at, it counts from when it is first
- * drawn. It is not read out as it ticks.
- */
-export function Clock({ startedAt }: { startedAt?: number | undefined }): ReactNode {
-  const [drawnAt] = useState(() => performance.now());
-  const [now, setNow] = useState(drawnAt);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(performance.now());
-    }, 1000);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
-  const elapsed = now - (startedAt ?? drawnAt);
-  return elapsed < CLOCK_AFTER_MS ? null : (
-    <span aria-hidden="true" className="work-clock">
-      {formatElapsed(elapsed)}
-    </span>
-  );
-}
-
-/** The line that says what goes on now, when no step does: that the model thinks, and about what. */
-export function NowLine({
-  words,
-  startedAt,
-  clock = true,
-}: {
-  words: string;
-  startedAt?: number | undefined;
-  /** Left out when it is not known how long this goes on already. */
-  clock?: boolean;
-}): ReactNode {
-  return (
-    <p className="work-now">
-      <span className="shimmer">{words}</span>
-      {clock && <Clock startedAt={startedAt} />}
-    </p>
-  );
-}
+  }
+  if (isFileStep(note)) {
+    return state === 'going' || state === 'soon' || state === 'done' ? (
+      <FileBox note={note} state={state} actions={actions} />
+    ) : (
+      <NotDone note={note} state={state} actions={actions} />
+    );
+  }
+  if (note.name === 'stop_command' && state !== 'failed') {
+    return (
+      <div className="box quiet">
+        <Head verb={verbOf(note, state)} tone="tool">
+          <span dir="ltr" className="what">
+            <Pieces pieces={linePieces(fact?.command ?? aboutOf(note))} />
+          </span>
+        </Head>
+      </div>
+    );
+  }
+  return <ToolBox note={note} state={state} />;
+});

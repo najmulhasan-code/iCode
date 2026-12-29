@@ -40,6 +40,8 @@ export interface Pending {
   readonly token?: number | undefined;
   /** When it was sent, on the page's own clock. Only for the running timer. */
   readonly startedAt: number;
+  /** When it was sent, on the clock of this computer. */
+  readonly at?: number;
   /** The model's thinking so far, in the order it started. */
   readonly thinking: readonly PendingThinking[];
   /** The reply so far in the order things happened: its text and its tool requests. */
@@ -290,6 +292,11 @@ export function askedAbout(parts: readonly ReplyPart[]): number | undefined {
       (part.command?.waiting === true || part.change?.waiting === true),
   );
   return asked?.kind === 'tool' ? asked.call : undefined;
+}
+
+/** The message a reply answers, as an entry of the chat. */
+function messageOf({ text, at }: Pending): ChatEntry {
+  return { kind: 'user', text, ...(at === undefined ? {} : { at }) };
 }
 
 /** Text taken back from a request goes before what the composer already holds. */
@@ -774,6 +781,11 @@ export class ChatStore {
     this.#post({ type: 'openRules', index });
   }
 
+  /** Asks the extension to open a file named in the chat. The extension checks the path. */
+  openFile(path: string): void {
+    this.#post({ type: 'openFile', path });
+  }
+
   /** Asks the extension to open a link. The extension checks it again. */
   openLink(url: string): void {
     this.#post({ type: 'openLink', url });
@@ -807,6 +819,7 @@ export class ChatStore {
         reply: '',
         token,
         startedAt: this.#clock(),
+        at: Date.now(),
         thinking: [],
         parts: [],
       },
@@ -884,7 +897,7 @@ export class ChatStore {
     if (data.type === 'end') {
       const entries: ChatEntry[] = [
         ...this.#state.entries,
-        { kind: 'user', text: pending.text },
+        messageOf(pending),
         {
           kind: 'reply',
           text,
@@ -923,7 +936,7 @@ export class ChatStore {
       this.#reportDraft();
       return;
     }
-    const entries: ChatEntry[] = [...this.#state.entries, { kind: 'user', text: pending.text }];
+    const entries: ChatEntry[] = [...this.#state.entries, messageOf(pending)];
     if (text !== '' || data.thinking !== undefined || data.parts !== undefined) {
       entries.push({ kind: 'reply', text, ...thought, ...steps, ...changed });
     }
@@ -1008,6 +1021,7 @@ export class ChatStore {
       text: running.text,
       reply: textOf(running.parts),
       startedAt: this.#clock() - running.elapsedMs,
+      at: Date.now() - running.elapsedMs,
       thinking: running.thinking,
       parts: running.parts,
     };

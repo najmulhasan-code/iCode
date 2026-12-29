@@ -1,0 +1,103 @@
+import type { ReplyPart } from '../../src/panelProtocol';
+import { type LineColor, type Step, isGoing } from './replyRows';
+import { askedAbout } from './store';
+import { aboutOf, fileName, isFileStep, isLook, stateOf, verbOf } from './toolWords';
+
+/**
+ * What goes on now, in a few words, at the end of the line. It is the only
+ * place that says so, and it says only what the engine told.
+ */
+export interface Status {
+  /**
+   * Names the thing it is about: the time beside the words counts from
+   * when this last changed.
+   */
+  readonly about: string;
+  readonly words: string;
+  readonly color: LineColor;
+  /** Nothing moves: the person is asked, or the work is over. */
+  readonly rests: boolean;
+}
+
+/** The longest thing a status names. What is longer is cut, since its box has it whole. */
+const LONGEST = 44;
+
+/** One line of a command or a pattern, short enough for the status. */
+function short(text: string): string {
+  const [line = ''] = text.trim().split('\n');
+  return line.length <= LONGEST && line === text.trim()
+    ? line
+    : `${line.slice(0, LONGEST).trimEnd()}…`;
+}
+
+/** The status of a request, with what it works on by a name that is short. */
+function statusOfStep(step: Step, command: string | undefined): Status {
+  const state = stateOf(step, true);
+  const about = `call ${String(step.call)}`;
+  if (state === 'reading') {
+    return { about: `${about} answer`, words: 'Reading your answer', color: 'talk', rests: false };
+  }
+  // What only looks begins the moment it is written.
+  const now = state === 'soon' && isLook(step) ? 'going' : state;
+  const target = step.command?.command ?? command ?? aboutOf(step);
+  const named = step.name === 'read_file' || isFileStep(step) ? fileName(target) : short(target);
+  const what = VERB_ALONE.has(step.name) ? named : `${step.name} ${named}`;
+  return {
+    about: `${about} ${now}`,
+    words: `${verbOf(step, now)} ${what}`.trim(),
+    color: isLook(step) ? 'look' : isFileStep(step) ? 'file' : 'tool',
+    rests: false,
+  };
+}
+
+/** The tools whose verb says what they do. Any other is named. */
+const VERB_ALONE: ReadonlySet<string> = new Set([
+  'read_file',
+  'search_text',
+  'list_files',
+  'edit_file',
+  'create_file',
+  'run_command',
+  'command_output',
+  'stop_command',
+]);
+
+/** What goes on in a reply that is being written. */
+export function statusOf(
+  parts: readonly ReplyPart[],
+  thinking: readonly { readonly elapsedMs?: number | undefined }[],
+  /** The command a request about one in the background names by its number. */
+  commandOf: (call: number) => string | undefined = () => undefined,
+): Status {
+  if (askedAbout(parts) !== undefined) {
+    return { about: 'asked', words: 'Waiting for you', color: 'answer', rests: true };
+  }
+  const steps = parts.filter((part) => part.kind === 'tool');
+  const step =
+    steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
+    steps.findLast((one) => one.state === undefined && one.draft === 'written');
+  if (step !== undefined) {
+    return statusOfStep(step, commandOf(step.call));
+  }
+  const last = parts.at(-1);
+  const thinks = thinking.some((block) => block.elapsedMs === undefined);
+  if (last?.kind === 'text' && !thinks) {
+    return { about: `text ${String(parts.length)}`, words: 'Typing', color: 'talk', rests: false };
+  }
+  if (parts.length === 0 && thinking.length === 0) {
+    return { about: 'sent', words: 'Reading your message', color: 'talk', rests: false };
+  }
+  return {
+    about: `thinking ${String(parts.length)}`,
+    words: 'Thinking',
+    color: 'talk',
+    rests: false,
+  };
+}
+
+/**
+ * Whether the model has only begun to write a request, and what it is about
+ * is not known: for the person that is thinking still.
+ */
+const isBegun = (step: Step): boolean =>
+  step.draft === 'writing' && step.target === undefined && step.lines === undefined;

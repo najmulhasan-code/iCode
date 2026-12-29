@@ -54,95 +54,130 @@ body {
 }
 
 .icode-markdown > * + * {
-  margin-top: 0.6em;
+  margin-top: 10px;
 }
 
 .icode-markdown :not(pre) > code {
-  padding: 0.05em 0.35em;
+  padding: 1px 5px;
   border-radius: 4px;
-  background: var(--vscode-textCodeBlock-background, rgb(128 128 128 / 0.18));
+  color: inherit;
+  background: var(--talk-box);
   font-family: var(--vscode-editor-font-family);
-  font-size: 0.92em;
+  font-size: 13px;
 }
 
+/* A heading is bold text of the same size: a reply reads as talk, not as a page. */
+.icode-markdown [data-streamdown^='heading-'] {
+  margin: 0;
+  font-weight: 700;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.icode-markdown > * + [data-streamdown^='heading-'] {
+  margin-top: 10px;
+}
+
+.icode-markdown [data-streamdown='strong'] {
+  font-weight: 700;
+}
+
+/* The numbers of a list stand in a narrow column of their own. */
+@counter-style talk-number {
+  system: extends decimal;
+  suffix: '\2003';
+}
+
+@counter-style talk-point {
+  system: cyclic;
+  symbols: '\2022';
+  suffix: '\2003';
+}
+
+.icode-markdown :is(ol, ul) {
+  padding-left: 24px;
+  list-style: talk-number outside;
+}
+
+.icode-markdown ul {
+  list-style-type: talk-point;
+}
+
+.icode-markdown li {
+  padding: 3px 0;
+}
+
+.icode-markdown li::marker {
+  color: var(--talk-ink-3);
+}
+
+/* A code block looks like the code of a file in a box. */
 .icode-markdown pre,
 .icode-markdown pre code {
   font-family: var(--vscode-editor-font-family);
-  /* Close to the text around it, whatever the editor's own font size is. */
-  font-size: 0.92em;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 18px;
 }
 
-/* Headings are sized for a narrow panel: one step above the body text. */
-.icode-markdown [data-streamdown^='heading-'] {
-  margin: 0.9em 0 0.25em;
-  font-weight: 600;
-  line-height: 1.35;
-  font-size: 1em;
-}
-
-.icode-markdown [data-streamdown='heading-1'] {
-  font-size: 1.2em;
-}
-
-.icode-markdown [data-streamdown='heading-2'] {
-  font-size: 1.1em;
-}
-
-.icode-markdown > :first-child[data-streamdown^='heading-'] {
-  margin-top: 0;
-}
-
-/* A code block is one box: a slim header with the language, then the code. */
 .icode-markdown [data-streamdown='code-block'] {
   gap: 0;
-  margin: 0.5em 0;
+  margin: 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-  border-radius: 8px;
-  background: var(--vscode-editor-background);
+  border: 0;
+  border-radius: 10px;
+  background: var(--talk-code);
 }
 
 .icode-markdown [data-streamdown='code-block-header'] {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 11px;
-  color: var(--vscode-descriptionForeground);
-}
-
-.icode-markdown [data-streamdown='code-block-header'] span {
-  margin: 0;
+  display: none;
 }
 
 .icode-markdown [data-streamdown='code-block-body'] {
-  padding: 0 12px 10px;
+  padding: 11px 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
-/* A table is one box. */
+/* A table is one box, with thin lines between its rows. */
 .icode-markdown [data-streamdown='table-wrapper'] {
   gap: 0;
-  margin: 0.5em 0;
-  padding: 0;
+  margin: 0;
+  padding: 7px 4px;
   border: 0;
-  background: transparent;
+  border-radius: 10px;
+  background: var(--talk-box);
 }
 
 .icode-markdown [data-streamdown='table-wrapper'] > div {
-  border-radius: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.icode-markdown :is([data-streamdown='table-header'], [data-streamdown='table-body']) {
+  background: transparent;
+}
+
+.icode-markdown [data-streamdown='table-row'] {
+  border-color: var(--talk-rule);
 }
 
 .icode-markdown [data-streamdown='table-header-cell'],
 .icode-markdown [data-streamdown='table-cell'] {
   padding: 5px 10px;
-  font-size: 0.95em;
+  font-size: 13px;
+  line-height: 20px;
   /* Cells break between words only, never inside one; a table too wide for
      the panel scrolls sideways instead. */
   overflow-wrap: normal;
   word-break: normal;
+}
+
+.icode-markdown [data-streamdown='table-header-cell'] {
+  color: var(--talk-ink-3);
+  font-weight: 400;
 }
 
 /* High contrast themes keep their own contrast: code is shown without colours. */
@@ -158,6 +193,10 @@ body {
   text-underline-offset: 2px;
 }
 
+.words .icode-link {
+  color: var(--word-file);
+}
+
 .icode-link:hover {
   color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
   text-decoration: underline;
@@ -168,24 +207,17 @@ body {
   outline-offset: 1px;
 }
 
-/* iCode's copy button sits in the code block's header and shows on hover. */
+/* The word that copies a code block sits over its corner, and shows on hover. */
 .icode-code {
   position: relative;
 }
 
 .icode-code > .copy-button {
   position: absolute;
-  top: 1px;
-  right: 4px;
-  opacity: 0;
-  transition: opacity 120ms;
-}
-
-.icode-code:hover > .copy-button,
-.icode-code:focus-within > .copy-button,
-.icode-code > .copy-button[aria-label='Copied'],
-.icode-code > .copy-button[aria-label='Could not copy'] {
-  opacity: 1;
+  top: 8px;
+  right: 8px;
+  border-radius: 4px;
+  background: var(--talk-code);
 }
 
 /* ------------------------------------------------------------ controls */
@@ -194,19 +226,8 @@ body {
   background: var(--vscode-toolbar-hoverBackground);
 }
 
-.thought-toggle:hover {
-  color: var(--vscode-foreground);
-}
-
-.thought-summary {
-  margin-left: 6px;
-  padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--vscode-widget-border, var(--vscode-input-border, currentColor));
-}
-
 .text-button:focus-visible,
 .icon-button:focus-visible,
-.thought-toggle:focus-visible,
 .send-button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
@@ -437,402 +458,855 @@ body {
   opacity: 0.85;
 }
 
-/* ---------------------------------------- a question about a command */
-
-/* What the model asks with: its direction never reaches the command under it. */
-.command-words {
-  overflow-wrap: anywhere;
-  unicode-bidi: isolate;
-}
-
-/* ------------------------------------------------- the work of a reply */
+/* ------------------------------------------------- the conversation */
 
 /*
- * What the work of a reply is drawn with, in one place. Its colours are made
- * of the theme's own, brought close enough to the colour of its text that
- * they are read with ease in every theme: 7 to 1 for text, and 3 to 1 for a
- * border that says something. Code is never smaller than 12 px.
+ * The colours of the conversation, in one place, for dark themes and for
+ * light ones. The line down the left has a colour for each kind of work, so
+ * these are fixed, and a part of the line means the same in every theme.
  */
 :root {
-  --work-ground: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  --work-text: color-mix(
-    in srgb,
-    var(--vscode-foreground) 60%,
-    var(--vscode-descriptionForeground, var(--vscode-foreground))
-  );
-  --work-now: var(--vscode-foreground);
-  /* The other end of the slow change of colour of what goes on now. */
-  --work-dimmed: color-mix(in srgb, var(--vscode-foreground) 78%, var(--work-ground));
-  --work-failed: color-mix(
-    in srgb,
-    var(--vscode-errorForeground, var(--vscode-foreground)) 50%,
-    var(--vscode-foreground)
-  );
-  --work-size: 1em;
-  --work-code-font: var(--vscode-editor-font-family, monospace);
-  --work-code-size: max(12px, 0.92em);
-  --work-code-line: 1.5;
-  /* A theme of high contrast names the borders it wants. */
-  --box-border: var(
-    --vscode-contrastBorder,
-    color-mix(in srgb, var(--vscode-foreground) 24%, transparent)
-  );
-  --box-border-now: var(
-    --vscode-contrastActiveBorder,
-    color-mix(
-      in srgb,
-      var(--vscode-focusBorder, var(--vscode-foreground)) 75%,
-      var(--vscode-foreground)
-    )
-  );
-  --box-head: color-mix(in srgb, var(--vscode-foreground) 5%, transparent);
-  --box-lines: 9;
-  --box-head-height: 31px;
+  --talk-ground: #17181c;
+  --talk-ink: #eceef2;
+  --talk-ink-2: #c9cdd6;
+  --talk-ink-3: #a5abb7;
+  /* Code without a tint, and the message of a folded task. */
+  --talk-soft: #dfe2e8;
+  /* What a command writes. */
+  --talk-output: #b9bec9;
+  --talk-hover: #ffffff;
+  --talk-box: #20232a;
+  --talk-box-hover: #2a2e37;
+  --talk-code: #1a1c22;
+  --talk-terminal: #060708;
+  --talk-past: #2b2e36;
+  --talk-rule: #343840;
+  --line-talk: #6b717d;
+  --line-answer: #eceef2;
+  --line-look: #f0956b;
+  --line-command: #7ee0a1;
+  --line-file: #79aef7;
+  --line-tool: #c3c8d2;
+  --line-bad: #ffa49c;
+  --word-look: #f5b08f;
+  --word-file: #9dc4fa;
+  --word-value: #ffcf5a;
+  --added-ground: #173324;
+  --added-ink: #b4f0c7;
+  --removed-ground: #3a1f20;
+  --removed-ink: #ffb3ac;
 }
 
-.work,
-.work-now {
-  font-size: var(--work-size);
-  color: var(--work-text);
+.vscode-light,
+.vscode-high-contrast-light {
+  --talk-ground: #ffffff;
+  --talk-ink: #1d1f24;
+  --talk-ink-2: #3b404a;
+  --talk-ink-3: #5f6673;
+  --talk-soft: #2c3038;
+  --talk-output: #4d5461;
+  --talk-hover: #000000;
+  --talk-box: #eff1f4;
+  --talk-box-hover: #e2e6ec;
+  --talk-code: #f7f8fa;
+  --talk-terminal: #e6e9ee;
+  --talk-past: #e6e9ee;
+  --talk-rule: #d5d9e0;
+  --line-talk: #9aa1ad;
+  --line-answer: #1d1f24;
+  --line-look: #c2511f;
+  --line-command: #127a43;
+  --line-file: #2467c9;
+  --line-tool: #555c69;
+  --line-bad: #b3261e;
+  --word-look: #a34116;
+  --word-file: #1d5bb5;
+  --word-value: #8a5f00;
+  --added-ground: #d9f3e2;
+  --added-ink: #0e6336;
+  --removed-ground: #fbe0de;
+  --removed-ink: #a32a22;
 }
 
-.work-now {
-  color: var(--work-now);
+/* A theme of high contrast keeps its own ground, and has a border around every box. */
+.vscode-high-contrast,
+.vscode-high-contrast-light {
+  --talk-ground: var(--vscode-sideBar-background, var(--vscode-editor-background));
 }
 
-.work-clock {
-  margin-left: 6px;
-  color: var(--work-text);
-  font-variant-numeric: tabular-nums;
+:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(
+    .box:not(.quiet),
+    .bubble,
+    .icode-markdown [data-streamdown='code-block'],
+    .icode-markdown [data-streamdown='table-wrapper']
+  ) {
+  border: 1px solid var(--vscode-contrastBorder);
 }
 
-/* One thing that was done, or several looks one straight after another. */
-.box {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--box-border);
-  border-radius: 6px;
-  font-size: var(--work-size);
+.conversation {
+  container-type: inline-size;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+  font-size: 14px;
+  line-height: 22px;
+  /* The narrow bar of the editor, with room kept for it so that nothing moves when it comes. */
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
 }
 
-.box:focus {
-  outline: none;
+.conversation > div {
+  padding: 20px 8px 18px 16px;
 }
 
-/* The one at work: a border of another colour, and twice as thick. */
-.box.now {
-  border-color: var(--box-border-now);
-  box-shadow: 0 0 0 1px var(--box-border-now);
-}
-
-/* Many looks keep a height, with half a line cut to show that there are more. */
-.box.many {
-  max-height: calc(8.5 * var(--box-head-height));
-  overflow-y: auto;
-  overscroll-behavior-y: auto;
-}
-
-.box.many:has(> .box-step:last-child > [aria-expanded='true']) {
-  max-height: calc(
-    5.5 * var(--box-head-height) + var(--box-lines) * var(--work-code-line) *
-      var(--work-code-size) + 14px
-  );
-}
-
-.box-step + .box-step {
-  border-top: 1px solid var(--box-border);
-}
-
-.box-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 10px;
-  width: 100%;
-  min-height: var(--box-head-height);
-  padding: 5px 10px;
-  color: var(--work-now);
-  text-align: left;
-  background: var(--box-head);
-}
-
-button.box-head {
-  cursor: pointer;
-}
-
-button.box-head:hover {
-  background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
-}
-
-button.box-head:focus-visible,
-.box-body [tabindex]:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
-}
-
-.box-word {
-  flex: none;
-  font-weight: 600;
-}
-
-/* With too little room beside it, the end goes to a line of its own. */
-.box-what {
-  flex: 1 1 14ch;
-  min-width: 0;
-  font-family: var(--work-code-font);
-  font-size: var(--work-code-size);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  unicode-bidi: isolate;
-}
-
-.box-what.cut {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-
-/* A path gives up its beginning first: its end tells which file it is. */
-.box-what.path {
-  display: flex;
-  white-space: pre;
-}
-
-.box-front {
-  flex: 0 100 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--work-text);
-}
-
-.box-tail {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* What the person is asked about is never cut. */
-.box-step.waiting .box-what {
-  display: block;
-  white-space: pre-wrap;
-}
-
-.box-end {
-  flex: 0 1 auto;
-  margin-left: auto;
-  color: var(--work-text);
-  text-align: right;
-}
-
-.box-step.waiting .box-end {
-  color: var(--work-now);
-  font-weight: 600;
-}
-
-.box-step.failed .box-end {
-  color: var(--work-failed);
-  font-weight: 600;
-}
-
-.box-body > * {
-  border-top: 1px solid var(--box-border);
-}
-
-.box-note {
-  padding: 6px 10px;
-  color: var(--work-now);
-  overflow-wrap: anywhere;
-}
-
-.box-lines,
-.box-writing,
-.box-command,
-.diff-lines {
-  background: var(--vscode-editor-background);
-  color: var(--vscode-editor-foreground, var(--vscode-foreground));
-  font-family: var(--work-code-font);
-  font-size: var(--work-code-size);
-  line-height: var(--work-code-line);
-  unicode-bidi: isolate;
-}
-
-.box-lines {
-  /* Its lines, and the room above and below them. */
-  max-height: calc(var(--box-lines) * 1lh + 12px);
-  padding: 6px 0;
-  overflow: auto;
-}
-
-.box-rows {
-  width: max-content;
-  min-width: 100%;
-  margin: 0;
-  padding: 0 10px;
-  font: inherit;
-  white-space: pre;
-  tab-size: 2;
-}
-
-/* What a command writes is read as text: it goes on in the next line. */
-pre.box-rows {
-  width: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* A file being written: a few lines, the newest at the bottom, and the others move up. */
-.box-writing {
-  padding: 6px 0;
-}
-
-.box-window {
-  position: relative;
-  overflow: hidden;
-  transition: height 160ms ease-out;
-}
-
-.box-moving {
-  position: relative;
-  /* As long as the time between two tellings, so a file being written flows. */
-  transition: transform 240ms linear;
-}
-
-.box-line {
-  height: 1lh;
-  margin: 0 -10px;
-  padding: 0 10px;
-}
-
-.box-writing .box-line {
-  position: absolute;
-  right: 0;
-  left: 0;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-  tab-size: 2;
-}
-
-.box-line.added {
-  background: var(
-    --vscode-diffEditor-insertedLineBackground,
-    var(--vscode-diffEditor-insertedTextBackground)
-  );
-}
-
-.box-line.removed {
-  background: var(
-    --vscode-diffEditor-removedLineBackground,
-    var(--vscode-diffEditor-removedTextBackground)
-  );
-}
-
-.box-number {
-  display: inline-block;
-  min-width: max(3ch, var(--digits, 3ch));
-  margin-right: 1.5ch;
-  color: var(--work-text);
-  text-align: right;
-  user-select: none;
-}
-
-.box-sign {
-  display: inline-block;
-  width: 2ch;
-}
-
-.box-command {
-  /* A long command scrolls, so that what follows it stays in sight. */
-  max-height: 16em;
-  padding: 6px 10px;
-  overflow-y: auto;
-}
-
-/* Where a line goes on in the next, it is set in: a new line of the command is not. */
-.box-command-line {
-  padding-left: 2ch;
-  text-indent: -2ch;
-  min-height: 1lh;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* The room of a box that shut goes at the end of a reply, not at once. */
-.reply-room {
-  transition: min-height 200ms ease-out;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .box-window,
-  .box-moving,
-  .reply-room {
-    transition: none;
+@container (max-width: 340px) {
+  .conversation > div {
+    padding: 20px 4px 18px 10px;
   }
 }
 
-.vscode-reduce-motion :is(.box-window, .box-moving, .reply-room) {
-  transition: none;
+.conversation :is(button, [tabindex]):focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--line-file);
+  outline-offset: 1px;
 }
 
-.diff-lines {
-  max-height: 260px;
-  padding: 6px 0;
+/* A word that shows more, opens a file or copies. It looks like the text around it. */
+.conversation :is(.more, .file-link, .copy-button) {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.conversation :is(.more, .file-link:not(.path)):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ------------------------------------------------------- tasks and the line */
+
+/* Wider than what is in it, so that a mark around a control is never cut off. */
+.task {
+  position: relative;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
+@container (max-width: 340px) {
+  .task {
+    margin: 0 -4px;
+    padding: 0 4px;
+  }
+}
+
+/* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
+.task.past {
+  padding-bottom: 26px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.day {
+  padding: 0 0 12px 26px;
+  color: var(--talk-ink-3);
+  font-size: 12px;
+}
+
+.line-row {
+  display: flex;
+  gap: 14px;
+}
+
+.line {
+  display: flex;
+  flex: 0 0 12px;
+  justify-content: center;
+}
+
+.line > span {
+  width: 4px;
+}
+
+.work > .line-row:first-child > .line > span,
+.past .work > div:first-child > div:first-child > div > .line-row:first-child > .line > span {
+  border-radius: 3px 3px 0 0;
+}
+
+.past .work > div:last-child > .line-row:last-child > .line > span,
+.past .work > div:last-child > div:last-child > div > .line-row:last-child > .line > span {
+  border-radius: 0 0 3px 3px;
+}
+
+.line-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 18px;
+}
+
+.rises .line-body,
+.rises .box-row {
+  animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.line-talk {
+  background: var(--line-talk);
+}
+
+.line-answer {
+  background: var(--line-answer);
+}
+
+.line-look {
+  background: var(--line-look);
+}
+
+.line-command {
+  background: var(--line-command);
+}
+
+.line-file {
+  background: var(--line-file);
+}
+
+.line-tool {
+  background: var(--line-tool);
+}
+
+.line-bad {
+  background: var(--line-bad);
+}
+
+/* What folds and opens, without its height being known. */
+.roll {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.55s cubic-bezier(0.3, 0.8, 0.2, 1);
+}
+
+.roll.open {
+  grid-template-rows: 1fr;
+}
+
+.roll > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.roll.open > div {
+  overflow-clip-margin: 6px;
+}
+
+/* ----------------------------------------------------------- a folded task */
+
+.kept {
+  position: relative;
+  display: flex;
+  gap: 14px;
+}
+
+.kept.opens {
+  cursor: pointer;
+}
+
+.kept.opens:hover .words {
+  color: var(--talk-hover);
+}
+
+.stripe {
+  display: flex;
+  flex: 0 0 12px;
+  flex-direction: column;
+  align-items: center;
+  min-height: 23px;
+}
+
+.stripe > span {
+  flex: 1;
+  width: 4px;
+}
+
+.stripe > span:first-child {
+  border-radius: 2px 2px 0 0;
+}
+
+.stripe > span:last-child {
+  border-bottom-right-radius: 2px;
+  border-bottom-left-radius: 2px;
+}
+
+.conversation .stripe:focus-visible {
+  outline: none;
+}
+
+.kept:has(> .stripe:focus-visible) {
+  border-radius: 4px;
+  outline: 2px solid var(--line-file);
+  outline-offset: 4px;
+}
+
+.kept-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.past .work {
+  padding-top: 14px;
+}
+
+/* ------------------------------------------------------------- the words */
+
+.bubble-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bubble-row.past {
+  padding-bottom: 8px;
+}
+
+.bubble {
+  max-width: min(320px, 100%);
+  padding: 9px 15px;
+  border-radius: 18px 18px 4px;
+  color: var(--talk-ground);
+  background: var(--talk-ink);
+  font-weight: 500;
+}
+
+.past > .bubble {
+  padding: 7px 13px;
+  border-radius: 16px 16px 4px;
+  color: var(--talk-soft);
+  background: var(--talk-past);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.bubble-words {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bubble-words.whole {
+  display: block;
+}
+
+.conversation .bubble .more {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.words {
+  font-size: 15px;
+  line-height: 23px;
+  overflow-wrap: anywhere;
+}
+
+.words > * + * {
+  margin-top: 10px;
+}
+
+.kept-words > * + .notice {
+  margin-top: 10px;
+}
+
+/* Its direction never reaches the box under it. */
+.question {
+  unicode-bidi: isolate;
+}
+
+.question strong {
+  font-weight: 700;
+}
+
+.notice {
+  color: var(--talk-ink-3);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.reply-rows {
+  position: relative;
+}
+
+.copy-reply {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: 18px;
+  line-height: 18px;
+}
+
+.kept > .copy-reply {
+  bottom: -20px;
+}
+
+.copy-button::after {
+  content: attr(data-word);
+}
+
+.conversation .copy-button {
+  padding: 0 4px;
+  color: var(--talk-ink-3);
+  font-size: 12px;
+  opacity: 0;
+}
+
+.conversation .copy-button:hover {
+  color: var(--talk-ink);
+}
+
+:is(.reply-rows, .kept, .icode-code):is(:hover, :focus-within) > .copy-button,
+:is(.reply-rows, .kept):is(:hover, :focus-within) > .copy-reply > .copy-button,
+.conversation .copy-button.said {
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------- the status */
+
+.status {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-height: 24px;
+}
+
+.dot-place {
+  flex: 0 0 12px;
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border: 3px solid currentcolor;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.dot.works {
+  animation: beat 1.2s ease-in-out infinite;
+}
+
+.dot.rests {
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+@keyframes beat {
+  50% {
+    transform: scale(1.35);
+  }
+}
+
+.status-words {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.status-rests,
+.status-answer {
+  color: var(--talk-ink);
+}
+
+.status-talk {
+  color: var(--talk-output);
+}
+
+.status-look {
+  color: var(--line-look);
+}
+
+.status-file {
+  color: var(--line-file);
+}
+
+.status-tool,
+.status-command {
+  color: var(--line-tool);
+}
+
+.status-bad {
+  color: var(--line-bad);
+}
+
+.clock {
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------- the boxes */
+
+.box {
+  padding: 9px 14px 11px;
+  border-radius: 10px;
+  background: var(--talk-box);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* A look that is over: one line, with the names it was about. */
+.box.look {
+  transition:
+    background-color 0.4s,
+    padding 0.4s;
+}
+
+.box.look > .roll {
+  transition-duration: 0.4s;
+}
+
+.box.quiet {
+  padding: 0;
+  background: transparent;
+}
+
+.box-head,
+.box-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.box-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.box-title .what {
+  unicode-bidi: isolate;
+}
+
+.box-count {
+  flex-shrink: 0;
+  color: var(--talk-ink-3);
+}
+
+.box-row,
+.box > .more,
+.box .roll .more {
+  color: var(--talk-ink-2);
+}
+
+.box-row.out {
+  overflow: hidden;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.verb.look {
+  color: var(--word-look);
+}
+
+.verb.file {
+  color: var(--word-file);
+}
+
+.verb.tool {
+  color: var(--line-tool);
+}
+
+.verb.quiet {
+  color: var(--talk-ink-3);
+}
+
+.verb.bad,
+.why.bad,
+.in-out .bad {
+  color: var(--line-bad);
+}
+
+.why {
+  color: var(--talk-ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* A long path gives up its beginning. The name of the file is always there. */
+.conversation .path {
+  display: flex;
+  min-width: 0;
+}
+
+.conversation button.path:hover {
+  color: var(--talk-ink);
+}
+
+.path-front {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ files */
+
+.box.file,
+.box.changed {
+  padding: 0;
+  overflow: hidden;
+}
+
+.box.file > .box-head {
+  padding: 9px 14px;
+  line-height: 18px;
+}
+
+.box.file > .why {
+  padding: 7px 14px;
+}
+
+.box.file > .why + .why {
+  padding-top: 0;
+}
+
+.code {
+  padding: 9px 0;
+  color: var(--talk-soft);
+  background: var(--talk-code);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
+  line-height: 18px;
+  unicode-bidi: isolate;
+}
+
+/* It always holds whole lines. A long one is reached by moving sideways. */
+.code-window {
+  display: flex;
+  flex-direction: column;
+  overflow: auto hidden;
+  transition: height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  scrollbar-width: none;
+}
+
+.code-window.open {
+  overflow-y: auto;
+}
+
+.code-lines {
+  width: max-content;
+  min-width: 100%;
+  margin-top: auto;
+}
+
+.code-line {
+  min-height: 18px;
+  padding: 0 14px;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.code-line .word {
+  color: var(--word-file);
+}
+
+.code-line .value {
+  color: var(--word-value);
+}
+
+.code-line.added {
+  color: var(--added-ink);
+  background: var(--added-ground);
+}
+
+.code-line.removed {
+  color: var(--removed-ink);
+  background: var(--removed-ground);
+}
+
+.caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  background: var(--line-file);
+  vertical-align: -2px;
+}
+
+/* A change that waits for an answer: nothing of a long line is out of sight. */
+.code-whole {
+  max-height: 360px;
   overflow: auto;
 }
 
-.diff-row {
-  display: flex;
-}
-
-.diff-row.added {
-  background: var(
-    --vscode-diffEditor-insertedLineBackground,
-    var(--vscode-diffEditor-insertedTextBackground)
-  );
-}
-
-.diff-row.removed {
-  background: var(
-    --vscode-diffEditor-removedLineBackground,
-    var(--vscode-diffEditor-removedTextBackground)
-  );
-}
-
-.diff-number {
-  flex: none;
-  min-width: 4ch;
-  padding: 0 6px;
-  color: var(--work-text);
-  text-align: right;
-  user-select: none;
-}
-
-.diff-sign {
-  flex: none;
-  width: 2ch;
-  user-select: none;
-}
-
-.diff-text {
-  min-width: 0;
-  padding-right: 8px;
-  /* Wrapped, so that nothing of a long line is out of sight when it is answered. */
-  white-space: pre-wrap;
+.code-whole:not(.sideways) .code-line {
+  padding-left: calc(14px + 2ch);
   overflow-wrap: anywhere;
-  unicode-bidi: isolate;
-  tab-size: 4;
+  text-indent: -2ch;
+  white-space: pre-wrap;
 }
 
-.diff-odd {
+.code-whole.sideways > .code-line {
+  width: max-content;
+  min-width: 100%;
+}
+
+.box.changed {
+  padding: 9px 0 7px;
+}
+
+.box.changed > .box-head {
+  padding: 0 14px 3px;
+}
+
+.changed-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 14px;
+  color: var(--talk-ink-2);
+  text-align: left;
+}
+
+button.changed-row:hover {
+  background: var(--talk-box-hover);
+}
+
+.conversation .changed-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.box.changed .code {
+  margin: 3px 0 5px;
+  padding: 8px 0;
+}
+
+/* Lines that lie apart in the file stand apart here. */
+.code-part + .code-part {
+  margin-top: 9px;
+}
+
+.changed-why {
+  padding: 4px 14px;
+  color: var(--talk-ink-3);
+}
+
+/* ----------------------------------------------------------------- commands */
+
+.box.terminal {
+  padding: 12px 14px;
+  background: var(--talk-terminal);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.command-head {
+  display: flex;
+  gap: 9px;
+  width: 100%;
+  font-weight: 700;
+  text-align: left;
+}
+
+.prompt {
+  color: var(--line-command);
+}
+
+.command {
+  flex: 1;
+  min-width: 0;
+  /* A long one scrolls, so that what follows it stays in sight. */
+  max-height: 240px;
+  overflow-y: auto;
+  unicode-bidi: isolate;
+}
+
+/* Where a line goes on in the next, it is set in: a new line of the command is not. */
+.command-line {
+  display: block;
+  min-height: 19px;
+  white-space: pre-wrap;
+}
+
+.command-line:not(:only-child) {
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.output {
+  color: var(--talk-output);
+  white-space: pre-wrap;
+}
+
+.output > .more {
+  display: block;
+  color: var(--talk-ink-3);
+}
+
+.stand {
+  color: var(--talk-ink-3);
+}
+
+.stand.bad {
+  color: var(--line-bad);
+}
+
+.in-out {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.in-out > dt {
+  color: var(--talk-ink-3);
+}
+
+.in-out > dd {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+}
+
+/* A character that would not be seen, named by its number. */
+.odd {
   margin: 0 1px;
   padding: 0 2px;
-  border: 1px solid var(--vscode-editorWarning-foreground);
+  border: 1px solid currentcolor;
   border-radius: 3px;
-  color: var(--vscode-editorWarning-foreground);
   font-size: 0.85em;
+}
+
+/* Whoever asks for less motion gets none: things are where they end up. */
+@media (prefers-reduced-motion: reduce) {
+  .conversation * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.vscode-reduce-motion .conversation * {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* ------------------------------------------------------------ the logo */
@@ -862,37 +1336,6 @@ pre.box-rows {
 
 :where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-stem {
   fill: #ffffff;
-}
-
-/*
- * While iCode works, the words of what goes on now change slowly between
- * two colours that are both read with ease, where the person reads. Beside
- * them only the work itself moves.
- */
-.shimmer {
-  animation: shimmer-fade 1.8s ease-in-out infinite;
-}
-
-@keyframes shimmer-fade {
-  0%,
-  100% {
-    color: var(--work-now);
-  }
-
-  50% {
-    color: var(--work-dimmed);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shimmer {
-    animation: none;
-  }
-}
-
-/* VS Code's own setting to reduce motion, which the page is told by a class. */
-.vscode-reduce-motion .shimmer {
-  animation: none;
 }
 
 /* The sheet above the message box, and a line of it. */

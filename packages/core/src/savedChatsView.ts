@@ -71,7 +71,11 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
     switch (entry.kind) {
       case 'user':
         reply = undefined;
-        entries.push({ kind: 'user', text: entry.text });
+        entries.push({
+          kind: 'user',
+          text: entry.text,
+          ...(entry.at === undefined || wholeOrZero(entry.at) === 0 ? {} : { at: entry.at }),
+        });
         break;
       case 'reply': {
         const gathering = replyOf();

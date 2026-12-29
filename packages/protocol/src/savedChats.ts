@@ -89,7 +89,8 @@ export type PastPart =
  * wrote, then how the turn went.
  */
 export type PastEntry =
-  | { readonly kind: 'user'; readonly text: string }
+  /** `at`: when it was sent, in milliseconds since 1970 in UTC, when the chat holds that. */
+  | { readonly kind: 'user'; readonly text: string; readonly at?: number }
   | {
       readonly kind: 'reply';
       readonly parts: readonly PastPart[];
@@ -205,7 +206,7 @@ function isPastEntry(value: unknown): value is PastEntry {
   }
   switch (value.kind) {
     case 'user':
-      return typeof value.text === 'string';
+      return typeof value.text === 'string' && (value.at === undefined || isTime(value.at));
     case 'reply':
       return (
         Array.isArray(value.parts) &&

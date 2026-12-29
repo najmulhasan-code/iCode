@@ -714,8 +714,9 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     if (known === undefined) {
       return [...parts, { kind: 'tool', call: step.call, name: step.name, ...target }];
     }
-    // A request known only by its change so far learns what it works on.
-    if (known.kind !== 'tool' || known.state !== undefined || known.target !== undefined) {
+    // What it works on is known in full only now: what was told while it was
+    // written can be a part of it.
+    if (known.kind !== 'tool' || known.state !== undefined) {
       return parts;
     }
     return parts.map((part) => (part === known ? { ...known, ...target } : part));
@@ -781,7 +782,8 @@ export function usedTools(parts: readonly ReplyPart[]): boolean {
  * to its end, on a clock that cannot jump.
  */
 export type ChatEntry =
-  | { readonly kind: 'user'; readonly text: string }
+  /** `at`: when it was sent, in milliseconds since 1970 in UTC, when that is known. */
+  | { readonly kind: 'user'; readonly text: string; readonly at?: number }
   | {
       readonly kind: 'reply';
       readonly text: string;
