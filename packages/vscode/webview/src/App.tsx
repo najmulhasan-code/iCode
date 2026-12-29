@@ -20,6 +20,7 @@ import {
   type ModelsNote,
   type ReplyPart,
   type RulesLine,
+  type SentNote,
   usedTools,
 } from '../../src/panelProtocol';
 import {
@@ -41,6 +42,7 @@ import { Icon, IconButton } from './controls';
 import { Thread } from './conversation';
 import { linePieces } from './diffLines';
 import { ContextMeter } from './meter';
+import { STAYS } from './replyRows';
 import { statusOf } from './status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
 import { composerTakesFocus, enterKey, stopsReply } from './timing';
@@ -139,6 +141,10 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
             )))
           : ''}
       </div>
+      {/* What became of a message sent meanwhile: the conversation itself is busy, and is not read out. */}
+      <div aria-live="polite" className="sr-only">
+        {waitingWords(state)}
+      </div>
       {state.inTab && (
         // A tab has no view title of its own for these, as the side view has.
         <div className="flex justify-end gap-1 px-2 pt-1">
@@ -228,6 +234,25 @@ function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): Re
       {rules.note !== undefined && (rules.folders.length > 0 ? ' ' : '') + rules.note}
     </p>
   );
+}
+
+/** Where the message the person sent last while a reply is written stands, for a screen reader. */
+function waitingWords({ waiting, pending }: ChatState): string {
+  const last = waiting.reduce<SentNote | undefined>(
+    (latest, note) => (latest === undefined || note.key > latest.key ? note : latest),
+    undefined,
+  );
+  const stays =
+    last === undefined
+      ? pending?.parts.findLast((part) => part.kind === 'sent')?.late === true
+      : last.late === true;
+  return stays
+    ? STAYS
+    : last === undefined
+      ? ''
+      : last.state === 'next'
+        ? 'Your message is next'
+        : 'Your message is not read yet';
 }
 
 /** What the status line says while a request waits for the person, if one does. */
@@ -1343,7 +1368,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const working = state.pending !== null;
   // While the reply asks about something, a message is the answer to it.
   const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
-  const canSend = (!working || asking) && state.chatKey !== null && state.draft.trim() !== '';
+  const canSend = state.chatKey !== null && state.draft.trim() !== '';
   // The text area grows with its text, up to a limit, then scrolls.
   useLayoutEffect(() => {
     const element = input.current;
@@ -1404,8 +1429,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
       onSubmit={(event) => {
         event.preventDefault();
         store.send();
-        // Sent with the pointer on the Send button, which now goes away. The
-        // cursor returns to the text, so the person can keep typing.
+        // Sent with the pointer on the Send button. The cursor returns to
+        // the text, so the person can keep typing.
         input.current?.focus();
       }}
     >
@@ -1514,6 +1539,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             if (enter === 'send') {
               store.send();
             }
+            // Up in the empty box brings back the last message that waits.
+            if (
+              event.key === 'ArrowUp' &&
+              !(event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) &&
+              !event.nativeEvent.isComposing &&
+              store.takeLast()
+            ) {
+              event.preventDefault();
+            }
           }}
           className="max-h-[200px] w-full resize-none bg-transparent leading-[1.45] text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)]"
         />
@@ -1606,35 +1640,33 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               <Icon name="primitive-square" />
             </button>
           )}
-          {/* While the reply asks about something, the answer is sent beside Stop. */}
-          {(!working || asking) && (
-            <button
-              key="send"
-              type="submit"
-              aria-label="Send"
-              title="Send"
-              disabled={!canSend}
-              className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
+          {/* Beside Stop while a reply is written: a message can always be sent. */}
+          <button
+            key="send"
+            type="submit"
+            aria-label="Send"
+            title="Send"
+            disabled={!canSend}
+            className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
+          >
+            {/* The ">" of the iCode mark turned to point up, in the same weight. */}
+            <svg
+              className="send-chevron"
+              width="14"
+              height="14"
+              viewBox="128 128 256 256"
+              aria-hidden="true"
             >
-              {/* The ">" of the iCode mark turned to point up, in the same weight. */}
-              <svg
-                className="send-chevron"
-                width="14"
-                height="14"
-                viewBox="128 128 256 256"
-                aria-hidden="true"
-              >
-                <polyline
-                  points="176,296 256,216 336,296"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="48"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-          )}
+              <polyline
+                points="176,296 256,216 336,296"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="48"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         </div>
       </div>
     </form>

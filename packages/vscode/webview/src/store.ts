@@ -14,17 +14,23 @@ import {
   type KeysNote,
   type ModelAccess,
   type ModelsNote,
+  OWN_NUMBERS,
   type OldKeyPlace,
   isChangedLines,
   isChangesNote,
   isKeysNote,
   isModelsNote,
+  isSentPart,
+  isWaitingNote,
   type PanelMessage,
   type ReplyPart,
   type RunningNote,
   type RulesLine,
+  type SentNote,
   type ThinkingNote,
+  type WaitingNote,
   textOf,
+  withSent,
   withText,
   withTool,
   withoutDrafts,
@@ -74,6 +80,10 @@ export interface ChatState {
   readonly chatKey: number | null;
   readonly entries: readonly ChatEntry[];
   readonly pending: Pending | null;
+  /** What the person sent while a reply is written, and still waits, in the order it is shown. */
+  readonly waiting: readonly SentNote[];
+  /** Grows each time the person sends such a message, so that the page goes to it. */
+  readonly sends: number;
   /** The text in the composer. */
   readonly draft: string;
   /** How full the chat's context is. Null until a reply has ended. */
@@ -142,6 +152,8 @@ const INITIAL: ChatState = {
   chatKey: null,
   entries: [],
   pending: null,
+  waiting: [],
+  sends: 0,
   draft: '',
   context: null,
   notSaved: null,
@@ -340,6 +352,8 @@ export class ChatStore {
   #nextId = 1;
   /** Numbers of messages put back into the composer since the last report. */
   #returned: number[] = [];
+  /** Messages sent while a reply is written that the extension has not told of yet. */
+  #own: readonly SentNote[] = [];
   readonly #copies = new Map<number, (ok: boolean) => void>();
   #nextCopy = 1;
 
@@ -426,6 +440,31 @@ export class ChatStore {
             focusComposer: this.#state.focusComposer + 1,
           });
           this.#reportDraft();
+        }
+        return;
+      case 'waiting':
+        if (data.chat === this.#state.chatKey && isWaitingNote(data.waiting)) {
+          const { read } = data;
+          const { pending } = this.#state;
+          const parts =
+            pending !== null && read?.id === pending.id && Array.isArray(read.parts)
+              ? read.parts.filter(isSentPart).reduce(withSent, pending.parts)
+              : undefined;
+          this.#set({
+            waiting: this.#waitingOf(data.waiting),
+            ...(pending === null || parts === undefined ? {} : { pending: { ...pending, parts } }),
+          });
+        }
+        return;
+      case 'began':
+        if (data.chat === this.#state.chatKey && isWaitingNote(data.waiting)) {
+          this.#began(data);
+        }
+        return;
+      case 'back':
+        // Of another chat, the extension keeps it until that chat is shown.
+        if (data.chat === this.#state.chatKey && isWaitingNote(data.waiting)) {
+          this.#takeIn(data);
         }
         return;
       case 'submit':
@@ -520,7 +559,8 @@ export class ChatStore {
   /**
    * The person pressed Send. While the reply asks about something, what
    * they wrote is their answer to it: the extension and the engine decide
-   * whether it is a yes. Returns false when nothing could be sent.
+   * whether it is a yes. While a reply is written and asks nothing, it is
+   * one more message for it. Returns false when nothing could be sent.
    */
   send(): boolean {
     const { pending, chatKey, draft } = this.#state;
@@ -533,7 +573,7 @@ export class ChatStore {
         this.openModels();
         return false;
       }
-      return this.#submit(draft, undefined, true);
+      return pending === null ? this.#submit(draft, undefined, true) : this.#add(draft);
     }
     const text = draft.trim();
     // A draft from before the question was shown is no answer to it: the
@@ -549,6 +589,27 @@ export class ChatStore {
     this.#set({ draft: '' });
     this.#post({ type: 'answer', id: pending.id, chat: chatKey, call, text });
     this.#reportDraft();
+    return true;
+  }
+
+  /**
+   * The person asked for a message that waits: to change it, which brings it
+   * back into the composer, or to be rid of it. The model can have read it
+   * the moment before: the extension then says so, and it stays.
+   */
+  takeBack(key: number, edit: boolean): void {
+    this.#post({ type: 'takeBack', chat: this.#state.chatKey, key, edit });
+    // What was pressed can go away, and the cursor is wanted in the text.
+    this.#set({ focusComposer: this.#state.focusComposer + 1 });
+  }
+
+  /** The person asked, from the empty composer, for the last message that waits. Gives whether there is one. */
+  takeLast(): boolean {
+    const last = this.#state.waiting.at(-1);
+    if (last === undefined || this.#state.draft !== '') {
+      return false;
+    }
+    this.takeBack(last.key, true);
     return true;
   }
 
@@ -836,6 +897,72 @@ export class ChatStore {
     return true;
   }
 
+  /** One more message for the reply that is being written. It is shown at once as one that waits. */
+  #add(text: string): boolean {
+    const trimmed = text.trim();
+    const { chatKey } = this.#state;
+    if (chatKey === null || trimmed === '') {
+      return false;
+    }
+    const id = this.#nextId;
+    this.#nextId += 1;
+    const note: SentNote = { key: id, text: trimmed, state: 'unread' };
+    this.#own = [...this.#own, note];
+    this.#set({
+      waiting: [...this.#state.waiting, note],
+      sends: this.#state.sends + 1,
+      draft: '',
+    });
+    this.#post({ type: 'send', id, chat: chatKey, text: trimmed, draft: '', adds: true });
+    return true;
+  }
+
+  /** What waits, as the extension tells it, and after it what it has not heard of yet. */
+  #waitingOf({ items, taken }: WaitingNote): readonly SentNote[] {
+    this.#own = this.#own.filter(({ key }) => key > taken);
+    return [...items, ...this.#own];
+  }
+
+  /** The extension began a reply with a message that had waited. */
+  #began(data: Extract<PanelMessage, { type: 'began' }>): void {
+    const { pending } = this.#state;
+    if (pending?.token !== undefined) {
+      this.#withdrawPending();
+    } else if (pending !== null) {
+      // Sent from here in the same moment: it is then one for this reply.
+      this.#own = [...this.#own, { key: pending.id, text: pending.text, state: 'unread' }];
+    }
+    this.#set({
+      waiting: this.#waitingOf(data.waiting),
+      pending: {
+        id: data.id,
+        text: data.text,
+        reply: '',
+        startedAt: this.#clock(),
+        at: data.at,
+        thinking: [],
+        parts: [],
+      },
+    });
+  }
+
+  /** Text the person had sent comes back into the composer, before what is there. */
+  #takeIn(data: Extract<PanelMessage, { type: 'back' }>): void {
+    this.#returned.push(data.id);
+    const { why } = data;
+    this.#set({
+      waiting: this.#waitingOf(data.waiting),
+      draft: joinDraft(data.text, this.#state.draft),
+      ...(why === undefined
+        ? {}
+        : { entries: [...this.#state.entries, { kind: 'error' as const, text: why }] }),
+      ...(why === undefined && data.asked !== true
+        ? {}
+        : { focusComposer: this.#state.focusComposer + 1 }),
+    });
+    this.#reportDraft();
+  }
+
   /** A step of the model's thinking. Each block starts once and ends once; the rest is ignored. */
   #think(data: Extract<PanelMessage, { type: 'thinking' }>): void {
     const { pending } = this.#state;
@@ -996,6 +1123,11 @@ export class ChatStore {
     // The final unsent text of the chat this page leaves.
     const left = chatKey === null ? null : { key: chatKey, draft, returned: this.#returned };
     this.#returned = [];
+    // What was sent there just before has reached the extension by now, which keeps it with that chat.
+    this.#own = [];
+    const waiting = isWaitingNote(data.waiting) ? data.waiting : { items: [], taken: 0 };
+    // The page's next message takes a number of its own.
+    this.#nextId = Math.max(this.#nextId, waiting.taken + 1);
     this.#post({ type: 'switched', seq: data.seq, left });
     this.#set({
       chatKey: data.key,
@@ -1005,6 +1137,7 @@ export class ChatStore {
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
       pending: this.#runningOf(data.running),
+      waiting: this.#waitingOf(waiting),
       changedLines: {},
       focusComposer: this.#state.focusComposer + 1,
     });
@@ -1022,8 +1155,9 @@ export class ChatStore {
     ) {
       return null;
     }
-    // The page's next message takes a number of its own.
-    this.#nextId = Math.max(this.#nextId, running.id + 1);
+    if (running.id < OWN_NUMBERS) {
+      this.#nextId = Math.max(this.#nextId, running.id + 1);
+    }
     return {
       id: running.id,
       text: running.text,

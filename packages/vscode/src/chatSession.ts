@@ -1,14 +1,18 @@
 import {
+  type AddedState,
   APPROVAL_ANSWERS,
   MAX_APPROVE_SAID,
   type ApprovalAnswer,
   CANCEL_METHOD,
+  CHAT_ADDED_METHOD,
+  CHAT_ADD_METHOD,
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
   CHAT_DELTA_METHOD,
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
+  CHAT_TAKE_METHOD,
   CHAT_TOOL_METHOD,
   CHAT_TURN_FILE_METHOD,
   CHAT_TURN_LINES_METHOD,
@@ -24,6 +28,8 @@ import {
   CHAT_CLOSE_METHOD,
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
+  type ChatAddParams,
+  type ChatTakeParams,
   type ChangedByTurn,
   type ChatApproveParams,
   type ChatDeltaParams,
@@ -50,6 +56,8 @@ import {
   type NotificationMessage,
   type RequestId,
   RpcError,
+  isChatAddResult,
+  isChatAddedParams,
   isChatApprovalParams,
   isChatCommandApprovalParams,
   SET_MODEL_METHOD,
@@ -59,6 +67,7 @@ import {
   type SetModelParams,
   type StopReason,
   isChatThinkingParams,
+  isChatTakeResult,
   isChatToolParams,
   isConversationCreateResult,
   readChangedByTurn,
@@ -242,6 +251,7 @@ interface ReplyListener {
   readonly onCommand:
     ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
+  readonly onAdded: ((message: number, state: AddedState) => void) | undefined;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -329,6 +339,8 @@ interface LineState {
   sending: boolean;
   /** Settles when the send that is running has ended. */
   sendDone: Promise<void>;
+  /** Settles when the message of that send has left, or will not leave any more. */
+  sendLeft: Promise<void>;
   cancelRequested: boolean;
 }
 
@@ -337,6 +349,7 @@ const newLine = (conversation?: ConversationRef): LineState => ({
   active: undefined,
   sending: false,
   sendDone: Promise.resolve(),
+  sendLeft: Promise.resolve(),
   cancelRequested: false,
 });
 
@@ -349,6 +362,10 @@ type SendRest = [
   onCommand?: (question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>,
   /** Told the saved chat the reply is kept in, once its saving began. */
   onSaved?: (chatId: string) => void,
+  /** Told what became of a message sent with `add`, by its number. */
+  onAdded?: (message: number, state: AddedState) => void,
+  /** The number of the message this text was sent with before, when the model kept it for later. */
+  kept?: number,
 ];
 
 /**
@@ -364,6 +381,14 @@ export interface ChatLine {
   send(text: string, ...rest: SendRest): Promise<ReplyEnd>;
   /** Stops the reply of this chat, also before the message has left. */
   cancel(): void;
+  /**
+   * Sends one more message into the reply that is being written. Gives its
+   * number, or nothing when the core did not take it: the reply had ended,
+   * or its own message never left. It is never sent twice.
+   */
+  add(text: string): Promise<number | undefined>;
+  /** Takes back a message sent with `add`. Gives whether the model had not begun on it. */
+  take(message: number): Promise<boolean>;
 }
 
 /**
@@ -411,7 +436,34 @@ export class ChatSession {
       cancel: () => {
         this.#cancelLine(state);
       },
+      add: async (text) => {
+        const answer = await this.#askWorking(state, CHAT_ADD_METHOD, { text });
+        return isChatAddResult(answer) ? answer.message : undefined;
+      },
+      take: async (message) => {
+        const answer = await this.#askWorking(state, CHAT_TAKE_METHOD, { message });
+        return isChatTakeResult(answer) && answer.taken;
+      },
     };
+  }
+
+  /**
+   * Asks the core something about the reply a chat is writing, once its
+   * message has left. Gives nothing when no reply is written, or the core
+   * did not do what was asked.
+   */
+  async #askWorking(
+    line: LineState,
+    method: string,
+    about: Omit<ChatAddParams, 'conversationId'> | Omit<ChatTakeParams, 'conversationId'>,
+  ): Promise<unknown> {
+    await line.sendLeft;
+    const { active, conversation } = line;
+    if (active === undefined || conversation === undefined) {
+      return undefined;
+    }
+    const params: ChatAddParams | ChatTakeParams = { conversationId: conversation.id, ...about };
+    return active.session.connection.request(method, params).catch(() => undefined);
   }
 
   /** Routes a notification from the core to the request it belongs to. */
@@ -433,6 +485,13 @@ export class ChatSession {
       const told = notification.params;
       if (isChatSavedParams(told)) {
         this.#listenerOf(told.requestId)?.onSaved?.(told.chatId);
+      }
+      return;
+    }
+    if (notification.method === CHAT_ADDED_METHOD) {
+      const told = notification.params;
+      if (isChatAddedParams(told)) {
+        this.#listenerOf(told.requestId)?.onAdded?.(told.message, told.state);
       }
       return;
     }
@@ -575,7 +634,7 @@ export class ChatSession {
   async #sendOn(
     line: LineState,
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept]: SendRest,
   ): Promise<ReplyEnd> {
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
@@ -596,6 +655,10 @@ export class ChatSession {
     let ended!: () => void;
     line.sendDone = new Promise((resolve) => {
       ended = resolve;
+    });
+    let left!: () => void;
+    line.sendLeft = new Promise((resolve) => {
+      left = resolve;
     });
     try {
       const { core, readModel } = this.#dependencies;
@@ -652,6 +715,12 @@ export class ChatSession {
           waitedMs: Math.max(0, Math.floor(clock() - accepted)),
           ...(effort === undefined ? {} : { effort }),
         };
+        if (kept !== undefined) {
+          // It starts now, so the core lets go of it first. Its words go with
+          // this message, whatever the core still had of it.
+          const taken: ChatTakeParams = { conversationId: conversation.id, message: kept };
+          session.connection.request(CHAT_TAKE_METHOD, taken).catch(() => undefined);
+        }
         return session.connection.send(CHAT_SEND_METHOD, chat);
       });
       this.#handing = handed.catch(() => undefined);
@@ -666,6 +735,7 @@ export class ChatSession {
         onChange,
         onCommand,
         onSaved,
+        onAdded,
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.
@@ -674,6 +744,7 @@ export class ChatSession {
         waiting: () => session.connection.isWaiting(sent.id),
       });
       line.active = { session, id: sent.id };
+      left();
       if (sent.id !== null && line.conversation !== undefined) {
         const { generation, id: conversationId } = line.conversation;
         turn = { generation, conversationId, requestId: sent.id };
@@ -712,6 +783,7 @@ export class ChatSession {
     } finally {
       line.sending = false;
       this.#sendingLines.delete(line);
+      left();
       ended();
     }
   }

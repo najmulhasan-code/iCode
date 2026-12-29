@@ -1,4 +1,4 @@
-import type { ChatEntry, ReplyPart, ToolNote } from '../../src/panelProtocol';
+import type { ChatEntry, ReplyPart, SentPart, ToolNote } from '../../src/panelProtocol';
 import { aboutOf, endedWell, endedWords, isFileStep, isLook, putBack, stateOf } from './toolWords';
 
 /** A tool request of a reply. */
@@ -20,8 +20,31 @@ export type ReplyRow =
   | { readonly kind: 'reads'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'files'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'step'; readonly key: string; readonly step: Step }
-  /** What the person answered to the question of a request. */
-  | { readonly kind: 'answered'; readonly key: string; readonly text: string };
+  /** What the person answered to the question of a request, or sent while the reply was written. */
+  | {
+      readonly kind: 'answered';
+      readonly key: string;
+      readonly text: string;
+      /** What became of it, when it is not simply read. */
+      readonly note?: string;
+    };
+
+/** The words for a message the person asked back when the model had read it. */
+export const STAYS = 'Already read, so it stays';
+
+/** What is said beside a message the model read, when something came of it since. */
+function noteOf({ state, late }: SentPart): string | undefined {
+  return state === 'dropped'
+    ? 'Not needed any more'
+    : state === 'taken'
+      ? 'Taken back'
+      : late === true
+        ? STAYS
+        : undefined;
+}
+
+/** The request by which a message is kept for later. The message itself shows that it is. */
+export const isKeeping = (step: ToolNote): boolean => step.name === 'do_next';
 
 /** The most files changed in a row that keep a row each. */
 const FILES_APART = 3;
@@ -43,6 +66,8 @@ export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
   let texts = 0;
   // White space waits: it is kept only when more text follows it.
   let space = '';
+  // Something came between two pieces of text that has no row: they stay two.
+  let apart = false;
   for (const part of parts) {
     const last = rows.at(-1);
     if (part.kind === 'text') {
@@ -50,7 +75,7 @@ export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
         space += part.text;
         continue;
       }
-      if (last?.kind === 'text' && last.question === undefined) {
+      if (last?.kind === 'text' && last.question === undefined && !apart) {
         rows[rows.length - 1] = { ...last, text: last.text + space + part.text };
       } else {
         // Named by its number, so it keeps its place as the reply grows.
@@ -58,9 +83,28 @@ export function rowsOf(parts: readonly ReplyPart[]): readonly ReplyRow[] {
         texts += 1;
       }
       space = '';
+      apart = false;
       continue;
     }
     space = '';
+    if (part.kind === 'sent') {
+      if (part.state === 'next') {
+        apart = true;
+        continue;
+      }
+      const note = noteOf(part);
+      rows.push({
+        kind: 'answered',
+        key: `sent ${String(part.key)}`,
+        text: part.text,
+        ...(note === undefined ? {} : { note }),
+      });
+      continue;
+    }
+    if (isKeeping(part)) {
+      apart = true;
+      continue;
+    }
     const { command, change } = part;
     const said = command?.said ?? change?.said;
     if (
