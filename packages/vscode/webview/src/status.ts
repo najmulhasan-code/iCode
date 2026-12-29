@@ -47,7 +47,13 @@ function statusOfStep(step: Step, command: string | undefined): Status {
   return {
     about: `${about} ${now}`,
     words: `${verbOf(step, now)} ${what}`.trim(),
-    color: isLook(step) ? 'look' : isFileStep(step) ? 'file' : 'tool',
+    color: isLook(step)
+      ? 'look'
+      : isFileStep(step)
+        ? 'file'
+        : step.name === 'shorten_chat'
+          ? 'memory'
+          : 'tool',
     rests: false,
   };
 }
@@ -63,6 +69,7 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'command_output',
   'stop_command',
   'undo_changes',
+  'shorten_chat',
 ]);
 
 /** What goes on in a reply that is being written. */

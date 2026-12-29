@@ -129,7 +129,7 @@ function filesTogether(rows: readonly ReplyRow[]): readonly ReplyRow[] {
 }
 
 /** What a part of the line stands for. Each has a colour of its own. */
-export type LineColor = 'talk' | 'answer' | 'look' | 'command' | 'bad' | 'tool' | 'file';
+export type LineColor = 'talk' | 'answer' | 'look' | 'command' | 'bad' | 'tool' | 'file' | 'memory';
 
 /**
  * The part of the line beside a row. It tells the truth about how things
@@ -165,6 +165,9 @@ function lineOfStep(step: Step, live: boolean, fact: BackgroundFact | undefined)
   if (step.name === 'undo_changes') {
     // It either put files back, which changes them, or looked at what could be.
     return state !== 'done' ? 'tool' : putBack(step) ? 'file' : 'look';
+  }
+  if (step.name === 'shorten_chat') {
+    return 'memory';
   }
   if (isLook(step)) {
     return 'look';

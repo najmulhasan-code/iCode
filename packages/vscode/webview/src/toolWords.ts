@@ -159,15 +159,36 @@ function undoWords(note: ToolNote, state: StepState): string {
   }
 }
 
+/**
+ * What was done to keep a long chat going. It is no tool of the model: iCode
+ * does it by itself, so it is never asked about.
+ */
+function shortenWords(state: StepState): string {
+  switch (state) {
+    case 'done':
+      return 'Summarized the chat to make room';
+    case 'failed':
+    case 'not':
+      return 'Could not summarize the chat';
+    case 'stopped':
+      return 'Stopped summarizing the chat';
+    default:
+      return 'Summarizing the chat to make room';
+  }
+}
+
 /** Whether a request to go back to earlier changes put files back, and did not only list them. */
 export function putBack(note: ToolNote): boolean {
-  return note.name === 'undo_changes' && (note.summary ?? '').endsWith(" put back");
+  return note.name === 'undo_changes' && (note.summary ?? '').endsWith(' put back');
 }
 
 /** The verb of a request as it stands. */
 export function verbOf(note: ToolNote, state: StepState): string {
   if (note.name === 'undo_changes') {
     return undoWords(note, state);
+  }
+  if (note.name === 'shorten_chat') {
+    return shortenWords(state);
   }
   const listing = note.name === 'list_files' && aboutOf(note).startsWith('all files');
   const [now, done, plain] = listing

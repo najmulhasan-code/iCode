@@ -100,6 +100,8 @@ describe('the line beside a row', () => {
     expect(colorOf(tool(0, 'search_text', done))).toBe('look');
     expect(colorOf(tool(0, 'edit_file', done))).toBe('file');
     expect(colorOf(tool(0, 'any_other', done))).toBe('tool');
+    expect(colorOf(tool(0, 'shorten_chat', done))).toBe('memory');
+    expect(colorOf(tool(0, 'shorten_chat', { state: 'failed' }))).toBe('bad');
     expect(colorOf(tool(0, 'undo_changes', { ...done, summary: '2 replies' }))).toBe('look');
     expect(colorOf(tool(0, 'undo_changes', { ...done, summary: '2 files put back' }))).toBe('file');
   });

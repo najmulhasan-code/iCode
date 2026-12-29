@@ -1011,8 +1011,10 @@ export interface LineCount {
 export interface ReviewFile extends TurnFile {
   readonly change: FileChange;
   /**
-   * What the turn itself changed, whatever happened to the file since. Left
-   * out when it is not known, such as for a file that is no text.
+   * How the file at the end of the turn differs from the one before it,
+   * whatever happened to it since. What the person saved into it while the
+   * turn ran is counted too. Left out when it is not known, such as for a
+   * file that is no text.
    */
   readonly lines?: LineCount;
   readonly before: ReviewBefore;

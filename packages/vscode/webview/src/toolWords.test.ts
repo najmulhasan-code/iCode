@@ -46,6 +46,16 @@ describe('the words for a request', () => {
     }
   });
 
+  it('say when the chat was summarized to make room, and when it could not be', () => {
+    const own = (more: Partial<ToolNote>) => {
+      const note = { call: 0, name: 'shorten_chat', ...more };
+      return verbOf(note, stateOf(note, true));
+    };
+    expect(own({})).toBe('Summarizing the chat to make room');
+    expect(own({ state: 'succeeded' })).toBe('Summarized the chat to make room');
+    expect(own({ state: 'failed' })).toBe('Could not summarize the chat');
+  });
+
   it('say of going back to earlier changes only what the engine says was done', () => {
     const undo = (more: Partial<ToolNote>) => {
       const note = { call: 0, name: 'undo_changes', ...more };

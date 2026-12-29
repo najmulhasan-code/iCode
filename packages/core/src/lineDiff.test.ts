@@ -72,6 +72,13 @@ describe('the lines that differ between two texts', () => {
     expect(shown('a\n', 'a')).toMatchObject({ added: 1, removed: 1 });
   });
 
+  it('are not looked for without end in a long text of few different lines', () => {
+    const lines = (count: number, step: number): string[] =>
+      Array.from({ length: count }, (_, at) => `${'ab'[Math.floor(at / step) % 2] ?? ''}\n`);
+
+    expect(keptLines(lines(150_000, 1), lines(148_000, 3))).toBeUndefined();
+  });
+
   it('are the fewest there can be, and lead from the one text to the other', () => {
     // A small generator with a fixed start, so that a failure comes again.
     let seed = 7;

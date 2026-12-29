@@ -488,8 +488,10 @@ body {
   --line-file: #79aef7;
   --line-tool: #c3c8d2;
   --line-bad: #ffa49c;
+  --line-memory: #b79cf2;
   --word-look: #f5b08f;
   --word-file: #9dc4fa;
+  --word-memory: #cbb8f5;
   --word-value: #ffcf5a;
   --added-ground: #173324;
   --added-ink: #b4f0c7;
@@ -519,8 +521,10 @@ body {
   --line-file: #2467c9;
   --line-tool: #555c69;
   --line-bad: #b3261e;
+  --line-memory: #7a52cc;
   --word-look: #a34116;
   --word-file: #1d5bb5;
+  --word-memory: #6a43b8;
   --word-value: #8a5f00;
   --added-ground: #d9f3e2;
   --added-ink: #0e6336;
@@ -673,6 +677,10 @@ body {
 
 .line-file {
   background: var(--line-file);
+}
+
+.line-memory {
+  background: var(--line-memory);
 }
 
 .line-tool {
@@ -934,6 +942,10 @@ body {
   color: var(--line-file);
 }
 
+.status-memory {
+  color: var(--line-memory);
+}
+
 .status-tool,
 .status-command {
   color: var(--line-tool);
@@ -1015,6 +1027,11 @@ body {
 
 .verb.file {
   color: var(--word-file);
+}
+
+.verb.memory {
+  color: var(--word-memory);
+  font-weight: 400;
 }
 
 .verb.tool {

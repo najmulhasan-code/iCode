@@ -804,10 +804,10 @@ export class SnapshotChanges implements ChangeRecorder {
   /**
    * Whether the turn that runs could give back what a path holds now, were
    * it changed: the path must hold what the turn last knew of it, by its last
-   * tool, the snapshot after the last command that changed it, or the one from
-   * before. What the person saved after that command is in none of them, and
-   * would be lost. The names the snapshots give are looked up once, for all
-   * paths asked.
+   * tool, or the snapshot from before. A path that a command of this turn
+   * changed cannot be: the person may have saved it while the command ran,
+   * and no snapshot tells the two apart. A later turn can give it back. The
+   * names the snapshot gives are looked up once, for all paths asked.
    */
   async #canGiveBack(
     running: RunningTurn,
@@ -818,15 +818,8 @@ export class SnapshotChanges implements ChangeRecorder {
     const before = (await running.before)?.[at];
     const held = new Map<string, string | undefined>();
     if (store !== undefined && before !== undefined) {
-      const known = new Map<Snapshot, string[]>();
-      for (const path of paths) {
-        const from = running.byCommand[at]?.get(path) ?? before;
-        known.set(from, [...(known.get(from) ?? []), path]);
-      }
-      for (const [from, some] of known) {
-        for (const [path, id] of await store.holds(from, some)) {
-          held.set(path, id);
-        }
+      for (const [path, id] of await store.holds(before, paths)) {
+        held.set(path, id);
       }
     }
     return (path, holds) => {
@@ -842,8 +835,11 @@ export class SnapshotChanges implements ChangeRecorder {
       if (!touched && running.paths.reduce((sum, one) => sum + one.size, 0) >= MAX_UNDONE_FILES) {
         return false;
       }
-      const id = holds === undefined ? undefined : store.idOf(holds);
       const last = running.lastId[at];
+      if (running.byCommand[at]?.has(path) === true && last?.has(path) !== true) {
+        return false;
+      }
+      const id = holds === undefined ? undefined : store.idOf(holds);
       return (last?.has(path) === true ? last.get(path) : held.get(path)) === id;
     };
   }

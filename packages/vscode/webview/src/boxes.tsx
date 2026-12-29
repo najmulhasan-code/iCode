@@ -164,6 +164,9 @@ function PathRows({
   );
 }
 
+/** The kind of work a verb is about, which gives it its colour. */
+type Tone = 'look' | 'file' | 'tool' | 'memory';
+
 /** The first line of a box: the verb in its colour, what it works on, and a count at the right. */
 function Head({
   verb,
@@ -172,7 +175,7 @@ function Head({
   count,
 }: {
   verb: string;
-  tone: 'look' | 'file' | 'tool' | 'bad' | 'quiet';
+  tone: Tone | 'bad' | 'quiet';
   children?: ReactNode;
   count?: ReactNode;
 }): ReactNode {
@@ -187,7 +190,7 @@ function Head({
 }
 
 /** The colour of a verb: what did not happen never has the colour of what did. */
-function toneOf(state: StepState, tone: 'look' | 'file' | 'tool'): 'bad' | 'quiet' | typeof tone {
+function toneOf(state: StepState, tone: Tone): 'bad' | 'quiet' | Tone {
   return state === 'failed' ? 'bad' : state === 'not' || state === 'stopped' ? 'quiet' : tone;
 }
 
@@ -882,6 +885,14 @@ export const StepBox = memo(function StepBox({
   }
   if (note.name === 'undo_changes') {
     return <UndoBox note={note} state={state} actions={actions} />;
+  }
+  if (note.name === 'shorten_chat') {
+    return (
+      <div className="box quiet">
+        <Head verb={verbOf(note, state)} tone={toneOf(state, 'memory')} />
+        <Why note={note} state={state} />
+      </div>
+    );
   }
   if (note.change !== undefined && (state === 'asked' || state === 'reading')) {
     return <AskedChange note={note} state={state} actions={actions} />;

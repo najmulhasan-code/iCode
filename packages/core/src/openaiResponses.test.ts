@@ -103,6 +103,9 @@ const partsOf = (events: readonly ModelEvent[]) => {
   return end?.type === 'end' ? (end.parts ?? []) : [];
 };
 
+/** The standing instructions as they are sent: the first message of every request. */
+const STANDING = { role: 'developer', content: 'Be brief.' };
+
 describeModelContract('OpenAI Responses adapter', {
   apiKey: 'test-key',
   createModel: modelFor,
@@ -140,8 +143,7 @@ describe('the OpenAI Responses adapter', () => {
     expect(api.requests[0]?.url).toBe('/responses');
     expect(api.requests[0]?.body).toMatchObject({
       model: 'some-model',
-      instructions: 'Be brief.',
-      input: [{ role: 'user', content: 'Read a.ts' }],
+      input: [STANDING, { role: 'user', content: 'Read a.ts' }],
       tools: [
         {
           type: 'function',
@@ -156,6 +158,8 @@ describe('the OpenAI Responses adapter', () => {
       reasoning: { summary: 'auto' },
       include: ['reasoning.encrypted_content'],
     });
+    // In a field of their own the instructions would never be read from the cache.
+    expect(api.requests[0]?.body).not.toHaveProperty('instructions');
     // A reply of text alone is kept as the text it streamed.
     expect(events).toEqual([
       { type: 'text', text: 'ok' },
@@ -283,6 +287,7 @@ describe('the OpenAI Responses adapter', () => {
       { type: 'function_call_output', call_id: 'call_1', output: 'ERROR: no such file' },
     ];
     expect(api.requests[1]?.body.input).toEqual([
+      STANDING,
       { role: 'user', content: 'Read a.ts' },
       {
         type: 'reasoning',
@@ -292,7 +297,11 @@ describe('the OpenAI Responses adapter', () => {
       },
       ...items,
     ]);
-    expect(api.requests[2]?.body.input).toEqual([{ role: 'user', content: 'Read a.ts' }, ...items]);
+    expect(api.requests[2]?.body.input).toEqual([
+      STANDING,
+      { role: 'user', content: 'Read a.ts' },
+      ...items,
+    ]);
   });
 
   it("sends iCode's notes after results as a developer message, before the person's words", async () => {
@@ -592,6 +601,7 @@ describe('the OpenAI Responses adapter', () => {
     ]);
 
     expect(api.requests[1]?.body.input).toEqual([
+      STANDING,
       { role: 'user', content: 'Read a.ts' },
       { role: 'assistant', content: 'Done.', phase: 'final_answer' },
       { role: 'user', content: 'And then?' },
