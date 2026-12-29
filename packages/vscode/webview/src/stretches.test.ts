@@ -117,6 +117,11 @@ describe('the folded line of a stretch', () => {
       [tool(0, 'undo_changes'), tool(1, 'undo_changes')],
       'Looked at earlier changes',
     ],
+    [
+      'that the chat was summarized, between other steps',
+      [tool(0, 'read_file', { target: 'a.ts' }), tool(1, 'shorten_chat')],
+      'Read a.ts, summarized the chat',
+    ],
     ['several other tools', [tool(0, 'fetch_page'), tool(1, 'web_search')], 'Used 2 other tools'],
   ])('says %s', (_name, parts, words) => {
     expect(stretchWords(items(parts))).toBe(words);

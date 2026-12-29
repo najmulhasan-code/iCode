@@ -533,6 +533,15 @@ export class ChatStore {
     return this.#write('note', chat, lines, op, false);
   }
 
+  /** Notes in the turn this engine holds that the conversation was made shorter for the model. */
+  appendShortening(
+    chat: CheckedChat,
+    shortened: Readonly<Record<string, unknown>>,
+    op: string = ChatStore.newOperation(),
+  ): Promise<ChatOutcome<CheckedChat>> {
+    return this.#write('note', chat, [['shortened', shortened]], op, false);
+  }
+
   /**
    * Ends the turn this engine holds. The turn is saved when this is done.
    * It may use the room kept in reserve: load never stops a turn ending.

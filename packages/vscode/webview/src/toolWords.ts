@@ -20,6 +20,16 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
     // The words of the engine after it say what was done: listed, put back or shown.
     ['Looking at earlier changes', 'Earlier changes', 'Earlier changes', 'About to look back'],
   ],
+  // No tool of the model: iCode does it when the chat has grown long.
+  [
+    'shorten_chat',
+    [
+      'Summarizing the chat to make room',
+      'Summarized the chat to make room',
+      'Could not summarize the chat',
+      'About to summarize the chat',
+    ],
+  ],
 ]);
 
 /**
@@ -38,6 +48,7 @@ const ICONS: ReadonlyMap<string, string> = new Map([
   ['create_file', 'new-file'],
   ['run_command', 'terminal'],
   ['undo_changes', 'discard'],
+  ['shorten_chat', 'fold'],
 ]);
 
 /** What a request that was never run, or not to its end, is said to be. */

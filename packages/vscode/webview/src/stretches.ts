@@ -116,6 +116,7 @@ const KINDS = [
   'changed',
   'ran',
   'looked back',
+  'summarized',
   'other',
 ] as const;
 type Kind = (typeof KINDS)[number];
@@ -128,6 +129,7 @@ const KIND_OF: Readonly<Record<string, Kind>> = {
   edit_file: 'changed',
   run_command: 'ran',
   undo_changes: 'looked back',
+  shorten_chat: 'summarized',
 };
 
 /** The last part of a path, which names a file in a line. */
@@ -250,6 +252,9 @@ export function stretchWords(
         break;
       case 'looked back':
         words.push('looked at earlier changes');
+        break;
+      case 'summarized':
+        words.push('summarized the chat');
         break;
       case 'other': {
         const [only] = others;

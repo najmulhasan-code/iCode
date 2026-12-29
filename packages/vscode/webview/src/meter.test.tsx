@@ -43,14 +43,8 @@ describe('describeContext', () => {
 
   it('tells a screen reader what to do when nearly full, as the details show it', () => {
     expect(describeContext(known(860_000, 1_000_000)).label).toBe(
-      'Context about 86 percent full, 860,000 of 1,000,000 tokens, an estimate. Shorten the next message or start a new chat if it fills.',
+      'Context about 86 percent full, 860,000 of 1,000,000 tokens, an estimate. iCode summarizes the chat by itself when it needs room.',
     );
-  });
-
-  it('offers what the person can do when nearly full, and promises nothing', () => {
-    const text = describeContext(known(860_000, 1_000_000)).detail.join(' ');
-    expect(text).toContain('Shorten the next message or start a new chat');
-    expect(text).not.toMatch(/compact|summar/i);
   });
 
   it.each([
@@ -121,7 +115,7 @@ describe('ContextMeter', () => {
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('aria-valuenow="86"');
     expect(html).toContain('aria-valuetext="Context about 86 percent full');
-    expect(html).toContain('Shorten the next message or start a new chat');
+    expect(html).toContain('iCode summarizes the chat by itself');
     expect(html).toContain('>86%<');
   });
 

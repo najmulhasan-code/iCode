@@ -18,6 +18,7 @@ import {
   type TurnEnd,
   type TurnStart,
   pendingBody,
+  shortenedBody,
   stepBody,
   turnEndBody,
   turnStartBody,
@@ -30,6 +31,7 @@ export type SavingStore = Pick<
   | 'reserveTurn'
   | 'takeOver'
   | 'appendStep'
+  | 'appendShortening'
   | 'finishTurn'
   | 'writeBetween'
   | 'presence'
@@ -249,6 +251,21 @@ export class ChatSaver {
         }
       } else if (stored !== 'taken') {
         // Said with the end of the turn: the one write a full store still takes.
+        open.stopped = stored;
+      }
+    });
+  }
+
+  /** Keeps what stands in place of the conversation for the model from here on. Settles as a step does. */
+  shortened(lead: readonly string[]): Promise<void> {
+    return this.#next(async () => {
+      const open = this.#open;
+      if (this.#state !== 'saving' || open === undefined || open.stopped !== undefined) {
+        return;
+      }
+      const body = shortenedBody(open.turn, lead);
+      const stored = await this.#write((chat, op) => this.#store.appendShortening(chat, body, op));
+      if (stored !== 'done' && stored !== 'taken') {
         open.stopped = stored;
       }
     });

@@ -31,6 +31,7 @@ side bar, if you prefer it there.
 | Commands      | Runs them on your computer, with the output shown as it comes. A server or watcher can keep running while the chat goes on. |
 | Undo          | Say in any words that you do not want a change, and your files are put back. See the known limits below.                    |
 | Chats         | Saves them on your computer. Several can work at the same time.                                                             |
+| Long chats    | Goes on when a chat fills the model: the model writes itself a note and works from it. You still see the whole chat.        |
 | Project rules | Follows the `AGENTS.md` files of your project.                                                                              |
 
 ## Ask and Auto
