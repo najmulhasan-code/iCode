@@ -482,6 +482,19 @@ describe('a path through which a change can become something that runs by itself
     expect(await settings.locate('notes.md', 'write')).toMatchObject({ guarded: false });
   });
 
+  it('is told the same way of a file that was there before, also when its folder is gone', async () => {
+    const { root, workspace } = await project();
+    await mkdir(join(root, '.husky'));
+    const itself = await Workspace.open([join(root, '.husky')]);
+    const guards = (one: Workspace, path: string): boolean =>
+      one.guards(one.folders[0]?.folder ?? '', path);
+
+    expect(guards(workspace, '.vscode/tasks.json')).toBe(true);
+    expect(guards(workspace, 'gone/AGENTS.md')).toBe(true);
+    expect(guards(workspace, 'gone/a.ts')).toBe(false);
+    expect(guards(itself, 'gone/hook')).toBe(true);
+  });
+
   it('is a path that is reached through a link named like such a folder', async (context) => {
     const { root, workspace } = await project();
     await mkdir(join(root, 'cfg'));

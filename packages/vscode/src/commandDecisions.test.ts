@@ -132,11 +132,12 @@ describe('the list as the settings hold it', () => {
 describe('the decisions about the commands of a turn', () => {
   /** Lets every step that is ready happen. */
   const next = () => new Promise((resolve) => setTimeout(resolve, 0));
-  function decisions(list: string[][] = [], unasked = false) {
+  function decisions(list: string[][] = [], unasked = false, unsaved: string[] = []) {
     const shown: { call: number; answer: (answer: unknown) => void; taken: number }[] = [];
     const made = new TurnCommandDecisions({
       allowed: () => list,
       unasked: () => unasked,
+      unsaved: (_root, path) => unsaved.includes(path),
       allow: (_root, parts) => {
         list.push(...parts.map((part) => [...part]));
       },
@@ -177,6 +178,49 @@ describe('the decisions about the commands of a turn', () => {
     expect(shown).toHaveLength(2);
     shown[1]?.answer('refuse');
     expect(await kept).toBe('refuse');
+  });
+
+  it('ask before files are put back as before any change, and never put one back over unsaved work', async () => {
+    const back = (path: string, ordinary: boolean): CommandQuestion => {
+      const asked = question(undefined);
+      const restores = [
+        { root: '/work', path: 'a.ts' },
+        { root: '/work', path },
+      ];
+      return {
+        ...asked,
+        command: { ...asked.command, restores, ...(ordinary ? { ordinary: true } : {}) },
+      };
+    };
+    const goesOn = decisions([], true, ['open.ts']);
+    expect(await goesOn.made.decide(back('b.ts', true))).toBe('accept');
+    // One that can make code run is not ordinary: what they wrote is read first.
+    expect(await goesOn.made.decide(back('b.ts', false))).toBe('read');
+    expect(goesOn.shown).toHaveLength(0);
+
+    const { made, shown } = decisions([], false, ['open.ts']);
+    const unsaved = [{ root: '/work', path: 'open.ts' }];
+    expect(await made.decide(back('open.ts', true))).toEqual({ unsaved });
+    expect(await made.decide(back('open.ts', false))).toEqual({ unsaved });
+    expect(shown).toHaveLength(0);
+
+    const asked = made.decide(back('b.ts', true));
+    expect(shown).toHaveLength(1);
+    shown[0]?.answer({ typed: 'yes' });
+    expect(await asked).toEqual({ said: 'yes' });
+  });
+
+  it('look at unsaved work again once the person has answered', async () => {
+    const open: string[] = [];
+    const { made, shown } = decisions([], false, open);
+    const asked = question(undefined);
+    const restores = [{ root: '/work', path: 'a.ts' }];
+    const waiting = made.decide({ ...asked, command: { ...asked.command, restores } });
+
+    open.push('a.ts');
+    shown[0]?.answer({ typed: 'yes' });
+
+    expect(await waiting).toEqual({ unsaved: restores });
   });
 
   it('have it read whether the person asked for it before they are asked, while work goes on unasked', async () => {
@@ -255,6 +299,7 @@ describe('the decisions about the commands of a turn', () => {
       allowed: () => list,
       allow: () => undefined,
       unasked: () => false,
+      unsaved: () => false,
       showPerson: (_question, answer) => {
         shows += 1;
         if (shows === 1) {

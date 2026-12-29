@@ -82,35 +82,26 @@ export const CHAT_APPROVAL_METHOD = 'chat/approval';
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
 /**
- * Request from a client: which files are kept of one turn of a
- * conversation, so that it can be taken back. Nothing is changed. A client
- * asks this first, looks which of the files are open with changes that are
- * not saved, and says so with `chat/undo`.
- */
-export const CHAT_UNDO_FILES_METHOD = 'chat/undoFiles';
-
-/** Request from a client: take back what one turn of a conversation changed in files. */
-export const CHAT_UNDO_METHOD = 'chat/undo';
-
-/**
- * Request from a client: for each file kept of one turn, what was there
- * before the turn and what is there now, so the changes can be shown side
- * by side. Nothing is changed.
+ * Request from a client: what each file kept of one ended turn was before the
+ * turn and is now, and how many of its lines the turn changed. Nothing is
+ * changed.
  */
 export const CHAT_TURN_REVIEW_METHOD = 'chat/turnReview';
 
 /**
- * Request from a client: what one file kept of a turn held before the
- * turn. Only a file `chat/turnReview` named as there before, under the same
- * checkpoint, is read.
+ * Request from a client: what one file kept of a turn held before the turn,
+ * to be shown beside what it holds now.
  */
 export const CHAT_TURN_FILE_METHOD = 'chat/turnFile';
+
+/** Request from a client: the lines a turn changed in one of its files. */
+export const CHAT_TURN_LINES_METHOD = 'chat/turnLines';
 
 /**
  * Request from a client: let go of a conversation, its messages and what
  * its tools keep, when the client no longer needs it. A saved chat stays
  * saved and can be opened again. A conversation that is writing a reply,
- * or whose turn or chat is being taken back or deleted, is refused as busy.
+ * or whose chat is being deleted, is refused as busy.
  * One that is not known is answered as closed.
  */
 export const CHAT_CLOSE_METHOD = 'chat/close';
@@ -297,30 +288,33 @@ export interface ContextSize {
 export interface ChangedByTurn {
   /** How many files. At least one. */
   readonly files: number;
-  /**
-   * Set by a core that keeps the changes of one turn only: what it kept of
-   * the turns before this one is given up, and they can no longer be taken
-   * back.
-   */
-  readonly only?: true;
+  /** Some of them, to be named to the person: all when they are few. */
+  readonly named?: readonly TurnFile[];
 }
+
+/** The most files that are named of what a turn changed. */
+export const MAX_NAMED_FILES = 4;
 
 /** What a core told of the changes of a turn, when it is whole. */
 export function readChangedByTurn(value: unknown): ChangedByTurn | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { files, only } = value as { files?: unknown; only?: unknown };
+  const { files, named } = value as { files?: unknown; named?: unknown };
   if (
     typeof files !== 'number' ||
     !Number.isSafeInteger(files) ||
     files < 1 ||
     files > MAX_UNDONE_FILES ||
-    (only !== undefined && only !== true)
+    (named !== undefined &&
+      (!isTurnFiles(named) || named.length > MAX_NAMED_FILES || named.length > files))
   ) {
     return undefined;
   }
-  return { files, ...(only === true ? { only } : {}) };
+  return {
+    files,
+    ...(named === undefined ? {} : { named: named.map(({ root, path }) => ({ root, path })) }),
+  };
 }
 
 export interface ChatSendResult extends Partial<RequestTiming> {
@@ -609,6 +603,16 @@ export interface ProposedCommand {
    * apart from the command, and always shows the command itself as well.
    */
   readonly question?: string;
+  /**
+   * Set when nothing runs, and these files are put back to what they held
+   * before an earlier reply. `command` then says so in words and names them,
+   * all of them unless `ordinary` is set and they are many. With `ordinary`
+   * no work of the person can be lost by it, and none of them can make code
+   * run. It is a change to files all the same: a client whose person wants to
+   * be asked before changes asks them. In every case a client answers
+   * `unsaved` when one of them is open with changes that are not saved.
+   */
+  readonly restores?: readonly TurnFile[];
 }
 
 /**
@@ -668,16 +672,12 @@ export interface ChatApproveParams {
    * once, and any others go to the model.
    */
   readonly said?: string;
+  /** Which files are not saved, of those a command would put back. Only with `unsaved`. */
+  readonly unsaved?: readonly TurnFile[];
 }
 
 export interface ChatCloseParams {
   readonly conversationId: string;
-}
-
-export interface ChatUndoFilesParams {
-  readonly conversationId: string;
-  /** The id of the chat request whose turn is asked about. */
-  readonly requestId: string | number;
 }
 
 /** A file of the workspace, named as the engine names it. */
@@ -686,74 +686,6 @@ export interface TurnFile {
   readonly root: string;
   /** The path of the file from that folder, with forward slashes. */
   readonly path: string;
-  /**
-   * Set in the answer of `chat/undoFiles` for a file that changed while a
-   * command of the turn ran. That the command changed it is not known: the
-   * person may have saved it in that time. It is left as it is unless
-   * `chat/undo` is asked with `uncertain`.
-   */
-  readonly uncertain?: true;
-}
-
-export interface ChatUndoFilesResult {
-  /**
-   * A name for exactly this list, to give back with `chat/undo`. It means
-   * nothing to a client. When what is kept of the turn is no longer this
-   * list, the name no longer counts, and the turn is not taken back with it.
-   */
-  readonly checkpoint: string;
-  /** Every file kept of the turn, in the order the turn first changed them. */
-  readonly files: readonly TurnFile[];
-}
-
-export interface ChatUndoParams {
-  readonly conversationId: string;
-  /** The id of the chat request whose turn is taken back. */
-  readonly requestId: string | number;
-  /** The name `chat/undoFiles` gave the list of files that was looked at. */
-  readonly checkpoint: string;
-  /**
-   * The files of the turn, named as `chat/undoFiles` named them, that are
-   * open with changes that are not saved. They are left as they are. The
-   * list is always given, also when it is empty: taking a turn back is
-   * never asked for without having looked.
-   */
-  readonly unsaved: readonly TurnFile[];
-  /**
-   * Set to take back the files marked `uncertain` as well. Only for a
-   * person who was shown those files and said so.
-   */
-  readonly uncertain?: true;
-}
-
-/** What became of a file when a turn was taken back. */
-export const UNDONE_STATES = ['restored', 'removed', 'left'] as const;
-export type UndoneState = (typeof UNDONE_STATES)[number];
-
-/** One file a turn changed, and what became of it when the turn was taken back. */
-export interface UndoneFile {
-  /** The folder of the workspace the file is in, as the client gave it. */
-  readonly root: string;
-  /** The path of the file from that folder, with forward slashes. */
-  readonly path: string;
-  /**
-   * `restored`: it holds again what it held before the turn. `removed`: the
-   * turn made it, and it is gone. `left`: it is as it was found, because
-   * putting it back would have destroyed something, or was not possible.
-   */
-  readonly state: UndoneState;
-  /** Why it was left, in words for the person. */
-  readonly why?: string;
-}
-
-export interface ChatUndoResult {
-  /** Every file the turn changed, in the order it first changed them. */
-  readonly files: readonly UndoneFile[];
-  /**
-   * Whether asking again can put more back: a file was left only because
-   * it could not be read or written for now.
-   */
-  readonly again: boolean;
 }
 
 export interface CancelParams {
@@ -1006,7 +938,12 @@ export function isProposedCommand(value: unknown): value is ProposedCommand {
       (typeof value.question === 'string' &&
         value.question.trim() !== '' &&
         value.question.length <= MAX_COMMAND_QUESTION &&
-        !/[\r\n\0\u2028\u2029]/.test(value.question)))
+        !/[\r\n\0\u2028\u2029]/.test(value.question))) &&
+    (value.restores === undefined ||
+      (isTurnFiles(value.restores) &&
+        value.restores.length > 0 &&
+        value.toAllow === undefined &&
+        value.background === undefined))
   );
 }
 
@@ -1026,6 +963,9 @@ export function wholeCommand(value: unknown): ProposedCommand | undefined {
     ...(value.background === true ? { background: true } : {}),
     ...(value.ordinary === true ? { ordinary: true } : {}),
     ...(value.question === undefined ? {} : { question: value.question }),
+    ...(value.restores === undefined
+      ? {}
+      : { restores: value.restores.map(({ root, path }) => ({ root, path })) }),
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedCommand(command) ? command : undefined;
@@ -1046,7 +986,8 @@ export function isChatApproveParams(value: unknown): value is ChatApproveParams 
     isApprovalId(value.approval) &&
     APPROVAL_ANSWERS.includes(value.decision as ApprovalAnswer) &&
     (value.said === undefined ||
-      (typeof value.said === 'string' && value.said.length <= MAX_APPROVE_SAID))
+      (typeof value.said === 'string' && value.said.length <= MAX_APPROVE_SAID)) &&
+    (value.unsaved === undefined || (value.decision === 'unsaved' && isTurnFiles(value.unsaved)))
   );
 }
 
@@ -1054,17 +995,7 @@ export function isChatCloseParams(value: unknown): value is ChatCloseParams {
   return isRecord(value) && typeof value.conversationId === 'string' && value.conversationId !== '';
 }
 
-export function isChatUndoFilesParams(value: unknown): value is ChatUndoFilesParams {
-  return (
-    isRecord(value) &&
-    typeof value.conversationId === 'string' &&
-    value.conversationId !== '' &&
-    (typeof value.requestId === 'string' ||
-      (typeof value.requestId === 'number' && Number.isFinite(value.requestId)))
-  );
-}
-
-/** The most files one answer about a turn that was taken back names. */
+/** The most files of a turn that are kept, so that they can be put back. */
 export const MAX_UNDONE_FILES = 10_000;
 
 function isTurnFile(value: unknown): value is TurnFile {
@@ -1073,8 +1004,7 @@ function isTurnFile(value: unknown): value is TurnFile {
     typeof value.root === 'string' &&
     value.root !== '' &&
     value.root.length <= MAX_CHANGE_PATH &&
-    isPathFromFolder(value.path) &&
-    (value.uncertain === undefined || value.uncertain === true)
+    isPathFromFolder(value.path)
   );
 }
 
@@ -1100,10 +1030,7 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
   if (!isRecord(value)) {
     return false;
   }
-  const few = (files: unknown): boolean =>
-    isTurnFiles(files) &&
-    files.length <= MAX_RULE_FILES &&
-    files.every((file) => file.uncertain === undefined);
+  const few = (files: unknown): boolean => isTurnFiles(files) && files.length <= MAX_RULE_FILES;
   return (
     few(value.files) &&
     (value.unread === undefined || few(value.unread)) &&
@@ -1113,14 +1040,8 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
   );
 }
 
-/** The most characters the name of a list of files of a turn has. */
-export const MAX_CHECKPOINT_NAME = 64;
-
-const isCheckpointName = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= MAX_CHECKPOINT_NAME;
-
-export function isChatUndoFilesResult(value: unknown): value is ChatUndoFilesResult {
-  return isRecord(value) && isCheckpointName(value.checkpoint) && isTurnFiles(value.files);
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 /** The most files one answer of `chat/turnReview` names. */
@@ -1134,6 +1055,10 @@ export const MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024;
 
 /** The most characters of a reason a side of a file is not shown. */
 export const MAX_REVIEW_WHY = 1024;
+
+/** The most lines, and the most characters of them, one answer of `chat/turnLines` gives. */
+export const MAX_SHOWN_LINES = 2000;
+export const MAX_SHOWN_CHARS = 200_000;
 
 /** A plain file, with its size and whether it reads as text. */
 export interface ReviewedFile {
@@ -1152,33 +1077,64 @@ export type ReviewBefore =
 export type ReviewNow =
   ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
 
+/** What a turn did to a file. */
+export const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
+export type FileChange = (typeof FILE_CHANGES)[number];
+
+/** How many lines a turn put into a file and took out of it. */
+export interface LineCount {
+  readonly added: number;
+  readonly removed: number;
+}
+
 export interface ReviewFile extends TurnFile {
+  readonly change: FileChange;
+  /**
+   * How the file at the end of the turn differs from the one before it,
+   * whatever happened to it since. What the person saved into it while the
+   * turn ran is counted too. Left out when it is not known, such as for a
+   * file that is no text.
+   */
+  readonly lines?: LineCount;
   readonly before: ReviewBefore;
   readonly now: ReviewNow;
 }
 
+export interface ChatTurnParams {
+  readonly conversationId: string;
+  /** The id of the chat request whose turn is asked about. */
+  readonly requestId: string | number;
+}
+
 export interface ChatTurnReviewResult {
-  /** As `chat/undoFiles` gives it: `chat/turnFile` asks with it. */
-  readonly checkpoint: string;
   /** In the order of the folders, and by path in each. */
   readonly files: readonly ReviewFile[];
-  /** How many files of the turn are not named, past the most one answer names. */
+  /** How many files of the turn are not named: past the most one answer names, or with a name that cannot be told. */
   readonly more: number;
 }
 
-export interface ChatTurnFileParams extends ChatUndoFilesParams {
-  readonly checkpoint: string;
-  readonly root: string;
-  readonly path: string;
-}
+/** Asks for one file, named as `chat/turnReview` named it. */
+export interface ChatTurnFileParams extends ChatTurnParams, TurnFile {}
 
 export interface ChatTurnFileResult {
   /** The bytes the file held before the turn, in base64. */
   readonly content: string;
 }
 
-const isSize = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+/** One line of a change, without its line end. */
+export interface ChangedLine {
+  readonly kind: 'context' | 'removed' | 'added';
+  /** Its number from 1: in the file as it became for a line that was put in, and as it was for any other. */
+  readonly number: number;
+  readonly text: string;
+}
+
+export interface ChatTurnLinesResult extends LineCount {
+  /** The changed lines from top to bottom, in stretches that lie apart, with a few lines around each. */
+  readonly parts: readonly (readonly ChangedLine[])[];
+  /** Set when there is more than one answer gives. The first of it is given. */
+  readonly cut?: true;
+}
 
 const isWhy = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && value.length <= MAX_REVIEW_WHY;
@@ -1188,26 +1144,44 @@ function isSide(value: unknown, missing: 'unavailable' | 'unsafe'): boolean {
     return false;
   }
   if (value.state === 'file') {
-    return isSize(value.size) && typeof value.text === 'boolean';
+    return isCount(value.size) && typeof value.text === 'boolean';
   }
   return value.state === 'absent' || (value.state === missing && isWhy(value.why));
+}
+
+const isLineCount = (value: unknown): value is LineCount =>
+  isRecord(value) && isCount(value.added) && isCount(value.removed);
+
+export function isChatTurnParams(value: unknown): value is ChatTurnParams {
+  return (
+    isRecord(value) &&
+    typeof value.conversationId === 'string' &&
+    value.conversationId !== '' &&
+    (typeof value.requestId === 'string' ||
+      (typeof value.requestId === 'number' && Number.isFinite(value.requestId)))
+  );
 }
 
 export function isChatTurnReviewResult(value: unknown): value is ChatTurnReviewResult {
   if (
     !isRecord(value) ||
-    !isCheckpointName(value.checkpoint) ||
-    !isSize(value.more) ||
+    !isCount(value.more) ||
     !Array.isArray(value.files) ||
     value.files.length > MAX_REVIEW_FILES
   ) {
     return false;
   }
+  // Walked one by one: a gap in the list is then met as what is no file.
   for (const file of value.files as unknown[]) {
+    if (!isTurnFile(file)) {
+      return false;
+    }
+    const { change, lines, before, now } = file as Partial<Record<keyof ReviewFile, unknown>>;
     if (
-      !isTurnFile(file) ||
-      !isSide((file as { before?: unknown }).before, 'unavailable') ||
-      !isSide((file as { now?: unknown }).now, 'unsafe')
+      !FILE_CHANGES.includes(change as FileChange) ||
+      (lines !== undefined && !isLineCount(lines)) ||
+      !isSide(before, 'unavailable') ||
+      !isSide(now, 'unsafe')
     ) {
       return false;
     }
@@ -1216,11 +1190,7 @@ export function isChatTurnReviewResult(value: unknown): value is ChatTurnReviewR
 }
 
 export function isChatTurnFileParams(value: unknown): value is ChatTurnFileParams {
-  if (!isChatUndoFilesParams(value)) {
-    return false;
-  }
-  const more = value as { checkpoint?: unknown; root?: unknown; path?: unknown };
-  return isCheckpointName(more.checkpoint) && isTurnFile({ root: more.root, path: more.path });
+  return isChatTurnParams(value) && isTurnFile(value);
 }
 
 export function isChatTurnFileResult(value: unknown): value is ChatTurnFileResult {
@@ -1233,50 +1203,32 @@ export function isChatTurnFileResult(value: unknown): value is ChatTurnFileResul
   );
 }
 
-export function isChatUndoParams(value: unknown): value is ChatUndoParams {
-  if (!isChatUndoFilesParams(value)) {
-    return false;
-  }
-  const more = value as { checkpoint?: unknown; unsaved?: unknown; uncertain?: unknown };
-  return (
-    isCheckpointName(more.checkpoint) &&
-    isTurnFiles(more.unsaved) &&
-    (more.uncertain === undefined || more.uncertain === true)
-  );
-}
-
-function isUndoneFile(value: unknown): value is UndoneFile {
+function isChangedLine(value: unknown): value is ChangedLine {
   return (
     isRecord(value) &&
-    typeof value.root === 'string' &&
-    value.root !== '' &&
-    value.root.length <= MAX_CHANGE_PATH &&
-    isPathFromFolder(value.path) &&
-    UNDONE_STATES.includes(value.state as UndoneState) &&
-    (value.why === undefined || (typeof value.why === 'string' && value.why.length <= 1024)) &&
-    // A reason is given for a file that was left, and for no other.
-    (value.state === 'left') === (typeof value.why === 'string')
+    (value.kind === 'context' || value.kind === 'removed' || value.kind === 'added') &&
+    isCount(value.number) &&
+    value.number > 0 &&
+    typeof value.text === 'string'
   );
 }
 
-export function isChatUndoResult(value: unknown): value is ChatUndoResult {
-  if (!isRecord(value) || typeof value.again !== 'boolean' || !Array.isArray(value.files)) {
+export function isChatTurnLinesResult(value: unknown): value is ChatTurnLinesResult {
+  if (!isLineCount(value) || !isRecord(value) || !Array.isArray(value.parts)) {
     return false;
   }
-  if (value.files.length > MAX_UNDONE_FILES) {
-    return false;
-  }
-  // Walked one by one: a gap in the list is then met as what is no file.
-  for (const file of value.files as unknown[]) {
-    if (!isUndoneFile(file)) {
+  const parts = value.parts as unknown[];
+  let lines = 0;
+  for (const part of parts) {
+    if (!Array.isArray(part)) {
+      return false;
+    }
+    lines += part.length;
+    if (lines > MAX_SHOWN_LINES || ![...(part as unknown[])].every(isChangedLine)) {
       return false;
     }
   }
-  return true;
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  return value.cut === undefined || value.cut === true;
 }
 
 /** Longer than any request can take. A time above it is a fault and is not shown. */
@@ -1359,14 +1311,8 @@ export const CoreErrorCode = {
   ConversationBusy: -32007,
   /** An answer named a change that does not wait: it was answered, or its request ended. */
   UnknownApproval: -32008,
-  /** A turn was to be taken back whose changes to files are not kept, or that made none. */
-  NothingToUndo: -32009,
-  /**
-   * A turn was to be taken back with a list of files that is no longer what
-   * is kept of it, or with a file named as unsaved that is not of the list.
-   * Nothing was changed: the list is to be asked for and looked at again.
-   */
-  UndoOutOfDate: -32010,
+  /** The changes of a turn were asked for that made none, or whose changes are not kept. */
+  NothingKept: -32009,
   /** The provider did not say which models a key can use. The message says why, in words for the person. */
   ModelsNotListed: -32011,
   /** Saved chats were asked for, and the core keeps none: saving is off, or the store could not be opened. */
@@ -1383,9 +1329,9 @@ export const CoreErrorCode = {
    */
   SavedChatInUse: -32014,
   /**
-   * A file of a turn was asked for whose content from before the turn is
-   * not given: it is not of the turn, was not there, or cannot be read or
-   * sent. The message says why, in words for the person.
+   * A file of a turn was asked for that cannot be given: it is not of the
+   * turn, was not there, or cannot be read or shown. The message says why,
+   * in words for the person.
    */
   FileNotKept: -32015,
   /** A message was added to a conversation in which no reply is being written. */

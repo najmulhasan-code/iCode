@@ -113,6 +113,11 @@ describe('the folded line of a stretch', () => {
       'Used fetch_page 2 times, 1 step failed, 1 step skipped',
     ],
     [
+      'steps that went back to earlier changes',
+      [tool(0, 'undo_changes'), tool(1, 'undo_changes')],
+      'Looked at earlier changes',
+    ],
+    [
       'that the chat was summarized, between other steps',
       [tool(0, 'read_file', { target: 'a.ts' }), tool(1, 'shorten_chat')],
       'Read a.ts, summarized the chat',

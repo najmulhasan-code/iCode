@@ -15,6 +15,11 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
   ['edit_file', ['Editing', 'Edited', 'Did not edit', 'About to edit']],
   ['create_file', ['Creating', 'Created', 'Did not create', 'About to create']],
   ['run_command', ['Running', 'Ran', 'Did not run', 'About to run']],
+  [
+    'undo_changes',
+    // The words of the engine after it say what was done: listed, put back or shown.
+    ['Looking at earlier changes', 'Earlier changes', 'Earlier changes', 'About to look back'],
+  ],
   // No tool of the model: iCode does it when the chat has grown long.
   [
     'shorten_chat',
@@ -42,6 +47,7 @@ const ICONS: ReadonlyMap<string, string> = new Map([
   ['edit_file', 'edit'],
   ['create_file', 'new-file'],
   ['run_command', 'terminal'],
+  ['undo_changes', 'discard'],
   ['shorten_chat', 'fold'],
 ]);
 
@@ -89,7 +95,11 @@ export function toolLine(note: ToolNote, live: boolean): ToolLine {
   const icon = ICONS.get(note.name) ?? 'tools';
   if (note.state === undefined && live && note.command?.waiting === true) {
     // Nothing runs while the person is asked.
-    return { icon, label: 'Wants to run a command', running: false };
+    return {
+      icon,
+      label: note.name === 'undo_changes' ? 'Wants to put files back' : 'Wants to run a command',
+      running: false,
+    };
   }
   if (
     note.state === undefined &&

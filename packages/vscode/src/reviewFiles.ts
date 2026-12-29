@@ -11,7 +11,7 @@ const ENDED = 'this review has ended';
 
 /** One earlier file a review may read, and the chat it belongs to. */
 export interface ReviewEntry {
-  /** The reply the file belongs to: its files go when its changes are discarded. */
+  /** The reply the file belongs to: its files go when its chat is deleted. */
   readonly owner: string;
   readonly size: number;
   /** Reads what the file held before the reply, from the engine. */
@@ -24,9 +24,8 @@ export interface ReviewEntry {
  * What files held before a reply, read-only, for the editor's diff. A file
  * is named by its path and a random id that maps, in this window's memory
  * only, to what may be read: nothing of the chat is in its address, so a
- * tab the editor opens again after a restart reads nothing. Nothing is kept of what was
- * read: each read asks the engine, which checks again that the reply's
- * changes are still the ones shown.
+ * tab the editor opens again after a restart reads nothing. Nothing is kept
+ * of what was read: each read asks the engine.
  */
 export class ReviewFiles implements vscode.FileSystemProvider {
   readonly #entries = new Map<string, ReviewEntry>();
@@ -48,7 +47,7 @@ export class ReviewFiles implements vscode.FileSystemProvider {
     return file.with({ scheme: REVIEW_SCHEME, query: id, fragment: '' });
   }
 
-  /** Lets go of every earlier file of a conversation: none is read from then on. */
+  /** Lets go of every earlier file of a reply: none is read from then on. */
   drop(owner: string): void {
     for (const [id, entry] of this.#entries) {
       if (entry.owner === owner) {

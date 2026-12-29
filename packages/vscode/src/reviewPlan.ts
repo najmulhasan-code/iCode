@@ -1,5 +1,13 @@
 import { type ChatTurnReviewResult, MAX_REVIEW_FILE_BYTES } from '@icode/protocol';
 
+/** The name a folder is told by beside a path, for files of more than one folder, and nothing for files of one. */
+export function folderNames(
+  files: readonly { readonly root: string }[],
+): (root: string) => string | undefined {
+  const several = new Set(files.map(({ root }) => root)).size > 1;
+  return (root) => (several ? (root.split(/[\\/]/).filter(Boolean).at(-1) ?? root) : undefined);
+}
+
 /** One file shown side by side: what it was before the reply, and what it is now. */
 export interface ReviewRow {
   readonly root: string;
@@ -33,13 +41,12 @@ export function planReview(
   review: ChatTurnReviewResult,
   unsaved: (root: string, path: string) => boolean,
 ): ReviewPlan {
-  const several = new Set(review.files.map((file) => file.root)).size > 1;
+  const folderOf = folderNames(review.files);
   const rows: ReviewRow[] = [];
   const skipped: string[] = [];
   for (const file of review.files) {
-    const name = several
-      ? `${file.root.split(/[\\/]/).filter(Boolean).at(-1) ?? file.root}: ${file.path}`
-      : file.path;
+    const folder = folderOf(file.root);
+    const name = folder === undefined ? file.path : `${folder}: ${file.path}`;
     const { before, now } = file;
     const open = unsaved(file.root, file.path);
     const why =

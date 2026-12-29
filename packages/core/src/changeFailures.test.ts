@@ -71,17 +71,17 @@ vi.mock('node:fs/promises', async (original) => {
   return { ...mocked, default: mocked };
 });
 
-/**
- * Takes a turn back as a client does: asks for the files kept of it, then
- * for the turn to be taken back with the name of that list.
- */
-const back = (
-  changes: TurnChanges,
-  turn: string,
-  unsaved: readonly { folder: string; path: string }[] = [],
-) => {
-  const kept = changes.files(turn);
-  return changes.undo(turn, typeof kept === 'object' ? kept.stamp : 'none', unsaved);
+/** Takes a turn back inside a turn of its own, as a reply does that the person asked for it. */
+const back = async (changes: TurnChanges, turn: string) => {
+  changes.begin(`back ${turn}`);
+  const done = (await changes.takeBack({ turns: [turn] })) ?? [];
+  changes.end(`back ${turn}`);
+  return done.map(({ folder, path, state, why }) => ({
+    folder,
+    path,
+    state,
+    ...(why === undefined ? {} : { why }),
+  }));
 };
 
 const folders: string[] = [];
@@ -177,12 +177,10 @@ describe('taking back a file a turn made, while another program holds it', () =>
     };
 
     expect(await back(changes, 't1')).toEqual([
-      { folder: root, path: 'src/new.ts', state: 'left', why: 'it was changed since the turn' },
+      { folder: root, path: 'src/new.ts', state: 'left', why: 'it was changed since' },
     ]);
     expect(tries).toBe(1);
     expect(await text('src/new.ts')).toBe('mine\n');
-    // Changed for good: nothing of it is kept any longer.
-    expect(changes.turn).toBe(undefined);
   });
 });
 
@@ -193,61 +191,41 @@ describe('taking a turn back when the disk fails part of the way', () => {
     await (await made.proposeCreate('src/a.ts', 'x\n')).apply();
     await (await made.proposeCreate('src/b.ts', 'x\n')).apply();
     made.changes.end('t1');
-    const kept = made.changes.files('t1');
-    if (typeof kept !== 'object') {
-      throw new Error('nothing is kept');
-    }
-    return { ...made, stamp: kept.stamp };
+    return made;
   };
 
-  it('answers for the files before the failure, and keeps the one it failed on', async () => {
-    const { root, changes, stamp } = await twoFiles();
+  it('answers for the files before the failure, and can go on with the one it failed on', async () => {
+    const { root, changes } = await twoFiles();
     hooks.looking = (path) => {
       if (path.endsWith('b.ts')) {
         throw new Error('the disk failed');
       }
     };
 
-    const done = await changes.undo('t1', stamp, []);
+    const done = await back(changes, 't1');
 
     expect(done).toEqual([
       { folder: root, path: 'src/a.ts', state: 'removed' },
-      { folder: root, path: 'src/b.ts', state: 'left', why: 'it could not be taken back for now' },
+      { folder: root, path: 'src/b.ts', state: 'left', why: 'it could not be put back for now' },
     ]);
-    // The list that was looked at is no longer what is kept: its name counts no more.
     hooks.looking = undefined;
-    expect(await changes.undo('t1', stamp, [])).toBe('out-of-date');
     expect(await readdir(join(root, 'src'))).toEqual(['b.ts']);
-    // Looked at again, the rest is taken back.
-    expect(await back(changes, 't1')).toEqual([
-      { folder: root, path: 'src/b.ts', state: 'removed' },
-    ]);
+    // Asked again, the rest is taken back.
+    expect((await back(changes, 't1')).map((file) => file.state)).toEqual(['left', 'removed']);
+    expect(await readdir(join(root, 'src'))).toEqual([]);
   });
 
   it('is not stopped by a file that was read and then fails to close', async () => {
-    const { root, changes, stamp } = await twoFiles();
+    const { root, changes } = await twoFiles();
     hooks.closeFails = true;
 
-    const done = await changes.undo('t1', stamp, []);
+    const done = await back(changes, 't1');
 
     expect(done).toEqual([
       { folder: root, path: 'src/a.ts', state: 'removed' },
       { folder: root, path: 'src/b.ts', state: 'removed' },
     ]);
     expect(await readdir(join(root, 'src'))).toEqual([]);
-  });
-
-  it('lets the name of the list go before any file is touched', async () => {
-    const { root, changes, stamp } = await twoFiles();
-    const unsaved = [
-      { folder: root, path: 'src/a.ts' },
-      { folder: root, path: 'src/b.ts' },
-    ];
-    // Nothing leaves the list, and it is still another undo than the one looked at for.
-    await changes.undo('t1', stamp, unsaved);
-
-    expect(await changes.undo('t1', stamp, [])).toBe('out-of-date');
-    expect(await readdir(join(root, 'src'))).toEqual(['a.ts', 'b.ts']);
   });
 });
 
@@ -269,8 +247,7 @@ describe('a change that is made after its turn has ended', () => {
 
     // Made, and of no turn: the next turn cannot take back what it did not do.
     expect(await text('src/a.ts')).toBe('two\n');
-    expect(changes.turn).toBe(undefined);
-    expect(await back(changes, 't2')).toBe('nothing-kept');
+    expect(changes.files('t2')).toEqual([]);
     expect(await readdir(join(root, 'src'))).toEqual(['a.ts', 'new.ts']);
   });
 
@@ -283,7 +260,7 @@ describe('a change that is made after its turn has ended', () => {
 
     await creating.apply();
 
-    expect(changes.turn).toBe(undefined);
+    expect(changes.files('t1')).toEqual([]);
   });
 });
 
@@ -316,7 +293,7 @@ describe('a new file whose content cannot be written', () => {
     );
     expect(await text('src/new.ts')).toBe('y\n');
     // Not made by the turn, so never taken back by it.
-    expect(changes.turn).toBe(undefined);
+    expect(changes.files('t1')).toEqual([]);
   });
 
   it.each([

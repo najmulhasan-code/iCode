@@ -235,7 +235,7 @@ describe('taking back what happened between two snapshots', SLOW, () => {
     work.remove('c.txt');
 
     expect(await work.store.restore(before, after)).toEqual([
-      { path: 'c.txt', state: 'left', why: 'it was changed since' },
+      { path: 'c.txt', state: 'left', why: 'it already is as it was before' },
     ]);
   });
 
