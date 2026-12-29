@@ -2100,6 +2100,24 @@ describe('a turn with tools, saved step by step', () => {
     });
   });
 
+  it('keeps what the person sent during a turn in its place, and shows it there', () => {
+    const results: ChatMessage = {
+      role: 'user',
+      parts: [...answers('a').parts, { kind: 'text', text: 'not for students', sent: 1 }],
+    };
+    const read = reading([
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, results),
+      step(0, 2, textMessage('assistant', 'Done.')),
+      reply(0, 3),
+    ]);
+
+    expect(read.damage).toBeUndefined();
+    expect(read.messages[2]).toEqual(results);
+    expect(read.display).toContainEqual({ kind: 'sent', turn: 0, text: 'not for students' });
+  });
+
   it('refuses kept steps that end on requests without results', () => {
     const read = damaged([start(0, 'fix it'), step(0, 0, asks('a')), reply(0, 1)]);
 
@@ -2182,16 +2200,16 @@ describe("a step of results with iCode's notes", () => {
 
   it('refuses a note before the results, one in a reply, or text of another kind', () => {
     expect(step('user', [note, result])).toBe(
-      'a step of results holds more than results and notes of iCode',
+      'a step of results holds more than results, notes of iCode and messages sent meanwhile',
     );
     expect(step('user', [note])).toBe(
-      'a step of results holds more than results and notes of iCode',
+      'a step of results holds more than results, notes of iCode and messages sent meanwhile',
     );
     expect(step('user', [result, { kind: 'text', text: 'words' }])).toBe(
-      'a step of results holds more than results and notes of iCode',
+      'a step of results holds more than results, notes of iCode and messages sent meanwhile',
     );
     expect(step('assistant', [{ kind: 'text', text: 'Hi.' }, note])).toBe(
-      "a reply of the model holds a tool's result or a note of iCode",
+      "a reply of the model holds a tool's result, a note of iCode or words of the person",
     );
     expect(step('user', [result, { ...note, note: 'yes' }])).toBe(
       'a note of iCode is not a plain text',

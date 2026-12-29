@@ -1,0 +1,152 @@
+import type { Tool } from './agentLoop.js';
+
+/** A message the person sent while a reply was being written. */
+export interface SentMessage {
+  /** Counted from one in its conversation. The model and the client know it by this. */
+  readonly number: number;
+  /** What the person wrote, unchanged. */
+  readonly text: string;
+}
+
+/**
+ * The messages a person sends into a conversation that is working. Each
+ * waits until the model can read it, between two steps. One that asks for a
+ * job of its own is then kept as next, and is started by the client once
+ * the running turn has ended.
+ */
+export class SentMessages {
+  #count = 0;
+  #open = false;
+  #unread: SentMessage[] = [];
+  /** What the model has read in the running turn. */
+  #read: SentMessage[] = [];
+  #next: SentMessage[] = [];
+
+  /** A turn begins: messages are taken from here on. */
+  begin(): void {
+    this.#open = true;
+  }
+
+  /**
+   * The turn is over, and no more is taken. What was not read is let go: the
+   * client has it, and starts the next turn with it. What is kept as next
+   * stays only when the turn came to its own end.
+   */
+  end(byItself: boolean): void {
+    this.#open = false;
+    this.#unread = [];
+    this.#read = [];
+    if (!byItself) {
+      this.#next = [];
+    }
+  }
+
+  /** Takes a message, and gives its number, or nothing when no turn is running. */
+  add(text: string): number | undefined {
+    if (!this.#open) {
+      return undefined;
+    }
+    this.#count += 1;
+    this.#unread.push({ number: this.#count, text });
+    return this.#count;
+  }
+
+  /** Whether the person wrote something the model has not read. */
+  get waiting(): boolean {
+    return this.#unread.length > 0;
+  }
+
+  /** What has not been read, in order. It counts as read from here on. */
+  read(): readonly SentMessage[] {
+    const now = this.#unread;
+    this.#unread = [];
+    this.#read.push(...now);
+    return now;
+  }
+
+  /** Takes back a message that was not read, or that is kept as next. Says whether there was one. */
+  take(number: number): boolean {
+    const others = (list: SentMessage[]): SentMessage[] =>
+      list.filter((message) => message.number !== number);
+    const before = this.#unread.length + this.#next.length;
+    // One the model has read already cannot be kept as next again.
+    this.#read = others(this.#read);
+    this.#unread = others(this.#unread);
+    this.#next = others(this.#next);
+    return this.#unread.length + this.#next.length < before;
+  }
+
+  /** Keeps a message that was read as next. Says whether it is there now. */
+  keep(number: number): boolean {
+    if (this.#next.some((message) => message.number === number)) {
+      return true;
+    }
+    const message = this.#read.find((read) => read.number === number);
+    if (message === undefined) {
+      return false;
+    }
+    this.#next.push(message);
+    return true;
+  }
+
+  /** Takes a message out of what is next. Says whether it was there. */
+  drop(number: number): boolean {
+    const before = this.#next.length;
+    this.#next = this.#next.filter((message) => message.number !== number);
+    return this.#next.length < before;
+  }
+}
+
+/** The name of the tool that keeps a message for later. */
+export const DO_NEXT = 'do_next';
+
+/**
+ * The tool by which the model says that a message sent while it worked is a
+ * job of its own, for after this one.
+ */
+export function doNextTool(
+  sent: SentMessages,
+  told: (number: number, state: 'next' | 'dropped') => Promise<void>,
+): Tool {
+  return {
+    definition: {
+      name: DO_NEXT,
+      description:
+        'Keeps a message the person sent while you worked as the next task. Use it when the message asks for a separate job that is to wait until this one is done, such as "after this, update the README". The job then starts by itself with their exact words, so do not start on it now: say in a few words that you will do it next, and go on. Anything that changes, corrects or stops what you are doing, and any question, you act on at once, without this tool. With drop you take a message out again, when the person no longer wants it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'integer', description: 'The number of the message.' },
+          drop: { type: 'boolean', description: 'True to take it out again.' },
+        },
+        required: ['message'],
+        additionalProperties: false,
+      },
+    },
+    changes: false,
+    check: ({ message, drop }) =>
+      typeof message !== 'number' || !Number.isSafeInteger(message)
+        ? 'message must be the number of a message'
+        : drop !== undefined && typeof drop !== 'boolean'
+          ? 'drop must be true or false'
+          : undefined,
+    run: async (input) => {
+      const number = input.message as number;
+      const drop = input.drop === true;
+      if (!(drop ? sent.drop(number) : sent.keep(number))) {
+        return {
+          content: drop
+            ? `Message ${String(number)} is not kept as a next task.`
+            : `There is no message ${String(number)} that was sent during this task.`,
+          failed: true,
+        };
+      }
+      await told(number, drop ? 'dropped' : 'next');
+      return {
+        content: drop
+          ? `Message ${String(number)} is no longer a next task.`
+          : `Message ${String(number)} starts by itself as its own task once this one is done.`,
+      };
+    },
+  };
+}

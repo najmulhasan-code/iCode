@@ -73,6 +73,8 @@ export interface ChatsOpenParams {
 /** A part of a past reply, in the order it came. */
 export type PastPart =
   | { readonly kind: 'text'; readonly text: string }
+  /** What the person sent while the reply was written, where the model read it. */
+  | { readonly kind: 'sent'; readonly text: string }
   | {
       readonly kind: 'tool';
       /** Numbered from 0 within the turn, in the order the tools were asked for. */
@@ -186,7 +188,7 @@ function isPastPart(value: unknown): value is PastPart {
   if (!isRecord(value)) {
     return false;
   }
-  if (value.kind === 'text') {
+  if (value.kind === 'text' || value.kind === 'sent') {
     return typeof value.text === 'string';
   }
   return (

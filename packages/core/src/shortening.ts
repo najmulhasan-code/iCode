@@ -131,10 +131,12 @@ function entriesOf(messages: readonly ChatMessage[]): Entry[] {
         return [{ from: 'assistant', text: part.text }];
       }
       // What the person wrote is the last text of their message; before it stand notes of iCode.
+      // What they sent while the model worked says so itself.
       const theirs =
-        part.note !== true &&
-        place === message.parts.length - 1 &&
-        !part.text.startsWith(LEAD_START);
+        part.sent !== undefined ||
+        (part.note !== true &&
+          place === message.parts.length - 1 &&
+          !part.text.startsWith(LEAD_START));
       return part.text.startsWith(RULES_MARK) && !theirs
         ? []
         : [{ from: theirs ? 'person' : 'iCode', text: part.text }];

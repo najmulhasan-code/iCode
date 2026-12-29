@@ -320,7 +320,12 @@ export function rulesTold(conversation: Conversation): string | undefined {
     // A note is a text of its own that ends with an empty line, and the
     // person's words come last. Results of tools are no text of this kind.
     for (const part of message.parts.slice(0, -1)) {
-      if (part.kind === 'text' && part.note !== true && part.text.endsWith('\n\n')) {
+      if (
+        part.kind === 'text' &&
+        part.note !== true &&
+        part.sent === undefined &&
+        part.text.endsWith('\n\n')
+      ) {
         last = bodyOf(part.text.slice(0, -2)) ?? last;
       }
     }
@@ -424,7 +429,7 @@ function nestedNotesOf(messages: readonly ChatMessage[], pending: readonly strin
     // person: never the person's words, which come last.
     const last = message.parts.at(-1);
     for (const part of message.parts) {
-      if (part.kind !== 'text') {
+      if (part.kind !== 'text' || part.sent !== undefined) {
         continue;
       }
       if (part.note === true) {

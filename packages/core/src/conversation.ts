@@ -57,7 +57,7 @@ function sentMessages(
 /**
  * What the person wrote in the messages of a conversation, in order. Their
  * own messages: the last text of one that is no note of iCode's own, as
- * `userMessage` puts it. And what they answered when they were asked about a
+ * `userMessage` puts it, and what they sent while the model worked. And what they answered when they were asked about a
  * tool request, unless it was a yes: that was for this one request alone,
  * and could pass for a yes to the next.
  */
@@ -72,9 +72,12 @@ export function personsWords(messages: readonly ChatMessage[]): readonly Persons
         : [],
     );
     const last = message.parts.at(-1);
-    return last?.kind === 'text' && last.note !== true
-      ? [...answers, { text: last.text }]
-      : answers;
+    const wrote = message.parts.flatMap((part) =>
+      part.kind === 'text' && (part.sent !== undefined || (part === last && part.note !== true))
+        ? [{ text: part.text }]
+        : [],
+    );
+    return [...answers, ...wrote];
   });
 }
 

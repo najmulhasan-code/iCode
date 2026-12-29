@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
+  realpath,
   readFile,
   readdir,
   rename,
@@ -41,7 +42,8 @@ afterEach(async () => {
 });
 
 async function project(files: Readonly<Record<string, string>>, maxBytes?: number) {
-  const root = await mkdtemp(join(tmpdir(), 'icode-undo-'));
+  // By its real name, as the workspace gives it: the folder for temporary files can be a link.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'icode-undo-')));
   folders.push(root);
   await mkdir(join(root, 'src'));
   for (const [name, content] of Object.entries(files)) {

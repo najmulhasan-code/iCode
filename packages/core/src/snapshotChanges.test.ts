@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -15,7 +23,8 @@ import { WriteRecord } from './writeRecord.js';
 
 // The real tools and the real git program work here, on folders of the test.
 
-const base = mkdtempSync(join(tmpdir(), 'icode-turn-'));
+// By its real name, as the workspace gives it: the folder for temporary files can be a link.
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'icode-turn-')));
 // Snapshots in a folder of their own: tidying looks at the folder above them.
 afterAll(() => {
   rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

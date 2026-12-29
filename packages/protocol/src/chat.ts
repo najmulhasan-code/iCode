@@ -9,6 +9,31 @@ export const CONVERSATION_CREATE_METHOD = 'conversation/create';
  */
 export const CHAT_SEND_METHOD = 'chat/send';
 
+/**
+ * Request: one more message into a conversation whose reply is still being
+ * written. The model reads it between two steps, after the tools that run
+ * have ended. The core answers with the number of the message. When no
+ * reply is being written it fails with `NotWorking`, and the message is to
+ * be sent with `chat/send`.
+ */
+export const CHAT_ADD_METHOD = 'chat/add';
+
+/**
+ * Request: take back a message that was not read yet, or that is kept as
+ * next. The answer says whether it was still there to take. A client that
+ * starts a message kept as next takes it back first.
+ */
+export const CHAT_TAKE_METHOD = 'chat/take';
+
+/**
+ * Notification from the core: what became of a message sent with
+ * `chat/add`. Told before the end of the turn. A message of which nothing
+ * was told when the turn ends was not read: the client has its words, and
+ * starts the next turn with them. When the turn was stopped or failed, the
+ * core keeps nothing as next either.
+ */
+export const CHAT_ADDED_METHOD = 'chat/added';
+
 /** Notification from the core: the next piece of the reply to a chat request. */
 export const CHAT_DELTA_METHOD = 'chat/delta';
 
@@ -106,6 +131,71 @@ export interface ChatSendParams {
    * Left out, or any other value, the request is made as without a choice.
    */
   readonly effort?: 'medium' | 'high';
+}
+
+export interface ChatAddParams {
+  readonly conversationId: string;
+  /** The message from the user. It must contain more than white space. */
+  readonly text: string;
+}
+
+export interface ChatAddResult {
+  /** The number of the message, counted from one in its conversation. */
+  readonly message: number;
+}
+
+export interface ChatTakeParams {
+  readonly conversationId: string;
+  readonly message: number;
+}
+
+export interface ChatTakeResult {
+  readonly taken: boolean;
+}
+
+/**
+ * - `read`: the model was given it, and has begun to answer.
+ * - `next`: the model keeps it as a job of its own, for after this turn.
+ * - `dropped`: it is no longer kept as next.
+ */
+export const ADDED_STATES = ['read', 'next', 'dropped'] as const;
+export type AddedState = (typeof ADDED_STATES)[number];
+
+export interface ChatAddedParams {
+  readonly requestId: RequestId;
+  readonly message: number;
+  readonly state: AddedState;
+}
+
+function isMessageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+export function isChatAddParams(value: unknown): value is ChatAddParams {
+  return isChatSendParams(value);
+}
+
+export function isChatAddResult(value: unknown): value is ChatAddResult {
+  return isRecord(value) && isMessageNumber(value.message);
+}
+
+export function isChatTakeParams(value: unknown): value is ChatTakeParams {
+  return (
+    isRecord(value) && typeof value.conversationId === 'string' && isMessageNumber(value.message)
+  );
+}
+
+export function isChatTakeResult(value: unknown): value is ChatTakeResult {
+  return isRecord(value) && typeof value.taken === 'boolean';
+}
+
+export function isChatAddedParams(value: unknown): value is ChatAddedParams {
+  return (
+    isRecord(value) &&
+    (typeof value.requestId === 'string' || typeof value.requestId === 'number') &&
+    isMessageNumber(value.message) &&
+    ADDED_STATES.includes(value.state as AddedState)
+  );
 }
 
 /**
@@ -1255,6 +1345,8 @@ export const CoreErrorCode = {
    * in words for the person.
    */
   FileNotKept: -32015,
+  /** A message was added to a conversation in which no reply is being written. */
+  NotWorking: -32016,
 } as const;
 
 /**

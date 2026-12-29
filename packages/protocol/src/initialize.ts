@@ -81,6 +81,12 @@ export interface InitializeParams {
    * it the model is offered no tool that runs a command.
    */
   readonly commands?: boolean;
+  /**
+   * Whether this client sends messages while a reply is written (`chat/add`)
+   * and starts what the model keeps as next. Without it the model is
+   * offered no tool that keeps a message for later.
+   */
+  readonly adds?: boolean;
 }
 
 export interface InitializeResult {
@@ -113,7 +119,8 @@ export function isInitializeParams(value: unknown): value is InitializeParams {
     (params.storage === undefined || isStorageConfig(params.storage)) &&
     (params.workspace === undefined || isWorkspaceConfig(params.workspace)) &&
     (params.approvals === undefined || typeof params.approvals === 'boolean') &&
-    (params.commands === undefined || typeof params.commands === 'boolean')
+    (params.commands === undefined || typeof params.commands === 'boolean') &&
+    (params.adds === undefined || typeof params.adds === 'boolean')
   );
 }
 
