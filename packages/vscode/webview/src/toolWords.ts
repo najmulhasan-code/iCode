@@ -1,36 +1,46 @@
 import type { ToolNote } from '../../src/panelProtocol';
 
-// The words and the icon of one tool request in a reply. A request is said
-// as what iCode is doing while it runs, and as what it did once it ended.
+// The few words the page itself says of a tool request: the verb at the top
+// of its box, what it works on, and how many it got. All of them come from
+// what the engine told of the request, never from what the work is about.
 //
 // The name of a tool is whatever a model wrote. It is looked up in maps,
 // which hold only what was put into them: a name such as "constructor"
 // finds nothing there, as it would in an object.
 
-/** For each tool: doing it, having done it, not having done it, and being about to do it. */
-const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
-  ['read_file', ['Reading', 'Read', 'Could not read', 'About to read']],
-  ['search_text', ['Searching for', 'Searched for', 'Could not search for', 'About to search for']],
-  ['list_files', ['Listing files', 'Listed files', 'Could not list files', 'About to list files']],
-  ['edit_file', ['Editing', 'Edited', 'Did not edit', 'About to edit']],
-  ['create_file', ['Creating', 'Created', 'Did not create', 'About to create']],
-  ['run_command', ['Running', 'Ran', 'Did not run', 'About to run']],
-  [
-    'undo_changes',
-    // The words of the engine after it say what was done: listed, put back or shown.
-    ['Looking at earlier changes', 'Earlier changes', 'Earlier changes', 'About to look back'],
-  ],
-  // No tool of the model: iCode does it when the chat has grown long.
-  [
-    'shorten_chat',
-    [
-      'Summarizing the chat to make room',
-      'Summarized the chat to make room',
-      'Could not summarize the chat',
-      'About to summarize the chat',
-    ],
-  ],
+/** For each tool: doing it, having done it, and the plain word for it. */
+const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
+  ['read_file', ['Reading', 'Read', 'read']],
+  ['search_text', ['Searching for', 'Searched for', 'search for']],
+  ['list_files', ['Searching for', 'Searched for', 'search for']],
+  ['edit_file', ['Editing', 'Edited', 'edit']],
+  ['create_file', ['Writing', 'Wrote', 'write']],
+  ['run_command', ['Running', 'Ran', 'run']],
+  ['command_output', ['Checking on', 'Checked on', 'check on']],
+  ['stop_command', ['Stopping', 'Stopped', 'stop']],
 ]);
+
+/** A list of all files has no pattern to search for. */
+const LISTING = ['Listing', 'Listed', 'list'] as const;
+
+const LOOKS: ReadonlySet<string> = new Set([
+  'read_file',
+  'search_text',
+  'list_files',
+  'command_output',
+]);
+
+const FILES: ReadonlySet<string> = new Set(['edit_file', 'create_file']);
+
+/** Whether a request only looks at something: it changes nothing and runs nothing. */
+export function isLook(note: ToolNote): boolean {
+  return LOOKS.has(note.name);
+}
+
+/** Whether a request writes to one file. */
+export function isFileStep(note: ToolNote): boolean {
+  return FILES.has(note.name);
+}
 
 /**
  * How a command that ran is said to have ended when it failed, by the
@@ -39,24 +49,14 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string, string]> = ne
  */
 const RAN = /^(exit code|ended|stopped)/;
 
-/** One of the editor's own icons for each tool. */
-const ICONS: ReadonlyMap<string, string> = new Map([
-  ['read_file', 'file'],
-  ['search_text', 'search'],
-  ['list_files', 'list-tree'],
-  ['edit_file', 'edit'],
-  ['create_file', 'new-file'],
-  ['run_command', 'terminal'],
-  ['undo_changes', 'discard'],
-  ['shorten_chat', 'fold'],
-]);
-
-/** What a request that was never run, or not to its end, is said to be. */
-const NOT_DONE: ReadonlyMap<string, string> = new Map([
-  ['refused', 'not run'],
-  ['cancelled', 'not run, the reply was stopped first'],
-  ['interrupted', 'stopped while it ran'],
-]);
+/** Whether a command that failed ran at all. */
+export function commandRan(note: ToolNote): boolean {
+  return (
+    note.state === 'succeeded' ||
+    note.state === 'interrupted' ||
+    (note.state === 'failed' && RAN.test(note.summary ?? ''))
+  );
+}
 
 /**
  * What a command wrote, as plain text: the marks a program writes for a
@@ -69,84 +69,197 @@ export function plainOutput(output: string): string {
   return output.replace(marks, '').replace(/\r\n/g, '\n');
 }
 
-export interface ToolLine {
-  readonly icon: string;
-  /** What is or was done, with what it works on. */
-  readonly label: string;
-  /** How it went, when there is something to say. */
-  readonly detail?: string;
-  /** Whether it is running now. */
-  readonly running: boolean;
+/**
+ * What a request works on, as a person would say it: the place of a search
+ * is left out when it is the whole folder, and a pattern that every file
+ * matches is said in words.
+ */
+export function aboutOf(note: ToolNote): string {
+  const target = note.target ?? '';
+  if (note.name !== 'search_text' && note.name !== 'list_files') {
+    return target;
+  }
+  const about = target.replace(/ in \.$/, '');
+  if (note.name === 'search_text' || (about === '' && note.draft !== undefined)) {
+    // What the model has not written yet is not known: it could still name a pattern.
+    return about;
+  }
+  const every = about.replace(/^(\*\*\/)?\*(?= in |$)/, 'all files');
+  return every === '' ? 'all files' : every.startsWith('in ') ? `all files ${every}` : every;
+}
+
+/** The last name of a path. */
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).findLast((name) => name !== '') ?? path;
+}
+
+/** The last name of a path with the folder it is in: enough to know a file by. */
+export function shortPath(path: string): string {
+  return path
+    .split(/[\\/]/)
+    .filter((name) => name !== '')
+    .slice(-2)
+    .join('/');
 }
 
 /**
- * The line that stands for a tool request. `live` says that the reply is
- * still being written: a request without an end is then running. In a reply
- * that has ended, such a request was stopped with the reply.
+ * How a request stands. `soon`: it is written whole and has not begun.
+ * `not`: it was never done, because the person or the engine said no.
  */
-export function toolLine(note: ToolNote, live: boolean): ToolLine {
-  const known = VERBS.get(note.name);
-  const [doing, done, failed, soon] = known ?? ['Running', 'Ran', 'Could not run', 'About to run'];
-  // A tool without words of its own is named as it is.
-  const about = (known === undefined ? [note.name, note.target ?? ''] : [note.target ?? ''])
-    .join(' ')
-    .trim();
-  const say = (verb: string): string => (about === '' ? verb : `${verb} ${about}`);
-  const icon = ICONS.get(note.name) ?? 'tools';
-  if (note.state === undefined && live && note.command?.waiting === true) {
-    // Nothing runs while the person is asked.
-    return {
-      icon,
-      label: note.name === 'undo_changes' ? 'Wants to put files back' : 'Wants to run a command',
-      running: false,
-    };
-  }
-  if (
-    note.state === undefined &&
-    live &&
-    (note.command?.reading ?? note.change?.reading) === true
-  ) {
-    // Not said to run: that depends on what the person's words are read as.
-    return { icon, label: 'Reading your answer', running: true };
-  }
-  if (note.state === undefined && live && note.draft === 'written') {
-    // The model wrote the request whole, and it has not begun: others run first.
-    return { icon, label: say(soon), running: false };
-  }
-  if (note.state === undefined && live && note.lines !== undefined) {
-    // The model still writes the request: how far the content of the file is.
-    return {
-      icon,
-      label: say(note.name === 'create_file' ? 'Writing' : doing),
-      detail: note.lines === 1 ? '1 line' : `${String(note.lines)} lines`,
-      running: true,
-    };
-  }
+export type StepState =
+  'going' | 'soon' | 'asked' | 'reading' | 'done' | 'failed' | 'not' | 'stopped';
+
+/** Where a request stands, from what was told of it. `live`: its reply is still being written. */
+export function stateOf(note: ToolNote, live: boolean): StepState {
   if (note.state === undefined) {
-    return live
-      ? { icon, label: say(doing), running: true }
-      : { icon, label: say(doing), detail: 'stopped', running: false };
+    return openStateOf(note, live);
   }
-  if (note.state === 'succeeded') {
-    return {
-      icon,
-      label: say(done),
-      ...(note.summary === undefined ? {} : { detail: note.summary }),
-      running: false,
-    };
+  switch (note.state) {
+    case 'succeeded':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'interrupted':
+      // Nobody stopped it when another reason is given: its time was over.
+      return note.summary === undefined || note.summary === 'stopped' ? 'stopped' : 'failed';
+    case 'refused':
+    case 'cancelled':
+      return 'not';
   }
-  // A refusal that came with a reason, as for a change to a file, is said with it.
-  const detail =
-    note.state === 'failed' || (note.state === 'refused' && note.summary !== undefined)
-      ? note.summary
-      : NOT_DONE.get(note.state);
-  const ran =
-    note.name === 'run_command' &&
-    (note.state === 'interrupted' || (note.state === 'failed' && RAN.test(note.summary ?? '')));
-  return {
-    icon: 'error',
-    label: say(ran ? done : failed),
-    ...(detail === undefined ? {} : { detail }),
-    running: false,
-  };
+}
+
+/** Where a request stands that has no end yet. */
+function openStateOf(note: ToolNote, live: boolean): StepState {
+  if (!live) {
+    // Its end was never told: the reply ended first.
+    return 'stopped';
+  }
+  if ((note.command?.reading ?? note.change?.reading) === true) {
+    return 'reading';
+  }
+  if (note.command?.waiting === true || note.change?.waiting === true) {
+    return 'asked';
+  }
+  return note.draft === 'written' ? 'soon' : 'going';
+}
+
+/** What a request to go back to earlier changes did or would do. Its words are whole without a target. */
+function undoWords(note: ToolNote, state: StepState): string {
+  switch (state) {
+    case 'done':
+      return putBack(note) ? (note.summary ?? '') : 'Looked at earlier changes';
+    case 'failed':
+      return 'Could not put files back';
+    case 'not':
+      return 'Did not put files back';
+    case 'stopped':
+      return 'Stopped looking at earlier changes';
+    case 'asked':
+    case 'reading':
+      return 'Wants to put files back';
+    case 'soon':
+      return 'About to look at earlier changes';
+    case 'going':
+      return 'Looking at earlier changes';
+  }
+}
+
+/**
+ * What was done to keep a long chat going. It is no tool of the model: iCode
+ * does it by itself, so it is never asked about.
+ */
+function shortenWords(state: StepState): string {
+  switch (state) {
+    case 'done':
+      return 'Summarized the chat to make room';
+    case 'failed':
+    case 'not':
+      return 'Could not summarize the chat';
+    case 'stopped':
+      return 'Stopped summarizing the chat';
+    default:
+      return 'Summarizing the chat to make room';
+  }
+}
+
+/** Whether a request to go back to earlier changes put files back, and did not only list them. */
+export function putBack(note: ToolNote): boolean {
+  return note.name === 'undo_changes' && (note.summary ?? '').endsWith(' put back');
+}
+
+/** The verb of a request as it stands. */
+export function verbOf(note: ToolNote, state: StepState): string {
+  if (note.name === 'undo_changes') {
+    return undoWords(note, state);
+  }
+  if (note.name === 'shorten_chat') {
+    return shortenWords(state);
+  }
+  const listing = note.name === 'list_files' && aboutOf(note).startsWith('all files');
+  const [now, done, plain] = listing
+    ? LISTING
+    : (VERBS.get(note.name) ?? (['Using', 'Used', 'use'] as const));
+  switch (state) {
+    case 'going':
+      return now;
+    case 'done':
+      return done;
+    case 'failed':
+      return `Could not ${plain}`;
+    case 'not':
+      return `Did not ${plain}`;
+    case 'stopped':
+      return `Stopped ${now.toLowerCase()}`;
+    case 'asked':
+    case 'reading':
+      // Nothing is done while the person is asked, or while their answer is read.
+      return `Wants to ${plain}`;
+    case 'soon':
+      return `About to ${plain}`;
+  }
+}
+
+/** How many a search or a list got, in the words of the engine made short. */
+export function countOf(note: ToolNote): string | undefined {
+  const summary = note.summary ?? '';
+  if (note.state !== 'succeeded') {
+    return undefined;
+  }
+  if (note.name === 'search_text') {
+    const [, count] = /^(\d+\+?) lines?\b/.exec(summary) ?? [];
+    return count === undefined ? 'no matches' : `${count} ${count === '1' ? 'match' : 'matches'}`;
+  }
+  if (note.name === 'list_files') {
+    return /^\d/.test(summary) ? summary : 'no matches';
+  }
+  return undefined;
+}
+
+/** How much of a file was read: all its lines, or the first and the last of them. */
+export function readCount(note: ToolNote): string {
+  const [, from, to, all] = /^lines (\d+) to (\d+) of (\d+)$/.exec(note.summary ?? '') ?? [];
+  if (from === undefined || all === undefined) {
+    return note.state === 'succeeded' ? (note.summary ?? '') : '';
+  }
+  return from === '1' && to === all
+    ? all === '1'
+      ? '1 line'
+      : `${all} lines`
+    : `lines ${from} to ${to ?? ''}`;
+}
+
+/** How the engine says a command in the background ended, as the end of a line. */
+export function endedWords(summary: string): string {
+  return summary.replace(/^was /, '').replace(/\. Exit code/, ', exit code');
+}
+
+/** How many files a request put back, from the words of the engine. */
+export function putBackCount(note: ToolNote): number {
+  const [, count = '0'] = /^(\d+) files? put back$/.exec(note.summary ?? '') ?? [];
+  return Number(count);
+}
+
+/** Whether what ended in the background ended well: only an exit code of 0 says so. */
+export function endedWell(ended: string): boolean {
+  return /\bexit code 0$/.test(ended);
 }

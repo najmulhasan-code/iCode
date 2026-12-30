@@ -40,6 +40,7 @@ import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
+import { namedFile } from './namedFile';
 
 /** Where the model and effort choices the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
@@ -316,6 +317,18 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       // The controller passes only links that are full https or mailto addresses.
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
+      },
+      openNamed: (name) => {
+        const folders = (vscode.workspace.workspaceFolders ?? [])
+          .filter((folder) => folder.uri.scheme === 'file')
+          .map((folder) => folder.uri.fsPath);
+        const file = namedFile(name, folders);
+        if (file === undefined) {
+          return;
+        }
+        void vscode.window.showTextDocument(vscode.Uri.file(file)).then(undefined, () => {
+          void vscode.window.showInformationMessage(`iCode could not open ${name}.`);
+        });
       },
       // A rules file the engine named, in a folder of the workspace.
       openFile: (root, path) => {

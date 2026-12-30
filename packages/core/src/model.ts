@@ -217,7 +217,7 @@ export type ModelEvent =
   /**
    * The input of a request has grown, where the provider sends it piece by
    * piece: what can be told of it so far, for the person, and never the
-   * input itself. Between the start and the end of its request, a few
+   * whole input. Between the start and the end of its request, a few
    * times a second at most.
    */
   | {
@@ -229,6 +229,8 @@ export type ModelEvent =
       readonly target?: string;
       /** How many lines of a file's content the model has written so far. */
       readonly lines?: number;
+      /** The last few of those lines, for the person to see. Never of a file that usually holds secrets. */
+      readonly tail?: string;
     }
   | {
       readonly type: 'tool';

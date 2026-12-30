@@ -199,6 +199,32 @@ export function holdsSecrets(name: string): boolean {
   return !NOT_SECRET.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
 }
 
+/**
+ * Whether a path, as a model wrote it, names a file that usually holds
+ * secrets. Only the names are looked at, and with doubt it does: what
+ * Windows drops from the end of a name is dropped here too, and a path that
+ * goes back up can come to a file whose name is not in it.
+ */
+export function namesSecrets(path: string): boolean {
+  const parts = path.split(/[\\/]/);
+  if (parts.some((part) => /^\s*\.\.[. ]*$/.test(part))) {
+    return true;
+  }
+  const names = parts
+    .map((name) =>
+      name
+        .replace(/(?!^):.*$/, '')
+        .replace(/[. ]+$/, '')
+        .trimStart()
+        .toLowerCase(),
+    )
+    .filter((name) => name !== '');
+  return (
+    names.some((name) => name === '.git' || SECRET_FOLDERS.has(name)) ||
+    holdsSecrets(names.at(-1) ?? '')
+  );
+}
+
 /** Why the names of a path keep it from tools, or nothing. The names are from a folder of the workspace. */
 function keptFrom(names: readonly string[], access: Access): string | undefined {
   const lower = names.map((name) => name.toLowerCase());

@@ -86,6 +86,33 @@ describe('the parts of a reply', () => {
     expect(withTool(asked, { ...make, step: 'writing', lines: 41 })).toBe(asked);
   });
 
+  it('hold the last lines of a file being written, by their numbers, until its change is known', () => {
+    const make = { call: 0, name: 'create_file', target: 'game.js' } as const;
+    let parts = withTool([], { ...make, step: 'writing', lines: 41, tail: 'let a;\nlet b;' });
+    expect(parts).toMatchObject([{ tail: { from: 40, text: 'let a;\nlet b;' } }]);
+    // Neither the end of the writing nor the start takes them away: the file is not seen elsewhere yet.
+    parts = withTool(parts, { call: 0, name: 'create_file', step: 'writing', written: true });
+    parts = withTool(parts, { ...make, step: 'start' });
+    expect(parts).toMatchObject([{ tail: { from: 40 } }]);
+    const change = {
+      kind: 'create' as const,
+      root: '/work',
+      path: 'game.js',
+      line: 1,
+      before: [],
+      removed: [],
+      added: ['let a;', 'let b;'],
+      after: [],
+      undoable: true,
+      guarded: false,
+    };
+    const about = { call: 0, name: 'create_file', waiting: false, must: false } as const;
+    expect(withTool(parts, { ...about, step: 'change', change })[0]).not.toHaveProperty('tail');
+    expect(withTool(parts, { ...about, step: 'end', state: 'failed' })[0]).not.toHaveProperty(
+      'tail',
+    );
+  });
+
   it('hold a request the model wrote whole as written, until it is looked at or run', () => {
     const make = { call: 0, name: 'create_file' } as const;
     const writing = withTool([], { ...make, step: 'writing', target: 'game.js', lines: 40 });
@@ -125,6 +152,14 @@ describe('the parts of a reply', () => {
     // Parts without such a request are given as they are.
     const whole = withTool([], { ...read, step: 'start' });
     expect(withoutDrafts(whole)).toBe(whole);
+  });
+
+  it('name what a request works on in full once it starts, whatever was told while it was written', () => {
+    const run = { call: 0, name: 'run_command' } as const;
+    const written = withTool([], { ...run, step: 'writing', target: 'npm te' });
+    expect(withTool(written, { ...run, step: 'start', target: 'npm test' })).toEqual([
+      { kind: 'tool', ...run, target: 'npm test' },
+    ]);
   });
 
   it('take a request once: a second start and an end after the end change nothing', () => {

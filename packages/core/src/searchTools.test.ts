@@ -168,6 +168,27 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
     );
   });
 
+  it('tells the person in how many files the lines are, and which they are', async () => {
+    const { find } = await project({ 'a.txt': 'needle\nneedle\n', 'b.txt': 'needle\n' });
+
+    const { summary, output } = await find({ pattern: 'needle' });
+
+    expect(summary).toBe('3 lines in 2 files');
+    expect(sorted(output ?? '')).toEqual(['a.txt:1:needle', 'a.txt:2:needle', 'b.txt:1:needle']);
+  });
+
+  it('counts only what matches when the lines around are given as well', async () => {
+    const { find } = await project({ 'a-3-b.txt': 'http://h:80:x\nneedle\nhttp://h:80:y\n' });
+
+    const found = await find({ pattern: 'needle', context_lines: 1 });
+
+    expect(found).toStrictEqual({
+      content: './a-3-b.txt-1-http://h:80:x\n./a-3-b.txt:2:needle\n./a-3-b.txt-3-http://h:80:y',
+      summary: '1 line',
+      output: 'a-3-b.txt:2:needle',
+    });
+  });
+
   it('says that nothing matches, which is an answer and no failure', async () => {
     const { find } = await project(FILES);
 
@@ -348,13 +369,17 @@ describe.skipIf(program === undefined)('list_files', { timeout: 30_000 }, () => 
         { path: join(second.root, 'lib') },
         signal,
       ),
-    ).toStrictEqual({ content: 'lib/z.ts', summary: '1 file' });
+    ).toStrictEqual({ content: 'lib/z.ts', summary: '1 file', output: 'lib/z.ts' });
     expect(
       await searchTextTool(workspace, program ?? 'rg').run(
         { pattern: 'alpha', path: second.root },
         signal,
       ),
-    ).toStrictEqual({ content: './lib/z.ts:1:const alpha = 9;', summary: '1 line' });
+    ).toStrictEqual({
+      content: './lib/z.ts:1:const alpha = 9;',
+      summary: '1 line',
+      output: 'lib/z.ts:1:const alpha = 9;',
+    });
   });
 
   it('narrows by a pattern and by a folder', async () => {

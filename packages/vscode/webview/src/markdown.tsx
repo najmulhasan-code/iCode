@@ -103,6 +103,9 @@ export interface MarkdownProps {
   readonly text: string;
   readonly streaming: boolean;
   readonly onOpenLink: (url: string) => void;
+  /** The files that a name in the text can stand for, a line for each. */
+  readonly files?: string;
+  readonly onOpenFile?: (path: string) => void;
   /** Copies text, and resolves with whether it reached the clipboard. */
   readonly onCopy: (text: string) => Promise<boolean>;
 }
@@ -121,9 +124,24 @@ export function textOf(node: ReactNode): string {
   return '';
 }
 
+/** The file that a name in the text stands for, when it is one that was worked on. */
+export function fileNamed(name: string, files: string): string | undefined {
+  const paths = files === '' ? [] : files.split('\n');
+  const found = paths.filter((path) => path === name || path.endsWith(`/${name}`));
+  // A name that several files have says of none that it is meant.
+  return paths.includes(name) ? name : found.length === 1 ? found[0] : undefined;
+}
+
 const DefaultCode = defaultComponents.code;
 
-export function Markdown({ text, streaming, onOpenLink, onCopy }: MarkdownProps): ReactNode {
+export function Markdown({
+  text,
+  streaming,
+  onOpenLink,
+  onCopy,
+  files = '',
+  onOpenFile,
+}: MarkdownProps): ReactNode {
   const components: Components = {
     // Nothing the model wrote is spread onto the control: only the checked address.
     a: ({ href, children }) => {
@@ -155,7 +173,23 @@ export function Markdown({ text, streaming, onOpenLink, onCopy }: MarkdownProps)
     },
     // Code inside a sentence stays plain inline code. Streamdown sends it to the
     // block renderer below unless it has its own component.
-    inlineCode: ({ children }) => <code className="icode-inline-code">{children}</code>,
+    inlineCode: ({ children }) => {
+      const file = onOpenFile === undefined ? undefined : fileNamed(textOf(children), files);
+      return file === undefined ? (
+        <code className="icode-inline-code">{children}</code>
+      ) : (
+        <button
+          type="button"
+          className="file-link"
+          title={file}
+          onClick={() => {
+            onOpenFile?.(file);
+          }}
+        >
+          <code className="icode-inline-code">{children}</code>
+        </button>
+      );
+    },
     // Streamdown's code block, with iCode's copy button on top of it.
     code: (props) => {
       return (

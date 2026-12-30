@@ -500,6 +500,21 @@ describe('the bounds of a turn', () => {
     expect(sendable(outcome.messages)).toBeUndefined();
   });
 
+  it('tells with the end of a tool what it got, for the person to read', async () => {
+    const search = tool('search_text', {
+      run: () => Promise.resolve({ content: 'all of it', summary: '1 line', output: 'a.ts:1:x' }),
+    });
+
+    const { events } = await turn(
+      [{ steps: [{ tool: 'search_text' }] }, { steps: [{ text: 'Found.' }] }],
+      [search],
+    );
+
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'tool-ended', summary: '1 line', output: 'a.ts:1:x' }),
+    );
+  });
+
   it('stops a tool that takes longer than it may, and says that what it did is not known', async () => {
     const slow = tool('run_command', {
       changes: true,
@@ -507,12 +522,16 @@ describe('the bounds of a turn', () => {
       run: () => new Promise(() => undefined),
     });
 
-    const { outcome } = await turn(
+    const { outcome, events } = await turn(
       [{ steps: [{ tool: 'run_command' }] }, { steps: [{ text: 'It hung.' }] }],
       [slow],
     );
 
     expect(states(outcome.invocations)).toEqual(['run_command interrupted']);
+    // Nobody stopped it, so the person is told why it ended.
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'tool-ended', summary: 'took too long' }),
+    );
     expect(resultsOf(outcome.messages[1])[0]?.content).toContain('took longer than it may');
     expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
   });

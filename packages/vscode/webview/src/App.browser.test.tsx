@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { App, LIVE_LINES, TEXT_PAUSE_MS } from './App';
+import { App, SAY_STEP_AFTER_MS } from './App';
+import { QUIET_AFTER_MS } from './boxes';
+import { CLOCK_AFTER_MS, TEXT_PAUSE_MS } from './conversation';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
@@ -144,11 +146,9 @@ describe('the Escape key', () => {
   it('stops the reply wherever the focus is', async () => {
     const { ask, store, cancels } = await open();
     const id = await ask('hello');
-    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading.' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 2_000 });
-    store.receive({ type: 'text', id, text: 'So far.' });
-    await focus(page.getByRole('button', { name: 'Thought for 2s' }));
+    const read = { type: 'tool', id, call: 0, name: 'read_file', target: 'a.ts' } as const;
+    store.receive({ ...read, step: 'start' });
+    await focus(page.getByRole('button', { name: 'a.ts' }));
     await userEvent.keyboard('{Escape}');
 
     expect(cancels()).toHaveLength(1);
@@ -201,220 +201,610 @@ describe('the Escape key', () => {
   });
 });
 
-describe('a stretch of work', () => {
-  it('shows each step on its own line as it happens, from the moment the model begins it', async () => {
+/** The text of each element, from top to bottom. */
+const textsOf = (selector: string): string[] =>
+  [...document.querySelectorAll(selector)].map((one) => one.textContent);
+
+/** The heads of the boxes, from top to bottom. */
+const heads = (): string[] => textsOf('.box-head');
+
+/** What the status says. It is for the eye: a screen reader is told by a part of its own. */
+const status = (): string => textsOf('.status-words')[0] ?? '';
+
+/** The lines of code in sight, without their signs. */
+const codeLines = (): string[] => {
+  const view = document.querySelector('.code');
+  const box = view?.getBoundingClientRect();
+  return [...(view?.querySelectorAll('.code-line') ?? [])]
+    .filter((row) => {
+      const at = row.getBoundingClientRect();
+      const middle = (at.top + at.bottom) / 2;
+      return box !== undefined && middle > box.top && middle < box.bottom;
+    })
+    .map((row) => row.textContent.replace(/^(\+|\u2212| ) /, '').trim());
+};
+
+/** A conversation as a saved chat gives it. */
+const show = (store: ChatStore, entries: readonly object[], key = 9): void => {
+  store.receive({ type: 'show', seq: key, key, entries, draft: '', carry: false });
+};
+const step = (call: number, name: string, target: string, more: object = {}) => ({
+  kind: 'tool',
+  call,
+  name,
+  target,
+  state: 'succeeded',
+  ...more,
+});
+const edit = (path: string, removed: readonly string[], added: readonly string[]) => ({
+  waiting: false,
+  change: {
+    kind: 'edit',
+    root: '/work',
+    path,
+    line: 1,
+    before: [],
+    removed,
+    added,
+    after: [],
+    undoable: true,
+    guarded: false,
+  },
+});
+
+describe('what only looks', () => {
+  it('has a box while it goes on, and then one quiet line that keeps its names', async () => {
     const { ask, store } = await open();
-    const id = await ask('Build the game');
-    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
-    // The model has begun the request, and nothing of its input is known yet.
-    store.receive({ ...make, step: 'writing' });
-    const step = page.getByRole('log').getByRole('paragraph');
-    await expect.poll(() => step.element().textContent).toBe('Creating');
+    const id = await ask('Look around');
+    const read = (call: number, path: string): void => {
+      const one = { type: 'tool', id, call, name: 'read_file' } as const;
+      store.receive({ ...one, step: 'start', target: path });
+      store.receive({ ...one, step: 'end', state: 'succeeded', summary: 'lines 1 to 9 of 9' });
+    };
+    read(0, 'web/src/a.ts');
+    read(1, 'web/lib/b.ts');
+    await expect.poll(heads).toEqual(['Read 2 files']);
+    expect(textsOf('.box-row')).toEqual(['web/src/a.ts9 lines', 'web/lib/b.ts9 lines']);
+    const box = document.querySelector('.box');
+    expect(box?.classList.contains('quiet')).toBe(false);
 
-    // While the model writes the file, the line says how far it is.
-    store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 240 });
-    await expect.element(step).toHaveTextContent('Writing scooter.js, 240 lines');
-    store.receive({ ...make, step: 'writing', target: 'scooter.js', lines: 813 });
-    await expect.element(step).toHaveTextContent('Writing scooter.js, 813 lines');
-
-    // Written whole, the request runs, and then it is done: the line stays.
-    store.receive({ ...make, step: 'start', target: 'scooter.js' });
-    await expect.poll(() => step.element().textContent).toBe('Creating scooter.js');
-    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
-    await expect.element(step).toHaveTextContent('Created scooter.js, 813 lines');
-
-    // The next step takes its own line under it.
-    store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
-    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
-    await expect.element(page.getByText('Editing', { exact: true })).toBeVisible();
-    // The row above the steps does not say a second time what a step says.
     await expect
-      .element(page.getByRole('button', { name: 'Working, 1 step done' }))
-      .toHaveAttribute('aria-expanded', 'true');
+      .poll(heads, { timeout: QUIET_AFTER_MS + 2000 })
+      .toEqual(['Read src/a.ts, lib/b.ts']);
+    expect(box?.classList.contains('quiet')).toBe(true);
+    // What was in the box can be reached no longer, also with the keyboard.
+    expect(box?.querySelector('.roll')?.hasAttribute('inert')).toBe(true);
   });
 
-  it('keeps the steps that are done readable while a question waits', async () => {
+  it('says how many a search found, and shows five files before the rest is asked for', async () => {
     const { ask, store } = await open();
-    const id = await ask('Build the game and test it');
-    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
-    store.receive({ ...make, step: 'start', target: 'scooter.js' });
-    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '813 lines' });
+    const id = await ask('Search');
+    const search = { type: 'tool', id, call: 0, name: 'search_text' } as const;
+    store.receive({ ...search, step: 'start', target: 'total in .' });
+    await expect.poll(status).toBe('Searching for total');
+    const output = Array.from({ length: 7 }, (_, at) => `f${String(at)}.ts:1:total`).join('\n');
+    store.receive({
+      ...search,
+      step: 'end',
+      state: 'succeeded',
+      summary: '7 lines in 7 files',
+      output,
+    });
+    await expect.poll(heads).toEqual(['Searched for total7 matches']);
+    expect(textsOf('.box-row')).toHaveLength(5);
+    await page.getByRole('button', { name: '2 more' }).click();
+    await expect.poll(() => textsOf('.box-row').length).toBe(7);
+  });
+
+  it('is quiet from the start in a chat opened again', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: '', stopReason: 'end', parts: [step(0, 'read_file', 'a/b/c.ts')] },
+    ]);
+    await expect.poll(heads).toEqual(['Read b/c.ts']);
+  });
+
+  it('opens a file by its name, with the pointer and with the keyboard', async () => {
+    const { store, posted } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: 'See `c.ts` and `other.ts`.',
+        stopReason: 'end',
+        parts: [
+          step(0, 'read_file', 'a/b/c.ts'),
+          { kind: 'text', text: 'See `c.ts` and `other.ts`.' },
+        ],
+      },
+    ]);
+    const before = posted.length;
+    await focus(page.getByRole('button', { name: 'b/c.ts' }));
+    await userEvent.keyboard('{Enter}');
+    // The words of the reply too, but only for a file it worked on.
+    await page.getByRole('button', { name: 'c.ts', exact: true }).click();
+    await page.getByText('other.ts', { exact: true }).click();
+    expect(sent(posted, before)).toEqual([
+      { type: 'openFile', path: 'a/b/c.ts' },
+      { type: 'openFile', path: 'a/b/c.ts' },
+    ]);
+  });
+});
+
+describe('the box of a file', () => {
+  it('shows its newest 11 lines while it is written, and its last 5 once it is done', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Build the game');
+    const make = { type: 'tool', id, call: 0, name: 'create_file', target: 'src/game.js' } as const;
+    const lines = Array.from({ length: 40 }, (_, at) => `let v${String(at + 1)};`);
+    const write = (count: number): void => {
+      store.receive({
+        ...make,
+        step: 'writing',
+        lines: count,
+        tail: lines.slice(Math.max(0, count - 24), count).join('\n'),
+      });
+    };
+    write(2);
+    await expect.poll(heads).toEqual(['Writing game.js2 lines']);
+    await expect.poll(status).toBe('Writing game.js');
+    write(32);
+    await expect.poll(codeLines).toEqual(lines.slice(21, 32));
+    const box = document.querySelector('.box');
+
+    const { change } = edit('src/game.js', [], lines);
+    store.receive({
+      ...make,
+      step: 'change',
+      waiting: false,
+      change: { ...change, kind: 'create' },
+    });
+    store.receive({ ...make, step: 'end', state: 'succeeded', summary: '40 lines' });
+    await expect.poll(heads).toEqual(['Wrote game.js40 lines']);
+    await expect.poll(codeLines).toEqual(lines.slice(35));
+    expect(document.querySelector('.box')).toBe(box);
+
+    // All of it can be seen in its place.
+    await page.getByRole('button', { name: '40 lines' }).click();
+    await expect.poll(() => document.querySelectorAll('.code-line').length).toBe(40);
+  });
+
+  it('shows what goes and what comes with a sign, and not only a colour', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [step(0, 'edit_file', 'a.ts', { change: edit('a.ts', ['one'], ['two']) })],
+      },
+    ]);
+    await expect.poll(() => textsOf('.code-line')).toEqual(['\u2212 one', '+ two']);
+  });
+
+  it('counts the lines that changed, and not those around them', async () => {
+    const { store } = await open();
+    const { change, ...more } = edit('a.ts', ['one'], ['two']);
+    const around = { ...change, before: ['a', 'b', 'c'], after: ['d', 'e', 'f'] };
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [step(0, 'edit_file', 'a.ts', { change: { ...more, change: around } })],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['Edited a.ts+1 \u22121']);
+  });
+
+  it('says why a file was not made, and never shows its lines as if they were there', async () => {
+    const { store } = await open();
+    const make = { change: edit('a.ts', [], ['let a;']) };
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          step(0, 'edit_file', 'a.ts', { ...make, state: 'failed', summary: 'the file is gone' }),
+          step(1, 'edit_file', 'b.ts', { ...make, state: 'refused' }),
+        ],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['Could not edit a.ts+1', 'Did not edit b.ts+1']);
+    await expect.element(page.getByText('the file is gone')).toBeVisible();
+    expect(document.querySelectorAll('.code-line')).toHaveLength(0);
+    // What was refused can still be read, once it is asked for.
+    await page.getByRole('button', { name: '+1' }).nth(1).click();
+    await expect.poll(() => textsOf('.code-line')).toEqual(['+ let a;']);
+  });
+
+  it('is shared by more than three files changed in a row, each with its lines', async () => {
+    const { store } = await open();
+    const parts = ['a', 'b', 'c', 'd'].map((name, call) =>
+      step(call, 'edit_file', `${name}.ts`, { change: edit(`${name}.ts`, ['1'], ['2', '3']) }),
+    );
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: '', stopReason: 'end', parts },
+    ]);
+    await expect.poll(heads).toEqual(['Edited 4 files+8 \u22124']);
+    expect(textsOf('.box-row')[0]).toBe('a.ts+2 \u22121');
+  });
+});
+
+describe('the box of a command', () => {
+  const run = (call: number, target: string, more: object) =>
+    step(call, 'run_command', target, more);
+  const lines = (count: number): string =>
+    Array.from({ length: count }, (_, at) => `line ${String(at + 1)}`).join('\n');
+
+  it('shows the last lines while it runs, one once it passed, and the failure of one that failed', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Test');
+    const output = page.getByRole('group', { name: 'Output of the command' });
+    const said = () => output.elements().map((one) => one.textContent);
+    const start = (call: number): void => {
+      const one = { type: 'tool', id, call, name: 'run_command' } as const;
+      store.receive({ ...one, step: 'start', target: 'npm test' });
+      store.receive({ ...one, step: 'output', output: lines(20) });
+    };
+    const end = (call: number, code: number): void => {
+      store.receive({
+        type: 'tool',
+        id,
+        call,
+        name: 'run_command',
+        step: 'end',
+        state: code === 0 ? 'succeeded' : 'failed',
+        summary: `exit code ${String(code)}`,
+        output: lines(20),
+      });
+    };
+    const tail = lines(20).split('\n').slice(12).join('');
+    start(0);
+    await expect.poll(said).toEqual([tail]);
+    // Nothing says that it went well before it did.
+    expect(document.querySelector('.line .line-command')).toBeNull();
+    await expect.poll(status).toBe('Running npm test');
+
+    end(0, 0);
+    await expect.poll(said).toEqual(['line 20']);
+    expect(document.querySelector('.line .line-command')).not.toBeNull();
+
+    start(1);
+    end(1, 1);
+    await expect.poll(said).toEqual(['line 20', `12 lines above${tail}`]);
+    await expect.element(page.getByText('failed, exit code 1')).toBeVisible();
+    expect(document.querySelector('.line .line-bad')).not.toBeNull();
+    await page.getByRole('button', { name: '12 lines above' }).click();
+    await expect.poll(said).toEqual(['line 20', lines(20).replaceAll('\n', '')]);
+  });
+
+  it('decides by how it ended, never by words in what it wrote', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [run(0, 'npm test', { summary: 'exit code 0', output: 'FAIL: 0 errors' })],
+      },
+    ]);
+    await expect.element(page.getByText('FAIL: 0 errors')).toBeVisible();
+    expect(document.querySelector('.line .line-bad, .output .bad')).toBeNull();
+  });
+
+  it('says of one that goes on in the background, or never ran, that it did', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          run(0, 'npm run dev', { summary: 'runs in the background as command 1' }),
+          run(1, 'nosuch', { state: 'failed', summary: 'not started' }),
+          run(2, 'rm x', { state: 'refused' }),
+          run(3, 'sleep 9', { state: 'interrupted', output: 'zzz' }),
+          run(4, 'sleep 9', { state: 'interrupted', summary: 'stopped' }),
+          run(5, 'sleep 9', { state: 'interrupted', summary: 'took too long' }),
+        ],
+      },
+    ]);
+    await expect
+      .poll(() => textsOf('.stand'))
+      .toEqual([
+        'started in the background',
+        'not run: not started',
+        'not run',
+        'stopped',
+        'stopped',
+        'failed, took too long',
+      ]);
+    expect(document.querySelector('.line .line-command')).toBeNull();
+  });
+
+  it('never shows the last lines of a command as all of them when its end was not told', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'cancelled',
+        parts: [{ kind: 'tool', call: 0, name: 'run_command', target: 'npm test', output: 'last' }],
+      },
+    ]);
+    await expect.poll(() => textsOf('.stand')).toEqual(['stopped']);
+    expect(page.getByText('last', { exact: true }).elements()).toHaveLength(0);
+  });
+});
+
+describe('the box of any other tool', () => {
+  it('says of a command that was over already how it ended, and not that it was stopped', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          step(0, 'stop_command', 'command 1', { summary: 'ended. Exit code 1' }),
+          step(1, 'stop_command', 'command 2', { summary: 'was stopped' }),
+        ],
+      },
+    ]);
+    await expect
+      .poll(heads)
+      .toEqual(['Checked on command 1ended, exit code 1', 'Stopped command 2']);
+  });
+
+  it('names the files that were put back only when all of them were', async () => {
+    const { store } = await open();
+    const command = { command: 'Put back:\na.ts\nb.ts', waiting: false, always: false };
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [
+          step(0, 'undo_changes', 'reply 1', { command, summary: '2 files put back' }),
+          step(1, 'undo_changes', 'reply 1', { command, summary: '1 file put back' }),
+        ],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['2 files put back ', '1 file put back ']);
+    expect(textsOf('.box-row')).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('names the tool, what went in and what came out', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: [step(0, 'constructor', 'one', { output: '{"ok":true}' })],
+      },
+    ]);
+    await expect.poll(heads).toEqual(['Used constructor']);
+    expect(textsOf('.in-out dd')).toEqual(['one', '{"ok":true}']);
+  });
+});
+
+describe('a finished task', () => {
+  const reply = (text: string, parts: readonly object[], more: object = {}) => ({
+    kind: 'reply',
+    text,
+    stopReason: 'end',
+    parts: [...parts, { kind: 'text', text }],
+    ...more,
+  });
+  const work = [
+    { kind: 'text', text: 'I look first.' },
+    step(0, 'read_file', 'a.ts'),
+    step(1, 'run_command', 'npm test', { state: 'failed', summary: 'exit code 1' }),
+    step(2, 'run_command', 'npm test', { summary: 'exit code 0' }),
+  ];
+  const stripe = () => page.getByRole('button', { name: 'The work of this reply' });
+  const colors = (): string[] =>
+    [...document.querySelectorAll('.stripe > span')].map((one) => one.className);
+
+  it('stays open until the next begins, then keeps its last words and a stripe of its work', async () => {
+    const { store, ask } = await open();
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
+    await expect.element(page.getByText('I look first.')).toBeVisible();
+    expect(stripe().elements()).toHaveLength(0);
+
+    await ask('second');
+    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    expect(colors()).toEqual(['line-talk', 'line-look', 'line-bad', 'line-command']);
+    await expect.element(page.getByText('It works now.')).toBeVisible();
+    // Its work leaves the page, so that a long chat stays light.
+    await expect.poll(() => document.querySelector('.task .box')).toBeNull();
+  });
+
+  it('opens on a click on its reply and with the keyboard, and what the person reads stays in place', async () => {
+    const { store } = await open();
+    const many = Array.from({ length: 12 }, (_, at) => [
+      { kind: 'user', text: `message ${String(at)}` },
+      reply(`Answer ${String(at)}.`, work),
+    ]).flat();
+    show(store, many);
+    const answer = page.getByText('Answer 5.', { exact: true });
+    await expect.element(answer).toBeInTheDocument();
+    answer.element().scrollIntoView({ block: 'center' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const top = (): number => answer.element().getBoundingClientRect().top;
+    const before = top();
+    (answer.element() as HTMLElement).click();
+    const shut = stripe().nth(5);
+    await expect.element(shut).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(page.getByText('I look first.').first()).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(Math.abs(top() - before)).toBeLessThan(2);
+
+    await focus(shut);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(shut).toHaveAttribute('aria-expanded', 'false');
+    expect(Math.abs(top() - before)).toBeLessThan(2);
+  });
+
+  it('still says why it was cut short or failed, quietly, and never as the model', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'a' },
+      reply('Half of', [], { stopReason: 'max_tokens' }),
+      { kind: 'user', text: 'b' },
+      { kind: 'error', text: 'The key was refused.' },
+      { kind: 'user', text: 'c' },
+      reply('Whole.', []),
+    ]);
+    await expect
+      .poll(() => textsOf('.notice'))
+      .toEqual(['This reply reached its length limit.', 'The key was refused.']);
+    expect(colors()).toEqual(['line-talk', 'line-bad']);
+  });
+
+  it('has the day above the first of each day, where the time is known', async () => {
+    const { store } = await open();
+    const now = Date.now();
+    show(store, [
+      { kind: 'user', text: 'a', at: now - 24 * 60 * 60 * 1000 },
+      reply('One.', []),
+      { kind: 'user', text: 'b', at: now },
+      reply('Two.', []),
+      { kind: 'user', text: 'c' },
+    ]);
+    await expect.poll(() => textsOf('.day')).toEqual(['Yesterday', 'Today']);
+  });
+});
+
+describe('a message of the person', () => {
+  it('shows eight lines when it is very long, and all of it once asked', async () => {
+    const { store } = await open();
+    const text = Array.from({ length: 30 }, (_, at) => `line ${String(at)}`).join('\n');
+    show(store, [{ kind: 'user', text }]);
+    const words = () => document.querySelector('.bubble-words')?.clientHeight ?? 0;
+    const more = page.getByRole('button', { name: 'more' });
+    await expect.element(more).toBeVisible();
+    expect(words()).toBe(8 * 22);
+    await more.click();
+    await expect.poll(words).toBe(30 * 22);
+  });
+});
+
+describe('the conversation', () => {
+  it('fits a panel 280 pixels wide, and keeps the name of a long path in sight', async () => {
+    const { store } = await open();
+    const folder = 'packages/a-very-long-name-of-a-folder/with/more/folders/in/it';
+    show(store, [
+      { kind: 'user', text: 'x'.repeat(200) },
+      {
+        kind: 'reply',
+        text: 'y'.repeat(200),
+        stopReason: 'end',
+        parts: [
+          ...['a', 'b', 'c', 'd'].map((name, call) =>
+            step(call, 'edit_file', `${folder}/${name}.ts`, {
+              change: edit('x', [], ['z'.repeat(300)]),
+            }),
+          ),
+          step(4, 'run_command', `node ${'x'.repeat(120)}`, { summary: 'exit code 0' }),
+          step(5, 'edit_file', `${folder}/e.ts`, { change: edit('x', [], ['z'.repeat(300)]) }),
+          { kind: 'text', text: 'y'.repeat(200) },
+        ],
+      },
+    ]);
+    await expect.poll(() => heads().length).toBe(2);
+    const log = page.getByRole('log').element() as HTMLElement;
+    log.closest<HTMLElement>('[style*="320"]')?.style.setProperty('width', '280px');
+    await expect.poll(() => log.offsetWidth).toBe(280);
+    expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+    const name = document.querySelector('.box-row .path-name');
+    expect(name?.textContent).toBe('a.ts');
+    expect(name?.getBoundingClientRect().right).toBeLessThan(260);
+  });
+});
+
+describe('the end of the conversation', () => {
+  it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
+    const { ask, store, box } = await open();
+    const more = (id: number): void => {
+      store.receive({ type: 'text', id, text: `${'Word '.repeat(300)}\n\n` });
+    };
+    let id = await ask('first');
+    const log = page.getByRole('log').element();
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    more(id);
+    more(id);
+    await expect.poll(() => log.scrollHeight - log.clientHeight).toBeGreaterThan(200);
+    await expect.poll(below).toBeLessThan(2);
+
+    // A small move up is enough, and what comes next does not take them back.
+    log.scrollTop -= 12;
+    const at = log.scrollTop;
+    await expect.poll(below).toBeGreaterThan(5);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    more(id);
+    await expect.poll(below).toBeGreaterThan(100);
+    expect(log.scrollTop).toBe(at);
+
+    // Back at the end, it is followed again.
+    log.scrollTop = log.scrollHeight;
+    await expect.poll(below).toBeLessThan(2);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    more(id);
+    await expect.poll(below).toBeLessThan(2);
+
+    log.scrollTop = 0;
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(box).toBeVisible();
+    id = await ask('second');
+    more(id);
+    await expect.poll(below).toBeLessThan(2);
+  });
+});
+
+describe('the step at work, for a screen reader', () => {
+  it('is said once it has gone on for a moment, and a short one is not', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Test');
+    const told = page.getByRole('status').first();
+    const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
+    store.receive({ ...read, step: 'start', target: 'a.ts' });
+    await expect.poll(() => told.element().textContent).toBe('');
+    store.receive({ ...read, step: 'end', state: 'succeeded' });
     store.receive({
       type: 'tool',
       id,
       call: 1,
-      step: 'command',
+      step: 'start',
       name: 'run_command',
-      command: 'npm test',
-      question: 'Shall I run the tests?',
-      waiting: true,
-      always: false,
+      target: 'npm test',
     });
 
-    // The question shows in words, and what was done before it keeps its line.
-    await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Created scooter.js, 813 lines')).toBeVisible();
-    // The row does not take the words of the question.
+    const said = new Set<string>();
     await expect
-      .element(page.getByRole('button', { name: 'Waiting for your answer, 1 step done' }))
-      .toHaveAttribute('aria-expanded', 'true');
-  });
-
-  it('stays folded or open as the person left it, whatever happens next', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Build the game');
-    const make = { type: 'tool', id, call: 0, name: 'create_file' } as const;
-    store.receive({ ...make, step: 'start', target: 'scooter.js' });
-    store.receive({ ...make, step: 'end', state: 'succeeded' });
-    const row = page.getByRole('button', { name: /1 step done$/ });
-    await row.click();
-    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
-
-    store.receive({ type: 'tool', id, call: 1, step: 'writing', name: 'edit_file' });
-    await expect
-      .element(page.getByRole('button', { name: 'Editing, 1 step done' }))
-      .toHaveAttribute('aria-expanded', 'false');
-    await expect.element(page.getByText('Created scooter.js')).not.toBeInTheDocument();
-  });
-
-  it('is one folded row that fits the width of the conversation, however much it did', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Look around');
-    const names = ['read_file', 'run_command', 'search_text', 'list_files', 'fetch_page'];
-    names.forEach((name, call) => {
-      store.receive({
-        type: 'tool',
-        id,
-        call,
-        step: 'start',
-        name,
-        target: `a-very-long-name-${String(call)}.ts`,
-      });
-      store.receive({
-        type: 'tool',
-        id,
-        call,
-        step: 'end',
-        name,
-        state: call === 4 ? 'failed' : 'succeeded',
-      });
-    });
-    // Text after the work folds its stretch into one row.
-    store.receive({ type: 'text', id, text: 'Done looking.' });
-
-    const row = page.getByRole('button', { name: /^Read a-very-long-name-0\.ts, searched once/ });
-    await expect.element(row).toHaveAttribute('aria-expanded', 'false');
-    const log = page.getByRole('log').element();
-    expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
-  });
-});
-
-describe('a command that runs', () => {
-  it('shows the last lines it wrote under its line while it runs, and only its line once it ended', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Test');
-    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
-    store.receive({ ...run, step: 'start', target: 'npm test' });
-    const lines = Array.from({ length: 8 }, (_, at) => `line ${String(at + 1)}`);
-    store.receive({ ...run, step: 'output', output: `${lines.join('\n')}\n` });
-
-    const live = page.getByLabelText('What the command writes');
-    await expect.element(live).toBeVisible();
-    // Only the last few lines, under the line of the command, which shows while it runs.
-    expect(live.element().textContent).toBe(lines.slice(-LIVE_LINES).join('\n'));
-    await expect.element(page.getByText('Running npm test', { exact: true })).toBeVisible();
-    // Folded, the row says what runs, and the lines show under the row.
-    const row = page.getByRole('button', { expanded: true }).first();
-    await row.click();
-    await expect
-      .element(page.getByRole('button', { name: 'Running npm test' }))
-      .toHaveAttribute('aria-expanded', 'false');
-    await expect.element(live).toBeVisible();
-
-    store.receive({ ...run, step: 'output', output: 'line 9\n' });
-    await expect.element(live).toHaveTextContent('line 9');
-
-    store.receive({
-      ...run,
-      step: 'end',
-      state: 'succeeded',
-      summary: 'exit code 0',
-      output: 'all\n',
-    });
-    await expect.element(live).not.toBeInTheDocument();
-  });
-});
-
-describe('what a command wrote so far', () => {
-  it('shows a line drawn again as it was drawn last', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Install');
-    const run = { type: 'tool', id, call: 0, name: 'run_command' } as const;
-    store.receive({ ...run, step: 'start', target: 'npm install' });
-    store.receive({ ...run, step: 'output', output: 'fetching\n10%\r50%\r90%' });
-
-    const live = page.getByLabelText('What the command writes');
-    await expect.element(live).toBeVisible();
-    expect(live.element().textContent).toBe('fetching\n90%');
-  });
-
-  it('is never shown as all a command wrote when its request ended without telling its end', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Test');
-    store.receive({
-      type: 'end',
-      id,
-      stopReason: 'error',
-      parts: [
-        {
-          kind: 'tool',
-          call: 0,
-          name: 'run_command',
-          target: 'npm test',
-          output: 'the last lines',
+      .poll(
+        () => {
+          said.add(told.element().textContent);
+          return told.element().textContent;
         },
-      ],
-    });
-    const step = page.getByRole('button', { name: /npm test/ }).first();
-    if (step.elements().length > 0) {
-      await step.click();
-    }
-    expect(page.getByLabelText('Output of the command').elements()).toHaveLength(0);
-  });
-});
-
-describe('a failed step at the end of a reply', () => {
-  it('opens by itself once, and stays closed after the person closed it and folded its stretch', async () => {
-    const { ask, store } = await open();
-    const id = await ask('Test');
-    store.receive({
-      type: 'end',
-      id,
-      stopReason: 'end',
-      parts: [
-        {
-          kind: 'tool',
-          call: 0,
-          name: 'run_command',
-          target: 'npm test',
-          state: 'failed',
-          summary: 'exit code 1',
-          command: { command: 'npm test', waiting: false, always: false },
-          output: 'FAIL shapes.test.js',
-        },
-        { kind: 'text', text: 'The tests fail.' },
-      ],
-    });
-    const row = page.getByRole('button', { name: '1 step failed' });
-    const step = page.getByRole('button', { name: /^Ran npm test/ });
-    await expect.element(page.getByText('FAIL shapes.test.js')).toBeVisible();
-
-    await step.click();
-    await row.click();
-    await row.click();
-
-    await expect.element(step).toHaveAttribute('aria-expanded', 'false');
-    expect(page.getByText('FAIL shapes.test.js').elements()).toHaveLength(0);
+        { timeout: SAY_STEP_AFTER_MS + 2000 },
+      )
+      .toBe('Running npm test');
+    expect(said).toEqual(new Set(['', 'Running npm test']));
   });
 });
 
@@ -442,35 +832,43 @@ describe('the Stop button', () => {
     }
   });
 
-  it('moves only the words of the running step while iCode works, and nothing once it ends', async () => {
+  it('moves only the dot while iCode works, and nothing once it ends', async () => {
     const { ask, store } = await open();
     const moving = () =>
-      document.getAnimations().map((motion) => (motion as CSSAnimation).animationName);
+      document
+        .getAnimations()
+        .filter((motion) => motion instanceof CSSAnimation)
+        .map((motion) => motion.animationName);
     const id = await ask('hello');
-    await expect.poll(() => document.querySelector('.shimmer')).not.toBeNull();
-    // No line along the message box and no turning mark: one fade, where the person reads.
-    expect(document.querySelector('.work-line')).toBeNull();
-    expect(new Set(moving())).toEqual(new Set(['shimmer-fade']));
+    await expect.poll(moving).toContain('beat');
+    await expect.poll(() => new Set(moving())).toEqual(new Set(['beat']));
 
     store.receive({ type: 'end', id, stopReason: 'end' });
     await expect.poll(moving).toEqual([]);
   });
 
-  it('shows again that it works when its text stands still while the reply goes on', async () => {
+  it('is under a status that says when the text stands still while the reply goes on', async () => {
     const { ask, store } = await open();
     const id = await ask('hello');
+    await expect.poll(status).toBe('Reading your message');
     store.receive({ type: 'text', id, text: 'Let me check the tests.' });
-    await expect.element(page.getByText('Let me check the tests.')).toBeVisible();
-    // While text arrives, the text is the sign of work.
-    expect(document.querySelector('.shimmer')).toBeNull();
-
-    await expect
-      .poll(() => document.querySelector('.shimmer'), { timeout: TEXT_PAUSE_MS + 2000 })
-      .not.toBeNull();
+    await expect.poll(status).toBe('Typing');
+    await expect.poll(status, { timeout: TEXT_PAUSE_MS + 2000 }).toBe('Thinking');
+    store.receive({ type: 'text', id, text: ' They pass.' });
+    await expect.poll(status).toBe('Typing');
 
     store.receive({ type: 'end', id, stopReason: 'end' });
-    await expect.poll(() => document.querySelector('.shimmer')).toBeNull();
+    await expect.poll(status).toBe('');
   });
+
+  it('is under a status with a clock once one thing has taken a while', async () => {
+    const { ask } = await open();
+    await ask('hello');
+    await expect.poll(status).toBe('Reading your message');
+    await expect
+      .poll(status, { timeout: CLOCK_AFTER_MS + 3000 })
+      .toMatch(/^Reading your message, 1\ds$/);
+  }, 20_000);
 
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {
     const { ask, box, store, sends, cancels } = await open();
@@ -487,7 +885,7 @@ describe('the Stop button', () => {
     await expect.element(box).toHaveFocus();
 
     store.receive({ type: 'end', id, stopReason: 'cancelled' });
-    await expect.element(page.getByText('Stopped.')).toBeVisible();
+    await expect.poll(status).toBe('Stopped');
     await expect.element(box).toHaveFocus();
     await expect.element(box).toHaveValue('a follow-up, not ready yet');
   });
@@ -506,7 +904,7 @@ describe('the Stop button', () => {
     await focus(page.getByRole('button', { name: 'Stop' }));
     await userEvent.keyboard('{Enter>8/}');
 
-    await expect.element(page.getByText('Stopped.')).toBeVisible();
+    await expect.poll(status).toBe('Stopped');
     expect(cancels()).toHaveLength(1);
     expect(sends()).toHaveLength(1);
     await expect.element(box).toHaveFocus();
@@ -578,51 +976,6 @@ describe('the context meter', () => {
 });
 
 describe('the cursor when a reply ends', () => {
-  it('stays on an opened line of thinking, which stays open', async () => {
-    const { ask, store } = await open();
-    const id = await ask('hello');
-    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading the parser.' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 9_000 });
-    store.receive({ type: 'text', id, text: 'The loop stops early.' });
-    const line = page.getByRole('button', { name: 'Thought for 9s' });
-    await focus(line);
-    await userEvent.keyboard('{Enter}');
-    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
-
-    store.receive({
-      type: 'end',
-      id,
-      stopReason: 'end',
-      elapsedMs: 14_000,
-      thinking: [{ summary: 'Reading the parser.', elapsedMs: 9_000 }],
-    });
-
-    await expect.element(page.getByText('Worked for 14s')).toBeVisible();
-    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
-    await expect.element(line).toHaveFocus();
-  });
-
-  it('stays on the opened line of thinking when another stretch ends and adds its time', async () => {
-    const { ask, store } = await open();
-    const id = await ask('hello');
-    store.receive({ type: 'thinking', id, block: 0, step: 'start' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'text', text: 'Reading the parser.' });
-    store.receive({ type: 'thinking', id, block: 0, step: 'end', elapsedMs: 4_000 });
-    const line = page.getByRole('button', { name: /^Thought for/ });
-    await focus(line);
-    await userEvent.keyboard('{Enter}');
-    await expect.element(page.getByText('Reading the parser.')).toBeVisible();
-
-    store.receive({ type: 'thinking', id, block: 1, step: 'start' });
-    store.receive({ type: 'thinking', id, block: 1, step: 'text', text: 'Checking the loop.' });
-    store.receive({ type: 'thinking', id, block: 1, step: 'end', elapsedMs: 3_000 });
-
-    await expect.element(line).toHaveTextContent('Thought for 7s');
-    await expect.element(line).toHaveFocus();
-    await expect.element(page.getByText(/Checking the loop\./)).toBeVisible();
-  });
-
   it('stays on a button of an earlier reply', async () => {
     const { ask, exchange, store } = await open();
     await exchange('first');
@@ -632,8 +985,23 @@ describe('the cursor when a reply ends', () => {
     store.receive({ type: 'text', id, text: 'Second reply.' });
     store.receive({ type: 'end', id, stopReason: 'end', elapsedMs: 3_000 });
 
-    await expect.element(page.getByText('Worked for 3s')).toBeVisible();
+    await expect.poll(status).toBe('');
     await expect.element(copy.first()).toHaveFocus();
+  });
+
+  it('finds the word that copies a reply, which shows only on hover and on focus', async () => {
+    const { exchange, posted } = await open();
+    await exchange('first');
+    const copy = page.getByRole('button', { name: 'Copy reply' });
+    const seen = (): string => getComputedStyle(copy.element()).opacity;
+    expect(seen()).toBe('0');
+    expect(getComputedStyle(copy.element(), '::after').content).toBe('"Copy"');
+    await focus(copy);
+    await expect.poll(seen).toBe('1');
+    await userEvent.keyboard('{Enter}');
+    expect(posted).toContainEqual(
+      expect.objectContaining({ type: 'copy', text: 'Reply to first.' }) as unknown,
+    );
   });
 
   it('comes back to the text box when nothing else holds it', async () => {
@@ -1751,7 +2119,7 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm test');
-    expect(document.querySelector('.command-words')).toBeNull();
+    expect(document.querySelector('.question')).toBeNull();
     await expect
       .element(page.getByRole('status').first())
       .toHaveTextContent('Waiting for your answer: npm test');
@@ -1763,14 +2131,15 @@ describe('a question about a command', () => {
     store.receive({ type: 'tool', id, ...allowable });
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
+    expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
+    expect(status()).toBe('Waiting for you');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
     // How to answer is not dictated.
     expect(document.body.textContent).not.toMatch(/type yes/i);
     // The only buttons while it waits are those of the page itself.
-    const question = document.querySelector('.command-question');
-    expect(question?.querySelectorAll('button')).toHaveLength(0);
+    expect(document.querySelectorAll('.box button')).toHaveLength(0);
     for (const name of ['Run', 'Always allow', "Don't run"]) {
       expect(page.getByRole('button', { name, exact: true }).elements()).toHaveLength(0);
     }
@@ -1791,6 +2160,7 @@ describe('a question about a command', () => {
     });
 
     await expect.element(page.getByRole('group', { name: 'Files' })).toBeVisible();
+    expect(heads()).toEqual(['Wants to put files back ']);
     // Each file stands on a line of its own.
     await expect.element(page.getByText('src/a.ts', { exact: true })).toBeVisible();
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(0);
@@ -1830,15 +2200,15 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
-    const asked = document.querySelector('.command-question');
-    const line = asked?.querySelector('.command-words');
+    const line = document.querySelector('.question');
     expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
-    expect(line?.querySelector('pre, code, strong')).toBeNull();
-    // The words come first, and the box of the page, with its icon, once under them.
-    expect(asked?.firstElementChild).toBe(line);
-    expect(asked?.querySelectorAll('.codicon-terminal')).toHaveLength(1);
-    // A block of code in the reply has no such icon and no such name.
-    expect(document.querySelectorAll('.icode-markdown .codicon-terminal')).toHaveLength(0);
+    expect(line?.querySelector('pre, code')).toBeNull();
+    // The words come first, and the box of the page under them, once. A block
+    // of code in the reply is no such box and has no such name.
+    expect(document.querySelectorAll('.box')).toHaveLength(1);
+    const [box] = document.querySelectorAll('.box');
+    const under = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
+    expect(under & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
   });
 
@@ -1852,11 +2222,68 @@ describe('a question about a command', () => {
     store.receive({ type: 'tool', id, ...answered });
 
     await expect.element(page.getByText('go for it', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Reading your answer', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('Running npm ci')).not.toBeInTheDocument();
-    // The answer was read as a yes: now it runs.
+    await expect.poll(status).toBe('Reading your answer');
+    // The answer was read as a yes: now it runs, in the same box.
+    const box = document.querySelector('.box');
     store.receive({ ...run, step: 'start', target: 'npm ci' });
-    await expect.element(page.getByText('Running npm ci', { exact: true })).toBeVisible();
+    await expect.poll(status).toBe('Running npm ci && npm test');
+    expect(document.querySelector('.box')).toBe(box);
+  });
+
+  it('has one box, in its place between the question and the answer, from the question to its end', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
+    store.receive({ ...read, step: 'start', target: 'a.ts' });
+    store.receive({ ...read, step: 'end', state: 'succeeded', summary: 'lines 1 to 2 of 2' });
+    await expect.poll(heads, { timeout: QUIET_AFTER_MS + 2000 }).toEqual(['Read a.ts']);
+    const asks = { ...allowable, type: 'tool', id, call: 1 } as const;
+    const order = (): string[] =>
+      [...document.querySelectorAll('.box-head, .question, .bubble, .terminal')]
+        .sort((one, other) => one.getBoundingClientRect().top - other.getBoundingClientRect().top)
+        .map((one) => one.textContent);
+    const all = (...more: string[]) => [
+      'Run the tests',
+      'Read a.ts',
+      'Shall I run the tests?',
+      '$npm ci && npm test',
+      ...more,
+    ];
+
+    store.receive(asks);
+    await expect.poll(order).toEqual(all());
+    store.receive({ ...asks, waiting: false, said: 'go', reading: true });
+    await expect.poll(order).toEqual(all('go'));
+    const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
+    store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
+    await expect.poll(status).toBe('Running npm ci && npm test');
+    expect(order()).toEqual(all('go'));
+    store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });
+    store.receive({ type: 'text', id, text: 'All pass.' });
+    await expect.element(page.getByText('All pass.')).toBeVisible();
+    // That it passed is said to who cannot see the colour of the line.
+    expect(order()).toEqual([
+      'Run the tests',
+      'Read a.ts',
+      'Shall I run the tests?',
+      '$npm ci && npm testpassed',
+      'go',
+    ]);
+  });
+
+  it('shows a long command whole in its box', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run it');
+    const long = `node -e "${'x'.repeat(80)}"\nnpm run clean`;
+    store.receive({ type: 'tool', id, ...allowable, command: long });
+
+    const whole = page.getByRole('group', { name: 'Command' });
+    await expect.element(whole).toBeVisible();
+    expect(whole.element().textContent).toBe(long.replace('\n', ''));
+    // Each line of it is a line, and nothing of it is out of sight.
+    expect(whole.element().children).toHaveLength(2);
+    expect(whole.element().scrollWidth).toBeLessThanOrEqual(whole.element().clientWidth);
+    expect(whole.element().scrollHeight).toBeLessThanOrEqual(whole.element().clientHeight);
   });
 
   it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
@@ -1875,16 +2302,16 @@ describe('a question about a command', () => {
   it('is said by the status line with its command, which does not say that iCode works again once it is answered', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
-    const status = page.getByRole('status').first();
-    await expect.element(status).toHaveTextContent('iCode is working');
+    const told = page.getByRole('status').first();
+    await expect.element(told).toHaveTextContent('iCode is working');
     store.receive({ type: 'tool', id, ...allowable });
-    await expect.element(status).toHaveTextContent('Shall I run the tests? npm ci && npm test');
+    await expect.element(told).toHaveTextContent('Shall I run the tests? npm ci && npm test');
     store.receive({ type: 'tool', id, ...allowable, question: 'OK if I test it?' });
-    await expect.element(status).toHaveTextContent('OK if I test it? npm ci && npm test');
+    await expect.element(told).toHaveTextContent('OK if I test it? npm ci && npm test');
 
     // The command was answered and now runs.
     store.receive({ type: 'tool', id, ...allowable, waiting: false });
-    await expect.poll(() => status.element().textContent).toBe('');
+    await expect.poll(() => told.element().textContent).toBe('');
   });
 
   it('says that a command keeps running after the reply', async () => {
@@ -1948,16 +2375,18 @@ describe('a question about a change', () => {
     const answered = { waiting: false, said: 'sure, do it', reading: true };
     store.receive({ type: 'tool', id, ...change, ...answered });
     await expect.element(page.getByText('sure, do it')).toBeVisible();
-    await expect.element(page.getByText('Reading your answer').first()).toBeVisible();
+    await expect.poll(status).toBe('Reading your answer');
   });
 
   it.each([
     [{}, []],
     [{ undoable: false }, ["iCode can't undo this change."]],
-    [{ guarded: true }, ['This file can make code run on your computer.']],
     [
-      { undoable: false, guarded: true, path: 'web/AGENTS.md' },
-      ["iCode can't undo this change.", 'Later chats in this folder follow what this file says.'],
+      { undoable: false, guarded: true },
+      [
+        "iCode can't undo this change.",
+        'This file can make code run on your computer or guide later chats.',
+      ],
     ],
   ])('says in plain lines what the person should know of it: %o', async (more, lines) => {
     const { ask, store } = await open();
@@ -1965,7 +2394,7 @@ describe('a question about a change', () => {
     const asked = { ...change, change: { ...change.change, ...more } };
     store.receive({ type: 'tool', id, ...asked });
 
-    const hints = page.getByText(/undo this change|make code run|Later chats/);
+    const hints = page.getByText(/undo this change|make code run/);
     await expect.element(page.getByRole('group', { name: /^Change to/ })).toBeVisible();
     expect(hints.elements().map((hint) => hint.textContent)).toEqual(lines);
     // Of a change that is decided, they say nothing.
@@ -1974,13 +2403,93 @@ describe('a question about a change', () => {
   });
 });
 
-describe('the changes of a reply', () => {
-  it('are one quiet line with the names, and nothing to press', async () => {
-    const { exchange } = await open();
-    const buttons = () => page.getByRole('button', { name: /Review|Discard|Undo/i }).elements();
-    await exchange('change it', { changes: { files: 5, named: ['src/a.ts', 'b.css'] } });
+describe('what a reply changed', () => {
+  const list = [
+    { path: 'src/a.ts', change: 'new', lines: { added: 2, removed: 0 } },
+    { path: 'src/b.ts', change: 'edited', lines: { added: 40, removed: 1 } },
+    { path: 'logo.png', change: 'deleted' },
+  ];
+  const rows = (): string[] => textsOf('.changed-row');
 
-    await expect.element(page.getByText('Changed src/a.ts, b.css and 3 more')).toBeVisible();
-    expect(buttons()).toHaveLength(0);
+  it('is named at once, and has its lines once the engine told them', async () => {
+    const { exchange, store } = await open();
+    await exchange('change it', { changes: { files: 5, named: ['src/a.ts', 'src/b.ts'], key: 3 } });
+    await expect.poll(rows).toEqual(['src/a.ts', 'src/b.ts', '3 more']);
+
+    const changes = { files: 5, named: ['src/a.ts'], key: 3, list, more: 2 };
+    store.receive({ type: 'changes', chat: 1, changes });
+    await expect
+      .poll(rows)
+      .toEqual(['src/a.tsnew, +2', 'src/b.ts+40 \u22121', 'logo.pngdeleted', '2 more']);
+    expect(page.getByRole('button', { name: /Review|Discard|Undo|Accept/i }).elements()).toEqual(
+      [],
+    );
+  });
+
+  it('opens a short change in the chat, and a long one or one without lines in the editor', async () => {
+    const { exchange, store, posted } = await open();
+    await exchange('change it', { changes: { files: 3, named: [], key: 3 } });
+    store.receive({
+      type: 'changes',
+      chat: 1,
+      changes: { files: 3, named: [], key: 3, list, more: 1 },
+    });
+    const row = (name: RegExp) => page.getByRole('button', { name });
+    await row(/b\.ts/).click();
+    await row(/logo\.png/).click();
+    await row(/^1 more/).click();
+    expect(posted.slice(-3)).toEqual([
+      { type: 'openChange', chat: 1, key: 3, file: 1 },
+      { type: 'openChange', chat: 1, key: 3, file: 2 },
+      { type: 'openChange', chat: 1, key: 3 },
+    ]);
+
+    await focus(row(/a\.ts/));
+    await userEvent.keyboard('{Enter}');
+    await expect.element(row(/a\.ts/)).toHaveAttribute('aria-expanded', 'true');
+    expect(posted.at(-1)).toEqual({ type: 'changeLines', chat: 1, key: 3, file: 0 });
+    const line = (kind: string, number: number, text: string) => ({ kind, number, text });
+    const lines = {
+      added: 2,
+      removed: 0,
+      parts: [[line('context', 1, 'one'), line('added', 2, 'two')], [line('added', 9, 'nine')]],
+    };
+    store.receive({ type: 'changeLines', chat: 1, key: 3, file: 0, lines });
+    await expect.poll(() => textsOf('.code-line')).toEqual(['  one', '+ two', '+ nine']);
+    expect(document.querySelectorAll('.code-part')).toHaveLength(2);
+  });
+
+  it('says when a line is too long to be shown, and opens the change in the editor', async () => {
+    const { exchange, store, posted } = await open();
+    await exchange('change it', { changes: { files: 1, named: [], key: 3 } });
+    const changes = { files: 1, named: [], key: 3, list: list.slice(0, 1) };
+    store.receive({ type: 'changes', chat: 1, changes });
+    await page.getByRole('button', { name: /a\.ts/ }).click();
+    const lines = { added: 2, removed: 0, parts: [], cut: true };
+    store.receive({ type: 'changeLines', chat: 1, key: 3, file: 0, lines });
+    await expect
+      .element(page.getByText(/^The changed lines are too long to show here\./))
+      .toBeVisible();
+    await page.getByRole('button', { name: 'Open in the editor' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'openChange', chat: 1, key: 3, file: 0 });
+  });
+
+  it('says why when the lines cannot be had', async () => {
+    const { exchange, store } = await open();
+    await exchange('change it', { changes: { files: 1, named: [], key: 3 } });
+    store.receive({
+      type: 'changes',
+      chat: 1,
+      changes: { files: 1, named: [], key: 3, list: list.slice(0, 1) },
+    });
+    await page.getByRole('button', { name: /a\.ts/ }).click();
+    store.receive({
+      type: 'changeLines',
+      chat: 1,
+      key: 3,
+      file: 0,
+      lines: { why: 'The copy is gone.' },
+    });
+    await expect.element(page.getByText('The copy is gone.')).toBeVisible();
   });
 });

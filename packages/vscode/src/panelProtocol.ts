@@ -133,8 +133,9 @@ export interface ToolNote {
   readonly state?: ToolState;
   readonly summary?: string;
   /**
-   * What a command wrote, when the request ran one. Before the request
-   * ended: the end of what the command wrote so far.
+   * What the request got: what a command wrote, the lines of a file that
+   * were read, or what a search found. Before the request ended: the end of
+   * what a command wrote so far.
    */
   readonly output?: string;
   /**
@@ -150,6 +151,12 @@ export interface ToolNote {
    * or run, or has ended.
    */
   readonly draft?: 'writing' | 'written';
+  /**
+   * The last lines of a file's content that the model wrote, with the number
+   * of the first of them in that content. They stay until the change the
+   * request makes is known, or the request has ended.
+   */
+  readonly tail?: { readonly from: number; readonly text: string };
   /** The change the request would make to a file, when it is one that changes a file. */
   readonly change?: ChangeNote;
   /** The command the request would run, when the person was asked about it. */
@@ -178,7 +185,8 @@ export type ToolStep =
     }
   /**
    * The model writes the request: that it began it, then what it will work
-   * on and how many lines of a file's content are written so far. With
+   * on, how many lines of a file's content are written so far, and the
+   * last few of them. With
    * `written`, the model wrote it whole, and it waits for its turn to run.
    */
   | {
@@ -187,6 +195,7 @@ export type ToolStep =
       readonly name: string;
       readonly target?: string;
       readonly lines?: number;
+      readonly tail?: string;
       readonly written?: true;
     }
   /**
@@ -601,6 +610,14 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     const told = {
       ...(step.target === undefined ? {} : { target: step.target }),
       ...(step.lines === undefined ? {} : { lines: step.lines }),
+      ...(step.tail === undefined || step.lines === undefined
+        ? {}
+        : {
+            tail: {
+              from: Math.max(1, step.lines - step.tail.split('\n').length + 1),
+              text: step.tail,
+            },
+          }),
       draft: step.written === true ? ('written' as const) : ('writing' as const),
     };
     if (known === undefined) {
@@ -628,8 +645,25 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     const written: ReplyPart = { ...known };
     delete (written as { lines?: number }).lines;
     delete (written as { draft?: string }).draft;
+    if (step.step === 'start' && step.target !== undefined) {
+      // What was told while it was written can be a part of what it works on.
+      delete (written as { target?: string }).target;
+    }
     return withTool(
       parts.map((part) => (part === known ? written : part)),
+      step,
+    );
+  }
+  // The change itself, or the end, takes the place of the lines being written.
+  if (
+    known?.kind === 'tool' &&
+    known.tail !== undefined &&
+    (step.step === 'change' || step.step === 'end')
+  ) {
+    const told: ReplyPart = { ...known };
+    delete (told as { tail?: unknown }).tail;
+    return withTool(
+      parts.map((part) => (part === known ? told : part)),
       step,
     );
   }
@@ -771,7 +805,8 @@ export function usedTools(parts: readonly ReplyPart[]): boolean {
  * to its end, on a clock that cannot jump.
  */
 export type ChatEntry =
-  | { readonly kind: 'user'; readonly text: string }
+  /** `at`: when it was sent, in milliseconds since 1970 in UTC, when that is known. */
+  | { readonly kind: 'user'; readonly text: string; readonly at?: number }
   | {
       readonly kind: 'reply';
       readonly text: string;

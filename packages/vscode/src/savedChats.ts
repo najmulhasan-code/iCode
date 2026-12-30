@@ -29,7 +29,11 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
   return past.map((entry): ChatEntry => {
     switch (entry.kind) {
       case 'user':
-        return { kind: 'user', text: entry.text };
+        return {
+          kind: 'user',
+          text: entry.text,
+          ...(entry.at === undefined ? {} : { at: entry.at }),
+        };
       case 'reply': {
         const parts = entry.parts.flatMap((part): ReplyPart[] =>
           part.kind === 'sent'

@@ -1,251 +1,130 @@
 import { describe, expect, it } from 'vitest';
-import { type ReplyPart, withTool } from '../../src/panelProtocol';
-import { plainOutput, toolLine } from './toolWords';
+import type { ToolNote } from '../../src/panelProtocol';
+import {
+  aboutOf,
+  commandRan,
+  countOf,
+  plainOutput,
+  readCount,
+  shortPath,
+  stateOf,
+  verbOf,
+} from './toolWords';
 
-const read = { call: 0, name: 'read_file', target: 'src/a.ts' };
+/** The verb of a request with what it is about. */
+const say = (note: Partial<ToolNote>, live = true): string => {
+  const whole = { call: 0, name: 'read_file', target: 'src/a.ts', ...note };
+  return `${verbOf(whole, stateOf(whole, live))} ${aboutOf(whole)}`.trim();
+};
+const run = { name: 'run_command', target: 'npm test' };
 
-describe('the line of a tool request', () => {
-  it('says what is being done while it runs', () => {
-    expect(toolLine(read, true)).toEqual({
-      icon: 'file',
-      label: 'Reading src/a.ts',
-      running: true,
-    });
-    expect(toolLine({ call: 0, name: 'search_text', target: 'alpha in src' }, true).label).toBe(
-      'Searching for alpha in src',
-    );
-    expect(toolLine({ call: 0, name: 'list_files' }, true).label).toBe('Listing files');
+describe('the words for a request', () => {
+  it('say what is done, by the tool and by how it stands', () => {
+    expect(say({})).toBe('Reading src/a.ts');
+    expect(say({ state: 'succeeded' })).toBe('Read src/a.ts');
+    expect(say({ name: 'create_file', draft: 'writing' })).toBe('Writing src/a.ts');
+    expect(say({ ...run, draft: 'written' })).toBe('About to run npm test');
+    const command = { command: 'npm test', waiting: true, always: false };
+    expect(say({ ...run, command })).toBe('Wants to run npm test');
+    // Not said to run while the answer is read.
+    const reading = { ...command, waiting: false, reading: true as const };
+    expect(say({ ...run, command: reading })).toBe('Wants to run npm test');
   });
 
-  it('says of putting files back what the engine says was done', () => {
-    const undo = { call: 0, name: 'undo_changes' };
-    expect(toolLine({ ...undo, state: 'succeeded', summary: '1 file put back' }, false)).toEqual({
-      icon: 'discard',
-      label: 'Earlier changes',
-      detail: '1 file put back',
-      running: false,
-    });
-    const command = { root: '/work', command: 'Put back', always: false, waiting: true };
-    expect(toolLine({ ...undo, command }, true).label).toBe('Wants to put files back');
+  it('never read as done when it was not', () => {
+    expect(say({ state: 'failed' })).toBe('Could not read src/a.ts');
+    expect(say({ ...run, state: 'refused' })).toBe('Did not run npm test');
+    expect(say({ ...run, state: 'cancelled' })).toBe('Did not run npm test');
+    expect(say({ ...run, state: 'interrupted' })).toBe('Stopped running npm test');
+    // A reply that has ended: a request whose end was never told was stopped with it.
+    expect(say({}, false)).toBe('Stopped reading src/a.ts');
   });
 
-  it('says when the chat is summarized, when it was, and why it could not be', () => {
-    const own = { call: 0, name: 'shorten_chat' };
-    expect(toolLine(own, true)).toMatchObject({
-      label: 'Summarizing the chat to make room',
-      running: true,
-    });
-    expect(toolLine({ ...own, state: 'succeeded' }, false).label).toBe(
-      'Summarized the chat to make room',
-    );
-    expect(
-      toolLine({ ...own, state: 'failed', summary: 'the model wrote no whole note' }, false),
-    ).toMatchObject({
-      label: 'Could not summarize the chat',
-      detail: 'the model wrote no whole note',
-    });
+  it('are plain ones for any other tool, also one with a name every object has', () => {
+    for (const name of ['fetch_page', 'constructor', '__proto__']) {
+      expect(say({ name, target: 'x', state: 'succeeded' })).toBe('Used x');
+    }
   });
 
-  it('says that a request written whole is about to run, and not that it runs', () => {
-    expect(
-      toolLine(
-        { call: 1, name: 'create_file', target: 'small.txt', lines: 1, draft: 'written' },
-        true,
-      ),
-    ).toEqual({ icon: 'new-file', label: 'About to create small.txt', running: false });
-    expect(
-      toolLine({ call: 1, name: 'run_command', target: 'npm test', draft: 'written' }, true).label,
-    ).toBe('About to run npm test');
-    expect(toolLine({ call: 1, name: 'other', draft: 'written' }, true).label).toBe(
-      'About to run other',
-    );
+  it('say when the chat was summarized to make room, and when it could not be', () => {
+    const own = (more: Partial<ToolNote>) => {
+      const note = { call: 0, name: 'shorten_chat', ...more };
+      return verbOf(note, stateOf(note, true));
+    };
+    expect(own({})).toBe('Summarizing the chat to make room');
+    expect(own({ state: 'succeeded' })).toBe('Summarized the chat to make room');
+    expect(own({ state: 'failed' })).toBe('Could not summarize the chat');
   });
 
-  it('says how far the content of a file is written while the model writes the request', () => {
-    const make = { call: 0, name: 'create_file', target: 'scooter.js' };
-    expect(toolLine({ ...make, lines: 240 }, true)).toEqual({
-      icon: 'new-file',
-      label: 'Writing scooter.js',
-      detail: '240 lines',
-      running: true,
-    });
-    expect(toolLine({ ...make, lines: 1 }, true).detail).toBe('1 line');
-    expect(toolLine({ call: 0, name: 'create_file', lines: 0 }, true).label).toBe('Writing');
-    // A change to a file keeps its own word.
-    expect(toolLine({ call: 0, name: 'edit_file', target: 'game.js', lines: 12 }, true)).toEqual({
-      icon: 'edit',
-      label: 'Editing game.js',
-      detail: '12 lines',
-      running: true,
-    });
-    // Before anything of its input is known, the request is named by what it does.
-    expect(toolLine({ call: 0, name: 'create_file' }, true).label).toBe('Creating');
-    // In a reply that has ended, a request that was never written whole was stopped.
-    expect(toolLine({ ...make, lines: 240 }, false)).toEqual({
-      icon: 'new-file',
-      label: 'Creating scooter.js',
-      detail: 'stopped',
-      running: false,
-    });
-  });
-
-  it('says what was done and how it went once it has ended', () => {
-    expect(toolLine({ ...read, state: 'succeeded', summary: 'lines 1 to 3 of 3' }, true)).toEqual({
-      icon: 'file',
-      label: 'Read src/a.ts',
-      detail: 'lines 1 to 3 of 3',
-      running: false,
-    });
-    expect(toolLine({ ...read, state: 'succeeded' }, false)).toEqual({
-      icon: 'file',
-      label: 'Read src/a.ts',
-      running: false,
-    });
-  });
-
-  it('says that it could not be done, with the reason the engine gave', () => {
-    expect(
-      toolLine(
-        { ...read, state: 'failed', summary: 'Not read: there is no file src/a.ts.' },
-        false,
-      ),
-    ).toEqual({
-      icon: 'error',
-      label: 'Could not read src/a.ts',
-      detail: 'Not read: there is no file src/a.ts.',
-      running: false,
-    });
-  });
-
-  it.each([
-    ['refused', 'not run'],
-    ['cancelled', 'not run, the reply was stopped first'],
-    ['interrupted', 'stopped while it ran'],
-  ] as const)('says of a request that was %s: %s', (state, detail) => {
-    expect(toolLine({ ...read, state }, false)).toMatchObject({ icon: 'error', detail });
-  });
-
-  it('says of a request without an end in a reply that has ended that it was stopped', () => {
-    expect(toolLine(read, false)).toEqual({
-      icon: 'file',
-      label: 'Reading src/a.ts',
-      detail: 'stopped',
-      running: false,
-    });
-  });
-
-  it('names a tool it has no words for as it is', () => {
-    expect(toolLine({ call: 0, name: 'deploy', target: 'now' }, true)).toEqual({
-      icon: 'tools',
-      label: 'Running deploy now',
-      running: true,
-    });
-    expect(toolLine({ call: 0, name: 'unknown', state: 'refused' }, false).label).toBe(
-      'Could not run unknown',
-    );
+  it('say of going back to earlier changes only what the engine says was done', () => {
+    const undo = (more: Partial<ToolNote>) => {
+      const note = { call: 0, name: 'undo_changes', ...more };
+      return verbOf(note, stateOf(note, true));
+    };
+    expect(undo({})).toBe('Looking at earlier changes');
+    expect(undo({ state: 'succeeded', summary: '3 replies' })).toBe('Looked at earlier changes');
+    expect(undo({ state: 'succeeded', summary: '1 file put back' })).toBe('1 file put back');
+    expect(undo({ state: 'failed', summary: 'left as it is' })).toBe('Could not put files back');
+    const command = { command: 'Put back:\na.ts', waiting: true, always: false };
+    expect(undo({ command })).toBe('Wants to put files back');
   });
 });
 
-describe('a tool whose name is also a name every object has', () => {
-  it.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])(
-    'is drawn as a tool without words of its own: %s',
-    (name) => {
-      expect(toolLine({ call: 0, name, state: 'refused' }, false)).toEqual({
-        icon: 'error',
-        label: `Could not run ${name}`,
-        detail: 'not run',
-        running: false,
-      });
-      expect(toolLine({ call: 0, name }, true)).toEqual({
-        icon: 'tools',
-        label: `Running ${name}`,
-        running: true,
-      });
-    },
-  );
+describe('the counts beside a request', () => {
+  it('are those the engine told, and none is made up', () => {
+    const search = (summary: string) =>
+      countOf({ call: 0, name: 'search_text', state: 'succeeded', summary });
+    expect(search('23 lines in 3 files')).toBe('23 matches');
+    expect(search('1 line in 1 file')).toBe('1 match');
+    expect(search('200+ lines in 9 files')).toBe('200+ matches');
+    expect(search('nothing found')).toBe('no matches');
+    expect(countOf({ call: 0, name: 'search_text' })).toBeUndefined();
+  });
+
+  it('say how much of a file was read', () => {
+    const read = (summary: string) =>
+      readCount({ call: 0, name: 'read_file', state: 'succeeded', summary });
+    expect(read('lines 1 to 8 of 8')).toBe('8 lines');
+    expect(read('lines 1 to 1 of 1')).toBe('1 line');
+    expect(read('lines 5 to 8 of 90')).toBe('lines 5 to 8');
+  });
 });
 
-describe('the line of a command', () => {
-  const ran = { call: 0, name: 'run_command', target: 'npm test' };
-
-  it('says that the model wants to run one while the person is asked, and shows nothing as running', () => {
-    const waiting = { command: 'npm test', waiting: true, always: true };
-    expect(toolLine({ call: 0, name: 'run_command', command: waiting }, true)).toEqual({
-      icon: 'terminal',
-      label: 'Wants to run a command',
-      running: false,
-    });
+describe('whether a command that failed ran', () => {
+  it('is told by how the engine says it ended', () => {
+    const ran = (summary: string) => commandRan({ call: 0, ...run, state: 'failed', summary });
+    expect(ran('exit code 1')).toBe(true);
+    expect(ran('ended at its time limit')).toBe(true);
+    expect(ran('Not run: the folder is gone.')).toBe(false);
   });
+});
 
-  it('is said to be about to run while it is read whether the person asked for it', () => {
-    const start = { call: 0, step: 'start', name: 'run_command', target: 'npm publish' } as const;
-    const label = (parts: readonly ReplyPart[]) =>
-      parts.map((part) => part.kind === 'tool' && toolLine(part, true).label);
-
-    const read = withTool(withTool([], start), { call: 0, step: 'soon', name: 'run_command' });
-    expect(label(read)).toEqual(['About to run npm publish']);
-    expect(label(withTool(read, start))).toEqual(['Running npm publish']);
-  });
-
-  it("does not say that it runs while the person's answer is read", () => {
-    const command = {
-      command: 'npm test',
-      waiting: false,
-      always: true,
-      said: 'go',
-      reading: true,
-    } as const;
-    expect(toolLine({ ...ran, command }, true)).toEqual({
-      icon: 'terminal',
-      label: 'Reading your answer',
-      running: true,
-    });
-  });
-
-  it('names the command while it runs and once it ran, with how it exited', () => {
-    expect(toolLine(ran, true)).toEqual({
-      icon: 'terminal',
-      label: 'Running npm test',
-      running: true,
-    });
-    expect(toolLine({ ...ran, state: 'succeeded', summary: 'exit code 0' }, false)).toEqual({
-      icon: 'terminal',
-      label: 'Ran npm test',
-      detail: 'exit code 0',
-      running: false,
-    });
-  });
-
-  it('says of a command that failed that it ran, and of one that was refused that it did not', () => {
-    expect(toolLine({ ...ran, state: 'failed', summary: 'exit code 1' }, false)).toEqual({
-      icon: 'error',
-      label: 'Ran npm test',
-      detail: 'exit code 1',
-      running: false,
-    });
-    for (const summary of ['ended at its time limit', 'stopped', 'ended by the system']) {
-      expect(toolLine({ ...ran, state: 'failed', summary }, false).label).toBe('Ran npm test');
+describe('what a request for files works on', () => {
+  it('is said in words where it is all of them', () => {
+    const list = (target?: string) =>
+      aboutOf({ call: 0, name: 'list_files', ...(target === undefined ? {} : { target }) });
+    for (const target of [undefined, '* in .', '**/* in .']) {
+      expect(list(target)).toBe('all files');
     }
-    expect(toolLine({ ...ran, state: 'interrupted' }, false).label).toBe('Ran npm test');
-    // A failure before anything ran.
-    for (const summary of ['not started', undefined]) {
-      const failed = { ...ran, state: 'failed' as const, ...(summary ? { summary } : {}) };
-      expect(toolLine(failed, false).label).toBe('Did not run npm test');
-    }
-    expect(toolLine({ call: 0, name: 'run_command', state: 'refused' }, false)).toMatchObject({
-      icon: 'error',
-      label: 'Did not run',
-      detail: 'not run',
-    });
+    expect(list('**/* in src')).toBe('all files in src');
+    expect(list('in src')).toBe('all files in src');
+    expect(list('**/*.ts in src')).toBe('**/*.ts in src');
+    // While the model writes it, nobody knows yet.
+    expect(aboutOf({ call: 0, name: 'list_files', draft: 'writing' })).toBe('');
+  });
+});
+
+describe('a path on a quiet line', () => {
+  it('keeps the file and one folder', () => {
+    expect(shortPath('web/src/main.ts')).toBe('src/main.ts');
+    expect(shortPath('main.ts')).toBe('main.ts');
+    expect(shortPath('web\\src\\main.ts')).toBe('src/main.ts');
   });
 });
 
 describe('what a command wrote, as it is shown', () => {
   it('is its text without the marks for a terminal', () => {
     const escape = String.fromCharCode(27);
-    const coloured = `${escape}[32mPASS${escape}[0m a.test.ts${escape}[2K\r\n${escape}[1;31mFAIL${escape}[m b.test.ts\n`;
-
-    expect(plainOutput(coloured)).toBe('PASS a.test.ts\nFAIL b.test.ts\n');
-    expect(plainOutput('plain [32m text')).toBe('plain [32m text');
+    expect(plainOutput(`${escape}[31mred${escape}[0m\r\nnext${escape}[2K`)).toBe('red\nnext');
   });
 });

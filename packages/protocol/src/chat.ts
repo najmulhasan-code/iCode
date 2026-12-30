@@ -431,6 +431,9 @@ export const MAX_TOOL_OUTPUT_CHARS = 32_000;
 /** The most characters of the end of what a running command wrote so far. */
 export const MAX_LIVE_OUTPUT_CHARS = 4_000;
 
+/** The most characters of the last lines of a file that the model still writes. */
+export const MAX_WRITING_TAIL_CHARS = 4_000;
+
 /**
  * One step of a tool during a turn. `call` tells the requests of a turn
  * apart, counted from zero in the order they are first told. A request
@@ -445,9 +448,10 @@ export const MAX_LIVE_OUTPUT_CHARS = 4_000;
  * seen. `call` is the order in which requests are first told, which is not
  * always the order the model asked in.
  *
- * `output` is given with the end of a tool that ran a command: what the
- * command wrote, as the model is given it, for the person to read. It has
- * many lines and is text of a program: a client draws it as plain text.
+ * `output` is given with the end of a tool that got something the person
+ * can read: what a command wrote, as the model is given it, or the names
+ * or lines a search found. It has many lines and is text of a program or a
+ * file: a client draws it as plain text.
  * While a command runs, `output` steps tell the end of what it wrote so
  * far, each in place of the one before, a few times a second at most. They
  * come after the start and before the end of their request.
@@ -457,10 +461,13 @@ export const MAX_LIVE_OUTPUT_CHARS = 4_000;
  * input grows, each in place of the one before, a few times a second at
  * most. `target` is what the request will work on, once the model has
  * written that, and `lines` is how many lines of a file's content it has
- * written so far. The content itself is never in them. They come before
- * the start of their request, and a request the model never finishes
- * writing is told by them alone. The last one of a request the model wrote
- * whole has `written`: from then on the request waits for its turn to run.
+ * written so far. `tail` is the last few of those lines, long ones cut, for
+ * the person to see the file being written: a client draws it as plain
+ * text. It is left out while the file is not named yet, and for a file that
+ * by its name usually holds secrets. They come before the start of their
+ * request, and a request the model never finishes writing is told by them
+ * alone. The last one of a request the model wrote whole has `written`:
+ * from then on the request waits for its turn to run.
  */
 export type ChatToolParams =
   | {
@@ -477,6 +484,7 @@ export type ChatToolParams =
       readonly name: string;
       readonly target?: string;
       readonly lines?: number;
+      readonly tail?: string;
       readonly written?: true;
     }
   | {
@@ -755,6 +763,8 @@ export function isChatToolParams(value: unknown): value is ChatToolParams {
     return (
       isToolWords(value.target) &&
       (value.lines === undefined || isCount(value.lines)) &&
+      (value.tail === undefined ||
+        (typeof value.tail === 'string' && value.tail.length <= MAX_WRITING_TAIL_CHARS)) &&
       (value.written === undefined || value.written === true)
     );
   }

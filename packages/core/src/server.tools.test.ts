@@ -4,6 +4,7 @@ import {
   PROTOCOL_VERSION,
   isResponse,
   parseMessage,
+  MAX_WRITING_TAIL_CHARS,
 } from '@icode/protocol';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -281,7 +282,10 @@ describe('the steps of tools that a client is told', () => {
               input: { path: 'game.js', content: 'one\ntwo\nthree\n' },
               told: [
                 { target: 'game.js' },
-                { target: 'game.js', lines: 2 },
+                { target: 'game.js', lines: 2, tail: 'one\ntwo' },
+                // Last lines of a file that is not named could be of any file, and too many are none.
+                { lines: 2, tail: 'unnamed' },
+                { target: 'game.js', lines: 2, tail: 'x'.repeat(MAX_WRITING_TAIL_CHARS + 1) },
                 // What is no count, and words of several lines, are not passed on as they are.
                 { target: 'game\n.js', lines: -1 },
               ],
@@ -300,6 +304,8 @@ describe('the steps of tools that a client is told', () => {
     expect(allToolSteps(client.received)).toStrictEqual([
       { ...about, step: 'writing' },
       { ...about, step: 'writing', target: 'game.js' },
+      { ...about, step: 'writing', target: 'game.js', lines: 2, tail: 'one\ntwo' },
+      { ...about, step: 'writing', lines: 2 },
       { ...about, step: 'writing', target: 'game.js', lines: 2 },
       { ...about, step: 'writing', target: 'game .js' },
       // Written whole: from here on it waits for its turn to run.
@@ -307,8 +313,8 @@ describe('the steps of tools that a client is told', () => {
       { ...about, step: 'start', target: 'game.js' },
       { ...about, step: 'end', state: 'succeeded', summary: '3 lines' },
     ]);
-    // Nothing of the content is told.
-    expect(JSON.stringify(allToolSteps(client.received))).not.toContain('two');
+    // Nothing more of the content is told.
+    expect(JSON.stringify(allToolSteps(client.received))).not.toContain('three');
     await client.end();
   });
 

@@ -1,0 +1,262 @@
+import type { ChatEntry, ReplyPart, ToolNote } from '../../src/panelProtocol';
+import { aboutOf, endedWell, endedWords, isFileStep, isLook, putBack, stateOf } from './toolWords';
+
+/** A tool request of a reply. */
+export type Step = Extract<ReplyPart, { kind: 'tool' }>;
+
+/**
+ * One row of a reply. Each has its own part of the line that runs beside it.
+ * Files read in a row share one row, and so do more than a few files changed
+ * in a row. Everything else has a row of its own.
+ */
+export type ReplyRow =
+  /** Words of the model, and after them the question it asks with, when a request waits for a yes. */
+  | {
+      readonly kind: 'text';
+      readonly key: string;
+      readonly text: string;
+      readonly question?: string;
+    }
+  | { readonly kind: 'reads'; readonly key: string; readonly steps: readonly Step[] }
+  | { readonly kind: 'files'; readonly key: string; readonly steps: readonly Step[] }
+  | { readonly kind: 'step'; readonly key: string; readonly step: Step }
+  /** What the person answered to the question of a request. */
+  | { readonly kind: 'answered'; readonly key: string; readonly text: string };
+
+/** The most files changed in a row that keep a row each. */
+const FILES_APART = 3;
+
+/**
+ * Whether a request has anything to show yet. While the model writes one, what
+ * it is about must be known first, and what only looks waits until it is asked.
+ */
+function isShown(step: Step): boolean {
+  return (
+    step.draft !== 'writing' ||
+    (!isLook(step) && (step.target !== undefined || step.lines !== undefined))
+  );
+}
+
+/** The rows of a reply, in the order things happened. `live`: it is still being written. */
+export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
+  const rows: ReplyRow[] = [];
+  let texts = 0;
+  // White space waits: it is kept only when more text follows it.
+  let space = '';
+  for (const part of parts) {
+    const last = rows.at(-1);
+    if (part.kind === 'text') {
+      if (part.text.trim() === '') {
+        space += part.text;
+        continue;
+      }
+      if (last?.kind === 'text' && last.question === undefined) {
+        rows[rows.length - 1] = { ...last, text: last.text + space + part.text };
+      } else {
+        // Named by its number, so it keeps its place as the reply grows.
+        rows.push({ kind: 'text', key: `text ${String(texts)}`, text: space + part.text });
+        texts += 1;
+      }
+      space = '';
+      continue;
+    }
+    space = '';
+    const { command, change } = part;
+    const said = command?.said ?? change?.said;
+    if (
+      command?.question !== undefined &&
+      (said !== undefined || (part.state === undefined && command.waiting))
+    ) {
+      // The question goes on from what the model just said, as one message.
+      if (last?.kind === 'text' && last.question === undefined) {
+        rows[rows.length - 1] = { ...last, question: command.question };
+      } else {
+        rows.push({
+          kind: 'text',
+          key: `question ${String(part.call)}`,
+          text: '',
+          question: command.question,
+        });
+      }
+    }
+    if (isShown(part)) {
+      const before = rows.at(-1);
+      const joins = part.name === 'read_file' && goesOn(part, live);
+      if (joins && before?.kind === 'reads') {
+        rows[rows.length - 1] = { ...before, steps: [...before.steps, part] };
+      } else {
+        const key = `call ${String(part.call)}`;
+        rows.push(
+          joins ? { kind: 'reads', key, steps: [part] } : { kind: 'step', key, step: part },
+        );
+      }
+    }
+    if (said !== undefined) {
+      rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
+    }
+  }
+  return filesTogether(rows);
+}
+
+/** Whether a read goes well so far. One that did not, or never ended, has a row of its own. */
+const goesOn = ({ state }: Step, live: boolean): boolean =>
+  state === undefined ? live : state === 'succeeded';
+
+/** Puts files that were changed one straight after another in one row, once there are many. */
+function filesTogether(rows: readonly ReplyRow[]): readonly ReplyRow[] {
+  const out: ReplyRow[] = [];
+  let run: Step[] = [];
+  const close = (): void => {
+    const [first] = run;
+    if (first !== undefined && run.length > FILES_APART) {
+      out.push({ kind: 'files', key: `files ${String(first.call)}`, steps: run });
+    } else {
+      out.push(
+        ...run.map((step) => ({ kind: 'step', key: `call ${String(step.call)}`, step }) as const),
+      );
+    }
+    run = [];
+  };
+  for (const row of rows) {
+    if (row.kind === 'step' && isFileStep(row.step) && row.step.state === 'succeeded') {
+      run.push(row.step);
+    } else {
+      close();
+      out.push(row);
+    }
+  }
+  close();
+  return out;
+}
+
+/** What a part of the line stands for. Each has a colour of its own. */
+export type LineColor = 'talk' | 'answer' | 'look' | 'command' | 'bad' | 'tool' | 'file' | 'memory';
+
+/**
+ * The part of the line beside a row. It tells the truth about how things
+ * ended: a command is grey while it runs and has the colour of one that
+ * passed only once it did, and what failed is never drawn as if it had not.
+ */
+export function lineOf(
+  row: ReplyRow,
+  around: { live: boolean; answer: boolean; facts: BackgroundFacts },
+): LineColor {
+  switch (row.kind) {
+    case 'text':
+      return row.question !== undefined || around.answer ? 'answer' : 'talk';
+    case 'answered':
+      return 'talk';
+    case 'reads':
+      return 'look';
+    case 'files':
+      return 'file';
+    case 'step':
+      return lineOfStep(row.step, around.live, around.facts[String(row.step.call)]);
+  }
+}
+
+function lineOfStep(step: Step, live: boolean, fact: BackgroundFact | undefined): LineColor {
+  const state = stateOf(step, live);
+  if (state === 'failed') {
+    return 'bad';
+  }
+  if (state === 'not' || state === 'stopped') {
+    return 'tool';
+  }
+  if (step.name === 'undo_changes') {
+    // It either put files back, which changes them, or looked at what could be.
+    return state !== 'done' ? 'tool' : putBack(step) ? 'file' : 'look';
+  }
+  if (step.name === 'shorten_chat') {
+    return 'memory';
+  }
+  if (isLook(step)) {
+    return 'look';
+  }
+  if (isFileStep(step)) {
+    return 'file';
+  }
+  if (step.name !== 'run_command' || state !== 'done') {
+    return 'tool';
+  }
+  if (!isInBackground(step)) {
+    return 'command';
+  }
+  // Started, and still running as far as anybody told.
+  return fact?.ended === undefined || fact.ended.startsWith('stopped')
+    ? 'tool'
+    : endedWell(fact.ended)
+      ? 'command'
+      : 'bad';
+}
+
+/** Whether a request goes on now. One that is written whole and waits for its turn does not. */
+export function isGoing(step: ToolNote): boolean {
+  return step.state === undefined && step.draft !== 'written';
+}
+
+/** What is known of a command that runs in the background, for a box about it. */
+export interface BackgroundFact {
+  /** The command itself, for a request that names it by its number. */
+  readonly command?: string;
+  /** How it ended, for the request that started it. */
+  readonly ended?: string;
+}
+
+/** The facts of a reply, by the number of the request each is about. */
+export type BackgroundFacts = Readonly<Record<string, BackgroundFact>>;
+
+const STARTED = /^runs in the background as (command \d+)$/;
+
+/** Whether a command was started and goes on beside the reply. */
+export function isInBackground(step: ToolNote): boolean {
+  return STARTED.test(step.summary ?? '');
+}
+
+/**
+ * What the chat tells of the commands it started in the background: a later
+ * request, also of a later reply, can have stopped one or found it ended.
+ * Given for each entry as text, which is the same while nothing new is known,
+ * so that an entry is drawn again only when it is.
+ */
+export function backgroundFacts(
+  replies: readonly (readonly ReplyPart[] | undefined)[],
+): readonly string[] {
+  const facts = replies.map((): Record<string, BackgroundFact> => ({}));
+  // The last command that was given each name: an engine that starts again counts from one.
+  const started = new Map<string, { readonly entry: number; readonly step: Step }>();
+  replies.forEach((parts, entry) => {
+    for (const step of parts ?? []) {
+      if (step.kind !== 'tool') {
+        continue;
+      }
+      const name = step.name === 'run_command' ? STARTED.exec(step.summary ?? '')?.[1] : undefined;
+      if (name !== undefined) {
+        started.set(name, { entry, step });
+        continue;
+      }
+      const from =
+        step.name === 'command_output' || step.name === 'stop_command'
+          ? started.get(step.target ?? '')
+          : undefined;
+      const own = facts[entry];
+      if (from === undefined || own === undefined) {
+        continue;
+      }
+      own[String(step.call)] = { command: from.step.command?.command ?? aboutOf(from.step) };
+      const { state, summary } = step;
+      const start = facts[from.entry];
+      if (state === 'succeeded' && summary !== undefined && summary !== 'still runs' && start) {
+        start[String(from.step.call)] ??= { ended: endedWords(summary) };
+      }
+    }
+  });
+  return facts.map((one) => JSON.stringify(one));
+}
+
+/** The parts of an entry of the conversation, when it is a reply with tools. */
+export function partsOf(
+  entry: ChatEntry | { readonly kind: 'live'; readonly parts: readonly ReplyPart[] },
+): readonly ReplyPart[] | undefined {
+  return entry.kind === 'reply' || entry.kind === 'live' ? entry.parts : undefined;
+}

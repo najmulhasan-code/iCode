@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { INPUT_PROGRESS_MS, InputWatch, inputProgress } from './toolInputProgress.js';
+import {
+  INPUT_PROGRESS_MS,
+  InputWatch,
+  TAIL,
+  inputProgress as progressOf,
+} from './toolInputProgress.js';
+
+/** What is told but the last lines, which have tests of their own. */
+function inputProgress(name: string, raw: string): object {
+  const told: { tail?: string } = { ...progressOf(name, raw) };
+  delete told.tail;
+  return told;
+}
 
 describe('what the unfinished input of a request tells', () => {
   it('tells the target once its text is written whole, and not before', () => {
@@ -78,11 +90,28 @@ describe('what the unfinished input of a request tells', () => {
     expect(inputProgress('read_file', '{"more":{"path":"inner.ts"')).toStrictEqual({});
   });
 
+  it('shows no lines of a file that is named twice, or by a way back up', () => {
+    const lines = '"content":"KEY=1\\n"';
+    expect(inputProgress('create_file', `{"path":"a.ts",${lines},"path":".env"}`)).toStrictEqual({
+      target: 'a.ts',
+      lines: 1,
+    });
+    // From the moment the second name begins.
+    expect(inputProgress('create_file', `{"path":"a.ts",${lines},"path":".`)).toStrictEqual({
+      target: 'a.ts',
+      lines: 1,
+    });
+    expect(inputProgress('create_file', `{"path":"keys/../a.ts",${lines}}`)).toStrictEqual({
+      target: 'keys/../a.ts',
+      lines: 1,
+    });
+  });
+
   it('tells nothing of a tool that is not watched, and does not keep a long target whole', () => {
     expect(inputProgress('search_text', '{"path":"src","pattern":"x"}')).toStrictEqual({});
     expect(inputProgress('constructor', '{"path":"src"}')).toStrictEqual({});
     const long = inputProgress('run_command', `{"command":"${'x'.repeat(5000)}"}`);
-    expect(long.target?.length).toBe(1000);
+    expect(long).toStrictEqual({ target: 'x'.repeat(1000) });
   });
 
   it('never throws, whatever the text is and wherever it ends', () => {
@@ -90,7 +119,7 @@ describe('what the unfinished input of a request tells', () => {
       '{"path":"dir/a\\u00e9\\"b.js","n":[1,{"k":"v\\n"}],"content":"one\\ntwo\\\\\\n\\u000athree","z":null}';
     let lines = 0;
     for (let end = 0; end <= whole.length; end += 1) {
-      const told = inputProgress('create_file', whole.slice(0, end));
+      const told = progressOf('create_file', whole.slice(0, end));
       // The count only grows as more is written.
       expect(told.lines ?? 0).toBeGreaterThanOrEqual(lines);
       lines = told.lines ?? 0;
@@ -118,6 +147,58 @@ describe('what the unfinished input of a request tells', () => {
   });
 });
 
+describe('the last lines of a file being written', () => {
+  const tail = (name: string, raw: string) => progressOf(name, raw).tail;
+
+  it('are told as they stand in the file, of a new file and of an edit', () => {
+    const start = '{"path":"a.js","content":"';
+    expect(tail('create_file', start)).toBeUndefined();
+    expect(tail('create_file', `${start}let a = \\"1\\";\\r\\n\\tlet \\u0062`)).toBe(
+      'let a = "1";\n\tlet b',
+    );
+    // After a line end no line has begun yet, and an empty line is a line.
+    expect(tail('create_file', `${start}one\\n\\n`)).toBe('one\n');
+    expect(
+      tail('edit_file', '{"path":"a.js","old_text":"old","new_text":"new\\nmore","x":1}'),
+    ).toBe('new\nmore');
+  });
+
+  it('are a few, each cut, however long the file and its lines are', () => {
+    const many = Array.from({ length: 900 }, (_, at) => `line ${String(at + 1)}`);
+    const told = tail('create_file', JSON.stringify({ path: 'a.js', content: many.join('\n') }));
+    expect(told).toBe(many.slice(-TAIL.lines).join('\n'));
+
+    const long = '\u{1f600}'.repeat(TAIL.chars);
+    const cut = tail('create_file', JSON.stringify({ path: 'a.js', content: `x${long}\nend` }));
+    // Cut between two characters, never inside one.
+    expect(cut).toBe(`x${'\u{1f600}'.repeat(TAIL.chars / 2 - 1)}\nend`);
+  });
+
+  it.each([
+    '.env',
+    'app/.ENV.local',
+    'C:\\\\work\\\\.env. ',
+    '.env::$DATA',
+    'keys/server.pem',
+    '.ssh/config',
+    '.git/config',
+    'x'.repeat(1200),
+  ])(
+    'are never told of a file that usually holds secrets, or whose name is not known: %s',
+    (path) => {
+      expect(tail('create_file', `{"path":"${path}","content":"KEY=1`)).toBeUndefined();
+      // The rest is told as of any file.
+      expect(progressOf('create_file', `{"path":"${path}","content":"KEY=1`).lines).toBe(1);
+    },
+  );
+
+  it('are not told before the file is named', () => {
+    expect(tail('create_file', '{"content":"KEY=1\\n","path":".en')).toBeUndefined();
+    expect(tail('create_file', '{"content":"KEY=1\\n","path":".env"}')).toBeUndefined();
+    expect(tail('create_file', '{"content":"a = 1\\n","path":"a.py"}')).toBe('a = 1');
+  });
+});
+
 describe('the watch on a growing input', () => {
   /** A watch with a clock that the test moves. */
   const watched = (name: string) => {
@@ -131,14 +212,22 @@ describe('the watch on a growing input', () => {
     clock.ms = INPUT_PROGRESS_MS - 1;
     expect(watch.grown(`${start}one`)).toBeUndefined();
     clock.ms = INPUT_PROGRESS_MS;
-    expect(watch.grown(`${start}one\\ntwo`)).toStrictEqual({ target: 'a.js', lines: 2 });
+    expect(watch.grown(`${start}one\\ntwo`)).toStrictEqual({
+      target: 'a.js',
+      lines: 2,
+      tail: 'one\ntwo',
+    });
     clock.ms = 2 * INPUT_PROGRESS_MS - 1;
     expect(watch.grown(`${start}one\\ntwo\\nthree`)).toBeUndefined();
     clock.ms = 2 * INPUT_PROGRESS_MS;
     expect(watch.grown(`${start}one\\ntwo\\nthree\\nfour`)).toStrictEqual({
       target: 'a.js',
       lines: 4,
+      tail: 'one\ntwo\nthree\nfour',
     });
+    // A line that only grows longer is told as well.
+    clock.ms = 3 * INPUT_PROGRESS_MS;
+    expect(watch.grown(`${start}one\\ntwo\\nthree\\nfour more`)?.tail).toMatch(/four more$/);
   });
 
   it('tells nothing that it told last, and nothing while there is nothing to tell', () => {
@@ -155,7 +244,7 @@ describe('the watch on a growing input', () => {
     const { watch } = watched('create_file');
     const whole = '{"path":"a.js","content":"one\\ntwo\\n"}';
     expect(watch.grown(whole)).toBeUndefined();
-    expect(watch.whole(whole)).toStrictEqual({ target: 'a.js', lines: 2 });
+    expect(watch.whole(whole)).toStrictEqual({ target: 'a.js', lines: 2, tail: 'one\ntwo' });
     expect(watch.whole(whole)).toBeUndefined();
   });
 

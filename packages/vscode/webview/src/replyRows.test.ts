@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import type { ReplyPart } from '../../src/panelProtocol';
+import { type Step, backgroundFacts, lineOf, rowsOf } from './replyRows';
+
+const tool = (call: number, name: string, more: object = {}): Step => ({
+  kind: 'tool',
+  call,
+  name,
+  ...more,
+});
+const text = (words: string): ReplyPart => ({ kind: 'text', text: words });
+const done = { state: 'succeeded' } as const;
+
+/** The rows in short: words, the question after them, or the requests of a box. */
+const inShort = (parts: readonly ReplyPart[], live = true) =>
+  rowsOf(parts, live).map((row) =>
+    row.kind === 'text'
+      ? [row.text, row.question].filter((words) => words !== undefined).join(' + ')
+      : row.kind === 'answered'
+        ? `answer ${row.text}`
+        : row.kind === 'step'
+          ? `box ${String(row.step.call)}`
+          : `${row.kind} ${row.steps.map((step) => step.call).join(' ')}`,
+  );
+
+describe('the rows of a reply', () => {
+  it('give each action a row, and files read one straight after another one row together', () => {
+    expect(
+      inShort([
+        text('I will look.'),
+        tool(0, 'list_files'),
+        tool(1, 'read_file'),
+        tool(2, 'read_file', done),
+        // One that could not be read says why, in a box of its own.
+        tool(3, 'read_file', { state: 'failed' }),
+        tool(4, 'read_file'),
+        text('Done.'),
+        tool(5, 'run_command'),
+      ]),
+    ).toEqual(['I will look.', 'box 0', 'reads 1 2', 'box 3', 'reads 4', 'Done.', 'box 5']);
+  });
+
+  it('keep a read that never ended apart from those that did', () => {
+    const reads = [tool(0, 'read_file', done), tool(1, 'read_file')];
+    expect(inShort(reads)).toEqual(['reads 0 1']);
+    expect(inShort(reads, false)).toEqual(['reads 0', 'box 1']);
+  });
+
+  it('join files once more than three were changed in a row', () => {
+    const edits = [0, 1, 2, 3].map((call) => tool(call, 'edit_file', done));
+    expect(inShort(edits.slice(0, 3))).toEqual(['box 0', 'box 1', 'box 2']);
+    expect(inShort(edits)).toEqual(['files 0 1 2 3']);
+    // One that was refused is never counted with those that were changed.
+    expect(inShort([...edits.slice(0, 3), tool(3, 'edit_file', { state: 'refused' })])).toEqual([
+      'box 0',
+      'box 1',
+      'box 2',
+      'box 3',
+    ]);
+  });
+
+  it('put a question after the words before it, and the answer after its box', () => {
+    const command = { command: 'npm test', question: 'Shall I?', waiting: true, always: false };
+    expect(inShort([text('Ready.'), tool(0, 'run_command', { command })])).toEqual([
+      'Ready. + Shall I?',
+      'box 0',
+    ]);
+    const answered = { ...command, waiting: false, said: 'yes' };
+    expect(inShort([tool(0, 'run_command', { command: answered })])).toEqual([
+      ' + Shall I?',
+      'box 0',
+      'answer yes',
+    ]);
+  });
+
+  it('keep every row and its name while the reply grows', () => {
+    const parts = [
+      tool(0, 'read_file'),
+      tool(1, 'read_file'),
+      text(' \n'),
+      tool(2, 'run_command'),
+      text('Now I '),
+      text('know.'),
+    ];
+    const keys = parts.map((_, count) =>
+      rowsOf(parts.slice(0, count + 1), true).map((row) => row.key),
+    );
+    for (let at = 1; at < keys.length; at += 1) {
+      expect(keys[at]?.slice(0, keys[at - 1]?.length)).toEqual(keys[at - 1]);
+    }
+    expect(inShort(parts)).toEqual(['reads 0 1', 'box 2', 'Now I know.']);
+  });
+
+  it('leave out a request until what it is about is known', () => {
+    expect(inShort([tool(0, 'edit_file', { draft: 'writing' })])).toEqual([]);
+    expect(inShort([tool(0, 'edit_file', { draft: 'writing', target: 'a.ts' })])).toEqual([
+      'box 0',
+    ]);
+  });
+});
+
+describe('the line beside a row', () => {
+  const colorOf = (step: Step, facts = {}, live = true) =>
+    rowsOf([step], live).map((row) => lineOf(row, { live, answer: false, facts }))[0];
+
+  it('has the colour of the work', () => {
+    expect(colorOf(tool(0, 'read_file'))).toBe('look');
+    expect(colorOf(tool(0, 'search_text', done))).toBe('look');
+    expect(colorOf(tool(0, 'edit_file', done))).toBe('file');
+    expect(colorOf(tool(0, 'any_other', done))).toBe('tool');
+    expect(colorOf(tool(0, 'shorten_chat', done))).toBe('memory');
+    expect(colorOf(tool(0, 'shorten_chat', { state: 'failed' }))).toBe('bad');
+    expect(colorOf(tool(0, 'undo_changes', { ...done, summary: '2 replies' }))).toBe('look');
+    expect(colorOf(tool(0, 'undo_changes', { ...done, summary: '2 files put back' }))).toBe('file');
+  });
+
+  it('never has the colour of a command that passed before one did', () => {
+    const run = (more: object = {}) => tool(0, 'run_command', more);
+    expect(colorOf(run())).toBe('tool');
+    expect(colorOf(run({ ...done, summary: 'exit code 0' }))).toBe('command');
+    expect(colorOf(run({ state: 'failed', summary: 'exit code 1' }))).toBe('bad');
+    for (const state of ['refused', 'cancelled', 'interrupted']) {
+      expect(colorOf(run({ state }))).toBe('tool');
+    }
+    // Its reply ended, and its own end was never told.
+    expect(colorOf(run(), {}, false)).toBe('tool');
+    const started = run({ ...done, summary: 'runs in the background as command 1' });
+    expect(colorOf(started)).toBe('tool');
+    expect(colorOf(started, { 0: { ended: 'stopped' } })).toBe('tool');
+    expect(colorOf(started, { 0: { ended: 'ended, exit code 1' } })).toBe('bad');
+    expect(colorOf(started, { 0: { ended: 'ended, exit code 0' } })).toBe('command');
+  });
+});
+
+describe('what a chat knows of its commands in the background', () => {
+  const start = (call: number, command: string, name: string): ReplyPart =>
+    tool(call, 'run_command', {
+      target: command,
+      state: 'succeeded',
+      summary: `runs in the background as ${name}`,
+    });
+
+  it('is told at the command, also when a later reply found it out', () => {
+    const facts = backgroundFacts([
+      undefined,
+      [start(0, 'npm run dev', 'command 1')],
+      [
+        tool(0, 'command_output', {
+          target: 'command 1',
+          state: 'succeeded',
+          summary: 'still runs',
+        }),
+        tool(1, 'stop_command', {
+          target: 'command 1',
+          state: 'succeeded',
+          summary: 'was stopped',
+        }),
+      ],
+      // The engine started again and counts from one: another command.
+      [start(0, 'npm start', 'command 1')],
+      [tool(0, 'command_output', { target: 'command 1' })],
+    ]).map((one): unknown => JSON.parse(one));
+    expect(facts).toEqual([
+      {},
+      { 0: { ended: 'stopped' } },
+      { 0: { command: 'npm run dev' }, 1: { command: 'npm run dev' } },
+      {},
+      { 0: { command: 'npm start' } },
+    ]);
+  });
+});

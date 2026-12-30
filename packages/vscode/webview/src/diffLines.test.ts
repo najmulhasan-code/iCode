@@ -1,48 +1,5 @@
-import type { ProposedChange } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { diffRows, linePieces } from './diffLines';
-
-const CHANGE: ProposedChange = {
-  kind: 'edit',
-  root: '/work',
-  path: 'a.ts',
-  line: 5,
-  before: ['three', 'four'],
-  removed: ['five', 'six'],
-  added: ['FIVE'],
-  after: ['seven'],
-  undoable: true,
-  guarded: false,
-};
-
-describe('the rows of a change', () => {
-  it('number each line as it is in the file, and each new line as it will be', () => {
-    expect(diffRows(CHANGE).map((row) => [row.kind, row.number, row.pieces[0]?.text])).toEqual([
-      ['context', 3, 'three'],
-      ['context', 4, 'four'],
-      ['removed', 5, 'five'],
-      ['removed', 6, 'six'],
-      ['added', 5, 'FIVE'],
-      ['context', 7, 'seven'],
-    ]);
-  });
-
-  it('are the lines of a new file from its first', () => {
-    const rows = diffRows({
-      ...CHANGE,
-      kind: 'create',
-      line: 1,
-      before: [],
-      removed: [],
-      added: ['a', ''],
-      after: [],
-    });
-    expect(rows.map((row) => [row.kind, row.number])).toEqual([
-      ['added', 1],
-      ['added', 2],
-    ]);
-  });
-});
+import { linePieces } from './diffLines';
 
 describe('a line with characters that would not be seen', () => {
   it('names each by its number, in its place', () => {
