@@ -789,7 +789,7 @@ function Waiting({ items, store }: { items: readonly SentNote[]; store: ChatStor
           <div key={key} className="waits-item">
             {state === 'next' && (
               // Said of each, and shown above the first.
-              <div className={at === 0 ? 'waits-word' : 'sr-only'}>Next</div>
+              <div className={items[at - 1]?.state === 'next' ? 'sr-only' : 'waits-word'}>Next</div>
             )}
             <div
               className={late === true ? '' : 'waits-press'}

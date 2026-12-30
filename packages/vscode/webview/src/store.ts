@@ -595,13 +595,14 @@ export class ChatStore {
     this.#set({ focusComposer: this.#state.focusComposer + 1 });
   }
 
-  /** The person asked, from the empty composer, for the last message that waits. Gives whether there is one. */
+  /** The person asked, from the empty composer, for the message sent last of those that wait. Gives whether there is one. */
   takeLast(): boolean {
-    const last = this.#state.waiting.at(-1);
-    if (last === undefined || this.#state.draft !== '') {
+    // The last one sent, also where one kept for later stands below it.
+    const last = Math.max(...this.#state.waiting.map(({ key }) => key));
+    if (this.#state.waiting.length === 0 || this.#state.draft !== '') {
       return false;
     }
-    this.takeBack(last.key, true);
+    this.takeBack(last, true);
     return true;
   }
 

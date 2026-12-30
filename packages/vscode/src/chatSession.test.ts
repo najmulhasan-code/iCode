@@ -1213,8 +1213,13 @@ describe('ChatSession messages sent while a reply is written', () => {
       (message, state) => told.push(`${String(message)} ${state}`),
     );
     const numbers = [line.add('not for students'), line.add('round it down')];
-    const id = await prepare(context);
     await settle();
+    fromCore({ id: 1, result: {} });
+    await settle();
+    expect(written(context, 'chat/add')).toEqual([]);
+    fromCore({ id: 2, result: { conversationId: 'c1' } });
+    await settle();
+    const id = written(context, 'chat/send')[0]?.id;
     const adds = written(context, 'chat/add');
     expect(adds.map(({ params }) => params)).toEqual([
       { conversationId: 'c1', text: 'not for students' },
