@@ -154,7 +154,8 @@ export interface ChatTakeResult {
 }
 
 /**
- * - `read`: the model was given it, and has begun to answer.
+ * - `read`: it stands in the conversation. The model has begun to answer it,
+ *   or, after a stop or a failure, is given it with the next message.
  * - `next`: the model keeps it as a job of its own, for after this turn.
  * - `dropped`: it is no longer kept as next.
  */

@@ -1050,6 +1050,14 @@ export async function serve(options: ServerOptions): Promise<void> {
       const params: ChatAddedParams = { requestId: request.id, message, state };
       await send({ jsonrpc: '2.0', method: CHAT_ADDED_METHOD, params });
     };
+    /** The messages the client was told the model has read. */
+    const toldRead = new Set<number>();
+    const tellRead = (message: number): void => {
+      if (!toldRead.has(message)) {
+        toldRead.add(message);
+        void tellAdded(message, 'read');
+      }
+    };
     // The project rules: told with the first message, and again only when
     // they changed. Read before the turn begins, and the conversation is
     // held meanwhile, so no other request starts or changes it. They are
@@ -1548,7 +1556,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           read: () => sent.read(),
           given: (messages) => {
             for (const { number } of messages) {
-              void tellAdded(number, 'read');
+              tellRead(number);
             }
           },
         },
@@ -1616,6 +1624,14 @@ export async function serve(options: ServerOptions): Promise<void> {
       const kept = turn.endWith(outcome.messages, acted);
       if (kept) {
         conversation.size = outcome.size;
+        // One that went into the conversation just before a stop or a failure
+        // stays in it, though no answer began. A client that was not told
+        // would send it again.
+        for (const part of outcome.messages.flatMap(({ parts }) => parts)) {
+          if (part.kind === 'text' && part.sent !== undefined) {
+            tellRead(part.sent);
+          }
+        }
       }
       // Checked again here: a model is not always one of this code base's adapters.
       const counts: TokenUsage | undefined =

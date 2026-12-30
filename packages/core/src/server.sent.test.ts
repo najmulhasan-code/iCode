@@ -8,7 +8,7 @@ import {
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
-import type { ModelRequest } from './model.js';
+import { ModelError, type ModelRequest } from './model.js';
 import { SentMessages } from './sentMessages.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
@@ -308,6 +308,38 @@ describe('a message that is a job of its own', () => {
     expect((await client.answer(turn)).result?.stopReason).toBe('cancelled');
     expect(await client.take(1)).toBe(false);
     await client.end();
+  });
+
+  it('is told as read when the reply is stopped or fails before the model answers it', async () => {
+    for (const how of ['stopped', 'failed'] as const) {
+      const read = slow();
+      const again = gate();
+      const client = connect(
+        [READ, { steps: [], fail: new ModelError('connection', 'gone') }, DONE],
+        [read.tool],
+        {
+          beforeReply: async (number) => {
+            if (number === 1) {
+              again.open();
+              await (how === 'stopped' ? new Promise(() => undefined) : undefined);
+            }
+          },
+        },
+      );
+      const turn = client.chat('Add a discount.');
+      await read.begun;
+      await client.add('not for students');
+      read.finish();
+      await again.opened;
+      if (how === 'stopped') {
+        client.stop(turn);
+      }
+      await client.answer(turn);
+
+      // It stays in the conversation, so the client is not to send it again.
+      expect(client.told(), how).toEqual(['1 read']);
+      await client.end();
+    }
   });
 
   it('is not offered to the model when the client does not start such jobs', async () => {
