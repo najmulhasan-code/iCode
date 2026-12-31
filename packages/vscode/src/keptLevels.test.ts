@@ -34,6 +34,35 @@ describe('the level kept for a model', () => {
     expect(kept.held.size).toBe(0);
   });
 
+  it('stays in a window as it was read there when another window picks one, and each keeps its own', async () => {
+    const shared = storage();
+    const here = new KeptLevels(shared);
+    const other = new KeptLevels(shared);
+    expect(here.of('a', 'model-a')).toBeUndefined();
+
+    await other.keep('a', 'model-a', 'max');
+    await other.keep('a', 'model-b', 'low');
+    expect(here.of('a', 'model-a')).toBeUndefined();
+
+    await here.keep('a', 'model-c', 'high');
+    const next = new KeptLevels(shared);
+    expect(['model-a', 'model-b', 'model-c'].map((model) => next.of('a', model))).toEqual([
+      'max',
+      'low',
+      'high',
+    ]);
+  });
+
+  it('counts in the window it was picked in when it cannot be stored', async () => {
+    const levels = new KeptLevels({
+      get: () => undefined,
+      update: () => Promise.reject(new Error('full')),
+    });
+
+    await expect(levels.keep('a', 'b', 'high')).rejects.toThrow('full');
+    expect(levels.of('a', 'b')).toBe('high');
+  });
+
   it('is nothing when what was kept is no level', () => {
     expect(new KeptLevels({ ...storage(), get: () => 'most' }).of('a', 'b')).toBeUndefined();
   });
