@@ -1,0 +1,383 @@
+import type { MermaidConfig } from 'mermaid';
+import type { Order } from '../messages';
+import { type Colour, asHex, mix, readColour } from './colour';
+import { LEAST_TEXT } from './size';
+
+/** The size of the text of a picture: a little smaller than the talk around it. */
+const TEXT = 13;
+
+/** The sizes of text in one drawing, in pixels. */
+interface Sizes {
+  readonly text: number;
+  readonly small: number;
+}
+
+/** What sets one drawing apart from the others. */
+export interface OwnLook {
+  readonly theme: string | undefined;
+  /** Whether it sets colours of the theme. */
+  readonly colours: boolean;
+  /** Whether it asks for a layout of ELK, which is not included. */
+  readonly elk: boolean;
+  /** How much larger its text is than usual, for a drawing that is shown smaller. */
+  readonly larger: number;
+  /** How much further apart than usual the sides of a talk stand, in pixels. */
+  readonly apart: number;
+}
+
+/** The ground a theme of Mermaid is made for, or undefined for the ground of the chat. */
+export function themeGround(theme: string | undefined): string | undefined {
+  return theme === undefined || theme === 'base' || theme === 'null'
+    ? undefined
+    : theme.includes('dark')
+      ? '#1f2020'
+      : '#ffffff';
+}
+
+/**
+ * The colours of the chat for every kind of drawing. Boxes have a soft fill
+ * with a line of the same colour around it, and the parts of a chart have the
+ * colours of the chat in turn.
+ */
+function themeColours(order: Order, sizes: Sizes): Record<string, unknown> {
+  const { look } = order;
+  const [ground, ink, quiet, box, edge, rule] = [
+    look.ground,
+    look.ink,
+    look.quietInk,
+    look.box,
+    look.edge,
+    look.rule,
+  ].map(readColour) as [Colour, Colour, Colour, Colour, Colour, Colour];
+  const strong = [
+    look.blue,
+    look.orange,
+    look.green,
+    look.purple,
+    look.yellow,
+    look.red,
+    look.grey,
+  ].map(readColour);
+  // After the seven colours come their paler shades, so that twelve parts differ.
+  const colours = [...strong, ...strong.slice(0, 5).map((colour) => mix(colour, ground, 0.6))];
+  const soft = (colour: Colour): string =>
+    asHex(look.high ? ground : mix(colour, ground, look.dark ? 0.2 : 0.12));
+  const [blue, orange, , purple, yellow, red] = strong as [
+    Colour,
+    Colour,
+    Colour,
+    Colour,
+    Colour,
+    Colour,
+  ];
+  const numbered = (name: string, from: number, value: (colour: Colour) => string) =>
+    Object.fromEntries(colours.map((colour, at) => [`${name}${String(at + from)}`, value(colour)]));
+  const words = { ink: asHex(ink), quiet: asHex(quiet), ground: asHex(ground) };
+  const line = asHex(quiet);
+  return {
+    mainBkg: soft(blue),
+    nodeBorder: asHex(blue),
+    clusterBkg: asHex(look.high ? ground : box),
+    clusterBorder: asHex(edge),
+    titleColor: words.ink,
+    edgeLabelBackground: words.ground,
+    defaultLinkColor: line,
+    // Messages
+    actorBkg: soft(blue),
+    actorBorder: asHex(blue),
+    actorLineColor: asHex(edge),
+    signalColor: line,
+    signalTextColor: words.ink,
+    labelBoxBkgColor: asHex(box),
+    labelBoxBorderColor: asHex(edge),
+    loopTextColor: words.ink,
+    noteBkgColor: soft(yellow),
+    noteBorderColor: asHex(yellow),
+    noteTextColor: words.ink,
+    activationBkgColor: soft(orange),
+    activationBorderColor: asHex(orange),
+    sequenceNumberColor: words.ground,
+    // States
+    compositeBackground: words.ground,
+    compositeTitleBackground: asHex(box),
+    compositeBorder: asHex(edge),
+    altBackground: asHex(box),
+    transitionColor: line,
+    // Data tables
+    rowOdd: words.ground,
+    rowEven: asHex(box),
+    attributeBackgroundColorOdd: words.ground,
+    attributeBackgroundColorEven: asHex(box),
+    // A schedule
+    sectionBkgColor: asHex(box),
+    sectionBkgColor2: asHex(box),
+    altSectionBkgColor: words.ground,
+    gridColor: asHex(rule),
+    taskBkgColor: soft(blue),
+    taskBorderColor: asHex(blue),
+    activeTaskBkgColor: soft(orange),
+    activeTaskBorderColor: asHex(orange),
+    doneTaskBkgColor: asHex(box),
+    doneTaskBorderColor: asHex(edge),
+    critBkgColor: soft(red),
+    critBorderColor: asHex(red),
+    todayLineColor: asHex(orange),
+    vertLineColor: asHex(purple),
+    taskTextColor: words.ink,
+    taskTextOutsideColor: words.ink,
+    taskTextLightColor: words.ink,
+    taskTextDarkColor: words.ink,
+    taskTextClickableColor: words.ink,
+    excludeBkgColor: asHex(box),
+    // Shares
+    ...numbered('pie', 1, asHex),
+    pieOpacity: '1',
+    pieStrokeColor: words.ground,
+    pieStrokeWidth: '2px',
+    pieOuterStrokeWidth: '0px',
+    pieTitleTextSize: `${String(sizes.text + 1)}px`,
+    pieTitleTextColor: words.ink,
+    pieSectionTextSize: `${String(sizes.text)}px`,
+    pieSectionTextColor: words.ground,
+    // The rows of the list are 22 pixels apart, whatever its text is.
+    pieLegendTextSize: `${String(Math.min(sizes.text, 20))}px`,
+    pieLegendTextColor: words.ink,
+    // A mind map, a time line, a board
+    ...numbered('cScale', 0, soft),
+    ...numbered('cScaleInv', 0, asHex),
+    ...numbered('cScalePeer', 0, asHex),
+    ...numbered('cScaleLabel', 0, () => words.ink),
+    ...numbered('fillType', 0, soft),
+    ...numbered('venn', 1, asHex),
+    // A history of branches
+    ...numbered('git', 0, asHex),
+    ...numbered('gitInv', 0, () => words.ground),
+    ...numbered('gitBranchLabel', 0, () => words.ground),
+    labelBackgroundColor: words.ground,
+    commitLabelColor: words.ink,
+    commitLabelBackground: words.ground,
+    commitLabelFontSize: `${String(sizes.small)}px`,
+    tagLabelColor: words.ink,
+    tagLabelBackground: asHex(box),
+    tagLabelBorder: asHex(edge),
+    tagLabelFontSize: `${String(sizes.small)}px`,
+    // Charts with axes
+    xyChart: {
+      backgroundColor: words.ground,
+      titleColor: words.ink,
+      dataLabelColor: words.ink,
+      legendTextColor: words.ink,
+      ...Object.fromEntries(
+        ['x', 'y'].flatMap((axis) => [
+          [`${axis}AxisTitleColor`, words.ink],
+          [`${axis}AxisLabelColor`, words.quiet],
+          [`${axis}AxisTickColor`, asHex(rule)],
+          [`${axis}AxisLineColor`, asHex(edge)],
+        ]),
+      ),
+      plotColorPalette: colours.map(asHex).join(','),
+    },
+    quadrant1Fill: soft(blue),
+    quadrant2Fill: asHex(box),
+    quadrant3Fill: words.ground,
+    quadrant4Fill: asHex(box),
+    ...Object.fromEntries([1, 2, 3, 4].map((at) => [`quadrant${String(at)}TextFill`, words.quiet])),
+    quadrantPointFill: asHex(orange),
+    quadrantInternalBorderStrokeFill: asHex(rule),
+    quadrantExternalBorderStrokeFill: asHex(edge),
+    radar: {
+      axisColor: asHex(edge),
+      axisStrokeWidth: 1,
+      axisLabelFontSize: sizes.small,
+      curveOpacity: 0.3,
+      graticuleColor: asHex(edge),
+      graticuleOpacity: 0.3,
+      legendFontSize: sizes.small,
+    },
+    // Systems and requirements
+    archEdgeColor: line,
+    archEdgeArrowColor: line,
+    archEdgeWidth: '1.5',
+    archGroupBorderColor: asHex(edge),
+    archGroupBorderWidth: '1px',
+    requirementBackground: soft(blue),
+    requirementBorderColor: asHex(blue),
+    relationLabelBackground: words.ground,
+    cynefin: {
+      boundaryColor: asHex(edge),
+      cliffColor: asHex(red),
+      ...Object.fromEntries(
+        ['complex', 'complicated', 'chaotic', 'clear', 'confusion'].map((part, at) => [
+          `${part}Bg`,
+          soft(colours[at] ?? blue),
+        ]),
+      ),
+    },
+    wardleyEvolutionColor: asHex(red),
+    ...Object.fromEntries(
+      ['Ui', 'Processor', 'ReadModel', 'Command', 'Event'].flatMap((part, at) => [
+        [`em${part}Fill`, soft(colours[at] ?? blue)],
+        [`em${part}Stroke`, asHex(colours[at] ?? blue)],
+      ]),
+    ),
+    emSwimlaneBackgroundOdd: asHex(box),
+    emSwimlaneBackgroundStroke: asHex(rule),
+  };
+}
+
+/** The few colours that Mermaid works all others out of. */
+function rootColours({ look }: Order): Record<string, unknown> {
+  const colour = (text: string): string => asHex(readColour(text));
+  const ground = readColour(look.ground);
+  const soft = (text: string): string =>
+    asHex(mix(readColour(text), ground, look.dark ? 0.2 : 0.12));
+  return {
+    darkMode: look.dark,
+    background: colour(look.ground),
+    primaryColor: soft(look.blue),
+    primaryBorderColor: colour(look.blue),
+    primaryTextColor: colour(look.ink),
+    secondaryColor: soft(look.orange),
+    secondaryBorderColor: colour(look.orange),
+    secondaryTextColor: colour(look.ink),
+    tertiaryColor: colour(look.box),
+    tertiaryBorderColor: colour(look.edge),
+    tertiaryTextColor: colour(look.ink),
+    lineColor: colour(look.quietInk),
+    arrowheadColor: colour(look.quietInk),
+    textColor: colour(look.ink),
+    useGradient: false,
+    dropShadow: 'none',
+  };
+}
+
+/** Corners, lines and small print that Mermaid has no setting for. */
+function shapes({ look }: Order, { text, small }: Sizes): string {
+  const colour = (value: string): string => asHex(readColour(value));
+  const [ground, rule, edge] = [look.ground, look.rule, look.edge].map(colour) as [
+    string,
+    string,
+    string,
+  ];
+  return `
+  .node rect.basic, .statediagram-state rect.basic, rect.actor { rx: 6px; ry: 6px; }
+  .cluster rect { rx: 8px; ry: 8px; }
+  .edgePath path, .flowchart-link, .transition, .relation, .relationshipLine { stroke-width: 1.4px; }
+  .edgeLabel rect, .edgeLabel .label rect { fill: ${ground}; opacity: 1; }
+  marker circle[fill='white'] { fill: ${ground}; }
+  .messageText, .loopText, .loopText tspan { paint-order: stroke; stroke: ${ground}; stroke-width: 5px; }
+  .grid .tick text { font-size: ${String(small)}px; }
+  .grid .tick line { stroke: ${rule}; }
+  .titleText, text[font-size='4ex'] { font-size: ${String(text + 1)}px; }
+  .lineWrapper line { stroke: ${edge}; stroke-width: 2px; }
+  .arrow { stroke-width: 5px; }
+`;
+}
+
+/** The kinds that take the width there is, each with its own name for it. */
+function widths({ text, width }: Order, sizes: Sizes, own: OwnLook): MermaidConfig {
+  const narrow = width < 400;
+  const wide = Math.max(width, 240);
+  const sections = [...text.matchAll(/^\s*section\s+(.+)$/gm)].map(([, name = '']) => name.length);
+  return {
+    gantt: {
+      useWidth: wide,
+      // The names of the sections stand here, at about half their height for each letter.
+      leftPadding: Math.min(
+        Math.max(8, ...sections.map((letters) => 14 + letters * sizes.small * 0.55)),
+        wide * 0.35,
+      ),
+      rightPadding: 12,
+      fontSize: sizes.small,
+      sectionFontSize: sizes.small,
+      barHeight: 22,
+      barGap: 6,
+      topPadding: 40,
+      axisFormat: '%d %b',
+    },
+    pie: { legendPosition: width < 340 ? 'bottom' : 'right' },
+    xyChart: { width: wide, height: Math.round(wide * 0.62), titleFontSize: sizes.text + 1 },
+    quadrantChart: {
+      chartWidth: wide,
+      chartHeight: wide,
+      titleFontSize: sizes.text + 1,
+      quadrantLabelFontSize: sizes.text,
+      xAxisLabelFontSize: sizes.small,
+      yAxisLabelFontSize: sizes.small,
+    },
+    sankey: { width: wide, height: Math.round(wide * 0.7) },
+    radar: { width: wide * 0.7, height: wide * 0.7 },
+    c4: { useWidth: wide, c4ShapeInRow: narrow ? 1 : 2, c4BoundaryInRow: 1 },
+    packet: { bitsPerRow: narrow ? 16 : 32, bitWidth: Math.floor(wide / (narrow ? 17 : 33)) },
+    sequence: {
+      width: 84,
+      height: 36,
+      actorMargin: 12 + own.apart,
+      diagramMarginX: 8,
+      diagramMarginY: 8,
+      messageMargin: 30,
+      boxMargin: 8,
+      mirrorActors: false,
+      wrap: true,
+      actorFontSize: sizes.text,
+      messageFontSize: sizes.text,
+      noteFontSize: sizes.small,
+    },
+    journey: { textPlacement: 'tspan', width: 110, leftMargin: 90, taskMargin: 12 } as never,
+  };
+}
+
+/** The settings for one drawing: the look of the chat, where the text has none of its own. */
+export function mermaidConfig(order: Order, own: OwnLook): MermaidConfig {
+  const { look } = order;
+  const sizes = { text: TEXT * own.larger, small: LEAST_TEXT * own.larger };
+  const text = {
+    fontFamily: look.font,
+    fontSize: `${String(sizes.text)}px`,
+  };
+  const chat = own.theme === undefined || own.theme === 'base';
+  const layout = 'dagre';
+  return {
+    ...widths(order, sizes, own),
+    startOnLoad: false,
+    // No script of a text runs, no link in it leads anywhere, and it cannot set this itself.
+    securityLevel: 'strict',
+    secure: [
+      'secure',
+      'securityLevel',
+      'startOnLoad',
+      'maxTextSize',
+      'suppressErrorRendering',
+      'maxEdges',
+      'htmlLabels',
+      ...(own.elk ? ['layout'] : []),
+    ],
+    suppressErrorRendering: true,
+    htmlLabels: false,
+    theme: 'base',
+    look: 'classic',
+    fontFamily: look.font,
+    fontSize: sizes.text,
+    themeCSS: chat ? shapes(order, sizes) : '',
+    themeVariables: chat
+      ? { ...text, ...rootColours(order), ...(own.colours ? {} : themeColours(order, sizes)) }
+      : text,
+    flowchart: {
+      layout,
+      padding: 10,
+      nodeSpacing: 28,
+      rankSpacing: 36,
+      wrappingWidth: 160,
+      minNodeWidth: 0,
+    },
+    state: { layout, nodeSpacing: 28, rankSpacing: 36, minNodeWidth: 0 },
+    class: { layout, nodeSpacing: 28, rankSpacing: 40, padding: 8, hideEmptyMembersBox: true },
+    er: { layout, nodeSpacing: 40, rankSpacing: 76, fontSize: sizes.text },
+    requirement: { layout },
+    usecase: { layout },
+    mindmap: { maxNodeWidth: 140, padding: 6 },
+    timeline: { disableMulticolor: false },
+    gitGraph: { rotateCommitLabel: false },
+    kanban: { sectionWidth: 150 },
+  };
+}

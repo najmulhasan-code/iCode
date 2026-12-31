@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Look } from './messages';
+import { DRAW_MS, drawPicture } from './workroom';
+
+/** Stands in for the libraries: it never ends for one text, and answers any other at once. */
+vi.mock('./inside/pictures?frame-script', () => ({
+  default: `workroomPort.onmessage = ({ data }) => {
+    while (data.text === 'endless');
+    workroomPort.postMessage({ id: data.text === 'forged' ? -1 : data.id, result: { drawn: {
+      markup: data.text, css: '', width: 10, height: 10, leastScale: 1, ground: 'rgb(0, 0, 0)' } } });
+  };
+  workroomPort.postMessage('ready')`,
+}));
+
+const look = { font: 'sans-serif' } as Look;
+const draw = (text: string) =>
+  drawPicture('picture', text, 200, look, new AbortController().signal);
+const rooms = (): number => document.querySelectorAll('.workroom').length;
+
+describe('the frame that draws', () => {
+  beforeEach(() => {
+    expect(rooms()).toBeLessThanOrEqual(1);
+  });
+
+  it('is not there before the first picture', () => {
+    expect(rooms()).toBe(0);
+  });
+
+  it(
+    'ends with a picture that never ends, while the page goes on, and the next one is drawn',
+    async () => {
+      let longest = 0;
+      let last = performance.now();
+      const beat = setInterval(() => {
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+      }, 20);
+      const [endless, next] = await Promise.all([draw('endless'), draw('next')]);
+      clearInterval(beat);
+
+      expect(endless).toEqual({ notDrawn: { why: 'It took too long to draw.' } });
+      expect(next).toMatchObject({ drawn: { markup: 'next' } });
+      expect(longest).toBeLessThan(1_000);
+      expect(rooms()).toBe(1);
+    },
+    DRAW_MS * 3,
+  );
+
+  it('is replaced when it says something else than an answer to the order', async () => {
+    expect(await draw('forged')).toHaveProperty('notDrawn');
+    expect(rooms()).toBe(0);
+    expect(await draw('after')).toMatchObject({ drawn: { markup: 'after' } });
+  });
+
+  it('leaves out a picture that is no longer wanted when its turn comes', async () => {
+    const unwanted = new AbortController();
+    const first = draw('first');
+    let came = false;
+    void drawPicture('picture', 'gone', 200, look, unwanted.signal).then(() => {
+      came = true;
+    });
+    unwanted.abort();
+    await first;
+    await draw('last');
+
+    expect(came).toBe(false);
+  });
+});

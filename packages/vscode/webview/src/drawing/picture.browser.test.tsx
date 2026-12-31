@@ -1,0 +1,338 @@
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import { cleanup, render } from 'vitest-browser-react';
+import { fromVsCode } from '../bridge';
+import { Markdown } from '../markdown';
+import '../styles.css';
+import { framePage } from './frame';
+import { readColour } from './inside/colour';
+import type { Result } from './messages';
+
+// Real frames, the real library and real layout: what these tests check exists only in a browser.
+
+/** The first picture of a run waits for the library to be built and loaded. */
+const FIRST_MS = 40_000;
+
+const STEPS = 'flowchart TB\n A[Start] --> B[End]\n style A fill:#0072B2';
+const block = (kind: string, text: string): string => `\`\`\`${kind}\n${text}\n\`\`\``;
+
+beforeAll(() => {
+  const style = document.createElement('style');
+  style.textContent = ':root { --vscode-font-family: "Segoe UI", system-ui, sans-serif; }';
+  document.head.append(style);
+});
+
+afterEach(() => {
+  document.body.className = '';
+});
+
+interface Reply {
+  readonly text: string;
+  readonly width?: number;
+  readonly streaming?: boolean;
+}
+
+async function reply(first: Reply) {
+  const results: Result[] = [];
+  const element = ({ text, width = 420, streaming = false }: Reply) => (
+    <div style={{ width }}>
+      <Markdown
+        text={text}
+        streaming={streaming}
+        onOpenLink={() => undefined}
+        onCopy={() => Promise.resolve(true)}
+        onPicture={(result) => {
+          results.push(result);
+        }}
+      />
+    </div>
+  );
+  const view = await render(element(first));
+  return { results, change: (next: Reply) => view.rerender(element(next)) };
+}
+
+const frames = (): HTMLIFrameElement[] => [
+  ...document.querySelectorAll<HTMLIFrameElement>('.picture-view > iframe'),
+];
+
+/** The first picture, once it is there, as a document that can be looked into. */
+async function pictureShown(): Promise<Document> {
+  await expect.poll(() => frames().length, { timeout: FIRST_MS }).toBeGreaterThan(0);
+  return new DOMParser().parseFromString(frames()[0]?.srcdoc ?? '', 'text/html');
+}
+
+/** Runs a script in a frame made as the one that draws, and gives what it says. */
+async function inFrame(script: string): Promise<{ said: unknown; event: MessageEvent }> {
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.srcdoc = framePage({ css: '', script });
+  const heard = new Promise<MessageEvent>((resolve) => {
+    addEventListener('message', function listen(event: MessageEvent) {
+      if (event.source === frame.contentWindow) {
+        removeEventListener('message', listen);
+        resolve(event);
+      }
+    });
+  });
+  document.body.append(frame);
+  const event = await heard;
+  frame.remove();
+  return { said: event.data as unknown, event };
+}
+
+describe('a closed-off frame', () => {
+  it('reaches no network, no page around it and no storage, and opens no window', async () => {
+    const { said } = await inFrame(`(async () => {
+      const refused = [];
+      addEventListener('securitypolicyviolation', (event) => refused.push(event.effectiveDirective));
+      const tried = async (act) => { try { return String(await act()); } catch { return 'closed'; } };
+      const picture = new Image();
+      picture.src = 'https://example.invalid/a.png';
+      const said = {
+        page: await tried(() => parent.document.title),
+        storage: await tried(() => localStorage.length),
+        fetch: await tried(() => fetch('https://example.invalid/')),
+        socket: await tried(() => new Promise((yes, no) => {
+          const socket = new WebSocket('wss://example.invalid/');
+          socket.onopen = yes; socket.onerror = no; })),
+        window: await tried(() => open('about:blank')),
+        code: await tried(() => new Function('return 1')()),
+      };
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      parent.postMessage({ ...said, refused: [...new Set(refused)].sort() }, '*');
+    })()`);
+
+    expect(said).toEqual({
+      page: 'closed',
+      storage: 'closed',
+      fetch: 'closed',
+      socket: 'closed',
+      window: 'null',
+      code: 'closed',
+      refused: ['connect-src', 'img-src', 'script-src'],
+    });
+  });
+
+  it('is not taken for the extension when it sends the page a message', async () => {
+    const { event } = await inFrame(`parent.postMessage({ type: 'show' }, '*')`);
+
+    expect(fromVsCode(event)).toBe(false);
+    expect(fromVsCode({ source: window.parent })).toBe(true);
+  });
+});
+
+describe('a picture in a reply', () => {
+  it(
+    'is drawn with the colours the model gave it, where no script can run',
+    async () => {
+      const { results } = await reply({ text: block('mermaid', STEPS) });
+      const drawing = await pictureShown();
+
+      expect(frames()[0]?.getAttribute('sandbox')).toBe('');
+      expect(drawing.body.textContent).toContain('Start');
+      // The style of a part is a rule of the one stylesheet, never an attribute.
+      expect(drawing.querySelector('[style]')).toBeNull();
+      expect(drawing.querySelector('style')?.textContent).toContain('fill: rgb(0, 114, 178)');
+      expect(results).toHaveLength(1);
+      expect(results[0]).toHaveProperty('drawn');
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'can be SVG or HTML of its own, without what leads elsewhere',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>.a{color:rgb(1,2,3)}</style><div class="a" style="padding:4px" onclick="x()">Hello
+<script>parent.x = 1</script><a href="https://example.com/">there</a>
+<img src="https://example.com/a.png"><svg><use href="https://example.com/a.svg#b"></use><use></use></svg></div>`,
+        ),
+      });
+      const drawing = await pictureShown();
+
+      expect(drawing.body.textContent).toContain('Hello');
+      expect(drawing.body.textContent).toContain('there');
+      expect(drawing.querySelector('style')?.textContent).toContain('.a{color:rgb(1,2,3)}');
+      expect(frames()[0]?.srcdoc).not.toMatch(/example\.com|onclick|<script|<img|parent\.x/);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'gets a text that can be read on the colour the model chose',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<svg viewBox="0 0 200 60"><rect width="200" height="60" fill="#F0E442"/>
+<text x="10" y="20" fill="#fff" id="lost">Lost</text><text x="10" y="44" fill="#a00" id="fine">Fine</text></svg>`,
+        ),
+      });
+      const drawing = await pictureShown();
+      const rules = drawing.querySelector('style')?.textContent ?? '';
+      const ruleOf = (id: string): string => {
+        const own = drawing.getElementById(id)?.getAttribute('data-own');
+        return own == null ? '' : (rules.split(`[data-own="${own}"]`)[1]?.split('}')[0] ?? '');
+      };
+
+      // White on yellow becomes dark, and dark red stays as it was chosen.
+      const fill = /fill: ([^!;]+)/.exec(ruleOf('lost'))?.[1] ?? '#fff';
+      expect(readColour(fill).r).toBeLessThan(80);
+      expect(ruleOf('fine')).not.toContain('fill');
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'stays code when it cannot be drawn, and says why and where',
+    async () => {
+      const { results } = await reply({
+        text: block('mermaid', 'flowchart TB\n A --> B\n B --> [C'),
+      });
+
+      await expect.element(page.getByText('B --> [C')).toBeVisible();
+      await expect.element(page.getByRole('button', { name: 'Copy code' })).toBeInTheDocument();
+      expect(frames()).toHaveLength(0);
+      expect(results).toEqual([
+        { notDrawn: { why: expect.stringContaining('Parse error') as string, line: 3 } },
+      ]);
+    },
+    FIRST_MS,
+  );
+
+  it.each([
+    ['empty', 'mermaid', '', 'It is empty.'],
+    ['too long', 'mermaid', `flowchart TB\n${' A --> B\n'.repeat(6_000)}`, 'longer than'],
+    ['words only', 'picture', 'just words', 'nothing in it'],
+  ])(
+    'stays code when it is %s',
+    async (_name, kind, text, why) => {
+      const { results } = await reply({ text: block(kind, text) });
+
+      await expect.poll(() => results, { timeout: FIRST_MS }).toHaveLength(1);
+      expect(results[0]).toMatchObject({
+        notDrawn: { why: expect.stringContaining(why) as string },
+      });
+      expect(frames()).toHaveLength(0);
+    },
+    FIRST_MS,
+  );
+});
+
+describe('a picture in a reply that is being written', () => {
+  it(
+    'has a quiet place until its text is whole, and stays when the reply ends',
+    async () => {
+      const start = `Look:\n\n${block('mermaid', STEPS).slice(0, -12)}`;
+      const { results, change } = await reply({ text: start, streaming: true });
+      await expect.element(page.getByText('Drawing')).toBeVisible();
+      const place = document.querySelector('.picture');
+
+      await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd`, streaming: true });
+      await pictureShown();
+      expect(document.querySelector('.picture')).toBe(place);
+      const frame = frames()[0];
+
+      await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd more`, streaming: true });
+      expect(frames()[0]).toBe(frame);
+
+      // The end of the reply may make its parts anew: the picture is there at once.
+      await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd more.`, streaming: false });
+      expect(page.getByText('Drawing').query()).toBeNull();
+      expect(frames()).toHaveLength(1);
+      expect(results.every((result) => 'drawn' in result)).toBe(true);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'shows what there is as code when the reply was stopped in the middle of it',
+    async () => {
+      await reply({ text: '```mermaid\nflowchart TB\n A[Start] --> B[Unfin', streaming: false });
+
+      await expect
+        .poll(() => document.querySelector('.picture .icode-code')?.textContent)
+        .toContain('B[Unfin');
+      expect(frames()).toHaveLength(0);
+    },
+    FIRST_MS,
+  );
+});
+
+describe('the size of a picture', () => {
+  it(
+    'turns a flow that is too wide, so that it fits a narrow panel',
+    async () => {
+      await reply({
+        text: block(
+          'mermaid',
+          'flowchart LR\n A[Read] --> B[Think] --> C[Write] --> D[Check] --> E[Done]',
+        ),
+        width: 280,
+      });
+      await pictureShown();
+
+      const { offsetWidth = 0, offsetHeight = 0 } = frames()[0] ?? {};
+      expect(offsetWidth).toBeLessThanOrEqual(280);
+      expect(offsetHeight).toBeGreaterThan(offsetWidth);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'never makes text smaller than 12 pixels: what is wider moves sideways',
+    async () => {
+      const wide = `<svg viewBox="0 0 900 100"><text x="10" y="50" font-size="14">Small</text></svg>`;
+      const { results } = await reply({ text: block('picture', wide), width: 280 });
+      await pictureShown();
+
+      const frame = frames()[0];
+      const shownAs = (frame?.offsetWidth ?? 0) / 900;
+      expect(shownAs * 14).toBeGreaterThanOrEqual(11.9);
+      expect(frame?.parentElement?.scrollWidth).toBeGreaterThan(280);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+      expect(results).toHaveLength(1);
+    },
+    FIRST_MS,
+  );
+});
+
+describe('a picture when the theme changes', () => {
+  it(
+    'is drawn again in the new colours, and the old one stays until then',
+    async () => {
+      const { results } = await reply({ text: block('mermaid', STEPS) });
+      const dark = await pictureShown();
+      expect(dark.querySelector('style')?.textContent).toContain('background:rgb(23, 24, 28)');
+
+      document.body.className = 'vscode-light';
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(frames()).toHaveLength(1);
+
+      await expect.poll(() => results.length).toBe(2);
+      await expect
+        .poll(() => frames()[0]?.srcdoc)
+        .toContain('color-scheme:light;background:rgb(255, 255, 255)');
+    },
+    FIRST_MS,
+  );
+});
+
+describe('many pictures in one reply', () => {
+  it(
+    'are all drawn, in one frame that does the work',
+    async () => {
+      const text = Array.from({ length: 12 }, (_, at) =>
+        block('mermaid', `flowchart TB\n A[Step ${String(at)}] --> B[End]`),
+      ).join('\n\n');
+      await reply({ text });
+
+      await expect.poll(() => frames().length, { timeout: FIRST_MS }).toBe(12);
+      expect(document.querySelectorAll('.workroom')).toHaveLength(1);
+      await cleanup();
+    },
+    FIRST_MS,
+  );
+});

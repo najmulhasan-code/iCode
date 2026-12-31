@@ -19,3 +19,12 @@ export function createBridge(): { post: (message: PageMessage) => void } {
   };
   return { post };
 }
+
+/**
+ * Whether a message to the page is one of the extension. VS Code passes those
+ * on from the window around the page. A frame inside the page, such as one
+ * with a picture, can send messages here as well, and must not be believed.
+ */
+export function fromVsCode({ source }: Pick<MessageEvent, 'source'>): boolean {
+  return source === window.parent;
+}

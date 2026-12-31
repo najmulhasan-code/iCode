@@ -6,8 +6,11 @@ import {
   type StreamdownProps,
   defaultComponents,
   defaultRehypePlugins,
+  useIsCodeFenceIncomplete,
 } from 'streamdown';
 import { CopyButton } from './copy';
+import type { Result } from './drawing/messages';
+import { Picture } from './drawing/picture';
 import { validateLink } from '../../src/links';
 
 /**
@@ -19,6 +22,8 @@ import { validateLink } from '../../src/links';
  * - The sanitizer runs first, then the hardener, with images removed and
  *   blocked links turned into plain text.
  * - Only these elements survive. Images, forms, media, SVG and maths do not.
+ *   A picture that a model writes in a block of its own is drawn apart from
+ *   the page, in a closed-off frame.
  *   The plain span is there because the hardener turns a blocked link into a
  *   span holding the link's text, and that text must stay readable.
  * - A link survives only when the shared link check accepts it. It is drawn
@@ -108,6 +113,8 @@ export interface MarkdownProps {
   readonly onOpenFile?: (path: string) => void;
   /** Copies text, and resolves with whether it reached the clipboard. */
   readonly onCopy: (text: string) => Promise<boolean>;
+  /** Told what came of a picture in the reply, with its text. */
+  readonly onPicture?: (result: Result, text: string) => void;
 }
 
 /** The plain text inside React children, such as the source of a code block. */
@@ -142,14 +149,33 @@ const OfReply = createContext<OfReply>({
   onCopy: () => Promise.resolve(false),
 });
 
-/** Streamdown's code block, with iCode's copy button on top of it. */
+/**
+ * Streamdown's code block, with iCode's copy button on top of it. A block
+ * whose language stands for a picture is drawn, and stays code when it cannot be.
+ */
 function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
-  const { streaming, onCopy } = use(OfReply);
-  return (
+  const { streaming, onCopy, onPicture } = use(OfReply);
+  const source = textOf(props.children);
+  const open = useIsCodeFenceIncomplete();
+  const kind = /(?:^|\s)language-(mermaid|picture)(?:\s|$)/.exec(props.className ?? '')?.[1];
+  const block = (
     <div className="icode-code">
       <DefaultCode {...props} />
-      {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(textOf(props.children))} />}
+      {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(source)} />}
     </div>
+  );
+  return kind === 'mermaid' || kind === 'picture' ? (
+    <Picture
+      kind={kind}
+      text={source}
+      whole={!open}
+      otherwise={block}
+      onResult={(result) => {
+        onPicture?.(result, source);
+      }}
+    />
+  ) : (
+    block
   );
 }
 

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { createBridge } from './bridge';
+import { createBridge, fromVsCode } from './bridge';
 import { ChatStore } from './store';
 import './styles.css';
 
@@ -9,7 +9,9 @@ const bridge = createBridge();
 const store = new ChatStore(bridge.post);
 
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  store.receive(event.data);
+  if (fromVsCode(event)) {
+    store.receive(event.data);
+  }
 });
 
 const root = document.getElementById('root');

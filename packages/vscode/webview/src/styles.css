@@ -221,6 +221,64 @@ body {
   background: var(--talk-code);
 }
 
+/* ------------------------------------------------------------ pictures */
+
+.picture {
+  position: relative;
+}
+
+/* A picture too wide to be read at the width of the panel moves sideways here. */
+.picture-view {
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.picture-view:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+/* Nothing in a picture can be pressed, so the wheel and the pointer belong to the chat. */
+.picture-view > iframe {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+  border: 0;
+  pointer-events: none;
+}
+
+.picture-to-come {
+  display: grid;
+  place-items: center;
+  height: 120px;
+  border-radius: 10px;
+  color: var(--talk-ink-3);
+  background: var(--talk-code);
+  font-size: 13px;
+}
+
+.picture-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+}
+
+/* The frame that draws. It has to be laid out to measure text, but is never seen. */
+.workroom {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  height: 600px;
+  max-width: none;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* ------------------------------------------------------------ controls */
 
 .icon-button:hover {
