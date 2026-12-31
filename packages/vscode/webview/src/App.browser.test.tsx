@@ -1956,29 +1956,40 @@ describe('the levels of a model, in the list of models', () => {
     expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model' });
   });
 
-  it('stay on one line without touching in the narrowest panel that shows them all', async () => {
+  it('stay on one line in a narrow panel, and are never cut or touching in a wider font', async () => {
     await opened({ level: 'medium' });
     const frame = button().element().closest<HTMLElement>('[style*="width"]');
+    const room = line().element() as HTMLElement;
     if (frame === null) {
       throw new Error('the panel has no width');
     }
+    const words = () =>
+      line()
+        .getByRole('button')
+        .elements()
+        .map((one) => one.getBoundingClientRect());
+    const apart = () => {
+      const { left, right } = room.getBoundingClientRect();
+      const all = words();
+      return all.every((one, place) => {
+        const next = all[place + 1];
+        return (
+          one.left >= left &&
+          one.right <= right &&
+          (next === undefined || next.top >= one.bottom || next.left >= one.right)
+        );
+      });
+    };
+    const ownFont = room.style.fontFamily;
     for (const width of ['280px', '320px', '380px', '420px']) {
       frame.style.width = width;
-      await expect
-        .poll(() => {
-          const room = line().element().getBoundingClientRect();
-          const words = line()
-            .getByRole('button')
-            .elements()
-            .map((one) => one.getBoundingClientRect());
-          return words.every(
-            (one, place) =>
-              one.top === words[0]?.top &&
-              one.right <= room.right &&
-              one.left >= (words[place - 1]?.right ?? room.left),
-          );
-        })
-        .toBe(true);
+      // The font of this computer, which can be a very wide one.
+      room.style.fontFamily = ownFont;
+      await expect.poll(apart).toBe(true);
+      // A font as wide as those VS Code uses.
+      room.style.fontFamily = 'Arial, "Liberation Sans"';
+      await expect.poll(apart).toBe(true);
+      await expect.poll(() => new Set(words().map((one) => one.top)).size).toBe(1);
     }
   });
 });
