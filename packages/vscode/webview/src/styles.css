@@ -605,7 +605,6 @@ body {
   --talk-box-hover: #2a2e37;
   --talk-code: #1a1c22;
   --talk-terminal: #060708;
-  --talk-past: #2b2e36;
   /* Around a message that waits. */
   --talk-waits: #596070;
   --talk-rule: #343840;
@@ -639,7 +638,6 @@ body {
   --talk-box-hover: #e2e6ec;
   --talk-code: #f7f8fa;
   --talk-terminal: #e6e9ee;
-  --talk-past: #e6e9ee;
   --talk-waits: #a0a7b3;
   --talk-rule: #d5d9e0;
   --line-talk: #9aa1ad;
@@ -733,6 +731,11 @@ body {
   }
 }
 
+/* Where the end of the line stood while it was the last. */
+.task.over {
+  padding-bottom: calc(var(--row-small) + 6px);
+}
+
 /* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
 .task.past {
   /* The word that copies the reply stands in this room, and in that under a line. */
@@ -781,6 +784,11 @@ body {
 .rises .line-body,
 .rises .box-row {
   animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* What the person sent comes with the page as it glides up. */
+.rises .work > .line-row:first-child > .line-body {
+  animation: none;
 }
 
 @keyframes rise {
@@ -919,16 +927,6 @@ body {
   color: var(--talk-ground);
   background: var(--talk-ink);
   font-weight: 500;
-}
-
-.past > .bubble {
-  padding: 7px 13px;
-  border-radius: 16px 16px 4px;
-  color: var(--talk-ink);
-  background: var(--talk-past);
-  font-size: var(--size-panel);
-  font-weight: 400;
-  line-height: 1.5;
 }
 
 .bubble-words {
