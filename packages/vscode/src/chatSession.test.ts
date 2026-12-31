@@ -248,6 +248,17 @@ describe('ChatSession', () => {
     );
   });
 
+  it('says what to do when a service wants thinking that iCode does not have', async () => {
+    const context = setup();
+    const reply = context.chat.send('hi', () => undefined);
+    context.fromCore({
+      id: await prepare(context),
+      error: { code: -32004, message: 'failed', data: { kind: 'missing_reasoning' } },
+    });
+
+    await expect(reply).rejects.toThrow('Start a new chat, or choose a model of another service.');
+  });
+
   it('fails in plain words when the core does not name the conversation', async () => {
     const { chat, fromCore, methods } = setup();
     const reply = chat.send('hi', () => undefined);

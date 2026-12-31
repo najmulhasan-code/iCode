@@ -75,7 +75,13 @@ export interface Told {
  * person would never learn of it.
  */
 export function levelsTold(entry: unknown): Told | undefined {
-  const { reasoning, reasoning_options: options } = fieldsOf(entry);
+  const {
+    reasoning,
+    reasoning_options: options,
+    effort,
+    reasoning_efforts: plain,
+    capabilities,
+  } = fieldsOf(entry);
   const { supported_efforts: efforts } = fieldsOf(reasoning);
   if (efforts === null) {
     return { levels: EFFORT_LEVELS, nested: true };
@@ -88,9 +94,17 @@ export function levelsTold(entry: unknown): Told | undefined {
       ? options.find((option: unknown) => fieldsOf(option).type === 'effort')
       : undefined,
   );
-  return Array.isArray(values)
-    ? { levels: EFFORT_LEVELS.filter((level) => values.includes(level)), nested: false }
-    : undefined;
+  // Services that list the levels in any of these fields take the chosen one
+  // as `reasoning_effort`. In them null stands for unknown, not for every level.
+  const named = [
+    values,
+    fieldsOf(effort).supported_levels,
+    plain,
+    fieldsOf(capabilities).reasoning_effort,
+  ].find((list) => Array.isArray(list));
+  return named === undefined
+    ? undefined
+    : { levels: EFFORT_LEVELS.filter((level) => named.includes(level)), nested: false };
 }
 
 function fieldsOf(value: unknown): Record<string, unknown> {

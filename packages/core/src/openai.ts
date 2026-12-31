@@ -54,6 +54,12 @@ export interface OpenAICompatibleModelOptions {
   readonly refusedLevels?: RefusedLevels;
   /** What services said of the levels of their models, shared with the list of models. */
   readonly toldLevels?: ToldLevels;
+  /**
+   * Names the account of the key in what a reply keeps. The same one after a
+   * restart lets a saved chat go on with its reasoning. Without it, reasoning
+   * goes back only until the core ends.
+   */
+  readonly accountSecret?: string;
   /** The time in milliseconds, for tests. */
   readonly now?: () => number;
 }
@@ -176,7 +182,12 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
   const checkLevel = levelCheck(log);
   /** Set once the server refused reasoning sent back, and answered without. */
   let refusesReplay = false;
-  const account = accountOf(options.apiKey);
+  const account = accountOf(options.apiKey, options.accountSecret ?? ACCOUNT_SECRET);
+  /** What a reply keeps to send back, as a part of its message. */
+  const partOf = (block: Replay): Extract<MessagePart, { kind: 'provider' }> => ({
+    kind: 'provider',
+    source: { adapter: ADAPTER, endpoint: baseURL, model: options.model, block },
+  });
 
   return {
     async effortLevels(): Promise<readonly Effort[]> {
@@ -201,8 +212,9 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       let finishReason: string | undefined;
       let refused = false;
       /** What the reply carries to send back, and its size so far. */
-      let reasoningContent = '';
+      let reasoningContent: string | undefined;
       let reasoningText = '';
+      const listed = new ListedContent();
       const details: unknown[] = [];
       const extras = new Map<number, unknown>();
       let replayBytes = 0;
@@ -264,6 +276,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         let messages = history;
         let droppedLevel: Effort | undefined;
         let droppedReplay = false;
+        /** Why the request was refused that carried the reasoning and no level. */
+        let refusedWith: ModelErrorKind | undefined;
         let chunks: Awaited<ReturnType<typeof send>> | undefined;
         while (chunks === undefined) {
           try {
@@ -272,12 +286,23 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             // Servers say in their own ways that they do not take a field, so
             // a refused request is sent once more without the level, then without
             // the reasoning. Only when one is answered was that the cause.
-            if (
-              !isRefusal(error) ||
-              request.signal.aborted ||
-              (level === undefined && !sendsReplay)
-            ) {
+            if (!isRefusal(error) || request.signal.aborted) {
               throw error;
+            }
+            const failure = refusalOf(error, options.apiKey, messages);
+            // Neither makes a request that is too long fit. The turn is told,
+            // so that it can make the chat shorter.
+            if (failure.kind === 'context_overflow') {
+              throw sendsReplay
+                ? new ModelError(failure.kind, REFUSED_WITH_REASONING, failure.status)
+                : failure;
+            }
+            if (level === undefined && !sendsReplay) {
+              // Without its reasoning a chat can be refused for that alone,
+              // so why the whole one was refused is what counts.
+              throw refusedWith === undefined || refusedWith === failure.kind
+                ? failure
+                : new ModelError(refusedWith, REFUSED_WITH_REASONING, failure.status);
             }
             if (level !== undefined) {
               droppedLevel = level;
@@ -286,6 +311,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               messages = toChatMessages(request.messages, undefined);
               sendsReplay = false;
               droppedReplay = true;
+              refusedWith = failure.kind;
             }
           }
         }
@@ -321,16 +347,21 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           if (!choice) {
             continue;
           }
-          const text = choice.delta?.content;
-          if (typeof text === 'string' && text !== '') {
-            written += text;
-            yield { type: 'text', text };
-          }
-          // Kept as it came, to go back to this server with this key.
+          // Kept as it came, to go back to this server with this key. It is
+          // read before the text of the same chunk, so that a reply stopped
+          // at that text has it.
           const said = choice.delta;
-          if (typeof said?.reasoning_content === 'string' && said.reasoning_content !== '') {
+          if (typeof said?.reasoning_content === 'string') {
+            if (reasoningContent === undefined) {
+              // A stopped reply is an earlier turn like any other, and a
+              // server that needs this field needs it of each, also empty.
+              yield {
+                type: 'kept',
+                part: () => partOf({ account, reasoning_content: reasoningContent ?? '' }),
+              };
+            }
             count(Buffer.byteLength(said.reasoning_content));
-            reasoningContent += said.reasoning_content;
+            reasoningContent = (reasoningContent ?? '') + said.reasoning_content;
           }
           if (typeof said?.reasoning === 'string' && said.reasoning !== '') {
             count(Buffer.byteLength(said.reasoning));
@@ -340,6 +371,18 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             for (const item of said.reasoning_details as unknown[]) {
               count(Buffer.byteLength(JSON.stringify(item)));
               details.push(item);
+            }
+          }
+          // Some servers write a list while the model thinks, and a string after.
+          const content = choice.delta?.content;
+          for (const item of Array.isArray(content) ? (content as unknown[]) : [content]) {
+            const text = textOf(item);
+            if (text === undefined) {
+              count(listed.add(item));
+            } else if (text !== '') {
+              written += text;
+              listed.addText(text);
+              yield { type: 'text', text };
             }
           }
           // The pieces of several tool requests can arrive mixed, each
@@ -408,6 +451,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             refused = true;
             // Kept with the text, in the order it came.
             written += refusal;
+            listed.addText(refusal);
             yield { type: 'text', text: refusal };
           }
           if (typeof choice.finish_reason === 'string') {
@@ -436,33 +480,23 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           return extra === undefined ? [] : [[call.key, extra]];
         }),
       );
+      const content = listed.beyondText();
       const replay: Replay | undefined =
-        reasoningContent === '' &&
+        content === undefined &&
+        reasoningContent === undefined &&
         reasoningText === '' &&
         details.length === 0 &&
         Object.keys(callExtras).length === 0
           ? undefined
           : {
               account,
-              ...(reasoningContent === '' ? {} : { reasoning_content: reasoningContent }),
+              ...(content === undefined ? {} : { content }),
+              ...(reasoningContent === undefined ? {} : { reasoning_content: reasoningContent }),
               ...(reasoningText === '' ? {} : { reasoning: reasoningText }),
               ...(details.length === 0 ? {} : { reasoning_details: details }),
               ...(Object.keys(callExtras).length === 0 ? {} : { callExtras }),
             };
-      const kept: MessagePart[] =
-        replay === undefined
-          ? []
-          : [
-              {
-                kind: 'provider',
-                source: {
-                  adapter: ADAPTER,
-                  endpoint: baseURL,
-                  model: options.model,
-                  block: replay,
-                },
-              },
-            ];
+      const kept: MessagePart[] = replay === undefined ? [] : [partOf(replay)];
       const requests = ordered.map(([, call]) =>
         writtenRequest(call, reason === 'tool_use', offered),
       );
@@ -515,23 +549,25 @@ const ADAPTER = 'openai-compatible';
 export const MAX_REPLAY_BYTES = 1024 * 1024;
 
 /**
- * Made new each time iCode starts and never saved, so a saved chat holds
- * nothing that could check a guessed key. Servers want reasoning back only
- * within the turn that made it, and no turn outlives a restart.
+ * Used when the client gives no secret that lasts. It is made new each time
+ * the core starts, so the reasoning in a saved chat is then not sent after a
+ * restart, and a server that wants all of it back refuses to go on.
  */
 const ACCOUNT_SECRET = randomBytes(32);
 
 /**
  * Names the account a key belongs to without revealing the key: reasoning
- * kept with one key is never sent with another, even to the same server.
+ * kept with one key is never sent with another, even to the same server. The
+ * secret is never saved in a chat, which alone cannot check a guessed key.
  */
-function accountOf(apiKey: string): string {
-  return createHmac('sha256', ACCOUNT_SECRET).update(apiKey).digest('hex').slice(0, 16);
+function accountOf(apiKey: string, secret: string | Buffer): string {
+  return createHmac('sha256', secret).update(apiKey).digest('hex').slice(0, 16);
 }
 
 /** Whether a message sent carries a model's earlier reasoning back. */
 function carriesReplay(message: OpenAI.Chat.Completions.ChatCompletionMessageParam): boolean {
   return (
+    (message.role === 'assistant' && Array.isArray(message.content)) ||
     'reasoning_content' in message ||
     'reasoning' in message ||
     'reasoning_details' in message ||
@@ -545,11 +581,90 @@ function carriesReplay(message: OpenAI.Chat.Completions.ChatCompletionMessagePar
  */
 interface Replay {
   readonly account: string;
+  /** The whole content, when it was a list that held more than the answer. */
+  readonly content?: readonly unknown[];
   readonly reasoning_content?: string;
   readonly reasoning?: string;
   readonly reasoning_details?: readonly unknown[];
   /** The `extra_content` of each tool call, by the call's key. */
   readonly callExtras?: Readonly<Record<string, unknown>>;
+}
+
+/** The answer in one item of a content, or in a content that is a plain string. */
+function textOf(item: unknown): string | undefined {
+  if (typeof item === 'string') {
+    return item;
+  }
+  const { type, text } = (item ?? {}) as { type?: unknown; text?: unknown };
+  return type === 'text' && typeof text === 'string' ? text : undefined;
+}
+
+/** One stretch of thinking in a content that is a list. */
+interface ThinkingItem {
+  readonly type: 'thinking';
+  readonly thinking: unknown[];
+  closed?: boolean;
+  signature?: string;
+}
+
+/**
+ * The content of a reply as the list it would be in one piece. It streams in
+ * small pieces, and those of one text or one stretch of thinking are joined.
+ */
+class ListedContent {
+  readonly #items: ({ type: 'text'; text: string } | ThinkingItem)[] = [];
+
+  addText(text: string): void {
+    const last = this.#items.at(-1);
+    if (last?.type === 'text') {
+      last.text += text;
+    } else {
+      this.#items.push({ type: 'text', text });
+    }
+  }
+
+  /** Adds a piece of thinking, and says how many bytes it holds. Any other item is passed over. */
+  add(item: unknown): number {
+    const { type, thinking, closed, signature } = (item ?? {}) as Record<string, unknown>;
+    if (type !== 'thinking' || !Array.isArray(thinking)) {
+      return 0;
+    }
+    let last = this.#items.at(-1);
+    // A signature is of the thinking before it, so what follows stands apart.
+    if (last?.type !== 'thinking' || last.signature !== undefined) {
+      last = { type: 'thinking', thinking: [] };
+      this.#items.push(last);
+    }
+    let bytes = 0;
+    for (const piece of thinking as unknown[]) {
+      const text = textOf(piece);
+      const before = last.thinking.at(-1) as { type?: unknown; text: string } | undefined;
+      if (text === undefined) {
+        last.thinking.push(piece);
+        bytes += Buffer.byteLength(JSON.stringify(piece));
+        continue;
+      }
+      if (before?.type === 'text') {
+        before.text += text;
+      } else {
+        last.thinking.push({ type: 'text', text });
+      }
+      bytes += Buffer.byteLength(text);
+    }
+    if (typeof closed === 'boolean') {
+      last.closed = closed;
+    }
+    if (typeof signature === 'string') {
+      last.signature = signature;
+      bytes += Buffer.byteLength(signature);
+    }
+    return bytes;
+  }
+
+  /** The list, when it holds more than the answer, which is kept as text already. */
+  beyondText(): readonly unknown[] | undefined {
+    return this.#items.some(({ type }) => type !== 'text') ? this.#items : undefined;
+  }
 }
 
 /** A reply's own data that is too large, or does not fit together. */
@@ -744,6 +859,24 @@ function isRefusal(error: unknown): boolean {
   return status === 400 || status === 422;
 }
 
+/** Said in place of the server's words, which can quote the reasoning it was sent. */
+const REFUSED_WITH_REASONING = 'the server refused a request that carried reasoning back';
+
+/** A refusal, as a failure that also tells a chat refused for the reasoning it lacks. */
+function refusalOf(
+  error: unknown,
+  apiKey: string,
+  messages: readonly OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+): ModelError {
+  const failure = toModelError(error, apiKey);
+  // The field is the server's own name for what it wants back.
+  return failure.kind !== 'context_overflow' &&
+    failure.message.includes('reasoning_content') &&
+    messages.some((sent) => sent.role === 'assistant' && !('reasoning_content' in sent))
+    ? new ModelError('missing_reasoning', failure.message, failure.status)
+    : failure;
+}
+
 /**
  * The data a reply kept to send back, when it was kept by this adapter from
  * the same address and model with the same key. Anything else stays here.
@@ -797,16 +930,20 @@ function toChatMessages(
           ? { reasoning_details: replay.reasoning_details }
           : {}),
       };
+      // A list holds the text too, in its place among the thinking.
+      const listed = Array.isArray(replay?.content)
+        ? (replay.content as OpenAI.Chat.Completions.ChatCompletionContentPartText[])
+        : undefined;
       const extraOf = (key: string): unknown => {
         const extras = replay?.callExtras;
         return typeof extras === 'object' && Object.hasOwn(extras, key) ? extras[key] : undefined;
       };
       sent.push(
         requests.length === 0
-          ? { role: 'assistant', content: text, ...reasoning }
+          ? { role: 'assistant', content: listed ?? text, ...reasoning }
           : {
               role: 'assistant',
-              content: text === '' ? null : text,
+              content: listed ?? (text === '' ? null : text),
               ...reasoning,
               tool_calls: requests.map((request) => {
                 const extra = extraOf(request.key);

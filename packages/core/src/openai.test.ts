@@ -725,6 +725,109 @@ describe('the reasoning a reply carries back', () => {
     });
   });
 
+  describe('in a content that is a list', () => {
+    const thought = (text: string, more: Chunk = {}): Chunk => ({
+      type: 'thinking',
+      thinking: [{ type: 'text', text }],
+      ...more,
+    });
+    const said = (text: string): Chunk => ({ type: 'text', text });
+    const textsOf = (events: readonly ModelEvent[]) =>
+      events.flatMap((event) => (event.type === 'text' ? [event.text] : []));
+    const assistantIn = (body: Record<string, unknown> | undefined) =>
+      (body?.messages as Message[])[1];
+
+    it('shows the whole answer and none of the thinking, and sends the list back joined', async () => {
+      const api = await serve([
+        [
+          delta({ content: [thought('Let me ', { closed: false })] }),
+          delta({ content: [thought('see.', { closed: true }), said('First ')] }),
+          textChunk('second.'),
+          finishChunk('stop'),
+        ],
+      ]);
+      const model = modelWith(api.url);
+      const { events, kept } = await ask(model, [question('Go')]);
+      await ask(model, [question('Go'), kept, question('Again')]);
+
+      expect(textsOf(events)).toEqual(['First ', 'second.']);
+      expect(kept.parts.at(-1)).toEqual({ kind: 'text', text: 'First second.' });
+      expect(assistantIn(api.requests[1]?.body)).toEqual({
+        role: 'assistant',
+        content: [thought('Let me see.', { closed: true }), said('First second.')],
+      });
+    });
+
+    it('shows an answer that comes only in lists, and sends it back as plain text', async () => {
+      const api = await serve([
+        [delta({ content: [said('39')] }), delta({ content: [said('1')] }), finishChunk('stop')],
+      ]);
+      const model = modelWith(api.url);
+      const { events } = await ask(model, [question('17 times 23?')]);
+
+      expect(textsOf(events)).toEqual(['39', '1']);
+      expect(events.at(-1)).not.toHaveProperty('parts');
+    });
+
+    it('sends the thinking before a tool call back with the call', async () => {
+      const api = await serve([
+        [
+          delta({ content: [thought('Read it.', { signature: 's-1' })] }),
+          delta({ content: [thought('Now.')] }),
+          callChunk(0, { id: 'call_1', function: { name: 'read_file', arguments: '{}' } }),
+          finishChunk('tool_calls'),
+        ],
+      ]);
+      const model = modelWith(api.url);
+      const { events, kept } = await ask(model, [question('Go')]);
+      await ask(model, [question('Go'), kept, resultsFor(kept)]);
+
+      expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'tool_use' });
+      expect(assistantIn(api.requests[1]?.body)).toMatchObject({
+        content: [thought('Read it.', { signature: 's-1' }), thought('Now.')],
+        tool_calls: [{ id: 'call_1' }],
+      });
+    });
+
+    it('sends another key the text alone, as it does a server that refuses the list', async () => {
+      const api = await standIn((response, request) => {
+        if (Array.isArray(assistantIn(request.body)?.content)) {
+          sendError(response, 400, { message: 'content must be a string' });
+          return;
+        }
+        startStream(response);
+        writeChunks(response, [
+          delta({ content: [thought('Private.'), said('ok')] }),
+          finishChunk('stop'),
+        ]);
+        finishStream(response);
+      });
+      const model = modelWith(api.url);
+      const { kept } = await ask(model, [question('Go')]);
+      const history = [question('Go'), kept, question('Again')];
+      await ask(modelWith(api.url, 'another-key'), history);
+      await ask(model, history);
+
+      const sent = api.requests.slice(1).map(({ body }) => assistantIn(body)?.content);
+      expect(sent).toEqual(['ok', [thought('Private.'), said('ok')], 'ok']);
+    });
+
+    it('bounds the thinking by its text, whatever the number of its pieces', async () => {
+      const small = Array.from({ length: 20_000 }, () => delta({ content: [thought('word')] }));
+      const big = Array.from({ length: 17 }, () =>
+        delta({ content: [thought('x'.repeat(64 * 1024))] }),
+      );
+      const api = await serve([
+        [...small, textChunk('ok'), finishChunk('stop')],
+        [...big, textChunk('ok'), finishChunk('stop')],
+      ]);
+      const model = modelWith(api.url);
+
+      expect(textsOf((await ask(model, [question('Go')])).events)).toEqual(['ok']);
+      await expect(ask(model, [question('Go')])).rejects.toMatchObject({ kind: 'unexpected' });
+    });
+  });
+
   it('keeps the signature of a tool call whole across pieces, on that call only', async () => {
     const api = await serve([
       [

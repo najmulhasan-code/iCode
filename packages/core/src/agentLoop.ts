@@ -187,7 +187,11 @@ export interface Invocation {
 
 /** What the loop tells while it works. */
 export type LoopEvent =
-  | { readonly type: 'model'; readonly step: number; readonly event: ModelEvent }
+  | {
+      readonly type: 'model';
+      readonly step: number;
+      readonly event: Exclude<ModelEvent, { type: 'kept' }>;
+    }
   | {
       readonly type: 'tool-started';
       readonly step: number;
@@ -629,6 +633,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
 
       // One reply of the model.
       let written = '';
+      /** Gives what goes back with the text written so far, should the reply be stopped. */
+      let beside: (() => MessagePart) | undefined;
       let parts: readonly MessagePart[] | undefined;
       let reason: 'end' | 'max_tokens' | 'refusal' | 'tool_use' | undefined;
       try {
@@ -641,6 +647,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             if (toGive.length > 0) {
               options.sent?.given(toGive);
               toGive = [];
+            }
+            if (event.type === 'kept') {
+              beside = event.part;
+              return;
             }
             if (event.type === 'text') {
               written += event.text;
@@ -670,10 +680,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         }
       }
       if (isStopped() || reason === undefined) {
-        // What had been written is kept as text. A request that was being
-        // written is not: nothing of it was sent on.
+        // What had been written is kept as text, with what the provider
+        // needs back beside it. A request that was being written is not:
+        // nothing of it was sent on.
         if (written.trim() !== '') {
-          await add({ role: 'assistant', parts: [{ kind: 'text', text: written }] });
+          const text = { kind: 'text' as const, text: written };
+          await add({
+            role: 'assistant',
+            parts: beside === undefined ? [text] : [beside(), text],
+          });
         }
         return outcome({ kind: 'stopped' });
       }

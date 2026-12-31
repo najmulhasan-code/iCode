@@ -54,7 +54,11 @@ function createModel(params: SetModelParams): Model {
   if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
     return createOpenAIResponsesModel(shared);
   }
-  return createOpenAICompatibleModel({ ...shared, toldLevels });
+  return createOpenAICompatibleModel({
+    ...shared,
+    toldLevels,
+    ...(params.accountSecret === undefined ? {} : { accountSecret: params.accountSecret }),
+  });
 }
 
 /**

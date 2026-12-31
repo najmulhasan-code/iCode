@@ -156,6 +156,32 @@ describe('where a listed model stands', () => {
     ]);
   });
 
+  it.each([
+    ['effort.supported_levels', (levels: unknown) => ({ effort: { supported_levels: levels } })],
+    ['reasoning_efforts', (levels: unknown) => ({ reasoning_efforts: levels })],
+    [
+      'capabilities.reasoning_effort',
+      (levels: unknown) => ({ capabilities: { reasoning: true, reasoning_effort: levels } }),
+    ],
+  ])('reads the levels a service lists in %s, to be sent as reasoning_effort', async (_, field) => {
+    const toldLevels = new ToldLevels();
+    const data = [
+      { ...made('a'), ...field(['none', 'low', 'high', 'max']) },
+      { ...made('b'), ...field([]) },
+      { ...made('c'), ...field(null) },
+    ];
+
+    const { fake } = network(() => ({ body: { data } }));
+    const { models } = await listModels(COMPATIBLE, { fetch: fake, toldLevels });
+
+    expect(models.map(({ levels }) => levels)).toEqual([
+      ['low', 'high', 'max'],
+      undefined,
+      undefined,
+    ]);
+    expect(toldLevels.of(COMPATIBLE.baseUrl, COMPATIBLE.apiKey)?.get('a')?.nested).toBe(false);
+  });
+
   it('has the levels told for one key kept apart from those for another', async () => {
     const toldLevels = new ToldLevels();
     const list = (apiKey: string, supported_efforts: string[]) =>

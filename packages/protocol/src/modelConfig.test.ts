@@ -13,7 +13,13 @@ describe('isSetModelParams', () => {
     ['a provider and a key', { provider: 'anthropic', apiKey: 'k' }],
     [
       'every field',
-      { provider: 'openai-compatible', apiKey: 'k', model: 'm', baseUrl: 'http://localhost:1' },
+      {
+        provider: 'openai-compatible',
+        apiKey: 'k',
+        model: 'm',
+        baseUrl: 'http://localhost:1',
+        accountSecret: 's',
+      },
     ],
   ])('accepts %s', (_name, value) => {
     expect(isSetModelParams(value)).toBe(true);
@@ -31,6 +37,7 @@ describe('isSetModelParams', () => {
     ['a key that is not text', { provider: 'anthropic', apiKey: 5 }],
     ['an empty model', { provider: 'anthropic', apiKey: 'k', model: '' }],
     ['an address that is not text', { provider: 'anthropic', apiKey: 'k', baseUrl: 1 }],
+    ['an empty secret', { provider: 'anthropic', apiKey: 'k', accountSecret: '' }],
   ])('rejects %s', (_name, value) => {
     expect(isSetModelParams(value)).toBe(false);
   });

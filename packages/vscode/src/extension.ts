@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
+import { keptSecret } from './accountSecret';
 import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
 import {
   ChatPanelController,
@@ -204,20 +205,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       .sort((one, other) => Number(other.inUse === true) - Number(one.inUse === true));
   };
   const levels = new KeptLevels(context.globalState);
+  const accountSecret = keptSecret(context.secrets);
   const session = new ChatSession({
     core,
     level: ({ baseUrl, model }) =>
       baseUrl === undefined || model === undefined ? undefined : levels.of(baseUrl, model),
     readModel: async () => {
       const now = await source();
-      return now === undefined
-        ? undefined
-        : {
-            provider: now.provider,
-            apiKey: now.apiKey,
-            baseUrl: now.baseUrl,
-            ...(now.model === undefined ? {} : { model: now.model }),
-          };
+      if (now === undefined) {
+        return undefined;
+      }
+      const secret = await accountSecret(now.provider);
+      return {
+        provider: now.provider,
+        apiKey: now.apiKey,
+        baseUrl: now.baseUrl,
+        ...(now.model === undefined ? {} : { model: now.model }),
+        ...(secret === undefined ? {} : { accountSecret: secret }),
+      };
     },
   });
   routes.chat = session;
@@ -620,6 +625,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   showWorking = (count) => {
     chatView.setWorking(count);
   };
+  const tellTextSize = (): void => {
+    const size = vscode.workspace.getConfiguration('chat').get('fontSize');
+    if (typeof size === 'number') {
+      panel.setTextSize(size);
+    }
+  };
+  tellTextSize();
   const chatTabs = new ChatTabs(context.extensionUri, panel);
   tabs = chatTabs;
 
@@ -648,6 +660,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       ) {
         // What is suggested for a key of an earlier version follows them.
         tellAccess();
+      }
+      if (changed.affectsConfiguration('chat.fontSize')) {
+        tellTextSize();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
