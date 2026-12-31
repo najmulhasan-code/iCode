@@ -98,6 +98,8 @@ export interface ChatState {
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
+  /** The size of text in chats that is set in VS Code, in pixels, or null until the extension says it. */
+  readonly textSize: number | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
@@ -159,6 +161,7 @@ const INITIAL: ChatState = {
   rules: null,
   history: null,
   mode: null,
+  textSize: null,
   access: null,
   models: null,
   keys: null,
@@ -510,6 +513,11 @@ export class ChatStore {
       case 'mode':
         if (CHANGE_MODES.includes(data.mode)) {
           this.#set({ mode: data.mode });
+        }
+        return;
+      case 'textSize':
+        if (Number.isFinite(data.px)) {
+          this.#set({ textSize: data.px });
         }
         return;
       case 'access':
