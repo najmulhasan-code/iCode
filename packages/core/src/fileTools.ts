@@ -7,7 +7,7 @@ import type { Workspace } from './workspace.js';
 // The tools that read the files of the workspace. Each result has a size
 // limit, says when it was cut, and says how to get the rest.
 
-/** The limits of `read_file`. Provisional until they are measured on real tasks. */
+/** The limits of `read_file`. */
 export const READ_LIMITS = {
   /** The most lines one call gives. */
   maxLines: 400,

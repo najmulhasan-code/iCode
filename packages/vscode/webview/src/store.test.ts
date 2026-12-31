@@ -963,10 +963,9 @@ describe('the saved keys', () => {
     expect(page.state().models).toBeNull();
     const told = page.posted.length;
 
-    page.store.useKey('id-b');
+    page.store.removeKey('id-a');
     expect(page.state().keysOpen).toBe(false);
     page.store.openKeys();
-    page.store.removeKey('id-a');
     page.store.addKey();
     expect(page.state()).toMatchObject({ keysOpen: true, keyForm: true });
     page.store.leaveKeyForm();
@@ -979,10 +978,9 @@ describe('the saved keys', () => {
     page.store.removeOldKey('anthropic');
 
     expect(page.posted.slice(told)).toEqual([
-      { type: 'useKey', id: 'id-b' },
+      { type: 'removeKey', id: 'id-a' },
       // Opening the list asks for what is on this computer again.
       { type: 'keysOpened' },
-      { type: 'removeKey', id: 'id-a' },
       { type: 'saveKey', key: 'k-1', place: 'openai-server', address: 'https://models.example/v1' },
       { type: 'saveKey', key: 'k-2' },
       { type: 'keepOldKey', provider: 'anthropic', place: 'own' },

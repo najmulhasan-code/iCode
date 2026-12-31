@@ -10,7 +10,7 @@ import {
 } from 'streamdown';
 import { CopyButton } from './copy';
 import { Picture } from './drawing/picture';
-import { validateLink } from '../../src/links';
+import { fileOfLink, validateLink } from '../../src/links';
 
 /**
  * How a model's Markdown is turned into the page. The rules come from the
@@ -18,14 +18,17 @@ import { validateLink } from '../../src/links';
  *
  * - Raw HTML is never rendered: the plugin that would read it is left out,
  *   so any HTML in a reply is shown as text.
- * - The sanitizer runs first, then the hardener, with images removed and
- *   blocked links turned into plain text.
+ * - Links are judged first. Then the sanitizer runs, then the hardener, with
+ *   images removed.
  * - Only these elements survive. Images, forms, media, SVG and maths do not.
  *   A picture that a model writes in a block of its own is drawn apart from
  *   the page, in a closed-off frame.
  *   The plain span is there because the hardener turns a blocked link into a
  *   span holding the link's text, and that text must stay readable.
- * - A link survives only when the shared link check accepts it. It is drawn
+ * - A link survives only when the shared link check accepts it, or when it
+ *   names a file by its path. Any other is plain text with its address
+ *   behind it, so that the person never has words to click that do nothing.
+ *   A link that survives is drawn
  *   as a link-styled control without an address to follow, so neither the
  *   page nor the editor's own link handling can open it; a click asks the
  *   extension, which checks the link again.
@@ -80,7 +83,70 @@ if (sanitize === undefined) {
   throw new Error('Streamdown no longer exports its sanitizer.');
 }
 
+/** A piece of the page as the plugins see it. */
+interface PageNode {
+  readonly type: string;
+  readonly tagName?: string;
+  readonly value?: string;
+  readonly properties?: Record<string, unknown>;
+  readonly children?: PageNode[];
+}
+
+/** The most of an address that is shown behind a link that cannot be opened, in characters. */
+const SHOWN_ADDRESS = 200;
+
+const wordsOf = (node: PageNode): string =>
+  node.value ?? (node.children ?? []).map(wordsOf).join('');
+
+/** An address as it was written, without the signs that stand for others in a link. */
+function readable(href: string): string {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
+}
+
+/** Whether what is drawn stands inside a link: then a click on it is for the link alone. */
+const InLink = createContext(false);
+
+/**
+ * Keeps the links that can be opened. A link to a file begins with `./`
+ * after this, the one form of a relative path the hardener keeps. One that
+ * cannot be opened loses its address, which is then shown as text.
+ */
+function judgeLinks(node: PageNode): void {
+  const { properties, children = [] } = node;
+  children.forEach(judgeLinks);
+  if (node.tagName !== 'a' || properties === undefined) {
+    return;
+  }
+  const { href } = properties;
+  if (typeof href !== 'string' || validateLink(href) !== '') {
+    return;
+  }
+  const file = fileOfLink(href);
+  if (file !== undefined) {
+    const line = file.line === undefined ? '' : `#L${String(file.line)}`;
+    properties.href = `./${encodeURIComponent(file.path)}${line}`;
+    return;
+  }
+  delete properties.href;
+  // While a reply is written, a link that is not whole yet has a stand-in for its address.
+  // A place in the reply itself, such as a footnote, leads nowhere and says nothing.
+  const address = readable(href);
+  if (!/^(?:streamdown:|#)/.test(href) && !wordsOf(node).includes(address)) {
+    const shown = address.length > SHOWN_ADDRESS ? `${address.slice(0, SHOWN_ADDRESS)}…` : address;
+    children.push({ type: 'text', value: ` (${shown})` });
+  }
+}
+
+/** The file of a link that `judgeLinks` kept, from the address the hardener made of it. */
+const fileKept = (href: string): ReturnType<typeof fileOfLink> =>
+  href.startsWith('/') ? fileOfLink(href.slice(1)) : undefined;
+
 export const REHYPE_PLUGINS: RehypePlugin[] = [
+  () => judgeLinks as (tree: unknown) => void,
   sanitize,
   [
     hardener(),
@@ -95,9 +161,12 @@ export const REHYPE_PLUGINS: RehypePlugin[] = [
   ] as RehypePlugin,
 ];
 
-/** Keeps only links on anchors, and only links the shared check accepts. */
+/** Keeps only links on anchors, and only those that can be opened. */
 export function transformUrl(url: string, key: string, node: { tagName?: string }): string {
-  return key === 'href' && node.tagName === 'a' ? validateLink(url) : '';
+  if (key !== 'href' || node.tagName !== 'a') {
+    return '';
+  }
+  return fileKept(url) === undefined ? validateLink(url) : url;
 }
 
 /** The light and dark colour themes of VS Code's own editor. */
@@ -111,7 +180,7 @@ export interface MarkdownProps {
   readonly onOpenLink: (url: string) => void;
   /** The files that a name in the text can stand for, a line for each. */
   readonly files?: string;
-  readonly onOpenFile?: (path: string) => void;
+  readonly onOpenFile?: (path: string, line?: number) => void;
   /** Copies text, and resolves with whether it reached the clipboard. */
   readonly onCopy: (text: string) => Promise<boolean>;
 }
@@ -179,21 +248,30 @@ function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
 
 /** A link. Nothing the model wrote is spread onto the control: only the checked address. */
 function Link({ href, children }: { href: unknown; children: ReactNode }): ReactNode {
-  const { onOpenLink } = use(OfReply);
+  const { onOpenLink, onOpenFile } = use(OfReply);
+  const file = typeof href === 'string' ? fileKept(href) : undefined;
   const url = typeof href === 'string' ? validateLink(href) : '';
-  if (url === '') {
+  if (url === '' && (file === undefined || onOpenFile === undefined)) {
     return <span>{children}</span>;
   }
   const open = (event: { preventDefault(): void; stopPropagation(): void }): void => {
     event.preventDefault();
     event.stopPropagation();
-    onOpenLink(url);
+    if (file === undefined) {
+      onOpenLink(url);
+    } else {
+      onOpenFile?.(file.path, file.line);
+    }
   };
   return (
     <span
       role="link"
       tabIndex={0}
-      title={url}
+      title={
+        file === undefined
+          ? url
+          : `${file.path}${file.line === undefined ? '' : `:${String(file.line)}`}`
+      }
       className="icode-link"
       onClick={open}
       onKeyDown={(event) => {
@@ -202,20 +280,23 @@ function Link({ href, children }: { href: unknown; children: ReactNode }): React
         }
       }}
     >
-      {children}
+      <InLink value>{children}</InLink>
     </span>
   );
 }
 
 /**
  * Code inside a sentence stays plain inline code. Streamdown sends it to the
- * block renderer unless it has a component of its own.
+ * block renderer unless it has a component of its own. The name of a file
+ * that was worked on opens it.
  */
 function InlineCode({ children }: { children: ReactNode }): ReactNode {
   const { files = '', onOpenFile } = use(OfReply);
-  const file = onOpenFile === undefined ? undefined : fileNamed(textOf(children), files);
+  const inLink = use(InLink);
+  const file = onOpenFile === undefined || inLink ? undefined : fileNamed(textOf(children), files);
+  const words = <code className="icode-inline-code">{children}</code>;
   return file === undefined ? (
-    <code className="icode-inline-code">{children}</code>
+    words
   ) : (
     <button
       type="button"
@@ -225,7 +306,7 @@ function InlineCode({ children }: { children: ReactNode }): ReactNode {
         onOpenFile?.(file);
       }}
     >
-      <code className="icode-inline-code">{children}</code>
+      {words}
     </button>
   );
 }

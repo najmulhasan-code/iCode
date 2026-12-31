@@ -51,14 +51,14 @@ function setup(
   if (options.holdCore !== true) {
     core.resolve(undefined);
   }
-  const holder: { chat?: ChatSession } = {};
+  const holder: { session?: ChatSession } = {};
   const connection = new ClientConnection({
     write: (text) => {
       sent.push(parseMessage(text.trimEnd()));
     },
-    onNotification: (notification) => holder.chat?.handleNotification(notification),
+    onNotification: (notification) => holder.session?.handleNotification(notification),
   });
-  const chat = new ChatSession({
+  const session = new ChatSession({
     core: {
       session: async (): Promise<CoreSession> => {
         await core.promise;
@@ -72,7 +72,8 @@ function setup(
     ...(options.elapsed === undefined ? {} : { elapsed: options.elapsed }),
     ...(options.level === undefined ? {} : { level: options.level }),
   });
-  holder.chat = chat;
+  holder.session = session;
+  const chat = session.chat();
   const fromCore = (message: object): void => {
     connection.receive(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   };
@@ -88,7 +89,7 @@ function setup(
     );
   };
   const methods = () => sent.map((message) => ('method' in message ? message.method : 'response'));
-  return { chat, sent, state, key, core, fromCore, fromCoreTogether, methods };
+  return { session, chat, sent, state, key, core, fromCore, fromCoreTogether, methods };
 }
 
 /**
@@ -175,7 +176,7 @@ describe('ChatSession', () => {
 
   it('refuses to continue a conversation that a restarted core has lost, and sends nothing', async () => {
     const context = setup();
-    const { chat, state, fromCore, methods } = context;
+    const { session, chat, state, fromCore, methods } = context;
     const first = chat.send('hi', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
     await first;
@@ -190,8 +191,7 @@ describe('ChatSession', () => {
 
     // It stays refused until a new conversation is begun.
     await expect(chat.send('again', () => undefined)).rejects.toBeInstanceOf(ConversationLostError);
-    await chat.setAside();
-    const fresh = chat.send('a new start', () => undefined);
+    const fresh = session.chat().send('a new start', () => undefined);
     fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
     await expect(fresh).resolves.toMatchObject({ stopReason: 'end' });
     expect(methods().slice(-2)).toEqual(['conversation/create', 'chat/send']);
@@ -275,7 +275,7 @@ describe('ChatSession', () => {
 describe('ChatSession.effortLevels', () => {
   it('sets the model in use as a message would, then asks the core for its levels', async () => {
     const context = setup();
-    const levels = context.chat.effortLevels();
+    const levels = context.session.effortLevels();
     await settle();
     expect(context.sent[0]).toMatchObject({ method: 'model/set', params: { apiKey: KEY } });
     context.fromCore({ id: 1, result: {} });
@@ -286,7 +286,7 @@ describe('ChatSession.effortLevels', () => {
     expect(await levels).toEqual(['high']);
 
     // The model is set already: the next question goes straight to the levels.
-    const again = context.chat.effortLevels();
+    const again = context.session.effortLevels();
     await settle();
     expect(context.sent[2]).toMatchObject({ id: 3, method: 'model/effort' });
     context.fromCore({ id: 3, result: { levels: ['nonsense'] } });
@@ -295,7 +295,7 @@ describe('ChatSession.effortLevels', () => {
 
   it('lets a message leave before the core has answered about the levels', async () => {
     const context = setup();
-    const levels = context.chat.effortLevels();
+    const levels = context.session.effortLevels();
     await settle();
     context.fromCore({ id: 1, result: {} });
     await settle();
@@ -315,11 +315,11 @@ describe('ChatSession.effortLevels', () => {
 
   it('has none without a key, and does not know them when the core refuses the question', async () => {
     const noKey = setup({ key: undefined });
-    expect(await noKey.chat.effortLevels()).toEqual([]);
+    expect(await noKey.session.effortLevels()).toEqual([]);
     expect(noKey.sent).toEqual([]);
 
     const context = setup();
-    const levels = context.chat.effortLevels();
+    const levels = context.session.effortLevels();
     await settle();
     context.fromCore({ id: 1, result: {} });
     await settle();
@@ -972,95 +972,35 @@ describe('ChatSession.cancel', () => {
   });
 });
 
-describe('ChatSession.setAside and resume', () => {
-  it('sets the conversation aside, so the next message begins a new one', async () => {
+describe('ChatSession.chat', () => {
+  it('goes on in a conversation it is given, without asking the core before the next message', async () => {
     const context = setup();
-    const { chat, fromCore, methods } = context;
-    const first = chat.send('hi', () => undefined);
-    fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await first;
-
-    expect(await chat.setAside()).toEqual({ generation: 1, id: 'c1' });
-    const second = chat.send('again', () => undefined);
-    fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await second;
-    expect(methods()).toEqual([
-      'model/set',
-      'conversation/create',
-      'chat/send',
-      'conversation/create',
-      'chat/send',
-    ]);
-  });
-
-  it('resolves with nothing when no conversation had begun', async () => {
-    const { chat, sent } = setup();
-
-    await expect(chat.setAside()).resolves.toBeUndefined();
+    const { session, sent } = context;
+    const chat = session.chat({ generation: 1, id: 'c7' });
+    await settle();
     expect(sent).toEqual([]);
-  });
 
-  it('stops a reply that is being written and waits until it has ended', async () => {
-    const context = setup();
-    const { chat, sent, fromCore } = context;
-    const reply = chat.send('hi', () => undefined);
+    const reply = chat.send('back again', () => undefined);
     const id = await prepare(context);
-    let setAside = false;
-    const aside = chat.setAside().then((value) => {
-      setAside = true;
-      return value;
-    });
-    await settle();
-
-    expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', method: '$/cancel', params: { id } });
-    expect(setAside).toBe(false);
-    fromCore({ id, result: { stopReason: 'cancelled' } });
-    await expect(reply).resolves.toMatchObject({ stopReason: 'cancelled' });
-    await expect(aside).resolves.toEqual({ generation: 1, id: 'c1' });
-  });
-
-  it('resumes a conversation, and the next message goes to it', async () => {
-    const context = setup();
-    const { chat, sent, fromCore } = context;
-    const first = chat.send('hi', () => undefined);
-    fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await first;
-    const earlier = await chat.setAside();
-
-    await chat.resume(earlier);
-    const next = chat.send('back again', () => undefined);
-    await settle();
     expect(sent.at(-1)).toMatchObject({
       method: 'chat/send',
-      params: { conversationId: 'c1', text: 'back again' },
+      params: { conversationId: 'c7', text: 'back again' },
     });
-    fromCore({ id: (sent.at(-1) as { id: number }).id, result: { stopReason: 'end' } });
-    await next;
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+    expect(context.methods()).toEqual(['model/set', 'chat/send']);
   });
 
-  it('resumes a conversation of a core that has stopped since, and refuses the next message', async () => {
+  it('refuses the next message in a conversation of a core that has stopped since', async () => {
     const context = setup();
-    const { chat, state, fromCore } = context;
-    const first = chat.send('hi', () => undefined);
-    fromCore({ id: await prepare(context), result: { stopReason: 'end' } });
-    await first;
-    const earlier = await chat.setAside();
+    const { session, state, fromCore } = context;
     state.generation = 2;
 
-    await chat.resume(earlier);
-    const next = chat.send('hi', () => undefined);
+    const next = session.chat({ generation: 1, id: 'c1' }).send('hi', () => undefined);
     await settle();
     fromCore({ id: (context.sent.at(-1) as { id: number }).id, result: {} });
     await expect(next).rejects.toBeInstanceOf(ConversationLostError);
-    expect(context.methods().slice(-1)).toEqual(['model/set']);
-  });
-
-  it('resumes without asking the core, so a core that cannot start changes nothing yet', async () => {
-    const { chat, sent } = setup({ holdCore: true });
-
-    await chat.resume({ generation: 1, id: 'c1' });
-    await chat.resume(undefined);
-    expect(sent).toEqual([]);
+    expect(context.methods()).toEqual(['model/set']);
   });
 });
 
@@ -1072,7 +1012,7 @@ describe('closing a conversation', () => {
     await reply;
     const conversation = { generation: 1, id: 'c1' };
 
-    const closing = context.chat.close(conversation);
+    const closing = context.session.close(conversation);
     await settle();
     const asked = context.sent.at(-1) as { id: number };
     expect(asked).toMatchObject({ method: 'chat/close', params: { conversationId: 'c1' } });
@@ -1081,7 +1021,7 @@ describe('closing a conversation', () => {
 
     const before = context.sent.length;
     context.state.generation = 2;
-    await context.chat.close(conversation);
+    await context.session.close(conversation);
     expect(context.sent).toHaveLength(before);
   });
 });
@@ -1122,8 +1062,8 @@ describe('several chats of one window', () => {
 
   it('write their replies at the same time, apart, with the model chosen once', async () => {
     const context = setup();
-    const a = context.chat.chat();
-    const b = context.chat.chat();
+    const a = context.session.chat();
+    const b = context.session.chat();
     const pieces = { a: [] as string[], b: [] as string[] };
     const first = a.send('one', (piece) => pieces.a.push(piece));
     const second = b.send('two', (piece) => pieces.b.push(piece));
@@ -1149,12 +1089,12 @@ describe('several chats of one window', () => {
 
   it('are stopped one by one', async () => {
     const context = setup();
-    const a = context.chat.chat();
+    const a = context.session.chat();
     const firstReply = a.send('one', () => undefined);
     const [toA] = await sendsOf(context, 1);
     context.fromCore({ id: toA?.id, result: { stopReason: 'end' } });
     await firstReply;
-    const b = context.chat.chat();
+    const b = context.session.chat();
     const writing = b.send('two', () => undefined);
     const again = a.send('three', () => undefined);
     const sends = await sendsOf(context, 3);
@@ -1181,14 +1121,14 @@ describe('ChatSession saved chats after the core started again', () => {
 
   it('looks a chat up in the list of a new core, page by page, before opening it', async () => {
     const context = setup();
-    const { chat, sent, state, fromCore, methods } = context;
-    const listing = chat.listSaved();
+    const { session, sent, state, fromCore, methods } = context;
+    const listing = session.listSaved();
     await settle();
     fromCore({ id: lastId(sent), result: { chats: [item(A)] } });
     await listing;
 
     // The same core opens a chat its list gave at once.
-    const first = chat.openSaved(A);
+    const first = session.openSaved(A);
     await settle();
     expect(methods()).toEqual(['chats/list', 'chats/open']);
     fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
@@ -1196,7 +1136,7 @@ describe('ChatSession saved chats after the core started again', () => {
 
     // A core started again has listed nothing, so the chat is looked up first.
     state.generation = 2;
-    const second = chat.openSaved(A);
+    const second = session.openSaved(A);
     await settle();
     fromCore({
       id: lastId(sent),
@@ -1249,29 +1189,29 @@ describe('ChatSession what a reply changed', () => {
 
   it('asks the core about the turn, and refuses an answer that is not well formed', async () => {
     const context = setup();
-    const { chat, state } = context;
+    const { session, state } = context;
     const turn = { generation: 1, conversationId: 'c1', requestId: 3 };
     const about = { conversationId: 'c1', requestId: 3 };
 
-    const review = chat.review(turn);
+    const review = session.review(turn);
     expect(await answer(context, 'chat/turnReview', { files: [], more: 0 })).toEqual(about);
     expect(await review).toEqual({ files: [], more: 0 });
 
-    const file = chat.turnFile(turn, FILE.root, FILE.path);
+    const file = session.turnFile(turn, FILE.root, FILE.path);
     expect(await answer(context, 'chat/turnFile', { content: 'b25l' })).toEqual({
       ...about,
       ...FILE,
     });
     expect(Buffer.from(await file).toString()).toBe('one');
 
-    const lines = chat.turnLines(turn, FILE.root, FILE.path);
+    const lines = session.turnLines(turn, FILE.root, FILE.path);
     await answer(context, 'chat/turnLines', { added: 1 });
     await expect(lines).rejects.toBeInstanceOf(ChatError);
 
     // A core started again knows nothing of the turn, and is not asked.
     state.generation = 2;
     const count = context.sent.length;
-    await expect(chat.review(turn)).rejects.toThrow('restarted');
+    await expect(session.review(turn)).rejects.toThrow('restarted');
     expect(context.sent).toHaveLength(count);
   });
 });
@@ -1286,7 +1226,7 @@ describe('ChatSession messages sent while a reply is written', () => {
   it('are sent once the message of the reply has left, and what becomes of them is told', async () => {
     const context = setup();
     const { fromCore } = context;
-    const line = context.chat.chat();
+    const line = context.session.chat();
     const told: string[] = [];
     const reply = line.send(
       'add a discount',
@@ -1336,7 +1276,7 @@ describe('ChatSession messages sent while a reply is written', () => {
 
   it('are taken back from the core just before one that was kept for later is sent', async () => {
     const context = setup();
-    const line = context.chat.chat();
+    const line = context.session.chat();
     const none = [undefined, undefined, undefined, undefined, undefined, undefined] as const;
     const reply = line.send('update the README', () => undefined, ...none, 4);
     const id = await prepare(context);

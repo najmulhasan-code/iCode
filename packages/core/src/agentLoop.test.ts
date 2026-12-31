@@ -7,8 +7,6 @@ import {
   type Tool,
   type ToolOutcome,
   type TurnOptions,
-  isModelFailure,
-  lastReplyText,
   runTurn,
 } from './agentLoop.js';
 import {
@@ -82,7 +80,6 @@ describe('a turn without tools', () => {
     ]);
     expect(outcome.invocations).toEqual([]);
     expect(model.asked[0]?.tools).toEqual([]);
-    expect(lastReplyText(outcome.messages)).toBe('Hello.');
   });
 });
 
@@ -1378,11 +1375,8 @@ describe('a model that goes silent', () => {
 
     const outcome = await run(model, [], quick);
 
-    expect(outcome.end.kind).toBe('failed');
-    expect(isModelFailure(outcome.end.kind === 'failed' ? outcome.end.error : undefined)).toBe(
-      true,
-    );
-    expect(outcome.end).toMatchObject({ error: { kind: 'connection' } });
+    expect(outcome.end).toMatchObject({ kind: 'failed', error: { kind: 'connection' } });
+    expect(outcome.end.kind === 'failed' && outcome.end.error).toBeInstanceOf(ModelError);
     expect(outcome.messages).toEqual([]);
     expect(model.seen).toEqual({ asked: 1, givenUp: 1 });
   });

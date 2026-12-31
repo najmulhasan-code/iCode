@@ -19,11 +19,6 @@
 /** The shell a command is written for. */
 export type CommandShell = 'posix' | 'cmd' | 'powershell';
 
-/** The shell this system starts for a command line of its own. */
-export function systemShell(platform: string = process.platform): 'posix' | 'cmd' {
-  return platform === 'win32' ? 'cmd' : 'posix';
-}
-
 /** One plain command: the program and its arguments, as the shell would pass them on. */
 export type CommandWords = readonly string[];
 
@@ -371,11 +366,6 @@ export function lookedAt(
   return [...paths, ...rest];
 }
 
-/** Whether a plain command only looks, judged by how it is written alone. */
-export function onlyLooks(words: CommandWords, shell: CommandShell): boolean {
-  return lookedAt(words, shell) !== undefined;
-}
-
 /** The most folders a path of one command is judged from. */
 const MOST_FOLDERS = 16;
 
@@ -645,7 +635,7 @@ const CODE_AS_TEXT: Readonly<Record<string, RegExp>> = {
 };
 
 /** Whether a plain command fetches packages: what they bring runs code that was never looked at. */
-export function installs(words: CommandWords): boolean {
+function installs(words: CommandWords): boolean {
   const whole = programName(words[0] ?? '');
   if (SYSTEM_INSTALLERS.has(whole)) {
     return true;
@@ -677,7 +667,7 @@ export function installs(words: CommandWords): boolean {
 }
 
 /** Whether a plain command is given its code as text, which cannot be read here. */
-export function codeAsText(words: CommandWords): boolean {
+function codeAsText(words: CommandWords): boolean {
   const name = programName(words[0] ?? '').replace(/[0-9.]+$/, '');
   const option = Object.hasOwn(CODE_AS_TEXT, name) ? CODE_AS_TEXT[name] : undefined;
   return option !== undefined && words.slice(1).some((word) => option.test(word));

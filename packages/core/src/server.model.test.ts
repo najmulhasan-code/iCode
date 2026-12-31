@@ -9,10 +9,10 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { createFixedModel } from './fixedModel.js';
 import { type ChatMessage, type Model, ModelConfigError, messageText } from './model.js';
 import { ModelListError } from './modelList.js';
 import { type ServerOptions, serve } from './server.js';
+import { createFixedModel } from './testing/fixedModel.js';
 
 const INITIALIZE = {
   jsonrpc: '2.0',

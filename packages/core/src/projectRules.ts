@@ -20,7 +20,7 @@ import type { Workspace } from './workspace.js';
 // of the turn are told: a file a command made during the turn is not.
 
 /** The file of the rules, at the root of each folder of the workspace. */
-export const RULES_FILE = 'AGENTS.md';
+const RULES_FILE = 'AGENTS.md';
 
 /** The most bytes of rules told in all: 32 KiB keeps them a small part of the context. */
 export const MAX_RULES_BYTES = 32 * 1024;
@@ -73,13 +73,13 @@ export interface NestedFolder {
 }
 
 /** The most bytes of the rules of one folder below a root. */
-export const MAX_NESTED_BYTES = 16 * 1024;
+const MAX_NESTED_BYTES = 16 * 1024;
 
 /** The most bytes of the rules of folders below the roots told in one chat. */
-export const MAX_NESTED_TOTAL = 64 * 1024;
+const MAX_NESTED_TOTAL = 64 * 1024;
 
 /** The most folders below the roots that are listed, and so can be told. */
-export const MAX_NESTED_FOLDERS = 100;
+const MAX_NESTED_FOLDERS = 100;
 
 /** How the line that lists the folders below the roots with rules of their own begins. */
 const LIST_START = 'Folders with rules of their own:';
