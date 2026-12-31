@@ -45,6 +45,16 @@ describe('a reply in the panel', () => {
     expect(html).not.toContain('data-streamdown="code-block-copy-button"');
   });
 
+  it('shows a diagram written in a language of its own as code', () => {
+    const html = render('```mermaid\nflowchart TD\n  Cart --> Tax\n```');
+
+    // The instructions tell the model that this is not drawn.
+    expect(html).toContain('data-streamdown="code-block"');
+    expect(html).toContain('flowchart TD');
+    expect(html).toContain('Cart --&gt; Tax');
+    expect(html).not.toContain('data-streamdown="mermaid');
+  });
+
   it('shows code blocks and tables in full, with no height limit of their own', () => {
     const html = render('```ts\nconst x = 1;\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |');
 
