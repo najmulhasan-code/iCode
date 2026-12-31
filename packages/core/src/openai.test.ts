@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
+import { type Told, ToldLevels } from './effort.js';
 import type { ChatMessage, Effort, Model, ModelEvent } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
@@ -474,29 +475,107 @@ describe('OpenAI-compatible adapter', () => {
 });
 
 describe('the effort the person chose', () => {
-  const choose = async (model: Model, effort: Effort): Promise<ModelEvent[]> => {
+  const choose = async (model: Model, effort: Effort, reply?: string): Promise<ModelEvent[]> => {
     const events: ModelEvent[] = [];
     for await (const event of model.stream({
       messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
       signal: new AbortController().signal,
       effort,
+      ...(reply === undefined ? {} : { reply }),
     })) {
       events.push(event);
     }
     return events;
   };
 
-  it('sends High in the standard field, and leaves out a level the server is not known to take', async () => {
+  /** A model whose service has said that it takes High. */
+  const takesHigh = (url: string, told: Partial<Told> = {}): Model => {
+    const toldLevels = new ToldLevels();
+    toldLevels.keep(
+      url,
+      'test-key',
+      new Map([['some-model', { levels: ['high'], nested: false, ...told }]]),
+    );
+    return createOpenAICompatibleModel({
+      apiKey: 'test-key',
+      model: 'some-model',
+      baseURL: url,
+      maxRetries: 0,
+      toldLevels,
+    });
+  };
+
+  it('goes in the field the server names, and a level it does not name is left out', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'stop');
     });
-    const model = modelFor(api.url);
 
-    await choose(model, 'high');
-    await choose(model, 'medium');
+    await choose(takesHigh(api.url), 'high');
+    await choose(takesHigh(api.url, { nested: true }), 'high');
+    await choose(takesHigh(api.url), 'medium');
 
-    expect(api.requests[0]?.body.reasoning_effort).toBe('high');
-    expect(api.requests[1]?.body).not.toHaveProperty('reasoning_effort');
+    const sent = api.requests.map(({ body }) => [body.reasoning_effort, body.reasoning]);
+    expect(sent).toEqual([
+      ['high', undefined],
+      [undefined, { effort: 'high' }],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('is learned once from the list of the server, and again a minute after that failed', async () => {
+    let lists = 0;
+    let answer = (): Response => new Response('', { status: 503 });
+    let time = 0;
+    const bodies: Record<string, unknown>[] = [];
+    const network: typeof fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/models')) {
+        lists += 1;
+        return Promise.resolve(answer());
+      }
+      const body = typeof init?.body === 'string' ? init.body : '{}';
+      bodies.push(JSON.parse(body) as Record<string, unknown>);
+      return Promise.resolve(
+        new Response(`data: ${JSON.stringify(finishChunk('stop'))}\n\ndata: [DONE]\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      );
+    };
+    const model = createOpenAICompatibleModel({
+      apiKey: 'test-key',
+      model: 'some-model',
+      baseURL: 'https://models.example/v1',
+      maxRetries: 0,
+      fetch: network,
+      now: () => time,
+    });
+
+    // Without the word of the server no level is shown, and none is sent.
+    expect(await model.effortLevels?.()).toEqual([]);
+    await choose(model, 'low', 'first');
+    expect(lists).toBe(1);
+
+    // An empty list, as of a server that is still starting, says nothing either.
+    answer = () => Response.json({ data: [] });
+    time = 60_000;
+    expect(await model.effortLevels?.()).toEqual([]);
+    expect(lists).toBe(2);
+
+    const entry = { id: 'some-model', reasoning: { supported_efforts: ['low'] } };
+    answer = () => Response.json({ data: [entry] });
+    time = 120_000;
+    expect(await model.effortLevels?.()).toEqual(['low']);
+    // The reply that began without a level goes on without one.
+    await choose(model, 'low', 'first');
+    await choose(model, 'low', 'second');
+    await choose(model, 'low', 'second');
+    expect(lists).toBe(3);
+    expect(bodies.map(({ reasoning }) => reasoning)).toEqual([
+      undefined,
+      undefined,
+      { effort: 'low' },
+      { effort: 'low' },
+    ]);
   });
 
   it.each([400, 422])(
@@ -509,7 +588,7 @@ describe('the effort the person chose', () => {
           sendReply(response, ['ok'], 'stop');
         }
       });
-      const model = modelFor(api.url);
+      const model = takesHigh(api.url);
       expect(await model.effortLevels?.()).toEqual(['high']);
 
       expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
@@ -530,7 +609,7 @@ describe('the effort the person chose', () => {
     const api = await standIn((response) => {
       sendError(response, 400, { message: 'bad request' });
     });
-    const model = modelFor(api.url);
+    const model = takesHigh(api.url);
 
     await expect(choose(model, 'high')).rejects.toMatchObject({ kind: 'invalid_request' });
     await choose(model, 'high').catch(() => undefined);
@@ -548,7 +627,7 @@ describe('the effort the person chose', () => {
       sendError(response, 401, { message: 'bad key' });
     });
 
-    await expect(choose(modelFor(api.url), 'high')).rejects.toBeDefined();
+    await expect(choose(takesHigh(api.url), 'high')).rejects.toBeDefined();
 
     expect(api.requests).toHaveLength(1);
   });

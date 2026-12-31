@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import { ONLY_HIGH, RefusedLevels, levelCheck } from './effort.js';
+import { RefusedLevels, ToldLevels, levelCheck } from './effort.js';
 import {
   type Effort,
   type MessagePart,
@@ -20,6 +20,7 @@ import {
   requestAddress,
 } from './endpoint.js';
 import { kindForStatus, redact } from './modelErrors.js';
+import { listModels } from './modelList.js';
 import { InputWatch } from './toolInputProgress.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -51,6 +52,31 @@ export interface OpenAICompatibleModelOptions {
   readonly log?: (text: string) => void;
   /** The levels refused so far, shared with the other models and the list of models. */
   readonly refusedLevels?: RefusedLevels;
+  /** What services said of the levels of their models, shared with the list of models. */
+  readonly toldLevels?: ToldLevels;
+  /** The time in milliseconds, for tests. */
+  readonly now?: () => number;
+}
+
+/** How long the levels of the model are waited for. */
+const LEVELS_TIMEOUT_MS = 10_000;
+/** How long after a failure they are asked for again. */
+const LEVELS_RETRY_MS = 60_000;
+/** The most replies whose level is held at once. */
+const KEPT_DECISIONS = 64;
+
+/** Waits for some work, or until the signal is aborted. */
+async function endedOr(signal: AbortSignal, work: Promise<void>): Promise<void> {
+  let end = (): void => undefined;
+  const ended = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  signal.addEventListener('abort', end);
+  if (signal.aborted) {
+    end();
+  }
+  await Promise.race([work, ended]);
+  signal.removeEventListener('abort', end);
 }
 
 /**
@@ -78,16 +104,84 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
 
   const log = options.log ?? (() => undefined);
   const refusedLevels = options.refusedLevels ?? new RefusedLevels();
-  /** Nothing tells what a server of this format takes: High is offered until it is refused. */
-  const levels = (): readonly Effort[] => refusedLevels.without(baseURL, options.model, ONLY_HIGH);
+  const toldLevels = options.toldLevels ?? new ToldLevels();
+  const now = options.now ?? Date.now;
+  const list = () => toldLevels.of(baseURL, options.apiKey);
+  /** The levels the server says the model has. Without its word there are none. */
+  const levels = (): readonly Effort[] =>
+    refusedLevels.without(baseURL, options.model, list()?.get(options.model)?.levels ?? []);
+  let asking: Promise<void> | undefined;
+  /** When the server may be asked again: never, or from a time on. */
+  let askAgain = 0;
+  /** Reads what the server says of its models, unless a list was read already. */
+  const learn = (): Promise<void> => {
+    if (list() !== undefined) {
+      return Promise.resolve();
+    }
+    if (asking === undefined || now() >= askAgain) {
+      askAgain = Infinity;
+      asking = listModels(
+        { provider: 'openai-compatible', apiKey: options.apiKey, baseUrl: baseURL },
+        {
+          timeoutMs: LEVELS_TIMEOUT_MS,
+          toldLevels,
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        },
+      )
+        .catch(() => undefined)
+        .then(() => {
+          if (list() === undefined) {
+            askAgain = now() + LEVELS_RETRY_MS;
+          }
+        });
+    }
+    return asking;
+  };
+  /**
+   * The level of the latest replies, by the name of the reply. A reply keeps
+   * the one it began with, also when the server names its levels only later:
+   * the person is told of the level of a reply once.
+   */
+  const decisions = new Map<string, Effort | undefined>();
+  const decideLevel = async ({
+    effort,
+    effortIsOwn,
+    reply,
+    signal,
+  }: ModelRequest): Promise<Effort | undefined> => {
+    // Thinking is off by default on some models, and nothing here tells which.
+    if (effort === undefined || effortIsOwn === true) {
+      return undefined;
+    }
+    if (reply !== undefined && decisions.has(reply)) {
+      const level = decisions.get(reply);
+      return level !== undefined && levels().includes(level) ? level : undefined;
+    }
+    await endedOr(signal, learn());
+    if (signal.aborted) {
+      return undefined;
+    }
+    const level = checkLevel(effort, levels());
+    if (reply !== undefined) {
+      decisions.set(reply, level);
+      for (const oldest of decisions.keys()) {
+        if (decisions.size <= KEPT_DECISIONS) {
+          break;
+        }
+        decisions.delete(oldest);
+      }
+    }
+    return level;
+  };
   const checkLevel = levelCheck(log);
   /** Set once the server refused reasoning sent back, and answered without. */
   let refusesReplay = false;
   const account = accountOf(options.apiKey);
 
   return {
-    effortLevels(): Promise<readonly Effort[]> {
-      return Promise.resolve(levels());
+    async effortLevels(): Promise<readonly Effort[]> {
+      await learn();
+      return levels();
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
@@ -157,16 +251,16 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               stream: true,
               // Without this the token counts are left out of a streamed reply.
               ...(options.reportUsage === false ? {} : { stream_options: { include_usage: true } }),
-              // In the standard field. With none, the model's own default holds.
-              ...(level === undefined ? {} : { reasoning_effort: level }),
+              // In the field the server names. With none, the model's own default holds.
+              ...(level === undefined
+                ? {}
+                : list()?.get(options.model)?.nested === true
+                  ? { reasoning: { effort: level } }
+                  : { reasoning_effort: level }),
             },
             { signal: request.signal },
           );
-        let level = checkLevel(
-          // Thinking is off by default on some models, and nothing here tells which.
-          request.effortIsOwn === true ? undefined : request.effort,
-          levels(),
-        );
+        let level = await decideLevel(request);
         let messages = history;
         let droppedLevel: Effort | undefined;
         let droppedReplay = false;

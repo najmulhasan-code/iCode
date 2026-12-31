@@ -10,7 +10,13 @@ import {
 } from '@icode/protocol';
 import OpenAI from 'openai';
 import { anthropicEndpoint, effortLevels } from './anthropic.js';
-import { ONLY_HIGH, type RefusedLevels, openaiLevels } from './effort.js';
+import {
+  type RefusedLevels,
+  type Told,
+  type ToldLevels,
+  levelsTold,
+  openaiLevels,
+} from './effort.js';
 import {
   OPENAI_ADDRESS,
   REQUEST_OPTIONS,
@@ -31,6 +37,8 @@ export interface ListModelsOptions {
   readonly maxBytes?: number;
   /** The levels refused so far, which are not listed. */
   readonly refusedLevels?: RefusedLevels;
+  /** Takes what a service of the OpenAI format says of the levels of its models. */
+  readonly toldLevels?: ToldLevels;
   /** Ends the list when it is aborted. */
   readonly signal?: AbortSignal;
 }
@@ -361,13 +369,27 @@ export async function listModels(
   // OpenAI's own list says less of a model than its naming does.
   const ownOpenAI = params.provider !== 'anthropic' && address === OPENAI_ADDRESS;
   const offered = valid.slice(0, MAX_LISTED_MODELS);
+  // Only what the service says itself. Of OpenAI's own models it is written down here.
+  const told = new Map<string, Told>();
+  if (params.provider !== 'anthropic' && !ownOpenAI) {
+    for (const one of valid) {
+      const said = levelsTold(one.said);
+      if (said !== undefined) {
+        told.set(one.id, said);
+      }
+    }
+    // A server that is still starting can answer with an empty list, which says nothing.
+    if (valid.length > 0) {
+      options.toldLevels?.keep(address, params.apiKey, told);
+    }
+  }
   const levelsOf = (one: Entry): readonly Effort[] => {
     const levels =
       params.provider === 'anthropic'
         ? effortLevels(one.said)
         : ownOpenAI
           ? openaiLevels(one.id)
-          : ONLY_HIGH;
+          : (told.get(one.id)?.levels ?? []);
     return options.refusedLevels?.without(address, one.id, levels) ?? levels;
   };
   // Only what is listed beside it makes a dated copy one that can be passed over.

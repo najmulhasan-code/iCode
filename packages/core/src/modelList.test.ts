@@ -1,6 +1,6 @@
 import { type ListModelsParams, MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { RefusedLevels } from './effort.js';
+import { RefusedLevels, ToldLevels } from './effort.js';
 import { ModelListError, listModels } from './modelList.js';
 
 interface Answer {
@@ -92,7 +92,7 @@ describe('where a listed model stands', () => {
     ]);
   });
 
-  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and High elsewhere', async () => {
+  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and by what any other service says', async () => {
     const levels = async (params: ListModelsParams, data: object[]) => {
       const { fake } = network(() => ({ body: { data } }));
       const refusedLevels = new RefusedLevels();
@@ -129,7 +129,51 @@ describe('where a listed model stands', () => {
       ['medium', 'high'],
       ['medium', 'high'],
     ]);
-    expect(await levels(COMPATIBLE, [made('gpt-5.5')])).toEqual([['high']]);
+    // Each model of a service by its own entry, and none where the service says nothing.
+    const efforts = (supported_efforts: unknown) => ({ reasoning: { supported_efforts } });
+    const options = (...reasoning_options: unknown[]) => ({ reasoning_options });
+    expect(
+      await levels(COMPATIBLE, [
+        { ...made('a'), ...efforts(['high', 'low', 'minimal', 'none']) },
+        { ...made('b'), ...efforts(null) },
+        { ...made('c'), reasoning: { mandatory: true } },
+        {
+          ...made('d'),
+          ...options({ type: 'toggle' }, { type: 'effort', values: ['max', 'low'] }),
+        },
+        { ...made('e'), ...options({ type: 'budget_tokens', max: 100 }) },
+        { ...made('f'), ...efforts('high'), reasoning_options: [null, { type: 'effort' }] },
+        made('gpt-5.5'),
+      ]),
+    ).toEqual([
+      ['low', 'high'],
+      ['low', 'medium', 'high', 'xhigh', 'max'],
+      undefined,
+      ['low', 'max'],
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('has the levels told for one key kept apart from those for another', async () => {
+    const toldLevels = new ToldLevels();
+    const list = (apiKey: string, supported_efforts: string[]) =>
+      listModels(
+        { ...COMPATIBLE, apiKey },
+        {
+          fetch: network(() => ({
+            body: { data: [{ ...made('a'), reasoning: { supported_efforts } }] },
+          })).fake,
+          toldLevels,
+        },
+      );
+
+    await list('k-1', ['high']);
+    await list('k-2', ['low']);
+
+    const levels = (key: string) => toldLevels.of(COMPATIBLE.baseUrl, key)?.get('a')?.levels;
+    expect([levels('k-1'), levels('k-2'), levels('k-3')]).toEqual([['high'], ['low'], undefined]);
   });
 
   it('goes by the naming of OpenAI for its own address only', async () => {
