@@ -638,8 +638,10 @@ export class ChatPanelController {
   #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
-  /** Set when the list of keys was asked for while no page was open, or before the keys were known. */
+  /** Set when the list of keys was asked for while no page was open. */
   #keysWanted = false;
+  /** The saved keys could not be read, and none is known from before. */
+  #keysFailed = false;
   /** The list of models that is open, as it was shown last. */
   #models: ModelsNote | undefined;
   /** The page the list of models is shown in. */
@@ -796,6 +798,8 @@ export class ChatPanelController {
       if (open) {
         this.#keysWanted = false;
       }
+    } else if (place.side && this.#keysWanted) {
+      this.#sayUnknown(page);
     }
     if (this.#models !== undefined && place.side && this.#modelsPage === undefined) {
       // A page opens the list on the note that it is asked for, and takes
@@ -1183,6 +1187,7 @@ export class ChatPanelController {
   /** The saved keys have changed, or are known for the first time. */
   setKeys(keys: KeysNote): void {
     this.#keys = keys;
+    this.#keysFailed = false;
     for (const page of this.#pages.values()) {
       const open = page.place.side && this.#keysWanted;
       page.port.post({ type: 'keys', keys, ...(open ? { open: true as const } : {}) });
@@ -1192,14 +1197,35 @@ export class ChatPanelController {
     }
   }
 
+  /** The saved keys could not be read. Those known from before stay as they are. */
+  setKeysFailed(): void {
+    if (this.#keys === undefined) {
+      this.#keysFailed = true;
+      this.#broadcast({ type: 'keysUnknown', failed: true });
+    }
+  }
+
+  /** The list opens, and says that the keys are being read, or could not be. */
+  #sayUnknown(page: PageState): void {
+    this.#keysWanted = false;
+    page.port.post({
+      type: 'keysUnknown',
+      ...(this.#keysFailed ? { failed: true as const } : {}),
+      open: true,
+    });
+  }
+
   /**
    * Shows the list of saved keys above the message box of the side view. A
-   * page that is not open yet is shown it once it is.
+   * page that is not open yet is shown it once it is. It opens too when the
+   * keys are not known: a press of the button is never without an answer.
    */
   showKeys(): void {
     const page = this.#side.page;
-    if (page === undefined || this.#keys === undefined) {
+    if (page === undefined) {
       this.#keysWanted = true;
+    } else if (this.#keys === undefined) {
+      this.#sayUnknown(page);
     } else {
       page.port.post({ type: 'keys', keys: this.#keys, open: true });
     }

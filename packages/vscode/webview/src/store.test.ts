@@ -894,10 +894,8 @@ describe('the saved keys', () => {
     old: [{ provider: 'anthropic' as const, own: 'api.anthropic.com' }],
   };
 
-  it('are kept as the extension says them, and their list opens only once they are known', () => {
+  it('are kept as the extension says them, and their list opens when it is asked for', () => {
     const page = open();
-    page.store.openKeys();
-    expect(page.state().keysOpen).toBe(false);
 
     page.store.receive({ type: 'keys', keys: KEYS });
     expect(page.state().keys).toEqual(KEYS);
@@ -912,7 +910,7 @@ describe('the saved keys', () => {
     expect(page.state().keysOpen).toBe(true);
   });
 
-  it('are not taken from a note that is not a list of keys', () => {
+  it('are not taken from a note that is not a list of keys, and the list then says so', () => {
     const page = open();
 
     page.store.receive({ type: 'keys', keys: { items: [{ id: 'x' }], old: [] }, open: true });
@@ -923,8 +921,7 @@ describe('the saved keys', () => {
       open: true,
     });
 
-    expect(page.state().keys).toBeNull();
-    expect(page.state().keysOpen).toBe(false);
+    expect(page.state()).toMatchObject({ keys: null, keysOpen: true, keysFailed: true });
   });
 
   it('close the list of models, and each wish of the person closes the list and is passed on by id alone', () => {
