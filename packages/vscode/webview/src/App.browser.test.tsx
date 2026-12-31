@@ -1785,7 +1785,7 @@ describe('the levels of a model, in the list of models', () => {
     if (frame === null) {
       throw new Error('the panel has no width');
     }
-    for (const width of ['280px', '420px']) {
+    for (const width of ['280px', '320px', '380px', '420px']) {
       frame.style.width = width;
       await expect
         .poll(() => {
