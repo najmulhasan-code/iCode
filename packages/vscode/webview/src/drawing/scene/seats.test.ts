@@ -1,0 +1,76 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Seat } from './seats';
+
+let seats: typeof import('./seats');
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  seats = await import('./seats');
+});
+
+/** A scene that only notes what is asked of it. */
+function scene(name: string, log: string[], inView = true): Seat {
+  const seat: Seat = {
+    inView: () => inView,
+    start: () => log.push(`${name} starts`),
+    giveUp: () => {
+      log.push(`${name} gives up`);
+      seats.leaveSeat(seat);
+    },
+    leave: () => log.push(`${name} leaves`),
+  };
+  return seat;
+}
+
+function run(names: readonly string[], log: string[]): Seat[] {
+  return names.map((name) => {
+    const seat = scene(name, log);
+    seats.takeSeat(seat);
+    seats.started(seat);
+    return seat;
+  });
+}
+
+describe('the scenes that run', () => {
+  it('start one after the other', () => {
+    const log: string[] = [];
+    const [a, b] = [scene('a', log), scene('b', log)];
+    seats.takeSeat(a);
+    seats.takeSeat(b);
+    expect(log).toEqual(['a starts']);
+    seats.started(a);
+    expect(log).toEqual(['a starts', 'b starts']);
+  });
+
+  it('make room for a new one, those out of view first', () => {
+    const log: string[] = [];
+    run(['a', 'b'], log);
+    const away = scene('away', log, false);
+    seats.takeSeat(away);
+    seats.started(away);
+    run(['c', 'd'], log);
+    expect(log.slice(-2)).toEqual(['away gives up', 'd starts']);
+    run(['e'], log);
+    expect(log.slice(-2)).toEqual(['a gives up', 'e starts']);
+  });
+
+  it('all start again, one by one, when it is not known which one is stuck', () => {
+    const log: string[] = [];
+    const [a, b] = run(['a', 'b'], log) as [Seat, Seat];
+    log.length = 0;
+    expect(seats.isStuck(a)).toBe(false);
+    expect(log).toEqual(['a leaves', 'b leaves']);
+    vi.runAllTimers();
+    expect(log.slice(2)).toEqual(['a starts']);
+    expect(seats.hasToProve()).toBe(true);
+    // The others are silent as well while the one that starts is stuck.
+    expect(seats.isStuck(b)).toBe(false);
+    expect(seats.isStuck(a)).toBe(true);
+  });
+
+  it('that is alone and does not answer is the one that is stuck', () => {
+    const [a] = run(['a'], []) as [Seat];
+    expect(seats.isStuck(a)).toBe(true);
+  });
+});

@@ -1,0 +1,234 @@
+import type { Look } from '../messages';
+import { endProcess } from '../process';
+import { type Failure, type LiveScene, startScene } from './live';
+import type { Still, View } from './messages';
+import { type Seat, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
+
+/** A scene that is out of view for this long is ended. Its picture stays. */
+const AWAY_MS = 20_000;
+/** How many answers prove that a scene goes on. */
+const PROOF = 3;
+/** How often a scene starts again after others or itself were stuck. */
+const MOST_STARTS = 3;
+
+/** What there is to see of a scene. */
+export interface SceneState {
+  /** Whether it runs and can be turned. */
+  readonly running: boolean;
+  /** Its last picture, for when it does not run. */
+  readonly still?: Still;
+  readonly failure?: Failure;
+}
+
+/** What a scene is called: the remark that its code starts with. */
+export function nameOf(code: string): string {
+  const remark =
+    /^\s*\/[/*]+[ \t]*([^\n]*)/
+      .exec(code)?.[1]
+      ?.replace(/\*\/.*/, '')
+      .trim() ?? '';
+  return remark === '' ? '3D scene' : `3D scene: ${remark.slice(0, 200)}`;
+}
+
+function prefersStill(): boolean {
+  return (
+    document.body.classList.contains('vscode-reduce-motion') ||
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/**
+ * Decides when one scene runs: it starts when it comes into view, gives way
+ * when others need the room, starts again as it was left, and starts anew in
+ * another theme while the one that is there stays until the new one is drawn.
+ */
+export class SceneRunner {
+  readonly #place: HTMLElement;
+  readonly #code: string;
+  readonly #tell: (state: SceneState) => void;
+  readonly #seat: Seat = {
+    inView: () => this.#inView,
+    start: () => {
+      this.#begin();
+    },
+    giveUp: () => {
+      void this.#stop();
+    },
+    leave: () => {
+      this.#live?.end();
+      this.#coming?.end();
+      this.#live = undefined;
+      this.#coming = undefined;
+      this.#starts += 1;
+      const { still } = this.#state;
+      this.#show({
+        running: false,
+        ...(still && { still }),
+        ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
+      });
+    },
+  };
+  #look: Look;
+  #state: SceneState = { running: false };
+  #live: LiveScene | undefined;
+  /** The one that takes its place once it is drawn. */
+  #coming: LiveScene | undefined;
+  #view: View | undefined;
+  #inView = false;
+  #away: ReturnType<typeof setTimeout> | undefined;
+  #ended = false;
+  #lost = false;
+  #starts = 0;
+
+  constructor(place: HTMLElement, code: string, look: Look, tell: (state: SceneState) => void) {
+    this.#place = place;
+    this.#code = code;
+    this.#look = look;
+    this.#tell = tell;
+  }
+
+  setInView(inView: boolean): void {
+    this.#inView = inView;
+    clearTimeout(this.#away);
+    this.#live?.show(inView);
+    if (inView) {
+      this.wake();
+    } else if (this.#live === undefined && this.#coming === undefined) {
+      // It was passed over before its turn came.
+      leaveSeat(this.#seat);
+    } else {
+      this.#away = setTimeout(this.#seat.giveUp, AWAY_MS);
+    }
+  }
+
+  setLook(look: Look): void {
+    if (look === this.#look) {
+      return;
+    }
+    this.#look = look;
+    if (this.#live !== undefined || this.#coming !== undefined) {
+      void this.#restart();
+    } else if (this.#inView) {
+      this.wake();
+    }
+  }
+
+  /** Has it run, also when another one has to make room. */
+  wake(): void {
+    const { failure } = this.#state;
+    if (this.#live === undefined && this.#coming === undefined && failure === undefined) {
+      takeSeat(this.#seat);
+    }
+  }
+
+  end(): void {
+    this.#ended = true;
+    clearTimeout(this.#away);
+    this.#endFrames();
+  }
+
+  #endFrames(): void {
+    this.#coming?.end();
+    this.#live?.end();
+    this.#coming = undefined;
+    this.#live = undefined;
+    leaveSeat(this.#seat);
+  }
+
+  #show(state: SceneState): void {
+    this.#state = state;
+    if (!this.#ended) {
+      this.#tell(state);
+    }
+  }
+
+  #begin(): void {
+    if (this.#state.failure?.type === 'stuck') {
+      leaveSeat(this.#seat);
+      return;
+    }
+    this.#coming?.end();
+    const order = {
+      code: this.#code,
+      look: this.#look,
+      still: prefersStill(),
+      name: nameOf(this.#code),
+      view: this.#view,
+    };
+    let answers = 0;
+    const coming = startScene(this.#place, order, {
+      drawn: () => {
+        // Who was in this scene with the keyboard stays in it.
+        const focused = [this.#place, this.#live?.frame].includes(
+          document.activeElement as HTMLElement,
+        );
+        this.#live?.end();
+        this.#live = coming;
+        this.#coming = undefined;
+        coming.frame.classList.add('scene-drawn');
+        if (focused) {
+          coming.frame.focus();
+        }
+        coming.show(this.#inView);
+        this.#show({ running: true });
+        if (!hasToProve()) {
+          started(this.#seat);
+        }
+      },
+      answered: () => {
+        answers += 1;
+        if (answers === PROOF) {
+          started(this.#seat);
+        }
+      },
+      silent: () => isStuck(this.#seat),
+      failed: (failure) => {
+        this.#fail(failure);
+      },
+      leave: () => {
+        this.#place.focus();
+      },
+    });
+    this.#coming = coming;
+  }
+
+  #fail(failure: Failure): void {
+    // The graphics card can go away for a moment, as after sleep.
+    if (failure.type === 'lost' && !this.#lost) {
+      this.#lost = true;
+      this.#endFrames();
+      takeSeat(this.#seat);
+      return;
+    }
+    if (failure.type === 'mistake' && this.#live !== undefined && this.#coming === undefined) {
+      // It was drawn before, and can still be turned.
+      this.#show({ running: true, failure });
+      return;
+    }
+    this.#endFrames();
+    this.#show({ running: false, failure });
+    if (failure.type === 'stuck') {
+      endProcess();
+    }
+  }
+
+  async #restart(): Promise<void> {
+    this.#view = (await this.#live?.picture())?.view ?? this.#view;
+    if (!this.#ended) {
+      takeSeat(this.#seat);
+    }
+  }
+
+  async #stop(): Promise<void> {
+    const live = this.#live;
+    const still = await live?.picture();
+    if (this.#ended || this.#live !== live) {
+      return;
+    }
+    this.#endFrames();
+    this.#view = still?.view ?? this.#view;
+    const shown = still ?? this.#state.still;
+    const { failure } = this.#state;
+    this.#show({ running: false, ...(shown && { still: shown }), ...(failure && { failure }) });
+  }
+}

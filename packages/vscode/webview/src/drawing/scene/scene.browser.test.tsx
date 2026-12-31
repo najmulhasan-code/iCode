@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { userEvent } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
+import { currentLook } from '../look';
+import { tryScene } from './check';
+import { MOST_RUNNING } from './seats';
+import { Scene } from './scene';
+import '../../styles.css';
+
+// A real browser runs these scenes in real frames, as the chat does.
+
+const WAIT = { timeout: 20_000 };
+const BALL = `// A ball
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshStandardMaterial()));`;
+
+function scene(code: string) {
+  return (
+    <div style={{ width: 320 }}>
+      <Scene code={code} whole otherwise={<pre>{code}</pre>} />
+    </div>
+  );
+}
+
+const frames = () => [...document.querySelectorAll<HTMLIFrameElement>('iframe.scene-drawn')];
+const words = () => document.querySelector('.scene-words')?.textContent;
+const drawn = async (): Promise<HTMLIFrameElement> => {
+  await expect.poll(frames, WAIT).not.toHaveLength(0);
+  const [frame] = frames();
+  if (frame === undefined) {
+    throw new Error('There is no scene.');
+  }
+  return frame;
+};
+
+afterEach(() => {
+  document.body.className = '';
+});
+
+describe('a 3D scene in a reply', () => {
+  it('is drawn in a frame that is closed off, under the name its code gives', async () => {
+    await render(scene(BALL));
+    const frame = await drawn();
+    expect(frame.title).toBe('3D scene: A ball');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame.contentDocument).toBeNull();
+    expect(words()).toBeUndefined();
+  });
+
+  it('is not started before all of its code is there', async () => {
+    await render(<Scene code={BALL} whole={false} otherwise="code" />);
+    expect(document.querySelector('.scene-to-come')).not.toBeNull();
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it.each([
+    ['const a = 1;\nconst b = nothing + a;', 'line 2 of its code. ReferenceError: nothing is not'],
+    ['const a = 1;\nconst b = ;', 'line 2 of its code. SyntaxError: Unexpected token'],
+    ['const a = 1;', 'has nothing in it'],
+  ])('says what is wrong, and shows the code: %j', async (code, said) => {
+    await render(scene(code));
+    await expect.poll(words, WAIT).toContain(said);
+    expect(document.querySelector('pre')?.textContent).toBe(code);
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('stays to be turned when its movement stops at a mistake', async () => {
+    await render(scene(`${BALL}\nsetTimeout(() => { missing(); }, 300);`));
+    await drawn();
+    await expect.poll(words, WAIT).toContain('line 3 of its code. ReferenceError: missing');
+    expect(frames()).toHaveLength(1);
+  });
+
+  it('has no way to the page, to storage, to files or to the network', async () => {
+    const ways = [
+      'parent.document',
+      'localStorage',
+      'new RTCPeerConnection()',
+      "document.createElement('link')",
+      "document.execCommand('copy')",
+      "(document.createElement('iframe').srcdoc = '<script>1</script>').x.y",
+      "document.body.append(Object.assign(document.createElement('script'), { text: 'open=1' }))",
+      "await import('https://example.invalid/')",
+      "await fetch('https://example.invalid/')",
+    ];
+    const code = `const open = [];
+${ways.map((way, at) => `try { ${way}; open.push(${String(at)}); } catch {}`).join('\n')}
+throw new Error('open: ' + open.join());`;
+    await render(scene(code));
+    await expect.poll(words, WAIT).toMatch(/Error: open: $/);
+  });
+
+  it('can be tried out of sight, for a model to correct it', async () => {
+    const wrong = 'scene.add(new THREE.Mesh());\nscene.add(new THREE.Msh());';
+    expect(await tryScene(wrong, currentLook())).toEqual({
+      why: 'TypeError: THREE.Msh is not a constructor',
+      line: 2,
+    });
+    expect(await tryScene(BALL, currentLook())).toBeUndefined();
+    expect(document.querySelector('iframe')).toBeNull();
+  }, 30_000);
+
+  it('runs only a few at a time, and shows the last picture of the others', async () => {
+    const count = MOST_RUNNING + 2;
+    await render(
+      <div style={{ width: 80 }}>
+        {Array.from({ length: count }, (_, at) => (
+          <Scene key={at} code={BALL} whole otherwise="" />
+        ))}
+      </div>,
+    );
+    await expect
+      .poll(() => document.querySelectorAll('.scene-place > canvas').length, { timeout: 40_000 })
+      .toBe(2);
+    await expect.poll(() => frames().length, WAIT).toBe(MOST_RUNNING);
+  }, 60_000);
+
+  it('starts again in another theme, and stays on the page until then', async () => {
+    await render(scene(BALL));
+    const before = await drawn();
+    document.body.className = 'vscode-light';
+    await expect.poll(() => frames()[0] !== before && frames().length, WAIT).toBe(1);
+    expect(document.querySelector('.scene-to-come')).toBeNull();
+  });
+
+  it('rests for those who want no movement, until the space bar is pressed', async () => {
+    document.body.className = 'vscode-reduce-motion';
+    const code = `${BALL}
+let steps = 0;
+renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it moves'); });`;
+    await render(scene(code));
+    const frame = await drawn();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(words()).toBeUndefined();
+    frame.focus();
+    await userEvent.keyboard(' ');
+    await expect.poll(words, WAIT).toContain('it moves');
+  });
+
+  it('gives the focus back with Escape', async () => {
+    await render(scene(BALL));
+    const frame = await drawn();
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    await userEvent.keyboard('{Escape}');
+    await expect.poll(() => document.activeElement?.className, WAIT).toBe('scene-place');
+  });
+});

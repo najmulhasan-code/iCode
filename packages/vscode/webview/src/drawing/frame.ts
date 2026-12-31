@@ -32,10 +32,14 @@ export function framePage(parts: {
   readonly markup?: string;
   /** A script that starts the frame. Without it, no script is allowed. */
   readonly script?: string;
+  /** More rules for a frame that runs a script not written here. */
+  readonly rules?: string;
 }): string {
   const nonce = pageNonce();
-  const { css, markup = '', script } = parts;
-  const scripts = script === undefined ? '' : ` script-src 'nonce-${nonce}';`;
+  const { css, markup = '', script, rules = '' } = parts;
+  // The policy of the chat page asks for its value, but a script with that value
+  // could then fetch others. This one holds as well, and allows no address at all.
+  const scripts = script === undefined ? '' : ` script-src 'unsafe-inline';${rules}`;
   return `<!doctype html>
 <html lang="en">
 <head>
