@@ -3,10 +3,11 @@ import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
 import { QUIET_AFTER_MS } from './boxes';
-import { CLOCK_AFTER_MS, TEXT_PAUSE_MS } from './conversation';
+import { TEXT_PAUSE_MS } from './conversation';
 import { STAYS } from './replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
+import { CLOCK_AFTER_MS } from './timing';
 
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {
@@ -799,6 +800,85 @@ describe('the conversation', () => {
 });
 
 describe('the end of the conversation', () => {
+  const steps = [step(0, 'create_file', 'src/a.ts'), { kind: 'text', text: 'It is made.' }];
+  const changes = { files: 2, named: ['src/a.ts', 'src/b.ts'] };
+
+  it('is the last words of the reply, under what it changed, and then that it is done', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const ended = { stopReason: 'end', elapsedMs: 134_000, parts: steps, changes };
+    store.receive({ type: 'end', id, ...ended });
+    const end = () => document.querySelector('[role="log"]')?.textContent ?? '';
+    await expect.poll(end).toMatch(/Changed 2 files.*It is made\.Done in 2m 14s$/);
+
+    // Without last words, what it changed is the last thing.
+    show(store, [
+      { kind: 'user', text: 'make it' },
+      { kind: 'reply', text: '', stopReason: 'end', parts: steps.slice(0, 1), changes },
+    ]);
+    await expect.poll(end).toMatch(/src\/b\.tsDone$/);
+  });
+
+  it('is told to a screen reader once, with the conversation', async () => {
+    const { exchange } = await open();
+    await exchange('hello');
+    const log = page.getByRole('log');
+    await expect.element(log).toHaveAttribute('aria-busy', 'false');
+    const done = page.getByText('Done', { exact: true });
+    expect(done.elements()).toHaveLength(1);
+    expect(done.element().closest('[aria-hidden="true"]')).toBeNull();
+    expect(log.element().contains(done.element())).toBe(true);
+  });
+
+  it.each([
+    ['followed', 0],
+    ['read further up in the last words', 300],
+    ['read above what was changed', 1400],
+  ])(
+    'leaves the words that are read in their place when what was changed comes in: %s',
+    async (_, up) => {
+      const { ask, store } = await open();
+      const id = await ask('make it');
+      const line = (name: string, at: number) => `${name} line ${String(at)}.`;
+      const long = (name: string) =>
+        Array.from({ length: 40 }, (__, at) => line(name, at)).join('\n\n');
+      const make = { type: 'tool', id, call: 0, name: 'create_file', target: 'src/a.ts' } as const;
+      store.receive({ type: 'text', id, text: long('First') });
+      store.receive({ ...make, step: 'start' });
+      store.receive({ ...make, step: 'end', state: 'succeeded' });
+      store.receive({ type: 'text', id, text: long('Last') });
+      await expect.element(page.getByText(line('Last', 39))).toBeInTheDocument();
+      const log = page.getByRole('log').element();
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      await frame();
+      if (up > 0) {
+        log.scrollTop -= up;
+        await frame();
+        await frame();
+      }
+      const { top, bottom } = log.getBoundingClientRect();
+      const read = [...log.querySelectorAll('.words p')].find((one) => {
+        const at = one.getBoundingClientRect();
+        return at.top > top && at.bottom < bottom;
+      });
+      const place = (): number => read?.getBoundingClientRect().top ?? NaN;
+      const before = place();
+      const parts = [
+        { kind: 'text', text: long('First') },
+        step(0, 'create_file', 'src/a.ts'),
+        { kind: 'text', text: long('Last') },
+      ];
+      store.receive({ type: 'end', id, stopReason: 'end', parts, changes });
+      let most = 0;
+      for (const from = performance.now(); performance.now() - from < 700;) {
+        await frame();
+        most = Math.max(most, Math.abs(place() - before));
+      }
+      await expect.element(page.getByText('Changed')).toBeInTheDocument();
+      expect(most).toBeLessThan(2);
+    },
+  );
+
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
     const { ask, store, box } = await open();
     const more = (id: number): void => {
@@ -919,7 +999,7 @@ describe('the Stop button', () => {
     await expect.poll(status).toBe('Typing');
 
     store.receive({ type: 'end', id, stopReason: 'end' });
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
   });
 
   it('is under a status with a clock once one thing has taken a while', async () => {
@@ -1270,7 +1350,7 @@ describe('the cursor when a reply ends', () => {
     store.receive({ type: 'text', id, text: 'Second reply.' });
     store.receive({ type: 'end', id, stopReason: 'end', elapsedMs: 3_000 });
 
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
     await expect.element(copy.first()).toHaveFocus();
   });
 

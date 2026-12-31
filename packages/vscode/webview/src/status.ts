@@ -1,6 +1,8 @@
-import type { ReplyPart } from '../../src/panelProtocol';
+import { type ReplyPart, usedTools } from '../../src/panelProtocol';
 import { type LineColor, type Step, isGoing, isKeeping } from './replyRows';
 import { askedAbout } from './store';
+import type { Shown } from './tasks';
+import { CLOCK_AFTER_MS, formatElapsed } from './timing';
 import { aboutOf, fileName, isFileStep, isLook, stateOf, verbOf } from './toolWords';
 
 /**
@@ -126,3 +128,52 @@ export function statusOf(
  */
 const isBegun = (step: Step): boolean =>
   step.draft === 'writing' && step.target === undefined && step.lines === undefined;
+
+/** How the last task ended, at the end of the line. */
+export interface Ending {
+  readonly words: 'Done' | 'Stopped' | 'Failed' | 'Not sent';
+  /** How long all of it took, where that is known and worth saying. */
+  readonly took?: string;
+}
+
+/**
+ * How the conversation ended, while nothing goes on in it. Nothing is said
+ * where that is not known, as of a saved reply that broke off: the line
+ * about it in the chat tells all there is to tell.
+ */
+export function endingOf(shown: readonly Shown[]): Ending | undefined {
+  const at = shown.findLastIndex((entry) => entry.kind !== 'notice');
+  const [before, last] = [shown[at - 1], shown[at]];
+  if (last?.kind === 'reply') {
+    const { stopReason, parts, elapsedMs } = last;
+    if (stopReason === undefined) {
+      return undefined;
+    }
+    return stopReason === 'end'
+      ? { words: 'Done', ...tookOf('in', elapsedMs, parts) }
+      : { words: 'Stopped', ...tookOf('after', elapsedMs, parts) };
+  }
+  if (last?.kind !== 'error') {
+    return undefined;
+  }
+  // What was written before a failure is a reply without an end. A failure
+  // that follows neither that nor a message is of one that was never sent.
+  const written = before?.kind === 'reply' && before.stopReason === undefined;
+  return written || before?.kind === 'user'
+    ? {
+        words: 'Failed',
+        ...tookOf('after', last.elapsedMs, written ? before.parts : undefined),
+      }
+    : { words: 'Not sent' };
+}
+
+/** The time of a task. A few words that came in a moment were no work, and need none. */
+function tookOf(
+  link: 'in' | 'after',
+  elapsedMs: number | undefined,
+  parts: readonly ReplyPart[] = [],
+): { readonly took?: string } {
+  return elapsedMs === undefined || elapsedMs < (usedTools(parts) ? 1000 : CLOCK_AFTER_MS)
+    ? {}
+    : { took: `${link} ${formatElapsed(elapsedMs)}` };
+}

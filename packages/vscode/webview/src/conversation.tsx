@@ -27,10 +27,10 @@ import {
   partsOf,
   rowsOf,
 } from './replyRows';
-import { statusOf } from './status';
+import { endingOf, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
-import { cutShort, formatElapsed } from './timing';
+import { CLOCK_AFTER_MS, cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
@@ -140,7 +140,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
           />
         ))}
         {pending === null ? (
-          <Resting last={shown.findLast((entry) => entry.kind !== 'notice')} />
+          <Resting shown={shown} />
         ) : (
           <StatusLine key={pending.id} pending={pending} />
         )}
@@ -507,6 +507,9 @@ const TaskView = memo(
                 )}
                 {entries.map((entry, at) => {
                   const own = inside.filter((row) => row.entry === at);
+                  // The last words of a reply are the last of it: what it changed stands above them.
+                  const changesAt =
+                    !past && own.at(-1)?.row?.kind === 'text' ? own.length - 1 : own.length;
                   if (entry.kind !== 'reply' && entry.kind !== 'live') {
                     return own.map(draw);
                   }
@@ -521,17 +524,24 @@ const TaskView = memo(
                             register(first + at, element);
                           }}
                         >
-                          {own.map(draw)}
+                          {own.slice(0, changesAt).map(draw)}
+                          {entry.kind === 'reply' && entry.changes !== undefined && (
+                            <div key="changes" className="comes-in">
+                              <LineRow line="file">
+                                <ChangedFiles
+                                  changes={entry.changes}
+                                  store={store}
+                                  actions={actions}
+                                />
+                              </LineRow>
+                            </div>
+                          )}
+                          {own.slice(changesAt).map(draw)}
                         </div>
                         {entry.kind === 'reply' && !past && entry.text !== '' && (
                           <CopyReply entry={entry} store={store} />
                         )}
                       </div>
-                      {entry.kind === 'reply' && entry.changes !== undefined && (
-                        <LineRow line="file">
-                          <ChangedFiles changes={entry.changes} store={store} actions={actions} />
-                        </LineRow>
-                      )}
                       {cut !== undefined && (
                         <LineRow line="talk">
                           <p className="notice">{cut}</p>
@@ -892,9 +902,6 @@ function AskBack({ id, named, store }: { id: number; named: string; store: ChatS
 
 // ---------------------------------------------------------------- the status
 
-/** How long one thing goes on before its time is shown: what ends sooner needs none. */
-export const CLOCK_AFTER_MS = 10_000;
-
 /** How long text may stand still before the status no longer says that it is written. */
 export const TEXT_PAUSE_MS = 1500;
 
@@ -959,18 +966,25 @@ function Clock({ startedAt }: { startedAt: number }): ReactNode {
   );
 }
 
-/** The end of the line while nothing goes on. Only what did not end by itself is said. */
-function Resting({ last }: { last: Shown | undefined }): ReactNode {
-  const stopped =
-    last?.kind === 'error' ||
-    (last?.kind === 'reply' &&
-      (last.stopReason === 'cancelled' ||
-        last.stopReason === 'limit' ||
-        last.stopReason === 'max_tokens'));
+/**
+ * The end of the line while nothing goes on: that it is over, and how it
+ * went. A screen reader hears it here, after the reply it is about.
+ */
+function Resting({ shown }: { shown: readonly Shown[] }): ReactNode {
+  const ending = endingOf(shown);
+  if (ending === undefined) {
+    return null;
+  }
+  const { words, took } = ending;
   return (
-    <div className="status">
+    <div
+      className={`status ends-${words === 'Done' ? 'well' : words === 'Failed' ? 'bad' : 'early'}`}
+    >
       <Dot color="answer" rests />
-      <div className="status-words status-rests">{stopped ? 'Stopped' : ''}</div>
+      <div className="status-words status-rests">
+        {words}
+        {took !== undefined && <span className="took">{` ${took}`}</span>}
+      </div>
     </div>
   );
 }
