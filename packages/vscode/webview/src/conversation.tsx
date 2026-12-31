@@ -397,7 +397,11 @@ const TaskView = memo(
   }): ReactNode {
     const task = useRef<HTMLDivElement>(null);
     const [folded, setFolded] = useState(over);
-    // A message that was taken back leaves this one the last again.
+    // A message that was taken back leaves this one the last again: it opens,
+    // and folds later only when it leaves the page once more.
+    if (!over && folded) {
+      setFolded(false);
+    }
     const past = over && folded;
     const [open, setOpen] = useState(false);
     const shut = past && !open;
