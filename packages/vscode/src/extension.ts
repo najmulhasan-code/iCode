@@ -215,7 +215,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       if (now === undefined) {
         return undefined;
       }
-      const secret = await accountSecret();
+      const secret = await accountSecret(now.provider);
       return {
         provider: now.provider,
         apiKey: now.apiKey,

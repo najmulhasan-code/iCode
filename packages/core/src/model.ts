@@ -258,10 +258,11 @@ export type ModelEvent =
       readonly text: string;
     }
   /**
-   * What the provider needs back with the text that follows. It is kept only
-   * when the reply is stopped after it: the `end` event holds all of it.
+   * The reply holds something the provider needs back. It is told once, and
+   * `part` gives all that came so far whenever it is called. It is for a
+   * reply that is stopped: the `end` event of any other holds all of it.
    */
-  | { readonly type: 'kept'; readonly part: Extract<MessagePart, { kind: 'provider' }> }
+  | { readonly type: 'kept'; readonly part: () => Extract<MessagePart, { kind: 'provider' }> }
   | {
       readonly type: 'end';
       readonly reason: ModelStopReason;

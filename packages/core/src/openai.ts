@@ -212,9 +212,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       let finishReason: string | undefined;
       let refused = false;
       /** What the reply carries to send back, and its size so far. */
-      let reasoningContent = '';
-      /** How much of it was told, for a reply that is stopped. */
-      let reasoningTold = 0;
+      let reasoningContent: string | undefined;
       let reasoningText = '';
       const listed = new ListedContent();
       const details: unknown[] = [];
@@ -278,6 +276,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         let messages = history;
         let droppedLevel: Effort | undefined;
         let droppedReplay = false;
+        /** Why the request was refused that carried the reasoning and no level. */
+        let refusedWith: ModelErrorKind | undefined;
         let chunks: Awaited<ReturnType<typeof send>> | undefined;
         while (chunks === undefined) {
           try {
@@ -286,12 +286,23 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             // Servers say in their own ways that they do not take a field, so
             // a refused request is sent once more without the level, then without
             // the reasoning. Only when one is answered was that the cause.
-            if (
-              !isRefusal(error) ||
-              request.signal.aborted ||
-              (level === undefined && !sendsReplay)
-            ) {
+            if (!isRefusal(error) || request.signal.aborted) {
               throw error;
+            }
+            const failure = refusalOf(error, options.apiKey, messages);
+            // Neither makes a request that is too long fit. The turn is told,
+            // so that it can make the chat shorter.
+            if (failure.kind === 'context_overflow') {
+              throw sendsReplay
+                ? new ModelError(failure.kind, REFUSED_WITH_REASONING, failure.status)
+                : failure;
+            }
+            if (level === undefined && !sendsReplay) {
+              // Without its reasoning a chat can be refused for that alone,
+              // so why the whole one was refused is what counts.
+              throw refusedWith === undefined || refusedWith === failure.kind
+                ? failure
+                : new ModelError(refusedWith, REFUSED_WITH_REASONING, failure.status);
             }
             if (level !== undefined) {
               droppedLevel = level;
@@ -300,6 +311,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               messages = toChatMessages(request.messages, undefined);
               sendsReplay = false;
               droppedReplay = true;
+              refusedWith = failure.kind;
             }
           }
         }
@@ -335,30 +347,21 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           if (!choice) {
             continue;
           }
-          // Some servers write a list while the model thinks, and a string after.
-          const content = choice.delta?.content;
-          for (const item of Array.isArray(content) ? (content as unknown[]) : [content]) {
-            const text = textOf(item);
-            if (text === undefined) {
-              count(listed.add(item));
-            } else if (text !== '') {
-              written += text;
-              listed.addText(text);
-              // A stopped reply is an earlier turn like any other, and a
-              // server that needs this field needs it of each of them.
-              if (reasoningContent.length > reasoningTold) {
-                reasoningTold = reasoningContent.length;
-                const block = { account, reasoning_content: reasoningContent };
-                yield { type: 'kept', part: partOf(block) };
-              }
-              yield { type: 'text', text };
-            }
-          }
-          // Kept as it came, to go back to this server with this key.
+          // Kept as it came, to go back to this server with this key. It is
+          // read before the text of the same chunk, so that a reply stopped
+          // at that text has it.
           const said = choice.delta;
-          if (typeof said?.reasoning_content === 'string' && said.reasoning_content !== '') {
+          if (typeof said?.reasoning_content === 'string') {
+            if (reasoningContent === undefined) {
+              // A stopped reply is an earlier turn like any other, and a
+              // server that needs this field needs it of each, also empty.
+              yield {
+                type: 'kept',
+                part: () => partOf({ account, reasoning_content: reasoningContent ?? '' }),
+              };
+            }
             count(Buffer.byteLength(said.reasoning_content));
-            reasoningContent += said.reasoning_content;
+            reasoningContent = (reasoningContent ?? '') + said.reasoning_content;
           }
           if (typeof said?.reasoning === 'string' && said.reasoning !== '') {
             count(Buffer.byteLength(said.reasoning));
@@ -368,6 +371,18 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             for (const item of said.reasoning_details as unknown[]) {
               count(Buffer.byteLength(JSON.stringify(item)));
               details.push(item);
+            }
+          }
+          // Some servers write a list while the model thinks, and a string after.
+          const content = choice.delta?.content;
+          for (const item of Array.isArray(content) ? (content as unknown[]) : [content]) {
+            const text = textOf(item);
+            if (text === undefined) {
+              count(listed.add(item));
+            } else if (text !== '') {
+              written += text;
+              listed.addText(text);
+              yield { type: 'text', text };
             }
           }
           // The pieces of several tool requests can arrive mixed, each
@@ -449,13 +464,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         }
         // A refusal of reasoning sent back was tried again without it, so
         // what a server said here quotes none of it.
-        const failure = toModelError(error, options.apiKey);
-        // The field is the server's own name for what it wants back.
-        throw isRefusal(error) &&
-          failure.message.includes('reasoning_content') &&
-          history.some((sent) => sent.role === 'assistant' && !('reasoning_content' in sent))
-          ? new ModelError('missing_reasoning', failure.message, failure.status)
-          : failure;
+        throw toModelError(error, options.apiKey);
       }
       // A cancelled stream can also end without an error.
       if (request.signal.aborted) {
@@ -474,7 +483,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       const content = listed.beyondText();
       const replay: Replay | undefined =
         content === undefined &&
-        reasoningContent === '' &&
+        reasoningContent === undefined &&
         reasoningText === '' &&
         details.length === 0 &&
         Object.keys(callExtras).length === 0
@@ -482,7 +491,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           : {
               account,
               ...(content === undefined ? {} : { content }),
-              ...(reasoningContent === '' ? {} : { reasoning_content: reasoningContent }),
+              ...(reasoningContent === undefined ? {} : { reasoning_content: reasoningContent }),
               ...(reasoningText === '' ? {} : { reasoning: reasoningText }),
               ...(details.length === 0 ? {} : { reasoning_details: details }),
               ...(Object.keys(callExtras).length === 0 ? {} : { callExtras }),
@@ -848,6 +857,24 @@ export function toolCallIds(): {
 function isRefusal(error: unknown): boolean {
   const status: unknown = error instanceof OpenAI.APIError ? error.status : undefined;
   return status === 400 || status === 422;
+}
+
+/** Said in place of the server's words, which can quote the reasoning it was sent. */
+const REFUSED_WITH_REASONING = 'the server refused a request that carried reasoning back';
+
+/** A refusal, as a failure that also tells a chat refused for the reasoning it lacks. */
+function refusalOf(
+  error: unknown,
+  apiKey: string,
+  messages: readonly OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+): ModelError {
+  const failure = toModelError(error, apiKey);
+  // The field is the server's own name for what it wants back.
+  return failure.kind !== 'context_overflow' &&
+    failure.message.includes('reasoning_content') &&
+    messages.some((sent) => sent.role === 'assistant' && !('reasoning_content' in sent))
+    ? new ModelError('missing_reasoning', failure.message, failure.status)
+    : failure;
 }
 
 /**

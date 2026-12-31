@@ -633,8 +633,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
 
       // One reply of the model.
       let written = '';
-      /** What goes back with the text written so far, should the reply be stopped. */
-      let beside: readonly MessagePart[] = [];
+      /** Gives what goes back with the text written so far, should the reply be stopped. */
+      let beside: (() => MessagePart) | undefined;
       let parts: readonly MessagePart[] | undefined;
       let reason: 'end' | 'max_tokens' | 'refusal' | 'tool_use' | undefined;
       try {
@@ -649,7 +649,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
               toGive = [];
             }
             if (event.type === 'kept') {
-              beside = [event.part];
+              beside = event.part;
               return;
             }
             if (event.type === 'text') {
@@ -684,7 +684,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         // needs back beside it. A request that was being written is not:
         // nothing of it was sent on.
         if (written.trim() !== '') {
-          await add({ role: 'assistant', parts: [...beside, { kind: 'text', text: written }] });
+          const text = { kind: 'text' as const, text: written };
+          await add({
+            role: 'assistant',
+            parts: beside === undefined ? [text] : [beside(), text],
+          });
         }
         return outcome({ kind: 'stopped' });
       }
