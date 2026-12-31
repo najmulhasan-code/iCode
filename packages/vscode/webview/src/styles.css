@@ -974,6 +974,7 @@ body {
   font-size: 12px;
   line-height: 18px;
   text-align: right;
+  text-wrap: balance;
 }
 
 /* ------------------------------------------------------------- the status */

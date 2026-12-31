@@ -4142,9 +4142,9 @@ describe('a message sent while a reply is written', () => {
     await settle();
     deaf.add(2, 'not for students');
     deaf.add(3, 'and round it down');
-    deaf.takeBack(3, true);
-    await settle();
     deaf.takeBack(2, true);
+    await settle();
+    deaf.takeBack(3, true);
     await settle();
     controller.detach(deaf);
     const last = page(controller);
