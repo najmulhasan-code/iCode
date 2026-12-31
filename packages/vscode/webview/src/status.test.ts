@@ -29,10 +29,23 @@ describe('the status of a reply', () => {
     );
   });
 
+  it('says what it waits for a yes to', () => {
+    const asked = { waiting: true, always: false };
+    const change = { ...asked, change: { path: 'src/pages/index.html' } };
+    expect(words([tool('create_file', { change })])).toBe(
+      'Waiting for your OK to write index.html',
+    );
+    expect(words([tool('edit_file', { change })])).toBe('Waiting for your OK to edit index.html');
+    const command = { ...asked, command: 'Put back to before reply 1: src/a.ts' };
+    expect(words([tool('undo_changes', { command })])).toBe(
+      'Waiting for your OK to put these files back',
+    );
+  });
+
   it('rests while the person is asked, and not while their answer is read', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     expect(statusOf([tool('run_command', { command })], [])).toMatchObject({
-      words: 'Waiting for you',
+      words: 'Waiting for your OK to run this command',
       rests: true,
     });
     const reading = { ...command, waiting: false, reading: true };

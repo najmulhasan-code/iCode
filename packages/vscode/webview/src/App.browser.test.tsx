@@ -2806,7 +2806,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.question')).toBeNull();
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your answer: npm test');
+      .toHaveTextContent('Waiting for your OK to run this command: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {
@@ -2816,7 +2816,7 @@ describe('a question about a command', () => {
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
-    expect(status()).toBe('Waiting for you');
+    expect(status()).toBe('Waiting for your OK to run this command');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -3045,7 +3045,7 @@ describe('a question about a change', () => {
     expect(page.getByRole('button', { name: /Accept|Reject/ }).elements()).toHaveLength(0);
 
     const since = posted.length;
-    await page.getByPlaceholder('Answer iCode').fill('sure, do it');
+    await page.getByPlaceholder('Yes, no, or something else').fill('sure, do it');
     await userEvent.keyboard('{Enter}');
     expect(sent(posted, since)).toContainEqual({
       type: 'answer',
