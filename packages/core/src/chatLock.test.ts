@@ -23,6 +23,8 @@ type Handle = Awaited<ReturnType<Disk['open']>>;
 const hooks = vi.hoisted(() => ({
   /** Called once a call is over and before its answer is given: what it was, and its path. */
   after: undefined as ((call: string, path: string) => Promise<void>) | undefined,
+  /** Whether reading a folder misses the names in it, as it can while they change. */
+  missed: false,
   /** Called with each file that is opened. */
   opened: undefined as ((handle: Handle) => void) | undefined,
   /** The end of a path that cannot be removed. */
@@ -33,10 +35,14 @@ vi.mock('node:fs/promises', async (original) => {
   const real = await original<Disk>();
   return {
     ...real,
+    mkdir: async (path: string, how: { mode: number }) => {
+      await real.mkdir(path, how);
+      await hooks.after?.('folder', path);
+    },
     readdir: async (path: string) => {
       const names = await real.readdir(path);
       await hooks.after?.('names', path);
-      return names;
+      return hooks.missed ? [] : names;
     },
     readFile: async (path: string, how: { encoding: 'utf8'; flag: string }) => {
       const text = await real.readFile(path, how);
@@ -70,6 +76,7 @@ beforeEach(async () => {
 const taken: ChatLock[] = [];
 afterEach(async () => {
   hooks.after = undefined;
+  hooks.missed = false;
   hooks.opened = undefined;
   hooks.stays = undefined;
   gone.clear();
@@ -284,15 +291,32 @@ describe('windows that are held up between two steps', () => {
     expect(await numbers()).toEqual(['3']);
   });
 
-  it('take nothing from a later window, when they saw a chat that never had a lock', async () => {
+  it('take nothing from another, when reading the names missed its lock', async () => {
+    const [one, two] = [new Window(1), new Window(2)];
+    await (await one.lock()).letGo();
+    const lock = await one.lock();
+    hooks.missed = true;
+
+    expect(await two.take()).toEqual({ outcome: 'busy' });
+    expect(await two.take(true)).toEqual({ outcome: 'busy' });
+    hooks.missed = false;
+    expect(lock.mine()).toBe(true);
+    expect(await numbers()).toEqual(['2']);
+  });
+
+  it('take nothing from a later window, when they had only made the folder of the chat', async () => {
     const [one, two, three] = [new Window(1), new Window(2), new Window(3)];
     let last: ChatLock | undefined;
-    during('names', CHAT, async () => {
-      await (await one.lock()).letGo();
-      last = await two.lock();
+    during('folder', CHAT, async () => {
+      for (let look = 0; look < CHAT_LOCK.looks; look += 1) {
+        await two.look();
+      }
+      await (await two.lock()).letGo();
+      last = await three.lock();
     });
 
-    expect(await three.take()).toEqual({ outcome: 'busy' });
+    // Number 1 can be made again now. It is not the only one.
+    expect(await one.take()).toEqual({ outcome: 'busy' });
     expect(last?.mine()).toBe(true);
     expect(await numbers()).toEqual(['2']);
   });
@@ -344,14 +368,25 @@ describe('what a window left behind', () => {
     expect(await numbers()).toEqual(['1', '2', '3']);
   });
 
+  it('is passed after some looks when it is only the folder of the chat', async () => {
+    const other = new Window(2);
+    await mkdir(folder(), { recursive: true });
+
+    expect(await other.take(true)).toEqual({ outcome: 'busy' });
+    for (let look = 0; look < CHAT_LOCK.looks; look += 1) {
+      await other.look();
+    }
+    expect((await other.lock()).mine()).toBe(true);
+  });
+
   it('is nothing when its lock could not be written', async () => {
     hooks.opened = (handle) => {
-      handle.write = (() =>
-        Promise.reject(Object.assign(new Error('no'), { code: 'ENOSPC' }))) as Handle['write'];
+      handle.write = () => Promise.reject(Object.assign(new Error('no'), { code: 'ENOSPC' }));
     };
 
     expect(await new Window(1).take()).toEqual({ outcome: 'failed' });
-    expect(await numbers()).toEqual([]);
+    hooks.opened = undefined;
+    expect((await new Window(2).lock()).mine()).toBe(true);
   });
 
   it('is not made where the folder of the locks is a link', async () => {

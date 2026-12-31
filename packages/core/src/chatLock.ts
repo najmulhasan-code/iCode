@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, lstatSync, readFileSync, readlinkSync } from 'node:fs';
-import { type FileHandle, open, readFile, readdir, unlink } from 'node:fs/promises';
+import { closeSync, constants, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs';
+import { type FileHandle, mkdir, open, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { type ChatGroup, type ChatWriter, folderOf, makeFolder } from './chatFile.js';
 import { inside } from './storage.js';
@@ -20,6 +20,11 @@ import { inside } from './storage.js';
 // the file: it writes into it that the chat is free. What a window writes
 // into its own file goes through the handle it made it with, never through
 // the name, so it reaches no other file whatever became of the name.
+//
+// Number 1 has none before it. It is made by the window that made the folder
+// of the chat, which only one can, too. A window that finds the folder and no
+// number in it has read the names while others changed them, and tries again.
+// Only when the folder stays empty was its window lost before number 1.
 //
 // Clocks are not compared, and the time of a file is not looked at. The
 // window that holds a chat counts up a number in its file, and another one
@@ -69,7 +74,7 @@ export type TakeOutcome =
   /** The disk failed. Nothing was taken. */
   | { readonly outcome: 'failed' };
 
-/** The newest lock of a chat as it was read. Number 0 when the chat never had one. */
+/** The newest lock of a chat as it was read. Number 0, without a text, when there is none in its folder. */
 interface Seen {
   readonly number: number;
   readonly text: string;
@@ -80,7 +85,6 @@ const HELD = /^held \d{10} ([0-9a-f]{32}) (\d+) ([0-9a-f]{16})\n/;
 const COUNT_AT = 'held '.length;
 const FREE = 'free';
 
-const isFree = ({ number, text }: Seen): boolean => number === 0 || text.startsWith(FREE);
 const codeIn = (text: string): string | undefined => HELD.exec(text)?.[1];
 
 const NO_LINK = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
@@ -113,6 +117,16 @@ async function textOf(path: string): Promise<string | undefined> {
   }
 }
 
+/** What a lock file holds, read while nothing else of this window goes on. */
+function textNow(path: string): string {
+  const file = openSync(path, TO_READ);
+  try {
+    return readFileSync(file, 'utf8');
+  } finally {
+    closeSync(file);
+  }
+}
+
 /** The numbers of the locks of a chat, the lowest first. */
 async function numbersIn(folder: string): Promise<number[]> {
   return (await readdir(folder))
@@ -122,6 +136,19 @@ async function numbersIn(folder: string): Promise<number[]> {
 }
 
 const lockIn = (folder: string, number: number): string => inside(folder, String(number));
+
+/** Makes a folder. Says whether it was this call that made it. */
+async function makeNew(path: string): Promise<boolean> {
+  try {
+    await mkdir(path, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (codeOf(error) === 'EEXIST') {
+      return false;
+    }
+    throw error;
+  }
+}
 
 /** The newest lock of a chat, or nothing when others are passing it at this moment. */
 async function newestIn(folder: string): Promise<Seen | undefined> {
@@ -226,7 +253,7 @@ export class ChatLock implements ChatWriter {
     }
     let text: string;
     try {
-      text = readFileSync(lockIn(this.#folder, this.#number), { encoding: 'utf8', flag: TO_READ });
+      text = textNow(lockIn(this.#folder, this.#number));
     } catch (error) {
       if (codeOf(error) !== 'ENOENT') {
         throw error;
@@ -322,15 +349,24 @@ export class ChatLocks {
     try {
       const locks = inside(folderOf(group), LOCKS_FOLDER);
       const folder = inside(locks, name);
-      if (!(await makeFolder(locks, folderOf(group))) || !(await makeFolder(folder, locks))) {
+      if (!(await makeFolder(locks, folderOf(group)))) {
         return { outcome: 'failed' };
       }
-      const seen = await newestIn(folder);
+      const first = await makeNew(folder);
+      if (!first && !(await makeFolder(folder, locks))) {
+        return { outcome: 'failed' };
+      }
+      const seen = first ? { number: 0, text: '' } : await newestIn(folder);
       if (seen === undefined) {
         return { outcome: 'busy' };
       }
-      if (this.#judge(folder, seen) === 'held' && !evenHeld) {
-        return { outcome: 'held' };
+      if (!first && this.#judge(folder, seen) === 'held') {
+        if (seen.number === 0) {
+          return { outcome: 'busy' };
+        }
+        if (!evenHeld) {
+          return { outcome: 'held' };
+        }
       }
       const lock = await this.#follow(folder, seen);
       return lock === undefined ? { outcome: 'busy' } : { outcome: 'done', value: lock };
@@ -340,7 +376,7 @@ export class ChatLocks {
   }
 
   #judge(folder: string, seen: Seen): ChatUse {
-    if (isFree(seen)) {
+    if (seen.text.startsWith(FREE)) {
       this.#watched.delete(folder);
       return 'free';
     }
@@ -371,6 +407,7 @@ export class ChatLocks {
     try {
       handle = await open(path, TO_MAKE, 0o600);
     } catch (error) {
+      await this.#leave(folder, number);
       if (codeOf(error) === 'EEXIST' || isGone(error)) {
         return undefined;
       }
@@ -385,6 +422,7 @@ export class ChatLocks {
       if (!sure) {
         await handle.close().catch(() => undefined);
         await unlink(path).catch(() => undefined);
+        await this.#leave(folder, number);
       }
     }
     if (!sure) {
@@ -395,10 +433,18 @@ export class ChatLocks {
     return new ChatLock(folder, number, code, handle, (ms, work) => this.#here.every(ms, work));
   }
 
+  /** Removes the folder when number 1 was not made in it, so that the next window can begin again. It stays when it is not empty. */
+  async #leave(folder: string, number: number): Promise<void> {
+    if (number === 1) {
+      await rmdir(folder).catch(() => undefined);
+    }
+  }
+
   /** Whether the lock that was just made comes right after the one that was seen. */
   async #isNext(folder: string, seen: Seen): Promise<boolean> {
     if (seen.number === 0) {
-      // There was none to look at again: then this must be the only one.
+      // There was none to look at again. A window that was held up since it
+      // made the folder may have been taken for gone: this must be the only one.
       return (await numbersIn(folder)).length === 1;
     }
     const now = await textOf(lockIn(folder, seen.number));

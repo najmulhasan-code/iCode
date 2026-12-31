@@ -88,6 +88,9 @@ for (let tries = 0; written < Number(turns) && tries < 2000; tries += 1) {
     written += 1;
   } else {
     say(answer);
+    if (answer.startsWith('damaged')) {
+      break;
+    }
     await pause(Math.random() * 8);
   }
 }
