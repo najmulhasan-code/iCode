@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -94,6 +95,12 @@ function Wordmark({ className }: { className: string }): ReactNode {
 
 export function App({ store }: { store: ChatStore }): ReactNode {
   const state = useSyncExternalStore(store.subscribe, store.getState);
+  const { textSize } = state;
+  useLayoutEffect(() => {
+    if (textSize !== null) {
+      document.documentElement.style.setProperty('--chat-font-size', `${String(textSize)}px`);
+    }
+  }, [textSize]);
   return state.history === null ? (
     <Chat store={store} state={state} />
   ) : (

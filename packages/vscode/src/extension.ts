@@ -625,6 +625,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   showWorking = (count) => {
     chatView.setWorking(count);
   };
+  const tellTextSize = (): void => {
+    const size = vscode.workspace.getConfiguration('chat').get('fontSize');
+    if (typeof size === 'number') {
+      panel.setTextSize(size);
+    }
+  };
+  tellTextSize();
   const chatTabs = new ChatTabs(context.extensionUri, panel);
   tabs = chatTabs;
 
@@ -653,6 +660,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       ) {
         // What is suggested for a key of an earlier version follows them.
         tellAccess();
+      }
+      if (changed.affectsConfiguration('chat.fontSize')) {
+        tellTextSize();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
