@@ -145,6 +145,18 @@ export function readableColours(theme: Theme, page: Colour): ReadonlyMap<string,
       }
     }
   };
+  // A fill changes where the words on it do not. It can let the page or the
+  // sheet through, and is what is seen there.
+  const giveWay = (name: string, words: Colour | undefined, least: number): void => {
+    const fill = theme(name);
+    if (fill === undefined || words === undefined) {
+      return;
+    }
+    const seen = over(fill, page);
+    if ([seen, over(fill, sheet)].some((one) => contrast(over(words, one), one) < least)) {
+      changed.set(name, readable(seen, [{ colour: over(words, seen), least }]));
+    }
+  };
   for (const [name, grounds] of texts) {
     change(name, grounds);
   }
@@ -153,24 +165,14 @@ export function readableColours(theme: Theme, page: Colour): ReadonlyMap<string,
   const name = theme('list-activeSelectionForeground')
     ? 'list-activeSelectionForeground'
     : 'foreground';
-  const line = theme('list-activeSelectionBackground');
-  if (line !== undefined) {
-    const ground = over(line, sheet);
-    if (name !== 'foreground') {
-      change(name, [clear(ground)]);
-    }
-    const words = changed.get(name) ?? theme(name);
-    if (words !== undefined && contrast(over(words, ground), ground) < CLEAR) {
-      const now = readable(ground, [clear(over(words, ground))]);
-      changed.set('list-activeSelectionBackground', now);
-    }
+  const line = 'list-activeSelectionBackground';
+  if (name !== 'foreground' && theme(line) !== undefined) {
+    change(name, [clear(on(line, page)), clear(on(line, sheet))]);
   }
+  giveWay(line, changed.get(name) ?? theme(name), CLEAR);
   // A button keeps the colour of its words, most often white.
-  const said = theme('button-foreground');
-  if (said !== undefined) {
-    change('button-background', [enough(over(said, page))]);
-    change('button-hoverBackground', [enough(over(said, page))]);
-  }
+  giveWay('button-background', theme('button-foreground'), ENOUGH);
+  giveWay('button-hoverBackground', theme('button-foreground'), ENOUGH);
   return changed;
 }
 

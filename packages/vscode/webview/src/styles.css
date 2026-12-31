@@ -507,6 +507,8 @@ body {
 /* A message is written in the size it will be read in. */
 .composer textarea {
   font-size: var(--size-talk);
+  /* As high as its text or its hint, also when their size or the width changes. */
+  field-sizing: content;
 }
 
 .send-button {
@@ -731,7 +733,8 @@ body {
 
 /* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
 .task.past {
-  padding-bottom: 26px;
+  /* The word that copies the reply stands in this room, and in that under a line. */
+  padding-bottom: calc(var(--row-small) + 6px);
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }
@@ -770,7 +773,7 @@ body {
 .line-body {
   flex: 1;
   min-width: 0;
-  padding-bottom: 18px;
+  padding-bottom: var(--row-small);
 }
 
 .rises .line-body,
@@ -892,7 +895,8 @@ body {
 }
 
 .past .work {
-  padding-top: 14px;
+  /* The word that copies the reply reaches into it, over the empty top of the first line. */
+  padding-top: calc(var(--row-small) - 6px);
 }
 
 /* ------------------------------------------------------------- the words */
@@ -1579,7 +1583,27 @@ button.changed-row:hover {
 /* The sheet above the message box, and a line of it. */
 
 .sheet {
+  /*
+   * It lies in the room above the form around the message box, so a full height
+   * is that room. It takes up to 60% of the panel, or more for a larger text,
+   * which would else show one line of a list at a time.
+   */
+  --sheet-most: min(
+    calc(100% - 8px),
+    calc(var(--size-panel) * 360 / 14),
+    max(60vh, calc((var(--size-panel) - 14px) * 50))
+  );
+
+  position: fixed;
+  position-anchor: --message-form;
+  position-area: top;
+  justify-self: stretch;
+  max-height: var(--sheet-most);
   box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
+}
+
+:has(> .sheet) {
+  anchor-name: --message-form;
 }
 
 /*
@@ -1588,7 +1612,7 @@ button.changed-row:hover {
  * so that it opens once and does not grow, also while other keys are asked.
  */
 .sheet.roomy {
-  height: min(60vh, 360px);
+  height: var(--sheet-most);
 }
 
 .sheet.waits {

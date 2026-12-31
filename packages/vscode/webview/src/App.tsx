@@ -4,7 +4,6 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -400,7 +399,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
+      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -1551,14 +1550,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // While the reply asks about something, a message is the answer to it.
   const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
   const canSend = state.chatKey !== null && state.draft.trim() !== '';
-  // The text area grows with its text, up to a limit, then scrolls.
-  useLayoutEffect(() => {
-    const element = input.current;
-    if (element !== null) {
-      element.style.height = 'auto';
-      element.style.height = `${String(Math.min(element.scrollHeight, 200))}px`;
-    }
-  }, [state.draft]);
   // Never while the list of keys is open: the cursor in the message would close it.
   const keysShown = useRef(state.keysOpen);
   useEffect(() => {

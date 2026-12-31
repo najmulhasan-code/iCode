@@ -65,6 +65,18 @@ describe('the colours of a theme', () => {
     expect(contrast(changed.get('button-background') ?? words, words)).toBeGreaterThanOrEqual(4.5);
   });
 
+  it('keep a fill that lets the page through, when its words can be read there', () => {
+    const colours = {
+      'button-foreground': grey(255),
+      'button-background': [42, 161, 152, 0.6] as Colour,
+    };
+    expect([...theme(colours, grey(24)).keys()]).toEqual([]);
+    // On a light page the same fill is too light for them.
+    const fill = theme(colours, grey(250)).get('button-background') ?? grey(255);
+    expect(contrast(fill, grey(255))).toBeGreaterThanOrEqual(4.5);
+    expect(fill[2]).toBeGreaterThan(fill[0]);
+  });
+
   it('change the fill of a chosen line whose words are white already', () => {
     const words = grey(255);
     const changed = theme(

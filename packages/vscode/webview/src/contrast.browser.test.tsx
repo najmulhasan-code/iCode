@@ -203,3 +203,108 @@ describe('the size of the text', () => {
     expect(large[1]).toBeCloseTo(small * 1.5, 1);
   });
 });
+
+describe('a larger size of the text', () => {
+  const enlarge = (): void => {
+    root.style.setProperty('--vscode-editor-font-size', '28px');
+  };
+  const place = (selector: string): DOMRect => {
+    const element = document.querySelector(selector);
+    if (element === null) {
+      throw new Error(`nothing is ${selector}`);
+    }
+    return element.getBoundingClientRect();
+  };
+
+  it('leaves room for the word that copies a reply, under it and in a folded task', async () => {
+    dress('vscode-dark', DARK);
+    enlarge();
+    const store = await open();
+    const reply = (text: string) => ({
+      kind: 'reply',
+      stopReason: 'end',
+      text,
+      parts: [
+        { kind: 'text', text: `Before ${text}` },
+        { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
+        { kind: 'text', text },
+      ],
+    });
+    store.receive({
+      type: 'show',
+      seq: 2,
+      key: 2,
+      draft: '',
+      carry: false,
+      entries: [
+        { kind: 'user', text: 'one' },
+        reply('The first reply'),
+        { kind: 'user', text: 'two' },
+        reply('The last reply'),
+      ],
+    });
+    await expect.element(page.getByText('The last reply')).toBeVisible();
+    const last = page.getByText('The last reply').element().getBoundingClientRect();
+    expect(place('.reply-rows > .copy-reply').top).toBeGreaterThanOrEqual(last.bottom - 0.5);
+    expect(place('.kept > .copy-reply').bottom).toBeLessThanOrEqual(place('.task.past').bottom);
+
+    // Opened, its work comes under the word. The lines have that much empty room at their top.
+    await page.getByRole('button', { name: 'The work of this reply' }).first().click();
+    const first = page.getByText('Before The first reply');
+    await expect.element(first).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          first.element().getBoundingClientRect().top - place('.kept > .copy-reply').bottom >= -6.5,
+      )
+      .toBe(true);
+  });
+
+  it('keeps the whole hint and the whole draft in sight, with nothing typed after', async () => {
+    dress('vscode-dark', DARK);
+    await open();
+    const box = page.getByRole('textbox', { name: 'Message' });
+    const area = box.element();
+    const whole = (): boolean => area.scrollHeight <= area.clientHeight;
+    const low = area.clientHeight;
+    enlarge();
+    await expect.poll(whole).toBe(true);
+    expect(area.clientHeight).toBeGreaterThan(low);
+
+    await box.fill('Round the totals of each invoice of March to whole cents');
+    const wide = area.clientHeight;
+    area.closest<HTMLElement>('[style*="420px"]')?.style.setProperty('width', '300px');
+    await expect.poll(() => area.clientHeight).toBeGreaterThan(wide);
+    expect(whole()).toBe(true);
+  });
+
+  it('gives the list of models more height, at once, and never more than the panel has', async () => {
+    const [width, height] = [innerWidth, innerHeight];
+    await page.viewport(500, 900);
+    try {
+      dress('vscode-dark', DARK);
+      enlarge();
+      const store = await open();
+      store.receive({
+        type: 'access',
+        access: { provider: 'A', hasKey: true, id: 'model-0', model: 'model-0' },
+      });
+      await page.getByRole('button', { name: /^Model: / }).click();
+      const asked = place('.sheet').height;
+      expect(asked).toBeGreaterThan(500);
+      const items = Array.from({ length: 40 }, (_one, at) => ({ id: `model-${String(at)}` }));
+      store.receive({ type: 'models', models: { state: 'ready', items } });
+      await expect
+        .element(page.getByRole('option', { name: 'model-1', exact: true }))
+        .toBeVisible();
+      expect(place('.sheet').height).toBe(asked);
+
+      await page.viewport(500, 420);
+      await expect.poll(() => place('.sheet').bottom).toBeLessThan(420);
+      expect(place('.sheet').top).toBeGreaterThanOrEqual(0);
+      expect(place('.sheet').bottom).toBeLessThanOrEqual(place('.composer').top);
+    } finally {
+      await page.viewport(width, height);
+    }
+  });
+});
