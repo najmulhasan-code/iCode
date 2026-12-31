@@ -667,11 +667,38 @@ describe('a finished task', () => {
 
     // The next reply pushes it off the page: then it folds, and what is read stays where it is.
     const { id } = store.getState().pending ?? {};
-    store.receive({ type: 'text', id, text: `${lines}\n\nSecond end.` });
+    for (const line of [...lines.split('\n\n'), 'Second end.']) {
+      // A line comes in every frame, also in the one in which the task folds.
+      store.receive({ type: 'text', id, text: `${line}\n\n` });
+      await new Promise(requestAnimationFrame);
+    }
     await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
-    const log = page.getByRole('log').element();
-    expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
     await expect.element(page.getByText('Second end.', { exact: true })).toBeInViewport();
+    const log = page.getByRole('log').element();
+    await expect.poll(() => log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
+  });
+
+  it('does not fold while the person marks text in it or has the cursor there', async () => {
+    const { store, ask } = await open();
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
+    const id = await ask('second');
+    const words = page.getByText('It works now.', { exact: true }).element();
+    getSelection()?.selectAllChildren(words);
+
+    store.receive({ type: 'text', id, text: `${lines}\n\nThe end.` });
+    await expect.element(page.getByText('The end.', { exact: true })).toBeInViewport();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(getSelection()?.toString()).toBe('It works now.');
+
+    // It folds the next time it leaves.
+    getSelection()?.removeAllRanges();
+    const log = page.getByRole('log').element();
+    log.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    log.scrollTop = log.scrollHeight;
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
   });
 
   it('keeps in sight what the person sent into its work, each once, in order', async () => {

@@ -60,6 +60,8 @@ export interface BoxActions {
    * and the end of the conversation is not followed for it.
    */
   readonly hold: () => void;
+  /** Something folded above what is in sight: the page goes on from where it now stands. */
+  readonly settle: () => void;
 }
 
 // ------------------------------------------------------------- parts of a box

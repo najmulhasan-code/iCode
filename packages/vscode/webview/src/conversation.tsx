@@ -35,12 +35,13 @@ import { cutShort, formatElapsed } from './timing';
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const { hold, ...follow } = useFollow(
+  const { hold, settle, ...follow } = useFollow(
     scroller,
     content,
     // Not for a reply that begins by itself: the person may be reading further up.
     state.pending === null || state.pending.id >= OWN_NUMBERS ? undefined : state.pending.id,
     state.sends,
+    state.chatKey,
   );
   const actions = useMemo(
     (): BoxActions => ({
@@ -48,8 +49,9 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
         store.openFile(path);
       },
       hold,
+      settle,
     }),
-    [store, hold],
+    [store, hold, settle],
   );
   // Once the outcome of a request is drawn, the view reports what it shows,
   // read from the page. It waits two frames, so that parts drawn after the
@@ -175,11 +177,17 @@ function useFollow(
   request: number | undefined,
   /** How many messages the person sent while a reply was written. */
   sends: number,
+  chat: number | null,
 ): {
   readonly onScroll: () => void;
   readonly onWheel: (event: { readonly deltaY: number; readonly target: EventTarget }) => void;
   /** What the person opens or shuts stays where it is, and the end is not followed for it. */
   readonly hold: () => void;
+  /**
+   * Something above what is in sight became smaller. Where the page now
+   * stands is taken as it is, never as the person moving up.
+   */
+  readonly settle: () => void;
 } {
   const following = useRef(true);
   const before = useRef(0);
@@ -198,23 +206,30 @@ function useFollow(
       before.current = element.scrollTop;
     }
   }, [scroller, lastTop]);
+  const last = useRef<{ request?: number | undefined; sends: number; chat?: number | null }>({
+    sends: 0,
+  });
   useLayoutEffect(() => {
     const element = scroller.current;
-    if ((request === undefined && sends === 0) || element === null) {
+    const was = last.current;
+    last.current = { request, sends, chat };
+    const isNew = request !== undefined && request !== was.request;
+    if (element === null || !(isNew || sends > was.sends)) {
       return;
     }
     const from = element.scrollTop;
     following.current = true;
     toEnd();
     const by = element.scrollTop - from;
-    // From far up the page there is nothing in sight that could glide.
-    if (by > 0 && by < element.clientHeight && !wantsStillness()) {
+    // A chat that was only opened stands at its end from the start, and from
+    // far up the page there is nothing in sight that could glide.
+    if (was.chat === chat && by > 0 && by < element.clientHeight && !wantsStillness()) {
       content.current?.animate(
         [{ transform: `translateY(${String(by)}px)` }, { transform: 'none' }],
         { duration: GLIDE_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
       );
     }
-  }, [request, sends, toEnd, scroller, content]);
+  }, [request, sends, chat, toEnd, scroller, content]);
   useLayoutEffect(() => {
     toEnd();
     // Told before the page is painted, so the end never shows out of place.
@@ -239,8 +254,13 @@ function useFollow(
       }
     }, OPENED_MS);
   }, [scroller, lastTop]);
+  const settle = useCallback((): void => {
+    toEnd();
+    before.current = scroller.current?.scrollTop ?? 0;
+  }, [scroller, toEnd]);
   return {
     hold,
+    settle,
     onScroll: () => {
       const element = scroller.current;
       if (element === null) {
@@ -332,6 +352,15 @@ function rowsOfTask(entries: readonly Shown[], facts: readonly BackgroundFacts[]
   });
 }
 
+/** Whether the cursor is in an element, or text in it is marked: taking it away would lose that. */
+function isHeld(element: Element): boolean {
+  const marked = getSelection();
+  return (
+    element.contains(document.activeElement) ||
+    (marked !== null && !marked.isCollapsed && marked.containsNode(element, true))
+  );
+}
+
 /** How long the work of a task takes to fold, and a little more. */
 const FOLDED_MS = 650;
 
@@ -367,7 +396,9 @@ const TaskView = memo(
     register: (index: number, element: HTMLElement | null) => void;
   }): ReactNode {
     const task = useRef<HTMLDivElement>(null);
-    const [past, setPast] = useState(over);
+    const [folded, setFolded] = useState(over);
+    // A message that was taken back leaves this one the last again.
+    const past = over && folded;
     const [open, setOpen] = useState(false);
     const shut = past && !open;
     // What is drawn while it happens comes in slowly. What was there already does not.
@@ -391,25 +422,34 @@ const TaskView = memo(
       if (!over || past || element === null) {
         return undefined;
       }
+      const root = element.closest('[role="log"]');
       const sight = new IntersectionObserver(
         ([seen]) => {
-          // A panel that is hidden has no size, and says nothing of what was seen.
           if (
-            seen?.rootBounds &&
-            seen.rootBounds.height > 0 &&
-            seen.boundingClientRect.bottom <= seen.rootBounds.top
+            seen?.isIntersecting === false &&
+            // A panel that is hidden has no size, and says nothing of what was seen.
+            (root?.clientHeight ?? 0) > 0 &&
+            !isHeld(element)
           ) {
-            setPast(true);
+            setFolded(true);
             setDrawn(false);
           }
         },
-        { root: element.closest('[role="log"]') },
+        // What is below the page counts as seen, so that only leaving at the top is told.
+        { root, rootMargin: '0px 0px 10000000px 0px' },
       );
       sight.observe(element);
       return () => {
         sight.disconnect();
       };
     }, [over, past]);
+    const wasPast = useRef(past);
+    useLayoutEffect(() => {
+      if (past && !wasPast.current) {
+        actions.settle();
+      }
+      wasPast.current = past;
+    }, [past, actions]);
     // Messages sent into the work move when it opens or folds, and the last
     // words would move with them. The page moves along, so they stay in place.
     const words = useRef<HTMLDivElement>(null);
