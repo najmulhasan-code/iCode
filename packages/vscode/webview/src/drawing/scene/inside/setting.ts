@@ -14,7 +14,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Look } from '../../messages';
-import type { Still, View } from '../messages';
+import { LARGEST_SIDE, type Still, type View } from '../messages';
 import type { Clock } from './clock';
 import { contentOf, fitCamera, isFlat, isPerspective } from './fit';
 import { labelsFor } from './label';
@@ -31,8 +31,9 @@ import { library } from './library';
 
 /** More pixels than this for each pixel of the page cost much and show little. */
 const FINEST = 2;
-/** The same for the picture that is left of a scene. */
+/** The same for the picture that is left of a scene, and for one that is kept as a file. */
 const FINEST_STILL = 1.5;
+const SAVED = 2;
 
 export interface Setting {
   /** What the code finds by name. */
@@ -47,6 +48,8 @@ export interface Setting {
   /** Lights the scene and finds the view. Says whether there is anything to see. */
   readonly settle: (view: View | undefined) => boolean;
   readonly picture: () => Still;
+  /** The scene as it is now, as a PNG on the ground of the chat. */
+  readonly save: () => Promise<ArrayBuffer>;
 }
 
 export function makeSetting(
@@ -77,6 +80,7 @@ export function makeSetting(
     made.addEventListener('change', () => {
       clock().drawSoon();
     });
+    made.mouseButtons.RIGHT = null;
     // A finger that moves up or down still scrolls the chat.
     canvas.style.touchAction = 'pan-y';
     return made;
@@ -128,11 +132,11 @@ export function makeSetting(
     }
   }
 
-  function takeSize(): void {
-    setPixelRatio(Math.min(window.devicePixelRatio, FINEST));
+  function takeSize(fine = Math.min(window.devicePixelRatio, FINEST)): void {
+    setPixelRatio(fine);
     setSize(window.innerWidth, window.innerHeight);
     shape(seen.camera);
-    effects?.setPixelRatio(Math.min(window.devicePixelRatio, FINEST));
+    effects?.setPixelRatio(fine);
     effects?.setSize(window.innerWidth, window.innerHeight);
   }
 
@@ -143,6 +147,27 @@ export function makeSetting(
       effects.render();
     }
     drewItself = false;
+  }
+
+  /** Draws at another size and copies it, before the browser shows anything of it. */
+  function copyAt(fine: number, ground?: string): CanvasRenderingContext2D {
+    const copy = document.createElement('canvas');
+    const brush = copy.getContext('2d');
+    if (brush === null) {
+      throw new Error('There is no canvas for the picture.');
+    }
+    takeSize(fine);
+    drawNow();
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    if (ground !== undefined) {
+      brush.fillStyle = ground;
+      brush.fillRect(0, 0, copy.width, copy.height);
+    }
+    brush.drawImage(canvas, 0, 0);
+    takeSize();
+    drawNow();
+    return brush;
   }
 
   /** Adds the lights that the code left out. */
@@ -261,18 +286,8 @@ export function makeSetting(
       return true;
     },
     picture() {
-      drawNow();
-      const fine = Math.min(window.devicePixelRatio, FINEST_STILL);
-      const width = Math.max(1, Math.round(window.innerWidth * fine));
-      const height = Math.max(1, Math.round(window.innerHeight * fine));
-      const copy = document.createElement('canvas');
-      copy.width = width;
-      copy.height = height;
-      const brush = copy.getContext('2d');
-      if (brush === null) {
-        throw new Error('There is no canvas for the picture.');
-      }
-      brush.drawImage(canvas, 0, 0, width, height);
+      const brush = copyAt(Math.min(window.devicePixelRatio, FINEST_STILL));
+      const { width, height } = brush.canvas;
       const { position, zoom } = seen.camera;
       return {
         width,
@@ -280,6 +295,19 @@ export function makeSetting(
         pixels: brush.getImageData(0, 0, width, height).data.buffer,
         view: [...position.toArray(), ...controls.target.toArray(), zoom],
       };
+    },
+    save() {
+      const side = Math.max(window.innerWidth, window.innerHeight);
+      const { canvas: copy } = copyAt(Math.min(SAVED, LARGEST_SIDE / side), look.ground);
+      return new Promise((resolve, reject) => {
+        copy.toBlob((png) => {
+          if (png === null) {
+            reject(new Error('The picture could not be made.'));
+          } else {
+            resolve(png.arrayBuffer());
+          }
+        });
+      });
     },
   };
 }

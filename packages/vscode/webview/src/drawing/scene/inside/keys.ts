@@ -18,6 +18,7 @@ export function listen(
     /** Stops the movement, or lets it go on. */
     readonly pause: () => void;
     readonly leave: () => void;
+    readonly menu: (x: number, y: number) => void;
   },
 ): void {
   const keys: Readonly<Record<string, () => void>> = {
@@ -81,6 +82,16 @@ export function listen(
       }
     },
     { capture: true, passive: true },
+  );
+  // A right click asks for the menu of the page. Dragging with Shift moves the view.
+  window.addEventListener(
+    'contextmenu',
+    (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      tell.menu(event.clientX, event.clientY);
+    },
+    true,
   );
   let from: { readonly x: number; readonly y: number } | undefined;
   canvas.addEventListener('pointerdown', ({ x, y }) => {

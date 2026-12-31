@@ -108,6 +108,9 @@ if (start !== undefined) {
         leave: () => {
           say({ type: 'leave' });
         },
+        menu: (x, y) => {
+          say({ type: 'menu', x, y });
+        },
       });
       const words = made.words().join(', ');
       canvas.setAttribute('role', 'img');
@@ -141,6 +144,15 @@ if (start !== undefined) {
           const still = setting.picture();
           say({ type: 'picture', still }, [still.pixels]);
         }
+        break;
+      case 'save':
+        void setting?.save().then(
+          (png) => {
+            say({ type: 'saved', png }, [png]);
+          },
+          // Without an answer, the page knows that there is none.
+          () => undefined,
+        );
         break;
     }
   };

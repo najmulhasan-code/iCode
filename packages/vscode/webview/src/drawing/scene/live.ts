@@ -19,7 +19,7 @@ export const START_MS = 12_000;
 /** How often a running scene is asked whether it still answers, and how often it may miss. */
 const ASK_MS = 1_000;
 export const MOST_MISSED = 5;
-/** The longest time that a last picture may take. */
+/** The longest time that a picture of a scene may take. */
 const PICTURE_MS = 5_000;
 
 /** Only the script that starts the frame can make text into a script or into markup. */
@@ -99,8 +99,36 @@ export interface LiveScene {
   show(shown: boolean): void;
   /** Its picture as it is now, or undefined when it does not answer. */
   picture(): Promise<Still | undefined>;
+  /** The same as a PNG at twice its size, on the ground of the chat. */
+  save(): Promise<ArrayBuffer | undefined>;
   /** Ends it and takes it off the page. */
   end(): void;
+}
+
+/** Asks for a picture. Who asks while one is on its way gets the same one, and one that is late is none. */
+function question<T>(send: () => void): {
+  readonly ask: () => Promise<T | undefined>;
+  readonly answer: (value: T | undefined) => void;
+} {
+  let waiting: Promise<T | undefined> | undefined;
+  let answer: (value: T | undefined) => void = () => undefined;
+  return {
+    ask: () =>
+      (waiting ??= new Promise<T | undefined>((resolve) => {
+        const late = setTimeout(() => {
+          answer(undefined);
+        }, PICTURE_MS);
+        answer = (value) => {
+          clearTimeout(late);
+          waiting = undefined;
+          resolve(value);
+        };
+        send();
+      })),
+    answer: (value) => {
+      answer(value);
+    },
+  };
 }
 
 /** Starts a scene in an element of the page. */
@@ -115,6 +143,7 @@ export function startScene(
     /** It has not answered for a while. Says whether it is the one that is stuck. */
     readonly silent: () => boolean;
     readonly leave: () => void;
+    readonly menu: (x: number, y: number) => void;
   },
 ): LiveScene {
   const { port1: port, port2 } = new MessageChannel();
@@ -126,11 +155,16 @@ export function startScene(
   let late: ReturnType<typeof setTimeout> | undefined;
   let asking: ReturnType<typeof setInterval> | undefined;
   let missed = 0;
-  let given: ((still: Still | undefined) => void) | undefined;
 
   const say = (told: Told): void => {
     port.postMessage(told);
   };
+  const still = question<Still>(() => {
+    say({ type: 'picture' });
+  });
+  const png = question<ArrayBuffer>(() => {
+    say({ type: 'save' });
+  });
   const stuck = (): void => {
     end();
     tell.failed({ type: 'stuck' });
@@ -145,7 +179,8 @@ export function startScene(
     clearInterval(asking);
     port.close();
     frame.remove();
-    given?.(undefined);
+    still.answer(undefined);
+    png.answer(undefined);
   }
 
   port.onmessage = ({ data }: MessageEvent<unknown>) => {
@@ -178,8 +213,13 @@ export function startScene(
         tell.leave();
         break;
       case 'picture':
-        given?.(said.still);
-        given = undefined;
+        still.answer(said.still);
+        break;
+      case 'saved':
+        png.answer(said.png);
+        break;
+      case 'menu':
+        tell.menu(said.x, said.y);
         break;
       default:
         clearTimeout(late);
@@ -204,19 +244,8 @@ export function startScene(
     show(shown) {
       say({ type: 'shown', shown });
     },
-    picture() {
-      return new Promise((resolve) => {
-        if (ended) {
-          resolve(undefined);
-          return;
-        }
-        given = resolve;
-        say({ type: 'picture' });
-        setTimeout(() => {
-          resolve(undefined);
-        }, PICTURE_MS);
-      });
-    },
+    picture: () => (ended ? Promise.resolve(undefined) : still.ask()),
+    save: () => (ended ? Promise.resolve(undefined) : png.ask()),
     end,
   };
 }

@@ -177,6 +177,7 @@ declare module 'three/addons/controls/OrbitControls.js' {
     readonly target: Vector3;
     autoRotate: boolean;
     enableDamping: boolean;
+    readonly mouseButtons: { RIGHT: number | null };
     minDistance: number;
     maxDistance: number;
     addEventListener(name: 'change', told: () => void): void;

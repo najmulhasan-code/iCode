@@ -4,6 +4,7 @@ import { render } from 'vitest-browser-react';
 import { currentLook } from '../look';
 import { tryScene } from './check';
 import { MOST_RUNNING } from './seats';
+import { SceneRunner } from './runner';
 import { Scene } from './scene';
 import '../../styles.css';
 
@@ -134,6 +135,42 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     frame.focus();
     await userEvent.keyboard(' ');
     await expect.poll(words, WAIT).toContain('it moves');
+  });
+
+  it('is saved as it is shown, at twice its size, on the ground of the chat', async () => {
+    const place = document.createElement('div');
+    place.className = 'scene-place';
+    place.style.width = '320px';
+    document.body.append(place);
+    const look = { ...currentLook(), ground: 'rgb(10, 20, 30)' };
+    let runner: SceneRunner | undefined;
+    await new Promise<void>((resolve) => {
+      runner = new SceneRunner(place, BALL, look, () => {
+        resolve();
+      });
+      runner.setInView(true);
+    });
+    const png = await runner?.save();
+    const picture = await createImageBitmap(new Blob([png ?? '']));
+    const brush = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+    brush?.drawImage(picture, 0, 0);
+    expect([picture.width, picture.height]).toEqual([640, 480]);
+    expect([...(brush?.getImageData(2, 2, 1, 1).data ?? [])]).toEqual([10, 20, 30, 255]);
+    expect(brush?.getImageData(320, 240, 1, 1).data[0]).toBeGreaterThan(60);
+    runner?.end();
+    place.remove();
+  });
+
+  it('hands a right click on to the page', async () => {
+    await render(scene(BALL));
+    const frame = await drawn();
+    const asked = new Promise<MouseEvent>((resolve) => {
+      document.addEventListener('contextmenu', resolve, { once: true });
+    });
+    await userEvent.click(frame, { button: 'right', position: { x: 40, y: 30 } });
+    const { left, top } = frame.getBoundingClientRect();
+    const { clientX, clientY } = await asked;
+    expect([clientX - left, clientY - top].map(Math.round)).toEqual([40, 30]);
   });
 
   it('gives the focus back with Escape', async () => {

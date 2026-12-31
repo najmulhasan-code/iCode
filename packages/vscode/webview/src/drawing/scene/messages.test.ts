@@ -16,6 +16,18 @@ describe('what comes out of the frame of a scene', () => {
     expect(readSaid({ type: 'picture', still })).toEqual({ type: 'picture', still });
   });
 
+  it('takes a PNG of a size that can be shown, and nothing else as a file', () => {
+    const png = new ArrayBuffer(24);
+    const words = new DataView(png);
+    [0x89504e47, 0x0d0a1a0a, 13, 0x49484452, 800, 600].forEach((word, at) => {
+      words.setUint32(at * 4, word);
+    });
+    expect(readSaid({ type: 'saved', png })).toEqual({ type: 'saved', png });
+    words.setUint32(16, 100_000);
+    expect(readSaid({ type: 'saved', png })).toBeUndefined();
+    expect(readSaid({ type: 'saved', png: new ArrayBuffer(24) })).toBeUndefined();
+  });
+
   it.each([
     ['nothing', undefined],
     ['a message of the extension', { type: 'submit', text: 'hello' }],

@@ -121,6 +121,11 @@ export class SceneRunner {
     }
   }
 
+  /** The scene as it is shown now, as a PNG, or undefined when it does not run. */
+  save(): Promise<ArrayBuffer | undefined> {
+    return this.#live?.save() ?? Promise.resolve(undefined);
+  }
+
   end(): void {
     this.#ended = true;
     clearTimeout(this.#away);
@@ -187,6 +192,14 @@ export class SceneRunner {
       },
       leave: () => {
         this.#place.focus();
+      },
+      menu: (x, y) => {
+        // The page hears nothing of a click in a frame, so it is made here once more.
+        const { left, top } = coming.frame.getBoundingClientRect();
+        const at = { clientX: left + x, clientY: top + y };
+        this.#place.dispatchEvent(
+          new MouseEvent('contextmenu', { ...at, bubbles: true, cancelable: true, button: 2 }),
+        );
       },
     });
     this.#coming = coming;
