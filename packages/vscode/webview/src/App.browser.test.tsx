@@ -1399,9 +1399,9 @@ describe('the controls in the message box', () => {
     // Every control of the row stays within the box, on both sides, and Send keeps its size.
     const inside = () => {
       const box = document.querySelector('.composer')?.getBoundingClientRect();
-      const parts = [...document.querySelectorAll('.composer-row > *')].map((part) =>
-        part.getBoundingClientRect(),
-      );
+      const parts = [...document.querySelectorAll('.composer-row > *')]
+        .map((part) => part.getBoundingClientRect())
+        .filter((part) => part.width > 0);
       return (
         box !== undefined &&
         send().width === 26 &&
@@ -1429,6 +1429,22 @@ describe('the controls in the message box', () => {
     frame.style.width = '600px';
     await expect.poll(() => cut(name)).toBe(false);
     expect(inside()).toBe(true);
+
+    // Stop stands beside Send while a reply is written. Then nothing runs over
+    // the button of the model either, and some of its name can be read.
+    await userEvent.fill(page.getByRole('textbox', { name: 'Message' }), 'second');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+    for (const width of ['170px', '200px', '280px']) {
+      frame.style.width = width;
+      await expect.poll(inside).toBe(true);
+      await expect
+        .poll(() => name.getBoundingClientRect().width > 10 || width === '280px')
+        .toBe(true);
+      expect(level.getBoundingClientRect().right).toBeLessThanOrEqual(
+        model().element().getBoundingClientRect().right,
+      );
+    }
   });
 });
 

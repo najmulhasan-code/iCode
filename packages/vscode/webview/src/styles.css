@@ -311,6 +311,14 @@ body {
   .context-meter .meter-short {
     display: none;
   }
+
+  /*
+   * While a reply is written Stop stands beside Send, and there is no room
+   * for all. The name of the model stays; its button still tells the level.
+   */
+  .composer-row:has(.stop-button) :is(.context-meter, .composer-choice .soft-word) {
+    display: none;
+  }
 }
 
 /*
