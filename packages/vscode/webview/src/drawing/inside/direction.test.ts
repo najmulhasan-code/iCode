@@ -11,6 +11,10 @@ describe('a drawing turned the other way', () => {
     ['gitGraph\n commit', 'gitGraph TB:\n commit'],
     ['gitGraph TB:\n commit', 'gitGraph LR:\n commit'],
     ['timeline\n 2025 : Idea', 'timeline TD\n 2025 : Idea'],
+    [
+      'C4Context\n Person(p, "P")',
+      'C4Context\n Person(p, "P")\nUpdateLayoutConfig($c4ShapeInRow="1", $c4BoundaryInRow="1")',
+    ],
   ])('is %j as %j', (text, other) => {
     expect(turned(text)).toBe(other);
   });

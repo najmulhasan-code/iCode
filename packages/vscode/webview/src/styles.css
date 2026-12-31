@@ -244,6 +244,7 @@ body {
   max-width: none;
   margin: 0 auto;
   border: 0;
+  border-radius: 10px;
   pointer-events: none;
 }
 

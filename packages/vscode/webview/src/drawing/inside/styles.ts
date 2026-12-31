@@ -23,16 +23,27 @@ function letStylesCount(root: ParentNode): void {
   }
 }
 
+/** Puts a method in the place of one of the browser, which it is given to call. */
+function replace<Method>(owner: object, name: string, by: (before: Method) => Method): void {
+  const before = Object.getOwnPropertyDescriptor(owner, name);
+  Object.defineProperty(owner, name, { ...before, value: by(before?.value as Method) });
+}
+
 /** Makes every way in which Mermaid writes a style into the page one that counts. */
 export function styleThroughObjects(): void {
-  const { setAttribute } = Element.prototype;
-  Element.prototype.setAttribute = function (this: Element, name: string, value: string): void {
-    if (name === 'style' && (this instanceof HTMLElement || this instanceof SVGElement)) {
-      this.style.cssText = value;
-    } else {
-      setAttribute.call(this, name, value);
-    }
-  };
+  type SetAttribute = (this: Element, name: string, value: string) => void;
+  replace<SetAttribute>(
+    Element.prototype,
+    'setAttribute',
+    (before) =>
+      function (name, value) {
+        if (name === 'style' && (this instanceof HTMLElement || this instanceof SVGElement)) {
+          this.style.cssText = value;
+        } else {
+          before.call(this, name, value);
+        }
+      },
+  );
   const markup = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
   Object.defineProperty(Element.prototype, 'innerHTML', {
     ...markup,
@@ -41,18 +52,21 @@ export function styleThroughObjects(): void {
       letStylesCount(this);
     },
   });
-  const make = document.createElement.bind(document);
-  const makeNamed = document.createElementNS.bind(document);
-  const withNonce = <T extends Element>(element: T): T => {
-    if (element.localName === 'style') {
-      (element as unknown as HTMLStyleElement).nonce = nonce;
-    }
-    return element;
-  };
-  document.createElement = (name: string, options?: ElementCreationOptions) =>
-    withNonce(make(name, options));
-  document.createElementNS = ((space: string | null, name: string) =>
-    withNonce(makeNamed(space, name))) as typeof document.createElementNS;
+  type Make = (this: Document, ...names: unknown[]) => Element;
+  for (const name of ['createElement', 'createElementNS']) {
+    replace<Make>(
+      Document.prototype,
+      name,
+      (before) =>
+        function (...names) {
+          const made = before.apply(this, names);
+          if (made.localName === 'style') {
+            (made as HTMLStyleElement).nonce = nonce;
+          }
+          return made;
+        },
+    );
+  }
 }
 
 /** Puts parts into the page, with their styles. */

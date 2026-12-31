@@ -25,7 +25,7 @@ const APART = 6;
  */
 function tidySchedule(drawing: SVGSVGElement): void {
   const labels = [...drawing.querySelectorAll('.grid .tick text')];
-  const first = labels[0]?.getBoundingClientRect();
+  const first = drawing.querySelector('.grid .tick line')?.getBoundingClientRect();
   const today = drawing.querySelector('.today line');
   if (first !== undefined && today !== null && today.getBoundingClientRect().left < first.left) {
     today.remove();
@@ -105,8 +105,9 @@ export async function drawMermaid(order: Order): Promise<Drawn> {
       return await drawOnce(order, text, { apart });
     }
     const tryAs = async (other: string, fit?: Fit): Promise<void> => {
-      const drawn = await drawOnce(order, other, fit);
-      if (leastWidth(drawn) < leastWidth(best.drawn)) {
+      // One that fails takes nothing away: there is a drawing already.
+      const drawn = await drawOnce(order, other, fit).catch(() => undefined);
+      if (drawn !== undefined && leastWidth(drawn) < leastWidth(best.drawn)) {
         best = { drawn, text: other };
       }
     };

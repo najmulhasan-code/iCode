@@ -5,8 +5,9 @@ import { takeStyles } from './styles';
 
 /** The smallest text that reads well in a side panel, in pixels. */
 export const LEAST_TEXT = 12;
-/** Room around a picture for the lines at its edge. */
+/** Room around a picture for the lines at its edge, and more on a ground of its own. */
 const EDGE = 4;
+const OWN_EDGE = 12;
 
 /** The size of the smallest text as it is shown now, in pixels. */
 function smallestText(root: Element): number {
@@ -88,7 +89,8 @@ export function finishSvg(svg: SVGSVGElement, order: Order, cut: boolean, ground
   const texts = textsOf(svg).filter((text) => text instanceof SVGGraphicsElement);
   const shape = cut ? overlap(svg.getBBox(), part) : part;
   const whole = around([shape, ...texts.map((text) => placeOf(text, svg))]);
-  const edge = cut || whole.width > part.width || whole.height > part.height ? EDGE : 0;
+  const grown = whole.width > part.width || whole.height > part.height;
+  const edge = ground !== order.look.ground ? OWN_EDGE : cut || grown ? EDGE : 0;
   const size = {
     x: whole.x - edge,
     y: whole.y - edge,

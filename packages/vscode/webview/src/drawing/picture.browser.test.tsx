@@ -160,6 +160,56 @@ describe('a picture in a reply', () => {
     FIRST_MS,
   );
 
+  it.each(['#a', ' #a', '#%61'])(
+    'cannot grow by copies of copies, with an address such as "%s"',
+    async (start) => {
+      await reply({
+        text: block(
+          'picture',
+          `<svg viewBox="0 0 50 50"><text y="20">Copies</text><rect id="a0" width="4" height="4"/>
+<g id="a1"><use href="${start}0"/><use href="${start}0"/></g><g id="a2"><use href="${start}1"/></g>
+<use href="${start}2"/></svg>`,
+        ),
+      });
+      const drawing = await pictureShown();
+
+      expect(drawing.body.textContent).toContain('Copies');
+      for (const copy of drawing.querySelectorAll('use')) {
+        const name = decodeURIComponent((copy.getAttribute('href') ?? '').trim().slice(1));
+        expect(drawing.querySelector(`[id="${name}"] use, use[id="${name}"]`)).toBeNull();
+      }
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'gives its text to what is selected and copied',
+    async () => {
+      await reply({ text: `Before\n\n${block('mermaid', STEPS)}\n\nAfter` });
+      await pictureShown();
+      const selection = getSelection();
+      selection?.selectAllChildren(document.body);
+
+      expect(selection?.toString()).toMatch(/Before[^]*A\[Start\] --> B\[End\][^]*After/);
+      selection?.removeAllRanges();
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'is there at once when its chat is opened again',
+    async () => {
+      await reply({ text: block('mermaid', STEPS) });
+      await pictureShown();
+      await cleanup();
+      expect(frames()).toHaveLength(0);
+
+      await reply({ text: block('mermaid', STEPS) });
+      expect(frames()).toHaveLength(1);
+    },
+    FIRST_MS,
+  );
+
   it(
     'gets a text that can be read on the colour the model chose',
     async () => {
@@ -282,6 +332,20 @@ describe('the size of a picture', () => {
   );
 
   it(
+    'moves sideways in its own place in a panel that is narrower than any picture',
+    async () => {
+      const text = block('mermaid', 'flowchart TB\n A[Extraordinarily] --> B[Unbelievably]');
+      await reply({ text, width: 90 });
+      await pictureShown();
+
+      const place = document.querySelector('.picture-view');
+      expect(place?.clientWidth).toBeLessThanOrEqual(90);
+      expect(place?.scrollWidth).toBeGreaterThan(90);
+    },
+    FIRST_MS,
+  );
+
+  it(
     'never makes text smaller than 12 pixels: what is wider moves sideways',
     async () => {
       const wide = `<svg viewBox="0 0 900 100"><text x="10" y="50" font-size="14">Small</text></svg>`;
@@ -315,6 +379,24 @@ describe('a picture when the theme changes', () => {
       await expect
         .poll(() => frames()[0]?.srcdoc)
         .toContain('color-scheme:light;background:rgb(255, 255, 255)');
+    },
+    FIRST_MS,
+  );
+});
+
+describe('a theme that changes while a picture is drawn', () => {
+  it(
+    'has the picture in the new colours in the end',
+    async () => {
+      const { results } = await reply({
+        text: block('mermaid', 'flowchart TB\n A[Early] --> B[Late]'),
+      });
+      document.body.className = 'vscode-light';
+
+      await expect
+        .poll(() => frames()[0]?.srcdoc, { timeout: FIRST_MS })
+        .toContain('color-scheme:light');
+      expect(results.every((result) => 'drawn' in result)).toBe(true);
     },
     FIRST_MS,
   );

@@ -6,11 +6,17 @@ import createDOMPurify from 'dompurify';
  * out here would lead elsewhere, or would leave a hole where a file is missing.
  */
 
+/**
+ * An address can only name another part of the same picture, and only in the
+ * one way that is also the name itself: a browser would read others as well,
+ * such as a letter written as its number.
+ */
+const INSIDE = /^#[^%\s\p{Cc}]+$/u;
+
 const purifier = createDOMPurify(window);
 
 purifier.addHook('uponSanitizeAttribute', (_element, attribute) => {
-  // An address can only name another part of the same picture.
-  if (/(?:^|:)href$/.test(attribute.attrName) && !attribute.attrValue.trim().startsWith('#')) {
+  if (/(?:^|:)href$/.test(attribute.attrName) && !INSIDE.test(attribute.attrValue)) {
     attribute.keepAttr = false;
   }
 });

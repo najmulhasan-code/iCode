@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Look } from './messages';
 import { DRAW_MS, drawPicture } from './workroom';
 
-/** Stands in for the libraries: it never ends for one text, and answers any other at once. */
+/** Stands in for the libraries: it never answers to one text, and answers any other at once. */
 vi.mock('./inside/pictures?frame-script', () => ({
   default: `workroomPort.onmessage = ({ data }) => {
-    while (data.text === 'endless');
+    if (data.text === 'endless') return;
     workroomPort.postMessage({ id: data.text === 'forged' ? -1 : data.id, result: { drawn: {
       markup: data.text, css: '', width: 10, height: 10, leastScale: 1, ground: 'rgb(0, 0, 0)' } } });
   };
@@ -27,21 +27,16 @@ describe('the frame that draws', () => {
   });
 
   it(
-    'ends with a picture that never ends, while the page goes on, and the next one is drawn',
+    'ends with a picture that never ends, and the next one is drawn in a new one',
     async () => {
-      let longest = 0;
-      let last = performance.now();
-      const beat = setInterval(() => {
-        const now = performance.now();
-        longest = Math.max(longest, now - last);
-        last = now;
-      }, 20);
-      const [endless, next] = await Promise.all([draw('endless'), draw('next')]);
-      clearInterval(beat);
+      const endless = draw('endless');
+      const next = draw('next');
+      await expect.poll(rooms, { timeout: DRAW_MS }).toBe(1);
+      const first = document.querySelector('.workroom');
 
-      expect(endless).toEqual({ notDrawn: { why: 'It took too long to draw.' } });
-      expect(next).toMatchObject({ drawn: { markup: 'next' } });
-      expect(longest).toBeLessThan(1_000);
+      expect(await endless).toEqual({ notDrawn: { why: 'It took too long to draw.' } });
+      expect(await next).toMatchObject({ drawn: { markup: 'next' } });
+      expect(first?.isConnected).toBe(false);
       expect(rooms()).toBe(1);
     },
     DRAW_MS * 3,

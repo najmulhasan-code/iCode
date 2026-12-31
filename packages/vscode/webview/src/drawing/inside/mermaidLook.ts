@@ -1,5 +1,5 @@
 import type { MermaidConfig } from 'mermaid';
-import type { Order } from '../messages';
+import type { Look, Order } from '../messages';
 import { type Colour, asHex, mix, readColour } from './colour';
 import { LEAST_TEXT } from './size';
 
@@ -34,6 +34,14 @@ export function themeGround(theme: string | undefined): string | undefined {
       : '#ffffff';
 }
 
+/** The colours that the parts of a chart have in turn: seven, and then paler shades of them. */
+function chartColours(look: Look): Colour[] {
+  const { blue, orange, green, purple, yellow, red, grey } = look;
+  const strong = [blue, orange, green, purple, yellow, red, grey].map(readColour);
+  const ground = readColour(look.ground);
+  return [...strong, ...strong.slice(0, 5).map((colour) => mix(colour, ground, 0.6))];
+}
+
 /**
  * The colours of the chat for every kind of drawing. Boxes have a soft fill
  * with a line of the same colour around it, and the parts of a chart have the
@@ -49,20 +57,10 @@ function themeColours(order: Order, sizes: Sizes): Record<string, unknown> {
     look.edge,
     look.rule,
   ].map(readColour) as [Colour, Colour, Colour, Colour, Colour, Colour];
-  const strong = [
-    look.blue,
-    look.orange,
-    look.green,
-    look.purple,
-    look.yellow,
-    look.red,
-    look.grey,
-  ].map(readColour);
-  // After the seven colours come their paler shades, so that twelve parts differ.
-  const colours = [...strong, ...strong.slice(0, 5).map((colour) => mix(colour, ground, 0.6))];
+  const colours = chartColours(look);
   const soft = (colour: Colour): string =>
     asHex(look.high ? ground : mix(colour, ground, look.dark ? 0.2 : 0.12));
-  const [blue, orange, , purple, yellow, red] = strong as [
+  const [blue, orange, , purple, yellow, red] = colours as [
     Colour,
     Colour,
     Colour,
@@ -76,6 +74,9 @@ function themeColours(order: Order, sizes: Sizes): Record<string, unknown> {
   const line = asHex(quiet);
   return {
     mainBkg: soft(blue),
+    primaryBorderColor: asHex(blue),
+    secondaryBorderColor: asHex(orange),
+    tertiaryBorderColor: asHex(edge),
     nodeBorder: asHex(blue),
     clusterBkg: asHex(look.high ? ground : box),
     clusterBorder: asHex(edge),
@@ -194,6 +195,17 @@ function themeColours(order: Order, sizes: Sizes): Record<string, unknown> {
       graticuleOpacity: 0.3,
       legendFontSize: sizes.small,
     },
+    packet: {
+      blockFillColor: soft(blue),
+      blockStrokeColor: asHex(blue),
+      labelColor: words.ink,
+      startByteColor: words.quiet,
+      endByteColor: words.quiet,
+      titleColor: words.ink,
+      byteFontSize: `${String(sizes.small)}px`,
+      labelFontSize: `${String(sizes.small)}px`,
+    },
+    ...numbered('actor', 0, asHex),
     // Systems and requirements
     archEdgeColor: line,
     archEdgeArrowColor: line,
@@ -235,13 +247,10 @@ function rootColours({ look }: Order): Record<string, unknown> {
     darkMode: look.dark,
     background: colour(look.ground),
     primaryColor: soft(look.blue),
-    primaryBorderColor: colour(look.blue),
     primaryTextColor: colour(look.ink),
     secondaryColor: soft(look.orange),
-    secondaryBorderColor: colour(look.orange),
     secondaryTextColor: colour(look.ink),
     tertiaryColor: colour(look.box),
-    tertiaryBorderColor: colour(look.edge),
     tertiaryTextColor: colour(look.ink),
     lineColor: colour(look.quietInk),
     arrowheadColor: colour(look.quietInk),
@@ -252,13 +261,20 @@ function rootColours({ look }: Order): Record<string, unknown> {
 }
 
 /** Corners, lines and small print that Mermaid has no setting for. */
-function shapes({ look }: Order, { text, small }: Sizes): string {
+function shapes({ look }: Order, { text, small }: Sizes, colours: readonly Colour[]): string {
   const colour = (value: string): string => asHex(readColour(value));
-  const [ground, rule, edge] = [look.ground, look.rule, look.edge].map(colour) as [
+  const [ground, rule, edge, box] = [look.ground, look.rule, look.edge, look.box].map(colour) as [
+    string,
     string,
     string,
     string,
   ];
+  const curves = colours
+    .map((one, at) => {
+      const own = `fill: ${asHex(one)}; stroke: ${asHex(one)};`;
+      return `  .radarCurve-${String(at)}, .radarLegendBox-${String(at)} { ${own} }`;
+    })
+    .join('\n');
   return `
   .node rect.basic, .statediagram-state rect.basic, rect.actor { rx: 6px; ry: 6px; }
   .cluster rect { rx: 8px; ry: 8px; }
@@ -271,11 +287,19 @@ function shapes({ look }: Order, { text, small }: Sizes): string {
   .titleText, text[font-size='4ex'] { font-size: ${String(text + 1)}px; }
   .lineWrapper line { stroke: ${edge}; stroke-width: 2px; }
   .arrow { stroke-width: 5px; }
-`;
+  .treemapSectionValue { font-size: ${String(small)}px !important; }
+  .treemapLeaf[fill='transparent'] { fill: ${box}; stroke: ${edge}; }
+  .links .link { mix-blend-mode: normal !important; stroke-opacity: 0.35; }
+${curves}`;
+}
+
+/** The types of the library leave out one kind that has settings too. */
+interface AllKinds extends MermaidConfig {
+  readonly treemap: { readonly nodeWidth: number; readonly nodeHeight: number };
 }
 
 /** The kinds that take the width there is, each with its own name for it. */
-function widths({ text, width }: Order, sizes: Sizes, own: OwnLook): MermaidConfig {
+function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKinds {
   const narrow = width < 400;
   const wide = Math.max(width, 240);
   const sections = [...text.matchAll(/^\s*section\s+(.+)$/gm)].map(([, name = '']) => name.length);
@@ -307,7 +331,8 @@ function widths({ text, width }: Order, sizes: Sizes, own: OwnLook): MermaidConf
     },
     sankey: { width: wide, height: Math.round(wide * 0.7) },
     radar: { width: wide * 0.7, height: wide * 0.7 },
-    c4: { useWidth: wide, c4ShapeInRow: narrow ? 1 : 2, c4BoundaryInRow: 1 },
+    c4: { width: 150, c4ShapeMargin: 36, diagramMarginX: 8 },
+    treemap: { nodeWidth: wide / 10, nodeHeight: wide / 14 },
     packet: { bitsPerRow: narrow ? 16 : 32, bitWidth: Math.floor(wide / (narrow ? 17 : 33)) },
     sequence: {
       width: 84,
@@ -323,7 +348,15 @@ function widths({ text, width }: Order, sizes: Sizes, own: OwnLook): MermaidConf
       messageFontSize: sizes.text,
       noteFontSize: sizes.small,
     },
-    journey: { textPlacement: 'tspan', width: 110, leftMargin: 90, taskMargin: 12 } as never,
+    journey: {
+      textPlacement: 'tspan',
+      width: 84,
+      leftMargin: 70,
+      taskMargin: 8,
+      diagramMarginX: 8,
+      taskFontSize: sizes.text,
+      taskFontFamily: look.font,
+    },
   };
 }
 
@@ -358,7 +391,7 @@ export function mermaidConfig(order: Order, own: OwnLook): MermaidConfig {
     look: 'classic',
     fontFamily: look.font,
     fontSize: sizes.text,
-    themeCSS: chat ? shapes(order, sizes) : '',
+    themeCSS: chat ? shapes(order, sizes, chartColours(look)) : '',
     themeVariables: chat
       ? { ...text, ...rootColours(order), ...(own.colours ? {} : themeColours(order, sizes)) }
       : text,
