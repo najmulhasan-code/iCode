@@ -176,7 +176,7 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       <Composer store={store} state={state} />
       {state.rules !== null && <RulesNote store={store} rules={state.rules} />}
       {state.notSaved !== null && (
-        <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+        <p className="px-4 pb-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]">
           {state.notSaved}
         </p>
       )}
@@ -210,7 +210,7 @@ function Settled({ words }: { words: string }): ReactNode {
  */
 function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): ReactNode {
   return (
-    <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+    <p className="px-4 pb-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]">
       {rules.folders.length > 0 && (
         <>
           Following AGENTS.md in{' '}
@@ -1280,7 +1280,7 @@ function ModelList({
         <li
           key={`group ${group.id}`}
           role="presentation"
-          className="px-3 pt-1.5 pb-0.5 text-[0.85em] text-[var(--vscode-descriptionForeground)]"
+          className="px-3 pt-1.5 pb-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
         >
           {group.label}
           {group.words !== undefined && `: ${group.words}`}
@@ -1438,7 +1438,7 @@ function ModelList({
                   {groups.length > 0 && (
                     <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
                   )}
-                  <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                  <span className="history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]">
                     {[
                       // Why a model is apart comes first: a long id is cut at its end.
                       ...(row.line.shelf === 'other' ? ['not for chat'] : []),
@@ -1924,7 +1924,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                 <>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate">{item.title}</span>
-                    <span className="history-description text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                    <span className="history-description text-[0.92em] text-[var(--vscode-descriptionForeground)]">
                       {item.description}
                       {item.state === undefined
                         ? null

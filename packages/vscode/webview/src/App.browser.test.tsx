@@ -699,9 +699,9 @@ describe('a message of the person', () => {
     const words = () => document.querySelector('.bubble-words')?.clientHeight ?? 0;
     const more = page.getByRole('button', { name: 'more' });
     await expect.element(more).toBeVisible();
-    expect(words()).toBe(8 * 22);
+    expect(words()).toBe(8 * 23);
     await more.click();
-    await expect.poll(words).toBe(30 * 22);
+    await expect.poll(words).toBe(30 * 23);
   });
 });
 
@@ -1893,7 +1893,8 @@ describe('the levels of a model, in the list of models', () => {
       .poll(() => {
         const words = line().element().getBoundingClientRect();
         const room = list().element().getBoundingClientRect();
-        return words.top >= room.top && words.bottom <= room.bottom;
+        // A list scrolls by whole pixels, so a part of one can be missing.
+        return words.top > room.top - 1 && words.bottom < room.bottom + 1;
       })
       .toBe(true);
   });

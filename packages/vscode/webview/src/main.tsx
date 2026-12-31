@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { createBridge } from './bridge';
+import { keepReadable } from './contrast';
 import { ChatStore } from './store';
 import './styles.css';
 
@@ -11,6 +12,9 @@ const store = new ChatStore(bridge.post);
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
   store.receive(event.data);
 });
+
+// Before anything is drawn, so that no text is seen in a colour it does not keep.
+keepReadable();
 
 const root = document.getElementById('root');
 if (root !== null) {
