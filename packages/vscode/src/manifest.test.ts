@@ -3,16 +3,19 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 interface Manifest {
+  readonly displayName: string;
   readonly icon: string;
   readonly capabilities?: {
     readonly untrustedWorkspaces?: { readonly supported?: unknown; readonly description?: unknown };
   };
   readonly contributes: {
     readonly configuration: {
+      readonly title: string;
       readonly properties: Readonly<Record<string, { readonly scope?: string }>>;
     };
     readonly commands: readonly {
       readonly command: string;
+      readonly category?: string;
       readonly icon?: string | { readonly light: string; readonly dark: string };
     }[];
     readonly keybindings?: unknown;
@@ -82,6 +85,15 @@ describe('the extension manifest', () => {
     expect(manifest.contributes.menus['editor/title']).toEqual([
       { command: 'icode.open', group: 'navigation' },
     ]);
+  });
+
+  // A name in the store is taken only once, and another extension has the short one.
+  it('has its long name in the store, and the short one on its commands and settings', () => {
+    expect(manifest.displayName).toBe('iCode: Open-Source Coding Agent');
+    expect(manifest.contributes.configuration.title).toBe('iCode');
+    expect(new Set(manifest.contributes.commands.map(({ category }) => category))).toEqual(
+      new Set(['iCode']),
+    );
   });
 
   it('shows the brand files it names, each of a kind its place takes', () => {
