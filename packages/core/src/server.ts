@@ -471,6 +471,14 @@ export async function serve(options: ServerOptions): Promise<void> {
     sentIn.set(conversation, sent);
     return sent;
   };
+  /** Has the model told with the next message what the person took back since it was told last. */
+  const noteTakenBack = (conversation: Conversation): void => {
+    for (const number of sentOf(conversation).takenBack()) {
+      const note = takenBackNote(number);
+      conversation.note(note);
+      void savers.get(conversation)?.saver.between(note);
+    }
+  };
   /**
    * The changes that wait for the person, each by the name it was asked
    * under. A name is taken out the moment its wait ends, whatever ended it,
@@ -1057,11 +1065,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     /** Lets go of it. What went back to the person since is told with their next message. */
     const endSent = (byItself: boolean): void => {
       sent.end(byItself);
-      for (const number of sent.takenBack()) {
-        const note = takenBackNote(number);
-        conversation.note(note);
-        void saver?.between(note);
-      }
+      noteTakenBack(conversation);
     };
     const tellAdded = async (message: number, state: AddedState): Promise<void> => {
       const params: ChatAddedParams = { requestId: request.id, message, state };
@@ -2042,7 +2046,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, result);
   };
 
-  /** Takes back a message that was not read, or that is kept as next. */
+  /** Takes out a message that was not read, or that is kept as next. */
   const takeMessage = (request: RequestMessage): void => {
     if (!isChatTakeParams(request.params)) {
       void fail(
@@ -2057,7 +2061,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    const result: ChatTakeResult = { taken: sentOf(conversation).take(request.params.message) };
+    const sent = sentOf(conversation);
+    const { message, starts } = request.params;
+    const result: ChatTakeResult = { taken: sent.take(message, starts) };
+    // A running turn tells the model itself, with its next step.
+    if (!sent.open) {
+      noteTakenBack(conversation);
+    }
     void reply(request.id, result);
   };
 

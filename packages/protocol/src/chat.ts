@@ -148,6 +148,12 @@ export interface ChatAddResult {
 export interface ChatTakeParams {
   readonly conversationId: string;
   readonly message: number;
+  /**
+   * The message is taken to begin the next turn with it. Without this, the
+   * person took it back: when it was kept as next, the model is told that it
+   * does not start.
+   */
+  readonly starts?: true;
 }
 
 export interface ChatTakeResult {
@@ -183,7 +189,10 @@ export function isChatAddResult(value: unknown): value is ChatAddResult {
 
 export function isChatTakeParams(value: unknown): value is ChatTakeParams {
   return (
-    isRecord(value) && typeof value.conversationId === 'string' && isMessageNumber(value.message)
+    isRecord(value) &&
+    typeof value.conversationId === 'string' &&
+    isMessageNumber(value.message) &&
+    (value.starts === undefined || value.starts === true)
   );
 }
 

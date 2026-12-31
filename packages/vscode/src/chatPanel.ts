@@ -2164,6 +2164,7 @@ export class ChatPanelController {
         item.leaving === 'remove' ||
         (item.leaving === 'edit' && (ended === 'well' || ended === 'cut'))
       ) {
+        this.#tellTaken(record, [item]);
         this.#letGo(record, item);
       }
     }
@@ -2172,8 +2173,22 @@ export class ChatPanelController {
     const back = ended === 'well' ? [] : record.sent.filter(goesBack);
     if (back.length > 0) {
       record.sent = record.sent.filter((item) => !back.includes(item));
+      this.#tellTaken(record, back);
       this.#markTaken(record, back);
       this.#giveBack(record, back);
+    }
+  }
+
+  /**
+   * Tells the engine of messages kept for later that go back to the person as
+   * the reply ends. After a reply that came to its own end it still has them,
+   * and has the model told that they do not start. Otherwise it knows already.
+   */
+  #tellTaken(record: ChatRecord, items: readonly SentItem[]): void {
+    for (const { state, message } of items) {
+      if (state === 'next' && message !== undefined) {
+        void record.line.take(message);
+      }
     }
   }
 

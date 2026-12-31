@@ -85,6 +85,11 @@ export class SentMessages {
     return this.#count;
   }
 
+  /** Whether a turn is running. */
+  get open(): boolean {
+    return this.#open;
+  }
+
   /** Whether the person wrote something the model has not read. */
   get waiting(): boolean {
     return this.#unread.length > 0;
@@ -98,13 +103,15 @@ export class SentMessages {
     return now;
   }
 
-  /** Takes back a message that was not read, or that is kept as next. Says whether there was one. */
-  take(number: number): boolean {
+  /**
+   * Takes out a message that was not read, or that is kept as next. Says
+   * whether there was one. The person took it back, unless it `starts`.
+   */
+  take(number: number, starts = false): boolean {
     const others = (list: SentMessage[]): SentMessage[] =>
       list.filter((message) => message.number !== number);
     const before = this.#unread.length + this.#next.length;
-    // After the turn it is taken to be started, which is no taking back.
-    if (this.#open && this.#next.some((message) => message.number === number)) {
+    if (!starts && this.#next.some((message) => message.number === number)) {
       this.#tookBack([number]);
     }
     // One the model has read already cannot be kept as next again.

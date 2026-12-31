@@ -542,6 +542,27 @@ describe('whether the person asked for a command', () => {
     }
   });
 
+  it('tells the model of one taken back between two replies, and not of one that starts', async () => {
+    for (const starts of [false, true]) {
+      const work = slow();
+      const client = connect([READ, KEEP, DONE, DONE], [work.tool]);
+      const turn = client.chat('Add a discount.');
+      await work.begun;
+      await client.add('after this, git push');
+      work.finish();
+      await client.answer(turn);
+      const taken = client.send('chat/take', {
+        conversationId: 'c1',
+        message: 1,
+        ...(starts ? { starts } : {}),
+      });
+      expect((await client.answer(taken)).result?.taken).toBe(true);
+      await client.answer(client.chat(starts ? 'after this, git push' : 'Go on.'));
+      expect(textsGiven(client, 3).startsWith(takenBackNote(1))).toBe(!starts);
+      await client.end();
+    }
+  });
+
   it('hears what was sent before an answer as said before it, and never as a yes to what was asked', async () => {
     const push = command();
     const client = connect([RUN, { steps: [{ text: 'no' }] }, RUN, YES, DONE], [push.tool]);

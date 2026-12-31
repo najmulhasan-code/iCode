@@ -4074,6 +4074,21 @@ describe('a message sent while a reply is written', () => {
     expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'use a coupon in its place']);
   });
 
+  it('that was kept for later is taken from the engine when it goes back as the reply ended', async () => {
+    const { controller, port, sends, takes } = await working();
+    port.add(2, 'then push it');
+    await settle();
+    sends[0]?.added(1, 'read');
+    sends[0]?.added(1, 'next');
+    // The engine had come to its end, and still keeps the message.
+    sends[0]?.end('end');
+    controller.handle(port, { type: 'cancel', chat: port.key });
+    await settle();
+    expect(port.draft).toBe('then push it');
+    expect(takes).toEqual([1]);
+    expect(sends).toHaveLength(1);
+  });
+
   it('is held by a second Stop too, and what comes after that one begins the next reply', async () => {
     const { controller, port, sends } = await working();
     const stop = () => {

@@ -50,9 +50,13 @@ async function turns(count: number): Promise<void> {
   }
 }
 
+/** A message the model below keeps for later. */
+const LATER = 'then the README';
+
 /**
  * A page, the extension and the engine together, with a model that reads
- * one file in its first reply and answers in words after that.
+ * one file in its first reply and answers in words after that. The message
+ * `LATER` it keeps for later once it has read it.
  */
 async function together() {
   const { serve, ChatStore } = await load();
@@ -61,6 +65,8 @@ async function together() {
     async *stream({ messages, signal }: Request) {
       asked.push(JSON.stringify(messages));
       const first = asked.length === 1;
+      const all = asked.at(-1) ?? '';
+      const keeps = all.includes(LATER) && !all.includes('do_next');
       await turns(3);
       if (signal.aborted) {
         return;
@@ -73,11 +79,19 @@ async function together() {
         yield { type: 'tool', key: 'a', step: 'end', state: 'complete' };
         parts.push({
           kind: 'tool-request',
-          request: { ...call, rawInput: '{}', state: 'complete', input: {} },
+          request: { ...call, rawInput: '{}', state: 'valid', input: {} },
         });
       }
       await turns(2);
-      yield { type: 'end', reason: first ? 'tool_use' : 'end', parts };
+      if (keeps) {
+        const input = { message: 1 };
+        const call = { key: 'b', providerId: 'call_b', name: 'do_next' };
+        parts.push({
+          kind: 'tool-request',
+          request: { ...call, rawInput: JSON.stringify(input), state: 'valid', input },
+        });
+      }
+      yield { type: 'end', reason: first || keeps ? 'tool_use' : 'end', parts };
     },
   };
 
@@ -270,5 +284,38 @@ describe('a message sent at any moment of a reply', { timeout: 60_000 }, () => {
       expect(times('not for students', shown()), where).toBe(1);
     }
     expect(outcomes).toEqual(new Set(['back', 'read']));
+  });
+
+  it('that is kept for later starts, or is taken back and the model knows, and never both or neither', async () => {
+    const outcomes = new Set<string>();
+    for (const how of ['remove', 'stop'] as const) {
+      for (const moment of [...MOMENTS, ...MOMENTS.map((later) => later + MOMENTS.length)]) {
+        const { page, send, rest, state, asked } = await together();
+        send('task one');
+        await turns(2);
+        send(LATER);
+        await turns(moment);
+        const waits = state().waiting[0];
+        if (how === 'stop' && waits !== undefined) {
+          page.stop();
+        } else if (waits !== undefined) {
+          page.takeBack(waits.key, false);
+        }
+        await rest();
+        page.setDraft('');
+        send('go on');
+        await rest();
+        const where = `${how} after ${String(moment)}`;
+        const started = state().entries.some(({ kind, text }) => kind === 'user' && text === LATER);
+        const last = asked.at(-1) ?? '';
+        const told = last.split('they took back message 1,').length - 1;
+        const kept = last.includes('starts by itself as its own task');
+        // The model hears of it once, when it had kept the message and it did not start.
+        expect(told, where).toBe(kept && !started ? 1 : 0);
+        outcomes.add(started ? 'started' : kept ? 'told' : 'never kept');
+      }
+    }
+    expect(outcomes).toContain('told');
+    expect(outcomes).toContain('started');
   });
 });

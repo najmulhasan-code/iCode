@@ -336,6 +336,8 @@ function toChatError(error: unknown): ChatError {
 interface LineState {
   conversation: ConversationRef | undefined;
   active: { readonly session: CoreSession; readonly id: RequestId } | undefined;
+  /** The run of the core its last message was sent to. */
+  session?: CoreSession;
   sending: boolean;
   /** Settles when the send that is running has ended. */
   sendDone: Promise<void>;
@@ -387,7 +389,10 @@ export interface ChatLine {
    * or its own message never left. It is never sent twice.
    */
   add(text: string): Promise<number | undefined>;
-  /** Takes back a message sent with `add`. Gives whether the model had not begun on it. */
+  /**
+   * Takes back a message sent with `add`, also one that is kept for later
+   * once the reply has ended. Gives whether the model had not begun on it.
+   */
   take(message: number): Promise<boolean>;
 }
 
@@ -437,33 +442,30 @@ export class ChatSession {
         this.#cancelLine(state);
       },
       add: async (text) => {
-        const answer = await this.#askWorking(state, CHAT_ADD_METHOD, { text });
+        await state.sendLeft;
+        const { active, conversation } = state;
+        if (active === undefined || conversation === undefined) {
+          return undefined;
+        }
+        const params: ChatAddParams = { conversationId: conversation.id, text };
+        const answer = await active.session.connection
+          .request(CHAT_ADD_METHOD, params)
+          .catch(() => undefined);
         return isChatAddResult(answer) ? answer.message : undefined;
       },
       take: async (message) => {
-        const answer = await this.#askWorking(state, CHAT_TAKE_METHOD, { message });
+        await state.sendLeft;
+        const { conversation, session } = state;
+        if (conversation === undefined || session?.generation !== conversation.generation) {
+          return false;
+        }
+        const params: ChatTakeParams = { conversationId: conversation.id, message };
+        const answer = await session.connection
+          .request(CHAT_TAKE_METHOD, params)
+          .catch(() => undefined);
         return isChatTakeResult(answer) && answer.taken;
       },
     };
-  }
-
-  /**
-   * Asks the core something about the reply a chat is writing, once its
-   * message has left. Gives nothing when no reply is written, or the core
-   * did not do what was asked.
-   */
-  async #askWorking(
-    line: LineState,
-    method: string,
-    about: Omit<ChatAddParams, 'conversationId'> | Omit<ChatTakeParams, 'conversationId'>,
-  ): Promise<unknown> {
-    await line.sendLeft;
-    const { active, conversation } = line;
-    if (active === undefined || conversation === undefined) {
-      return undefined;
-    }
-    const params: ChatAddParams | ChatTakeParams = { conversationId: conversation.id, ...about };
-    return active.session.connection.request(method, params).catch(() => undefined);
   }
 
   /** Routes a notification from the core to the request it belongs to. */
@@ -718,7 +720,11 @@ export class ChatSession {
         if (kept !== undefined) {
           // It starts now, so the core lets go of it first. Its words go with
           // this message, whatever the core still had of it.
-          const taken: ChatTakeParams = { conversationId: conversation.id, message: kept };
+          const taken: ChatTakeParams = {
+            conversationId: conversation.id,
+            message: kept,
+            starts: true,
+          };
           session.connection.request(CHAT_TAKE_METHOD, taken).catch(() => undefined);
         }
         return session.connection.send(CHAT_SEND_METHOD, chat);
@@ -744,6 +750,7 @@ export class ChatSession {
         waiting: () => session.connection.isWaiting(sent.id),
       });
       line.active = { session, id: sent.id };
+      line.session = session;
       left();
       if (sent.id !== null && line.conversation !== undefined) {
         const { generation, id: conversationId } = line.conversation;
