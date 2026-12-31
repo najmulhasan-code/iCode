@@ -174,6 +174,7 @@ export class ChatTabs {
       (load) => {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
+      () => panel.visible,
       chat === undefined ? {} : { chat },
     );
     const tab: ChatTab = { panel, loads };

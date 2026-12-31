@@ -8,9 +8,10 @@ import {
   type ThinkingNote,
   type TokenUsage,
   type ToolState,
+  codeBlocks,
 } from '@icode/protocol';
 import { type Shortening, userMessage } from './conversation.js';
-import { codeBlocks, withoutBlocks } from './drawings.js';
+import { withoutBlocks } from './drawings.js';
 import { endpointId } from './endpoint.js';
 import {
   EMPTY_STATE,

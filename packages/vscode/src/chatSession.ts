@@ -9,6 +9,14 @@ import {
   CHAT_APPROVAL_METHOD,
   CHAT_APPROVE_METHOD,
   CHAT_DELTA_METHOD,
+  CHAT_DRAWINGS_METHOD,
+  CHAT_DRAWN_METHOD,
+  CHAT_REDRAWN_METHOD,
+  type ChatDrawnParams,
+  type Drawing,
+  type DrawingProblem,
+  isChatDrawingsParams,
+  isChatRedrawnParams,
   CHAT_SEND_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
@@ -247,6 +255,14 @@ export type ThinkingStep =
   /** With the time the core measured for this stretch of thinking. */
   | { readonly block: number; readonly step: 'end'; readonly elapsedMs: number };
 
+/** Where the drawings of a reply are drawn. */
+export interface DrawingPlace {
+  /** Resolves with what is wrong with those that could not be drawn. */
+  readonly check: (drawings: readonly Drawing[]) => Promise<readonly DrawingProblem[]>;
+  /** Told that the model corrected one. */
+  readonly redrawn: (was: Drawing, now: Drawing) => void;
+}
+
 interface ReplyListener {
   readonly onText: (text: string) => void;
   readonly onThinking: ((step: ThinkingStep) => void) | undefined;
@@ -256,6 +272,9 @@ interface ReplyListener {
     ((question: CommandQuestion) => Promise<ApprovalAnswer | CommandDecision>) | undefined;
   readonly onSaved: ((chatId: string) => void) | undefined;
   readonly onAdded: ((message: number, state: AddedState) => void) | undefined;
+  readonly drawings: DrawingPlace | undefined;
+  /** Tells the core which drawings could not be drawn. */
+  readonly drawn: (params: ChatDrawnParams) => void;
   /** Tells the core what was decided about a change that waits. */
   readonly answer: (params: ChatApproveParams) => void;
   /** Whether the request still waits for its answer. Nothing is passed on after that. */
@@ -372,6 +391,8 @@ type SendRest = [
   onAdded?: (message: number, state: AddedState) => void,
   /** The number of the message this text was sent with before, when the model kept it for later. */
   kept?: number,
+  /** Without it, nobody can tell whether a drawing came out. */
+  drawings?: DrawingPlace,
 ];
 
 /**
@@ -498,6 +519,26 @@ export class ChatSession {
       const told = notification.params;
       if (isChatAddedParams(told)) {
         this.#listenerOf(told.requestId)?.onAdded?.(told.message, told.state);
+      }
+      return;
+    }
+    if (notification.method === CHAT_DRAWINGS_METHOD) {
+      const asked = notification.params;
+      const listener = isChatDrawingsParams(asked) ? this.#listenerOf(asked.requestId) : undefined;
+      if (isChatDrawingsParams(asked) && listener !== undefined) {
+        const { check, drawings } = asked;
+        void Promise.resolve(listener.drawings?.check(drawings) ?? [])
+          .catch(() => [])
+          .then((problems) => {
+            listener.drawn({ check, problems });
+          });
+      }
+      return;
+    }
+    if (notification.method === CHAT_REDRAWN_METHOD) {
+      const told = notification.params;
+      if (isChatRedrawnParams(told)) {
+        this.#listenerOf(told.requestId)?.drawings?.redrawn(told.was, told.now);
       }
       return;
     }
@@ -640,7 +681,7 @@ export class ChatSession {
   async #sendOn(
     line: LineState,
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept, drawings]: SendRest,
   ): Promise<ReplyEnd> {
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
@@ -746,6 +787,10 @@ export class ChatSession {
         onCommand,
         onSaved,
         onAdded,
+        drawings,
+        drawn: (params) => {
+          session.connection.request(CHAT_DRAWN_METHOD, params).catch(() => undefined);
+        },
         answer: (params) => {
           // The wait may have ended meanwhile, with the turn: the core then
           // says that it knows no such change, and nothing is lost by that.

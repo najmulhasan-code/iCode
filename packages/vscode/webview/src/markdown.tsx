@@ -9,7 +9,6 @@ import {
   useIsCodeFenceIncomplete,
 } from 'streamdown';
 import { CopyButton } from './copy';
-import type { Result } from './drawing/messages';
 import { Picture } from './drawing/picture';
 import { validateLink } from '../../src/links';
 
@@ -107,14 +106,14 @@ const SHIKI_THEMES: ['light-plus', 'dark-plus'] = ['light-plus', 'dark-plus'];
 export interface MarkdownProps {
   readonly text: string;
   readonly streaming: boolean;
+  /** Whether the reply this is of is still at work, also when this text is finished. */
+  readonly live?: boolean;
   readonly onOpenLink: (url: string) => void;
   /** The files that a name in the text can stand for, a line for each. */
   readonly files?: string;
   readonly onOpenFile?: (path: string) => void;
   /** Copies text, and resolves with whether it reached the clipboard. */
   readonly onCopy: (text: string) => Promise<boolean>;
-  /** Told what came of a picture in the reply, with its text. */
-  readonly onPicture?: (result: Result, text: string) => void;
 }
 
 /** The plain text inside React children, such as the source of a code block. */
@@ -154,7 +153,7 @@ const OfReply = createContext<OfReply>({
  * whose language stands for a picture is drawn, and stays code when it cannot be.
  */
 function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
-  const { streaming, onCopy, onPicture } = use(OfReply);
+  const { streaming, live = false, onCopy } = use(OfReply);
   const source = textOf(props.children);
   const open = useIsCodeFenceIncomplete();
   const kind = /(?:^|\s)language-(mermaid|picture)(?:\s|$)/.exec(props.className ?? '')?.[1];
@@ -167,12 +166,11 @@ function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
   return kind === 'mermaid' || kind === 'picture' ? (
     <Picture
       kind={kind}
-      text={source}
+      // Its last line end belongs to the block around it.
+      text={source.replace(/\n$/, '')}
       whole={!open}
+      live={live}
       otherwise={block}
-      onResult={(result) => {
-        onPicture?.(result, source);
-      }}
     />
   ) : (
     block

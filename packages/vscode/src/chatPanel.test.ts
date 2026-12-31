@@ -27,6 +27,7 @@ import {
   ConversationLostError,
   SavedChatInUseError,
   type ConversationRef,
+  type DrawingPlace,
   type ReplyEnd,
   type ThinkingStep,
 } from './chatSession';
@@ -68,6 +69,8 @@ function fakeChat() {
     saved: (chatId: string) => void;
     /** Tells what became of a message sent meanwhile, by its number. */
     added: (message: number, state: AddedState) => void;
+    /** What is done with the drawings of the reply. */
+    drawings: DrawingPlace | undefined;
     /** The number of the message this one was kept as. */
     kept: number | undefined;
     end: (
@@ -114,7 +117,7 @@ function fakeChat() {
   const sendIn = (
     line: { conversation: ConversationRef | undefined; sending: boolean },
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept, drawings]: SendRest,
   ): Promise<ReplyEnd> => {
     if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
       return Promise.reject(new ConversationLostError());
@@ -141,6 +144,7 @@ function fakeChat() {
         saved: (chatId) => onSaved?.(chatId),
         added: (message, state) => onAdded?.(message, state),
         kept,
+        drawings,
         end: (stopReason, context, timing, changes) => {
           const chatId = saved.chatOf.get(conversation);
           const notSaved = saved.notSaved.get(conversation);
@@ -471,6 +475,69 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
   context.sends.at(-1)?.end('end');
   await settle();
 }
+
+describe('the drawings of a reply', () => {
+  const was = { kind: 'mermaid', text: 'flowchart TB\n A[x(' } as const;
+  const now = { kind: 'mermaid', text: 'flowchart TB\n A' } as const;
+
+  it('are checked by the page that shows the chat', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    const asked = sends[0]?.drawings?.check([was]);
+    const question = port.posted.at(-1);
+    expect(question).toMatchObject({ type: 'drawings', drawings: [was] });
+
+    const problems = [{ drawing: 0, problem: 'unexpected "("', line: 2 }];
+    const ask = question?.type === 'drawings' ? question.ask : -1;
+    controller.handle(port, { type: 'drawn', ask, problems });
+    await expect(asked).resolves.toEqual(problems);
+  });
+
+  it('are not called wrong by an answer of another shape', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    const asked = sends[0]?.drawings?.check([was]);
+    const question = port.posted.at(-1);
+    const ask = question?.type === 'drawings' ? question.ask : -1;
+    controller.handle(port, { type: 'drawn', ask, problems: [{ drawing: 'all' }] });
+
+    await expect(asked).resolves.toEqual([]);
+  });
+
+  it('are not waited for without a page that is seen, or once it is gone', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    let seen = false;
+    Object.assign(port, { visible: () => seen });
+    await expect(sends[0]?.drawings?.check([was])).resolves.toEqual([]);
+
+    seen = true;
+    const asked = sends[0]?.drawings?.check([was]);
+    controller.detach();
+    await expect(asked).resolves.toEqual([]);
+    await expect(sends[0]?.drawings?.check([was])).resolves.toEqual([]);
+  });
+
+  it('are kept with the chat as they were corrected', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.piece(`Look:\n\n\`\`\`mermaid\n${was.text}\n\`\`\``);
+    sends[0]?.drawings?.redrawn(was, now);
+    const text = `Look:\n\n\`\`\`mermaid\n${now.text}\n\`\`\``;
+    expect(port.posted.at(-1)).toEqual({
+      type: 'redrawn',
+      id: 1,
+      parts: [{ kind: 'text', text }],
+    });
+
+    sends[0]?.end('end');
+    await settle();
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', text });
+  });
+});
 
 describe('the thinking of the model', () => {
   it('goes to the page step by step, with the time the core measured', async () => {

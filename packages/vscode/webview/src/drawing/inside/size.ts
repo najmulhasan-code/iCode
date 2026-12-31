@@ -9,6 +9,9 @@ export const LEAST_TEXT = 12;
 const EDGE = 4;
 const OWN_EDGE = 12;
 
+/** Why a picture without any shape or text counts as not drawn. */
+export const EMPTY = 'the picture is empty';
+
 /** The size of the smallest text as it is shown now, in pixels. */
 function smallestText(root: Element): number {
   const sizes = textsOf(root).map((text) => {
@@ -86,8 +89,12 @@ export function finishSvg(svg: SVGSVGElement, order: Order, cut: boolean, ground
     svg.style.setProperty('height', `${String(height)}px`);
   };
   show(part);
+  const drawn = svg.getBBox();
+  if (drawn.width === 0 && drawn.height === 0) {
+    throw new Error(EMPTY);
+  }
   const texts = textsOf(svg).filter((text) => text instanceof SVGGraphicsElement);
-  const shape = cut ? overlap(svg.getBBox(), part) : part;
+  const shape = cut ? overlap(drawn, part) : part;
   const whole = around([shape, ...texts.map((text) => placeOf(text, svg))]);
   const grown = whole.width > part.width || whole.height > part.height;
   const edge = ground !== order.look.ground ? OWN_EDGE : cut || grown ? EDGE : 0;
@@ -139,6 +146,9 @@ export function finishPage(order: Order): Drawn {
   const boxes = [body, ...body.querySelectorAll('*')].map((part) => part.getBoundingClientRect());
   const width = Math.ceil(Math.max(order.width, ...boxes.map((box) => box.right)));
   const height = Math.ceil(Math.max(...boxes.map((box) => box.bottom)));
+  if (height <= 0) {
+    throw new Error(EMPTY);
+  }
   const css = takeStyles();
   return {
     markup: body.innerHTML,

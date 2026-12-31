@@ -1,11 +1,10 @@
+import { type DrawingKind, MAX_DRAWING_PROBLEM } from '@icode/protocol';
+
 /**
  * What the chat page and the frame that draws say to each other. The page
  * trusts nothing that comes out of the frame: an answer counts only when it
  * has exactly this shape, and its markup is shown only where no script runs.
  */
-
-/** What a picture is written in: the language of Mermaid, or SVG or HTML with CSS. */
-export type PictureKind = 'mermaid' | 'picture';
 
 /** The colours and the font of the chat, with every colour as `rgb(...)`. */
 export interface Look {
@@ -31,7 +30,7 @@ export interface Look {
 /** One picture to draw. */
 export interface Order {
   readonly id: number;
-  readonly kind: PictureKind;
+  readonly kind: DrawingKind;
   readonly text: string;
   /** The width there is for it, in pixels. */
   readonly width: number;
@@ -55,6 +54,8 @@ export interface NotDrawn {
   readonly why: string;
   /** The line of the text where it goes wrong, counted from 1, when that is known. */
   readonly line?: number;
+  /** Set when nothing is wrong with the text: this window cannot draw. */
+  readonly textIsFine?: true;
 }
 
 /** What comes of an order. */
@@ -70,8 +71,6 @@ export interface Answer {
 export const LONGEST_TEXT = 50_000;
 /** The largest picture that is shown, in pixels along one side. */
 export const LARGEST_SIDE = 8_000;
-/** The longest reason that is passed on, in characters. */
-const LONGEST_REASON = 600;
 
 const COLOUR = /^rgba?\([\d., ]{5,40}\)$/;
 
@@ -103,7 +102,14 @@ function readNotDrawn(value: unknown): NotDrawn | undefined {
   if (typeof why !== 'string') {
     return undefined;
   }
-  const short = why.slice(0, LONGEST_REASON);
+  // It can hold any words of the picture, so it stays one line of plain text.
+  const short = why
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim()
+    .slice(0, MAX_DRAWING_PROBLEM);
+  if (short === '') {
+    return undefined;
+  }
   return Number.isSafeInteger(line) && Number(line) > 0
     ? { why: short, line: Number(line) }
     : { why: short };

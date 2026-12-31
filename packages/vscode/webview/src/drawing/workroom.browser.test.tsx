@@ -13,8 +13,7 @@ vi.mock('./inside/pictures?frame-script', () => ({
 }));
 
 const look = { font: 'sans-serif' } as Look;
-const draw = (text: string) =>
-  drawPicture('picture', text, 200, look, new AbortController().signal);
+const draw = (text: string) => drawPicture('picture', text, 200, look);
 const rooms = (): number => document.querySelectorAll('.workroom').length;
 
 describe('the frame that draws', () => {
@@ -34,7 +33,7 @@ describe('the frame that draws', () => {
       await expect.poll(rooms, { timeout: DRAW_MS }).toBe(1);
       const first = document.querySelector('.workroom');
 
-      expect(await endless).toEqual({ notDrawn: { why: 'It took too long to draw.' } });
+      expect(await endless).toEqual({ notDrawn: { why: 'it took longer than 8 seconds to draw' } });
       expect(await next).toMatchObject({ drawn: { markup: 'next' } });
       expect(first?.isConnected).toBe(false);
       expect(rooms()).toBe(1);

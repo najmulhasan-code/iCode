@@ -485,7 +485,7 @@ const TaskView = memo(
             )}
             <div className="kept-words">
               {kept?.row?.kind === 'text' && (
-                <Words row={kept.row} streaming={false} files={files} store={store} />
+                <Words row={kept.row} streaming={false} live={false} files={files} store={store} />
               )}
               {ends.map((words, at) => (
                 <p key={at} className="notice">
@@ -621,7 +621,9 @@ const ReplyRowView = memo(function ReplyRowView({
 }): ReactNode {
   return (
     <LineRow line={line}>
-      {row.kind === 'text' && <Words row={row} streaming={streaming} files={files} store={store} />}
+      {row.kind === 'text' && (
+        <Words row={row} streaming={streaming} live={live} files={files} store={store} />
+      )}
       {row.kind === 'answered' && (
         <>
           <Bubble text={row.text} />
@@ -687,18 +689,20 @@ function sameRow(
 function Words({
   row,
   streaming,
+  live,
   files,
   store,
 }: {
   row: Extract<ReplyRow, { kind: 'text' }>;
   streaming: boolean;
+  live: boolean;
   files: string;
   store: ChatStore;
 }): ReactNode {
   return (
     <div className="words">
       {row.text !== '' && (
-        <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
+        <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
       )}
       {row.question !== undefined && row.question !== '' && (
         <p className="question" dir="auto">
@@ -715,11 +719,13 @@ function Words({
 const ReplyText = memo(function ReplyText({
   text,
   streaming,
+  live,
   files,
   store,
 }: {
   text: string;
   streaming: boolean;
+  live: boolean;
   /** The files the task worked on, a line for each. */
   files: string;
   store: ChatStore;
@@ -728,6 +734,7 @@ const ReplyText = memo(function ReplyText({
     <Markdown
       text={text}
       streaming={streaming}
+      live={live}
       files={files}
       onCopy={(copied) => store.copy(copied)}
       onOpenLink={(url) => {

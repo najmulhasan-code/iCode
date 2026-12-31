@@ -1,3 +1,4 @@
+import type { DrawingKind } from '@icode/protocol';
 import {
   type ReactNode,
   useEffect,
@@ -10,7 +11,7 @@ import {
 } from 'react';
 import { baseStyles, framePage } from './frame';
 import { currentLook, watchLook } from './look';
-import type { Drawn, Look, PictureKind, Result } from './messages';
+import type { Drawn, Look, Result } from './messages';
 import { drawPicture, resultBefore } from './workroom';
 
 /** The narrowest width that a picture is laid out for, in pixels. */
@@ -99,21 +100,22 @@ interface Finished {
  * What a model wrote as a picture, drawn.
  *
  * @param whole Whether all of its text is there. Until then its place is kept free.
+ * @param live Whether its reply is still at work. One that cannot be drawn may
+ *   then still be corrected, so its place stays as it was before.
  * @param otherwise What is shown when it cannot be drawn.
- * @param onResult Told what came of it, for each width and theme it is drawn for.
  */
 export function Picture({
   kind,
   text,
   whole,
+  live,
   otherwise,
-  onResult,
 }: {
-  readonly kind: PictureKind;
+  readonly kind: DrawingKind;
   readonly text: string;
   readonly whole: boolean;
+  readonly live: boolean;
   readonly otherwise: ReactNode;
-  readonly onResult?: ((result: Result) => void) | undefined;
 }): ReactNode {
   const place = useRef<HTMLDivElement>(null);
   const look = useSyncExternalStore(watchLook, currentLook);
@@ -123,7 +125,6 @@ export function Picture({
   const tell = useEffectEvent((result: Result) => {
     if (result !== last?.result) {
       setLast({ result, look, text });
-      onResult?.(result);
     }
   });
   useEffect(() => {
@@ -147,16 +148,17 @@ export function Picture({
   // While it is drawn for another width or theme, the picture that is there stays.
   const shown =
     known === undefined ? (last?.text === text ? last : undefined) : { result: known, look };
+  const toCome = shown === undefined || (live && 'notDrawn' in shown.result);
   return (
     <div className="picture" ref={place}>
-      {shown === undefined ? (
+      {toCome ? (
         <div className="picture-to-come">Drawing</div>
       ) : 'drawn' in shown.result ? (
         <Shown drawn={shown.result.drawn} look={shown.look} room={room} />
       ) : (
         otherwise
       )}
-      {(shown === undefined || 'drawn' in shown.result) && (
+      {(toCome || 'drawn' in shown.result) && (
         // What is selected on the page and copied has the text of the picture in it.
         <span className="picture-text" aria-hidden="true">
           {text}

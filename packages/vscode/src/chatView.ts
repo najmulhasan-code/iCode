@@ -78,6 +78,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       (load) => {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
+      () => view.visible,
     );
     webview.onDidReceiveMessage((message: unknown) => {
       loads.receive(message);
