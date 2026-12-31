@@ -410,8 +410,8 @@ async function setup(mode: ChangeMode = 'ask') {
       openFile: (root, path) => {
         opened.push(`${root}|${path}`);
       },
-      openNamed: (path) => {
-        opened.push(path);
+      openNamed: (path, line) => {
+        opened.push(line === undefined ? path : `${path}:${String(line)}`);
       },
       say: (message) => {
         said.push(message);
@@ -1724,7 +1724,9 @@ describe('the chat list in the panel', () => {
     // A file named in the chat is given as it was named: only the extension knows the folders.
     controller.handle(port, { type: 'openFile', path: 'src/a.ts' });
     controller.handle(port, { type: 'openFile', path: 5 });
-    expect(opened.splice(2)).toEqual(['src/a.ts']);
+    controller.handle(port, { type: 'openFile', path: 'src/a.ts', line: 7 });
+    controller.handle(port, { type: 'openFile', path: 'src/a.ts', line: 'x' });
+    expect(opened.splice(2)).toEqual(['src/a.ts', 'src/a.ts:7', 'src/a.ts']);
     // That they changed is said with the answer that told it, and no longer after.
     saved.rules.set('c1', { files: [file('/work/app')] });
     await exchange(context, 2, 'topic B');
@@ -2379,7 +2381,11 @@ describe('copying and links asked for by the page', () => {
       controller.handle(port, { type: 'openLink', url });
     }
 
-    expect(opened).toEqual(['https://example.com/docs', 'mailto:someone@example.com']);
+    expect(opened).toEqual([
+      'https://example.com/docs',
+      'http://example.com/',
+      'mailto:someone@example.com',
+    ]);
   });
 
   it('ignores both from a page that is gone', async () => {
