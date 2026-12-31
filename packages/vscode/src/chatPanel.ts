@@ -4,7 +4,6 @@ import {
   type ChatTurnReviewResult,
   type ChatsListResult,
   type ChatsOpenResult,
-  EFFORT_CHOICES,
   MAX_CHAT_TITLE,
   type RulesInUse,
   type SavedChatItem,
@@ -24,14 +23,12 @@ import {
 import {
   CHANGE_MODES,
   type ChangeMode,
-  EFFORTS,
-  type Effort,
-  type EffortChoices,
   type ChangedLines,
   type ChangesNote,
   KEY_PROVIDERS,
   type KeyProvider,
   type KeysNote,
+  type Level,
   type ModelAccess,
   OLD_KEY_PLACES,
   type OldKeyPlace,
@@ -40,11 +37,14 @@ import {
   type ChatEntry,
   type ContextState,
   type PanelMessage,
+  type PickedModel,
   type ReplyPart,
   type RulesLine,
   type RunningNote,
   type ThinkingNote,
   type ToolStep,
+  isLevel,
+  isLevels,
   textOf,
   usedTools,
   withText,
@@ -95,8 +95,8 @@ export interface ChatBackend {
   chat(conversation?: ConversationRef): ChatLine;
   /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
   listSaved?(): Promise<ChatsListResult | undefined>;
-  /** The effort choices of the model in use. Never rejects. */
-  effortChoices?(): Promise<EffortChoices>;
+  /** The levels of the model in use, or nothing when they are not known. Never rejects. */
+  effortLevels?(): Promise<readonly Level[] | undefined>;
   /** Deletes a saved chat. */
   deleteSaved?(chatId: string): Promise<void>;
   /** Opens a saved chat as a conversation of the engine, without making it the current one. */
@@ -213,8 +213,8 @@ export interface PanelActions {
   models?: {
     /** The person opened the list in the page, which already says that it is asked for. */
     open(): void;
-    /** The person picked a model of the list, or typed a name. `key` names the saved key a listed model is of. */
-    pick(name: string, key?: string): void;
+    /** The person picked a model of the list, or typed a name. */
+    pick(name: string, choice: PickedModel): void;
     /** The person left the list. */
     close(): void;
   };
@@ -245,14 +245,13 @@ export function reviewOwner(turn: TurnRef): string {
 }
 
 /**
- * What the controls under the message box last showed: the model in use and
- * its effort choices. Kept between starts, so that a page shows them all at
- * once when it opens, before the engine is asked again. It holds names only,
- * never a key.
+ * What the controls under the message box last showed: the model in use, the
+ * level chosen for it and the levels it has. Kept between starts, so that a
+ * page shows them all at once when it opens, before the engine is asked
+ * again. It holds names only, never a key.
  */
 export interface LastSeen {
   readonly access: ModelAccess;
-  readonly choices: EffortChoices;
 }
 
 /** Whether a value read back from storage is a {@link LastSeen}. */
@@ -260,17 +259,18 @@ export function isLastSeen(value: unknown): value is LastSeen {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { access, choices } = value as Record<string, unknown>;
+  const { access } = value as Record<string, unknown>;
   if (typeof access !== 'object' || access === null) {
     return false;
   }
-  const { provider, hasKey, model } = access as Record<string, unknown>;
+  const { provider, hasKey, model, id, level, levels } = access as Record<string, unknown>;
   return (
     typeof provider === 'string' &&
     typeof hasKey === 'boolean' &&
     (model === undefined || typeof model === 'string') &&
-    typeof choices === 'string' &&
-    (EFFORT_CHOICES as readonly string[]).includes(choices)
+    (id === undefined || typeof id === 'string') &&
+    (level === undefined || isLevel(level)) &&
+    (levels === undefined || isLevels(levels))
   );
 }
 
@@ -278,14 +278,6 @@ export function isLastSeen(value: unknown): value is LastSeen {
 export interface LastSeenStore {
   readonly read: () => unknown;
   readonly keep: (seen: LastSeen) => void;
-}
-
-/** The effort the person chose, kept in their settings. */
-export interface EffortSetting {
-  /** The effort chosen, read once when the controller is made. */
-  readonly read: () => Effort;
-  /** Keeps an effort the person chose in the panel. */
-  readonly keep: (effort: Effort) => void;
 }
 
 /** What the controller needs to decide about changes to the person's files. */
@@ -572,15 +564,10 @@ export class ChatPanelController {
   #nextToken = 1;
   #access: ModelAccess | undefined;
   readonly #lastSeen: LastSeenStore | undefined;
-  readonly #effortSetting: EffortSetting | undefined;
-  /** The effort the person chose, sent with each message. */
-  #effort: Effort;
-  /** The effort choices of the model in use, as last told. */
-  #choices: EffortChoices = 'none';
-  /** Counts the questions about the choices: only the latest answer is kept. */
-  #choicesAsked = 0;
-  /** The choices were to be asked while no page was open: they are asked when one opens. */
-  #choicesWanted = false;
+  /** Counts the questions about the levels: only the latest answer is kept. */
+  #levelsAsked = 0;
+  /** The levels were to be asked while no page was open: they are asked when one opens. */
+  #levelsWanted = false;
   #destination: string | undefined;
   /** The saved keys as the page lists them, once they are known. */
   #keys: KeysNote | undefined;
@@ -616,7 +603,6 @@ export class ChatPanelController {
       readonly displayTimeout?: number;
       readonly actions?: PanelActions;
       readonly changes?: ChangeSettings;
-      readonly effort?: EffortSetting;
       readonly lastSeen?: LastSeenStore;
     } = {},
   ) {
@@ -628,20 +614,20 @@ export class ChatPanelController {
     this.#actions = options.actions;
     this.#changes = options.changes;
     this.#mode = options.changes?.mode() ?? 'ask';
-    this.#effortSetting = options.effort;
-    this.#effort = options.effort?.read() ?? 'medium';
     this.#lastSeen = options.lastSeen;
     // Shown at once to the first page; what is true now follows when it is known.
     const seen = options.lastSeen?.read();
     if (isLastSeen(seen)) {
-      this.#access = { provider: seen.access.provider, hasKey: seen.access.hasKey };
-      if (seen.access.model !== undefined) {
-        this.#access = { ...this.#access, model: seen.access.model };
-      }
-      if (seen.access.modelNeeded === true) {
-        this.#access = { ...this.#access, modelNeeded: true };
-      }
-      this.#choices = seen.choices;
+      const { provider, hasKey, model, modelNeeded, id, level, levels } = seen.access;
+      this.#access = {
+        provider,
+        hasKey,
+        ...(model === undefined ? {} : { model }),
+        ...(modelNeeded === true ? { modelNeeded } : {}),
+        ...(id === undefined ? {} : { id }),
+        ...(level === undefined ? {} : { level }),
+        ...(levels === undefined ? {} : { levels }),
+      };
     }
     this.#side = { current: this.#create(), page: undefined, side: true };
   }
@@ -726,9 +712,8 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
-    port.post({ type: 'effort', effort: this.#effort, choices: this.#choices });
-    if (this.#choicesWanted) {
-      this.refreshEffortChoices();
+    if (this.#levelsWanted) {
+      this.refreshLevels();
     }
     if (!place.side) {
       port.post({ type: 'inTab' });
@@ -953,13 +938,6 @@ export class ChatPanelController {
       if (record !== undefined) {
         this.#stop(record);
       }
-    } else if (message.type === 'effort') {
-      const effort = EFFORTS.find((one) => one === message.effort);
-      if (effort !== undefined && effort !== this.#effort) {
-        this.#effort = effort;
-        this.#effortSetting?.keep(effort);
-        this.#broadcast({ type: 'effort', effort, choices: this.#choices });
-      }
     } else if (message.type === 'mode') {
       const mode = CHANGE_MODES.find((one) => one === message.mode);
       if (mode !== undefined) {
@@ -1034,15 +1012,23 @@ export class ChatPanelController {
       this.#modelsPage = page;
       this.#actions?.models?.open();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
-      const { key } = message;
+      const { key, level } = message;
+      // The list stays open to show the levels of the model that was picked.
+      const stay = message.stay === true;
       // Only a key the page was told of is named by a page.
       const known =
         typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
-      this.#models = undefined;
-      this.#modelsPage = undefined;
+      if (!stay) {
+        this.#models = undefined;
+        this.#modelsPage = undefined;
+      }
       if (key === undefined || known) {
-        this.#actions?.models?.pick(message.id, known ? key : undefined);
-      } else {
+        this.#actions?.models?.pick(message.id, {
+          ...(known ? { key } : {}),
+          ...(level === 'default' || isLevel(level) ? { level } : {}),
+          ...(stay ? { stay } : {}),
+        });
+      } else if (!stay) {
         // The page has closed its list. A key that is gone names no model.
         this.#actions?.models?.close();
       }
@@ -1151,59 +1137,52 @@ export class ChatPanelController {
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
     const before = this.#access;
+    // The levels are the engine's to say. Another model does not have those of the one before.
+    const levels =
+      before?.provider === access.provider && before.id === access.id ? before.levels : undefined;
+    // An answer about the levels of the model before is no longer wanted.
+    this.#levelsAsked += 1;
+    this.#tellAccess({ ...access, ...(levels === undefined ? {} : { levels }) });
+    // Another key or model may have other levels.
+    this.refreshLevels();
+  }
+
+  /** Tells every page what the controls under the message box show. */
+  #tellAccess(access: ModelAccess): void {
     this.#access = access;
-    // An answer about the choices of the model before is no longer wanted.
-    this.#choicesAsked += 1;
-    // Another model's choices are kept only once its own are known.
-    if (before?.provider === access.provider && before.model === access.model) {
-      this.#keepSeen();
-    }
     this.#broadcast({ type: 'access', access });
-    // Another key or model may have other choices.
-    this.refreshEffortChoices();
-  }
-
-  /** Keeps what the controls show now, for the next start. */
-  #keepSeen(): void {
-    if (this.#access !== undefined) {
-      this.#lastSeen?.keep({ access: this.#access, choices: this.#choices });
-    }
-  }
-
-  /** The person's settings name another effort. */
-  setEffort(effort: Effort): void {
-    if (effort !== this.#effort) {
-      this.#effort = effort;
-      this.#broadcast({ type: 'effort', effort, choices: this.#choices });
-    }
+    // Kept for the next start.
+    this.#lastSeen?.keep({ access });
   }
 
   /**
-   * Asks again which effort choices the model in use has: when the key or
-   * the model changes, and after a reply, during which a model can refuse
-   * High. An answer that a later question overtook is dropped.
+   * Asks again which levels the model in use has: when the key or the model
+   * changes, and after a reply, during which a model can refuse one. An
+   * answer that a later question overtook is dropped, and one that does not
+   * know leaves what was known.
    */
-  refreshEffortChoices(): void {
-    if (this.#chat.effortChoices === undefined) {
+  refreshLevels(): void {
+    if (this.#chat.effortLevels === undefined) {
       return;
     }
     // Asking starts the engine: never while nobody looks at a chat.
     if (this.#pages.size === 0) {
-      this.#choicesWanted = true;
+      this.#levelsWanted = true;
       return;
     }
-    this.#choicesWanted = false;
-    this.#choicesAsked += 1;
-    const asked = this.#choicesAsked;
-    void this.#chat.effortChoices().then((choices) => {
-      if (asked !== this.#choicesAsked) {
-        return;
+    this.#levelsWanted = false;
+    this.#levelsAsked += 1;
+    const asked = this.#levelsAsked;
+    void this.#chat.effortLevels().then((levels) => {
+      const access = this.#access;
+      if (
+        asked === this.#levelsAsked &&
+        access !== undefined &&
+        levels !== undefined &&
+        levels.join() !== access.levels?.join()
+      ) {
+        this.#tellAccess({ ...access, levels });
       }
-      if (choices !== this.#choices) {
-        this.#choices = choices;
-        this.#broadcast({ type: 'effort', effort: this.#effort, choices });
-      }
-      this.#keepSeen();
     });
   }
 
@@ -1857,7 +1836,7 @@ export class ChatPanelController {
       record.entries.push({ kind: 'user', text: trimmed, at: now });
       record.lastUsed = now;
       record.done = this.#run(id, trimmed, record, this.#elapsed()).finally(() => {
-        this.refreshEffortChoices();
+        this.refreshLevels();
       });
     }
   }

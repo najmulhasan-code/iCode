@@ -1,9 +1,6 @@
 import {
   CHAT_ACTIVITIES,
   CHANGE_MODES,
-  EFFORTS,
-  type Effort,
-  type EffortChoices,
   type ChangeMode,
   type ChangedLines,
   type ChangesNote,
@@ -14,10 +11,13 @@ import {
   type KeysNote,
   type ModelAccess,
   type ModelsNote,
+  type PickedModel,
   type OldKeyPlace,
   isChangedLines,
   isChangesNote,
   isKeysNote,
+  isLevel,
+  isLevels,
   isModelsNote,
   type PanelMessage,
   type ReplyPart,
@@ -30,9 +30,6 @@ import {
   withoutDrafts,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
-
-/** The effort choices the extension can name. */
-const EFFORT_CHOICES: readonly EffortChoices[] = ['none', 'medium-high', 'default-high'];
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -85,11 +82,6 @@ export interface ChatState {
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
-  /**
-   * The effort the person chose and the choices of the model in use, as
-   * the extension last said. Null until then.
-   */
-  readonly effort: { readonly effort: Effort; readonly choices: EffortChoices } | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
@@ -146,7 +138,6 @@ const INITIAL: ChatState = {
   rules: null,
   history: null,
   mode: null,
-  effort: null,
   access: null,
   models: null,
   keys: null,
@@ -445,20 +436,18 @@ export class ChatStore {
           this.#set({ mode: data.mode });
         }
         return;
-      case 'effort':
-        if (EFFORTS.includes(data.effort) && EFFORT_CHOICES.includes(data.choices)) {
-          this.#set({ effort: { effort: data.effort, choices: data.choices } });
-        }
-        return;
       case 'access':
         if (typeof data.access.provider === 'string' && typeof data.access.hasKey === 'boolean') {
-          const model: unknown = data.access.model;
+          const { model, id, level, levels }: Record<string, unknown> = { ...data.access };
           this.#set({
             access: {
               provider: data.access.provider,
               hasKey: data.access.hasKey,
               ...(typeof model === 'string' && model !== '' ? { model } : {}),
               ...(data.access.modelNeeded === true ? { modelNeeded: true as const } : {}),
+              ...(typeof id === 'string' && id !== '' ? { id } : {}),
+              ...(isLevel(level) ? { level } : {}),
+              ...(isLevels(levels) ? { levels } : {}),
             },
           });
         }
@@ -670,22 +659,22 @@ export class ChatStore {
     }
   }
 
-  /** The person picked a model of the list, or typed its name. The extension keeps it. */
-  pickModel(id: string, key?: string): void {
+  /**
+   * The person picked a model of the list with its level, or typed its name.
+   * The extension keeps it. The list closes unless it is to stay.
+   */
+  pickModel(id: string, choice: PickedModel = {}): void {
     if (this.#state.models !== null) {
-      this.#set({ models: null });
-      this.#post({ type: 'pickModel', id, ...(key === undefined ? {} : { key }) });
+      if (choice.stay !== true) {
+        this.#set({ models: null });
+      }
+      this.#post({ type: 'pickModel', id, ...choice });
     }
   }
 
   /** The person took the models of a saved key into the list of models, or left them out. */
   showKey(id: string, shown: boolean): void {
     this.#post({ type: 'showKey', id, shown });
-  }
-
-  /** The person chose an effort. The extension says back what holds. */
-  setEffort(effort: Effort): void {
-    this.#post({ type: 'effort', effort });
   }
 
   /** The person chose how changes to files are made. The extension says back what holds. */

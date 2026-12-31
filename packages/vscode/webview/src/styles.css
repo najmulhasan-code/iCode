@@ -235,7 +235,7 @@ body {
 }
 
 /*
- * The mode, effort and model in the message box. Each has a soft fill of its
+ * The mode and the model in the message box. Each has a soft fill of its
  * own, so its icon and word read as one control, apart from the text above.
  * The fill is the text colour made faint, so it suits any theme.
  */
@@ -264,9 +264,9 @@ body {
 }
 
 /*
- * In a narrow panel the mode and effort keep only their icons, so the model's
- * name keeps room to be read. Their words stay for screen readers, and the
- * tooltip still says what each is. The send button and the meter never shrink.
+ * In a narrow panel the mode keeps only its icon, so the model's name keeps
+ * room to be read. Its word stays for screen readers, and the tooltip still
+ * says what it is. The send button and the meter never shrink.
  */
 .composer-row {
   container-type: inline-size;
@@ -298,8 +298,81 @@ body {
     padding: 1px 3px;
   }
 
+  /* The level stays whole where nothing of the name is left. */
+  .composer-choice {
+    column-gap: 0;
+  }
+
+  .composer-choice .soft-word {
+    font-size: 0.9em;
+  }
+
   .context-meter .meter-short {
     display: none;
+  }
+}
+
+/* A word that stands back beside another one, and can still be read on any ground of the panel. */
+.soft-word,
+.level {
+  color: color-mix(in srgb, currentColor 80%, transparent);
+}
+
+/*
+ * The levels of the model in use: one line of words under it. The one that
+ * holds has a quiet fill and more weight.
+ */
+.level-room {
+  container-type: inline-size;
+}
+
+.level-line {
+  display: flex;
+  gap: 5px;
+  padding: 1px 12px 6px 29px;
+}
+
+.level {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+/* The width of the word at its heavier weight, so that nothing moves when it is chosen. */
+.level::after {
+  content: attr(data-word);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+}
+
+.level:hover {
+  color: inherit;
+}
+
+.level[aria-pressed='true'] {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-weight: 600;
+}
+
+.level:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+@container (max-width: 340px) {
+  .level-line {
+    gap: 0;
+    padding: 1px 4px 6px 8px;
+  }
+
+  .level {
+    padding: 1px 4px;
+    font-size: 0.92em;
   }
 }
 

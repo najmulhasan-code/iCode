@@ -11,13 +11,14 @@ import {
 } from 'react';
 import {
   CHANGE_MODES,
-  EFFORTS,
-  type Effort,
   type ChangeMode,
   type KeysNote,
   keyOwner,
+  type Level,
+  type ModelAccess,
   type ModelLine,
   type ModelsNote,
+  type PickedModel,
   type ReplyPart,
   type RulesLine,
   usedTools,
@@ -385,39 +386,6 @@ function ModeMenu({
     />
   );
 }
-
-/** The words for each effort, by the choices the model has. */
-const EFFORT_WORDS: Readonly<
-  Record<
-    'medium-high' | 'default-high',
-    Record<Effort, { name: string; icon: string; says: string }>
-  >
-> = {
-  'medium-high': {
-    medium: {
-      name: 'Medium',
-      icon: 'dashboard',
-      says: 'Thinks as much as most tasks need.',
-    },
-    high: {
-      name: 'High',
-      icon: 'flame',
-      says: 'Thinks more before it answers. Slower, and it can cost more.',
-    },
-  },
-  'default-high': {
-    medium: {
-      name: 'Default',
-      icon: 'dashboard',
-      says: "The model's own setting.",
-    },
-    high: {
-      name: 'High',
-      icon: 'flame',
-      says: 'Thinks more before it answers. Slower, and it can cost more.',
-    },
-  },
-};
 
 /**
  * A menu of a few choices, one of them chosen, each with its name and a
@@ -1111,18 +1079,75 @@ function matchingModels(items: readonly ModelLine[], query: string): readonly Mo
       );
 }
 
+/** Each level as it is drawn, and in full for a hint and a screen reader. */
+const LEVEL_WORDS: Readonly<Record<Level | 'default', { word: string; full: string }>> = {
+  default: { word: 'Default', full: 'Default' },
+  low: { word: 'Low', full: 'Low' },
+  medium: { word: 'Medium', full: 'Medium' },
+  high: { word: 'High', full: 'High' },
+  xhigh: { word: 'Extra', full: 'Extra high' },
+  max: { word: 'Max', full: 'Max' },
+};
+
+const LEVELS_HINT = 'How much it thinks. More is slower and can cost more.';
+
+/** The level the button of the message box shows: the one chosen, unless the model does not have it. */
+function levelInUse(access: ModelAccess | null): Level | undefined {
+  return access?.level !== undefined && access.levels?.includes(access.level) !== false
+    ? access.level
+    : undefined;
+}
+
+/** The levels of a model in one line, its own default first. */
+function LevelLine({
+  levels,
+  chosen,
+  onPick,
+}: {
+  levels: readonly Level[];
+  chosen: Level | 'default';
+  onPick: (level: Level | 'default') => void;
+}): ReactNode {
+  return (
+    <div role="group" aria-label={LEVELS_HINT} className="level-line">
+      {(['default', ...levels] as const).map((level) => {
+        const { word, full } = LEVEL_WORDS[level];
+        return (
+          <button
+            key={level}
+            type="button"
+            aria-label={full}
+            aria-pressed={level === chosen}
+            title={word === full ? LEVELS_HINT : `${full}. ${LEVELS_HINT}`}
+            data-word={word}
+            className="level"
+            onClick={() => {
+              onPick(level);
+            }}
+          >
+            {word}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * The models of the provider with a line to search them. A name that is
  * typed and is not the id of a listed model can be used as it is: a server
- * need not list what it runs. The cursor stays in the search line, and the
- * arrow keys move the highlight.
+ * need not list what it runs. The cursor stays in the search line. The
+ * arrow keys up and down move the highlight, and left and right change the
+ * level of the highlighted model, which counts once the model is picked.
  */
 function ModelList({
   models,
+  access,
   onPick,
 }: {
   models: ModelsNote;
-  onPick: (id: string, key?: string) => void;
+  access: ModelAccess | null;
+  onPick: (id: string, choice: PickedModel) => void;
 }): ReactNode {
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
@@ -1131,7 +1156,41 @@ function ModelList({
   useEffect(() => {
     search.current?.focus();
   }, []);
-  const items = models.state === 'ready' ? models.items : [];
+  // The level the arrow keys moved a model to, until it is picked.
+  const [leveled, setLeveled] = useState<{ mark: string; level: Level | 'default' } | null>(null);
+  const listed = models.state === 'ready' ? models.items : [];
+  // With the models of several saved keys, each key keeps its own together.
+  const groups = models.state === 'ready' && models.groups !== undefined ? models.groups : [];
+  // A name that is typed goes to the key in use. Without one, none is offered.
+  const typedFor = groups.find((group) => group.inUse === true);
+  // The model in use has its line, and with it its levels, also where the
+  // provider does not list it.
+  const unlisted: ModelLine | undefined =
+    models.state !== 'loading' &&
+    access?.id !== undefined &&
+    !listed.some((item) => item.inUse === true)
+      ? {
+          id: access.id,
+          inUse: true,
+          ...(access.model === undefined || access.model === access.id
+            ? {}
+            : { name: access.model }),
+          ...(typedFor === undefined ? {} : { key: typedFor.id }),
+        }
+      : undefined;
+  const items = unlisted === undefined ? listed : [unlisted, ...listed];
+  // What the engine says of the model in use is newer than the list.
+  const live = (line: ModelLine): ModelAccess | undefined =>
+    line.inUse === true && access !== null && line.id === access.id ? access : undefined;
+  const levelsOf = (line: ModelLine | undefined): readonly Level[] =>
+    line === undefined ? [] : (live(line)?.levels ?? line.levels ?? []);
+  const levelOf = (line: ModelLine, mark: string): Level | 'default' => {
+    if (leveled?.mark === mark) {
+      return leveled.level;
+    }
+    const kept = (live(line) ?? line).level;
+    return kept !== undefined && levelsOf(line).includes(kept) ? kept : 'default';
+  };
   const typed = query.trim();
   // The models usually chosen come first and alone. The others are one
   // press away, and a search looks through all of them.
@@ -1142,12 +1201,8 @@ function ModelList({
   // The models usually chosen stay on top, then the older ones, then the rest.
   const rank = (line: ModelLine): number =>
     line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
-  // With the models of several saved keys, each key keeps its own together.
-  const groups = models.state === 'ready' && models.groups !== undefined ? models.groups : [];
   const places = new Map(groups.map((group, place) => [group.id, place]));
   const groupOf = (line: ModelLine): number => places.get(line.key ?? '') ?? -1;
-  // A name that is typed goes to the key in use. Without one, none is offered.
-  const typedFor = groups.find((group) => group.inUse === true);
   const found = matchingModels(items, query)
     .filter((line) => wide || line.shelf === undefined || line.inUse === true)
     .map((line, place) => ({ line, place }))
@@ -1163,7 +1218,7 @@ function ModelList({
     ...found.map((line) => ({ id: line.id, mark: `${line.key ?? ''} ${line.id}`, line })),
     // Only when nothing listed matches, and what is typed can be an id.
     ...(typed !== '' &&
-    found.length === 0 &&
+    found.every((line) => line === unlisted && line.id !== typed) &&
     !/\s/.test(typed) &&
     (groups.length === 0 || typedFor !== undefined)
       ? [{ id: typed, mark: 'typed' }]
@@ -1203,6 +1258,15 @@ function ModelList({
   const kept = moved === null ? -1 : rows.findIndex((row) => row.mark === moved);
   const highlighted = Math.min(kept === -1 ? start : kept, rows.length - 1);
   const active = rows[highlighted];
+  const activeLevels = levelsOf(active?.line);
+  const pick = (row: (typeof rows)[number], stay: boolean): void => {
+    const level = leveled?.mark === row.mark ? leveled.level : undefined;
+    onPick(row.id, {
+      ...(row.line?.key === undefined ? {} : { key: row.line.key }),
+      ...(level === undefined ? {} : { level }),
+      ...(stay ? { stay } : {}),
+    });
+  };
   useEffect(() => {
     document
       .getElementById(`model-row-${String(highlighted)}`)
@@ -1228,6 +1292,7 @@ function ModelList({
         onChange={(event) => {
           setQuery(event.target.value);
           setMoved(null);
+          setLeveled(null);
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) {
@@ -1238,13 +1303,28 @@ function ModelList({
             if (rows.length > 0) {
               const step = event.key === 'ArrowDown' ? 1 : -1;
               setMoved(rows[(highlighted + step + rows.length) % rows.length]?.mark ?? null);
+              setLeveled(null);
+            }
+          } else if (
+            (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+            // With something typed these keys move the cursor in it.
+            query === '' &&
+            active?.line !== undefined &&
+            activeLevels.length > 0
+          ) {
+            event.preventDefault();
+            const choices = ['default', ...activeLevels] as const;
+            const step = event.key === 'ArrowRight' ? 1 : -1;
+            const level = choices[choices.indexOf(levelOf(active.line, active.mark)) + step];
+            if (level !== undefined) {
+              setLeveled({ mark: active.mark, level });
             }
           } else if (event.key === 'Enter') {
             // Never a message sent by the form around the sheet.
             event.preventDefault();
             // A key still held down from sending a message chooses nothing.
             if (active !== undefined && !event.repeat) {
-              onPick(active.id, active.line?.key);
+              pick(active, false);
             }
           }
         }}
@@ -1258,13 +1338,17 @@ function ModelList({
           ? 'Asking the provider for its models'
           : models.state === 'failed'
             ? `${models.words} You can type a model name.`
-            : items.length === 0
+            : listed.length === 0
               ? 'The provider listed no models. You can type a model name.'
               : models.more === true
                 ? 'The provider has more models than are listed. You can type a name.'
                 : rows.length === 0
                   ? 'No model matches.'
                   : ''}
+      </p>
+      {/* The line of the model does not change its place, so the new level is said here. */}
+      <p aria-live="polite" className="sr-only">
+        {leveled === null ? '' : LEVEL_WORDS[leveled.level].full}
       </p>
       <ul
         id="model-rows"
@@ -1281,7 +1365,14 @@ function ModelList({
               aria-selected={index === highlighted}
               className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
               onClick={() => {
-                onPick(row.id, row.line?.key);
+                // Another model with levels shows them now, for a level to be picked too.
+                const stay = row.line?.inUse !== true && levelsOf(row.line).length > 0;
+                pick(row, stay);
+                if (stay) {
+                  setMoved(row.mark);
+                  setLeveled(null);
+                  search.current?.focus();
+                }
               }}
             >
               {row.line === undefined ? (
@@ -1312,9 +1403,37 @@ function ModelList({
                       ...(row.line.name === undefined ? [] : [row.line.id]),
                     ].join(', ')}
                   </span>
+                  {levelsOf(row.line).length > 0 && (
+                    <span className="sr-only">
+                      , how much it thinks: {LEVEL_WORDS[levelOf(row.line, row.mark)].full}
+                      {query === '' && ', the left and right arrow keys change it'}
+                    </span>
+                  )}
+                  {/* The model in use has its levels in a line of their own. */}
+                  {row.line.inUse !== true &&
+                    levelsOf(row.line).length > 0 &&
+                    (index === highlighted || levelOf(row.line, row.mark) !== 'default') && (
+                      <span aria-hidden="true" className="soft-word shrink-0 text-[0.92em]">
+                        {LEVEL_WORDS[levelOf(row.line, row.mark)].word}
+                      </span>
+                    )}
                 </>
               )}
             </li>
+            {row.line?.inUse === true && levelsOf(row.line).length > 0 && (
+              <li role="presentation" className="level-room">
+                <LevelLine
+                  levels={levelsOf(row.line)}
+                  chosen={levelOf(row.line, row.mark)}
+                  onPick={(level) => {
+                    onPick(row.id, {
+                      ...(row.line?.key === undefined ? {} : { key: row.line.key }),
+                      level,
+                    });
+                  }}
+                />
+              </li>
+            )}
           </Fragment>
         ))}
         {heads(rows.length)}
@@ -1374,22 +1493,12 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
     : state.entries.length === 0
       ? 'What should iCode do?'
       : 'Reply to iCode';
-  const [sheet, setSheet] = useState<'mode' | 'effort' | null>(null);
+  const [sheet, setSheet] = useState<'mode' | null>(null);
   const modeButton = useRef<HTMLButtonElement>(null);
-  const effortButton = useRef<HTMLButtonElement>(null);
-  // Shown only for a model that has a choice.
-  const effortWords =
-    state.effort === null || state.effort.choices === 'none'
-      ? undefined
-      : EFFORT_WORDS[state.effort.choices];
-  // The menu goes with its button, and does not come back by itself with it.
-  const effortShown = effortWords !== undefined;
-  useEffect(() => {
-    if (!effortShown) {
-      setSheet((open) => (open === 'effort' ? null : open));
-    }
-  }, [effortShown]);
   const modelButton = useRef<HTMLButtonElement>(null);
+  const level = levelInUse(state.access);
+  // Set once the first model is picked in the list that is open.
+  const firstChoice = useRef(false);
   // The list of keys is asked for by the key button at the top of the panel, outside this page.
   const noOpener = useRef<HTMLElement>(null);
   // When the list of keys closes and the cursor is nowhere, it goes to the message.
@@ -1428,28 +1537,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           />
         </Sheet>
       )}
-      {sheet === 'effort' && state.effort !== null && effortWords !== undefined && (
-        <Sheet
-          opener={effortButton}
-          onClose={() => {
-            setSheet(null);
-          }}
-        >
-          <ChoiceMenu
-            label="How much the model thinks"
-            options={EFFORTS}
-            chosen={state.effort.effort}
-            words={effortWords}
-            onPick={(effort) => {
-              if (effort !== state.effort?.effort) {
-                store.setEffort(effort);
-              }
-              setSheet(null);
-              effortButton.current?.focus();
-            }}
-          />
-        </Sheet>
-      )}
       {state.keysOpen && state.keys !== null && (
         <Sheet
           opener={noOpener}
@@ -1476,16 +1563,22 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         <Sheet
           opener={modelButton}
           onClose={() => {
+            firstChoice.current = false;
             store.closeModels();
           }}
         >
           <ModelList
             models={state.models}
-            onPick={(id, key) => {
-              store.pickModel(id, key);
-              // Back to the button that opened the list. A first choice lets
-              // a message be sent, so the cursor goes to the message.
-              (state.access?.modelNeeded === true ? input : modelButton).current?.focus();
+            access={state.access}
+            onPick={(id, choice) => {
+              firstChoice.current ||= state.access?.modelNeeded === true;
+              store.pickModel(id, choice);
+              if (choice.stay !== true) {
+                // Back to the button that opened the list. A first choice lets
+                // a message be sent, so the cursor goes to the message.
+                (firstChoice.current ? input : modelButton).current?.focus();
+                firstChoice.current = false;
+              }
             }}
           />
         </Sheet>
@@ -1536,25 +1629,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
-          {state.effort !== null && effortWords !== undefined && (
-            <button
-              ref={effortButton}
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={sheet === 'effort'}
-              title={`${effortWords[state.effort.effort].name} effort: how much the model thinks. Click to choose.`}
-              aria-label={`Effort: ${effortWords[state.effort.effort].name}. Choose another.`}
-              onClick={() => {
-                store.closeModels();
-                store.closeKeys();
-                setSheet(sheet === 'effort' ? null : 'effort');
-              }}
-              className="text-button composer-choice flex shrink-0 items-center gap-1"
-            >
-              <Icon name={effortWords[state.effort.effort].icon} />
-              <span className="choice-word">{effortWords[state.effort.effort].name}</span>
-            </button>
-          )}
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               ref={modelButton}
@@ -1564,12 +1638,12 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               title={
                 state.access.modelNeeded === true
                   ? state.access.model
-                  : `Model: ${state.access.model}. Click to choose another.`
+                  : `Model: ${state.access.model}.${level === undefined ? '' : ` How much it thinks: ${LEVEL_WORDS[level].full}.`} Click to choose another.`
               }
               aria-label={
                 state.access.modelNeeded === true
                   ? state.access.model
-                  : `Model: ${state.access.model}. Choose another.`
+                  : `Model: ${state.access.model}.${level === undefined ? '' : ` How much it thinks: ${LEVEL_WORDS[level].full}.`} Choose another.`
               }
               onClick={() => {
                 if (state.models === null) {
@@ -1580,9 +1654,13 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   store.closeModels();
                 }
               }}
-              className="text-button composer-choice min-w-0 truncate"
+              className="text-button composer-choice flex min-w-0 items-baseline gap-1.5"
             >
-              {state.access.model}
+              {/* In a narrow panel the name gives way, and the level stays whole. */}
+              <span className="min-w-0 truncate">{state.access.model}</span>
+              {level !== undefined && (
+                <span className="soft-word shrink-0">{LEVEL_WORDS[level].word}</span>
+              )}
             </button>
           )}
           {/* Keyed by the chat, so open details never carry over to another chat. */}

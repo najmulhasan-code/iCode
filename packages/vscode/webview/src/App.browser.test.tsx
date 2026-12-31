@@ -1147,59 +1147,61 @@ describe('a saved chat shown again', () => {
   });
 });
 
-describe('the effort, chosen above the message box', () => {
-  const effort = (name: string) =>
-    page.getByRole('button', { name: `Effort: ${name}. Choose another.` });
-  const choice = (name: RegExp) => page.getByRole('menuitemradio', { name });
+describe('the controls in the message box', () => {
+  const access = { provider: 'Anthropic', hasKey: true, id: 'model-b' } as const;
+  const model = () => page.getByRole('button', { name: /^Model: / });
 
-  it('is not shown for a model without a choice, and names the effort in words for one with a choice', async () => {
-    const { store } = await open();
-    store.receive({ type: 'effort', effort: 'high', choices: 'none' });
-    await expect.element(page.getByRole('button', { name: /^Effort/ })).not.toBeInTheDocument();
-
-    store.receive({ type: 'effort', effort: 'medium', choices: 'medium-high' });
-    await expect.element(effort('Medium')).toBeVisible();
-
-    // Where Medium sends nothing, it is called by what it is: the model's default.
-    store.receive({ type: 'effort', effort: 'medium', choices: 'default-high' });
-    await expect.element(effort('Default')).toBeVisible();
-  });
-
-  it('shows its icon with its word, and sits with the mode and model on a fill of their own', async () => {
+  it('sit on a fill of their own, and the model names its level only when one was chosen', async () => {
     const { store } = await open();
     store.receive({ type: 'mode', mode: 'auto' });
-    store.receive({ type: 'effort', effort: 'high', choices: 'medium-high' });
     store.receive({
       type: 'access',
-      access: { provider: 'Anthropic', hasKey: true, model: 'Model B' },
+      access: { ...access, model: 'Model B', levels: ['high', 'xhigh'] },
     });
-    await expect.element(effort('High')).toBeVisible();
-    expect(effort('High').element().querySelector('.codicon-flame')).not.toBeNull();
+    await expect.poll(() => model().element().textContent).toBe('Model B');
+
+    store.receive({
+      type: 'access',
+      access: { ...access, model: 'Model B', levels: ['high', 'xhigh'], level: 'xhigh' },
+    });
+    await expect
+      .element(
+        page.getByRole('button', {
+          name: 'Model: Model B. How much it thinks: Extra high. Choose another.',
+        }),
+      )
+      .toHaveTextContent('Model BExtra');
+
+    // A level the model no longer has is not shown.
+    store.receive({
+      type: 'access',
+      access: { ...access, model: 'Model B', levels: ['high'], level: 'xhigh' },
+    });
+    await expect.poll(() => model().element().textContent).toBe('Model B');
 
     const composer = document.querySelector('.composer');
     if (composer === null) {
       throw new Error('there is no message box');
     }
     const box = getComputedStyle(composer).backgroundColor;
-    const controls = [
-      page.getByRole('button', { name: 'Auto', exact: true }),
-      effort('High'),
-      page.getByRole('button', { name: /^Model: Model B/ }),
-    ];
-    for (const control of controls) {
+    for (const control of [page.getByRole('button', { name: 'Auto', exact: true }), model()]) {
       const fill = getComputedStyle(control.element()).backgroundColor;
       expect(fill).not.toBe('rgba(0, 0, 0, 0)');
       expect(fill).not.toBe(box);
     }
   });
 
-  it('keeps only the icons of the mode and effort in a narrow panel, and keeps Send whole inside the box', async () => {
+  it('keep the level whole in a narrow panel, where the name of the model gives way, and Send inside the box', async () => {
     const { store, exchange } = await open();
     store.receive({ type: 'mode', mode: 'auto' });
-    store.receive({ type: 'effort', effort: 'high', choices: 'medium-high' });
     store.receive({
       type: 'access',
-      access: { provider: 'Anthropic', hasKey: true, model: 'Claude Model 5' },
+      access: {
+        ...access,
+        model: 'Claude Model 5 with a long name',
+        levels: ['medium'],
+        level: 'medium',
+      },
     });
     // The meter shows a number, its widest form.
     await exchange('first', { context: known });
@@ -1209,10 +1211,13 @@ describe('the effort, chosen above the message box', () => {
     if (frame === null) {
       throw new Error('the panel has no width');
     }
-    const words = () =>
-      [...document.querySelectorAll('.choice-word')].map(
-        (word) => word.getBoundingClientRect().width,
-      );
+    const word = () =>
+      document.querySelector('.choice-word')?.getBoundingClientRect().width ?? Number.NaN;
+    const [name, level] = [...model().element().children];
+    if (name === undefined || level === undefined) {
+      throw new Error('the model has no name and level');
+    }
+    const cut = (part: Element) => part.scrollWidth > part.clientWidth;
     const send = () => page.getByRole('button', { name: 'Send' }).element().getBoundingClientRect();
     // Every control of the row stays within the box, on both sides, and Send keeps its size.
     const inside = () => {
@@ -1228,40 +1233,25 @@ describe('the effort, chosen above the message box', () => {
     };
 
     // 170 px is the narrowest VS Code lets a side bar be.
-    for (const width of ['170px', '200px', '300px']) {
+    for (const width of ['170px', '200px', '280px']) {
       frame.style.width = width;
-      await expect.poll(() => words().every((shown) => shown <= 1)).toBe(true);
+      await expect.poll(() => word() <= 1).toBe(true);
       await expect.poll(inside).toBe(true);
+      expect(cut(name)).toBe(true);
+      expect(cut(level)).toBe(false);
+      expect(level.getBoundingClientRect().right).toBeLessThanOrEqual(
+        model().element().getBoundingClientRect().right,
+      );
     }
 
-    // A side bar of the width VS Code opens it at shows the words.
+    // A side bar of the width VS Code opens it at shows the word of the mode.
     frame.style.width = '340px';
-    await expect.poll(() => words().every((shown) => shown > 10)).toBe(true);
+    await expect.poll(() => word() > 10).toBe(true);
     await expect.poll(inside).toBe(true);
 
     frame.style.width = '600px';
-    await expect.poll(() => words().every((shown) => shown > 10)).toBe(true);
-    const model = page.getByRole('button', { name: /^Model: Claude Model 5/ }).element();
-    expect(model.scrollWidth).toBeLessThanOrEqual(model.clientWidth);
+    await expect.poll(() => cut(name)).toBe(false);
     expect(inside()).toBe(true);
-  });
-
-  it('offers both with what each does, and tells the extension the one that is picked', async () => {
-    const { store, posted } = await open();
-    store.receive({ type: 'effort', effort: 'medium', choices: 'medium-high' });
-
-    await effort('Medium').click();
-    await expect.element(choice(/Medium/)).toHaveFocus();
-    await expect.element(choice(/Medium/)).toHaveAttribute('aria-checked', 'true');
-    await expect
-      .element(page.getByText('Thinks more before it answers. Slower, and it can cost more.'))
-      .toBeVisible();
-
-    await userEvent.keyboard('{ArrowDown}{Enter}');
-
-    expect(posted.at(-1)).toEqual({ type: 'effort', effort: 'high' });
-    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
-    await expect.element(effort('Medium')).toHaveFocus();
   });
 });
 
@@ -1588,6 +1578,162 @@ describe('the model, chosen above the message box', () => {
     await expect.element(search()).not.toBeInTheDocument();
     await expect.element(page.getByRole('menu')).toBeVisible();
     await userEvent.keyboard('{Escape}');
+  });
+});
+
+describe('the levels of a model, in the list of models', () => {
+  const FIVE = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  const items = (inUse: string) =>
+    [
+      { id: 'model-b', name: 'Model B', levels: FIVE },
+      { id: 'model-c', name: 'Model C', levels: ['low', 'high'], level: 'high' },
+      { id: 'model-a', name: 'Model A' },
+    ].map((item) => (item.id === inUse ? { ...item, inUse: true } : item));
+  const button = () => page.getByRole('button', { name: /^Model: / });
+  const list = () => page.getByRole('listbox', { name: 'Models' });
+  const line = () =>
+    page.getByRole('group', { name: 'How much it thinks. More is slower and can cost more.' });
+  const level = (name: string) => line().getByRole('button', { name, exact: true });
+  const row = (name: RegExp) => page.getByRole('option', { name });
+
+  async function opened(access: object = {}) {
+    const page = await open();
+    const tell = (id: string, more: object = {}): void => {
+      page.store.receive({
+        type: 'access',
+        access: { provider: 'Anthropic', hasKey: true, id, model: id, ...more },
+      });
+    };
+    const show = (inUse: string): void => {
+      page.store.receive({ type: 'models', models: { state: 'ready', items: items(inUse) } });
+    };
+    tell('model-b', { levels: FIVE, ...access });
+    await button().click();
+    show('model-b');
+    await expect.element(row(/Model B/)).toBeVisible();
+    return { ...page, tell, show };
+  }
+
+  it('stand in one line under the model in use, its default first, and a click picks one and closes', async () => {
+    const { posted } = await opened();
+
+    expect(
+      line()
+        .getByRole('button')
+        .elements()
+        .map((one) => one.textContent),
+    ).toEqual(['Default', 'Low', 'Medium', 'High', 'Extra', 'Max']);
+    await expect.element(level('Default')).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .element(level('Extra high'))
+      .toHaveAttribute(
+        'title',
+        'Extra high. How much it thinks. More is slower and can cost more.',
+      );
+    await expect.element(row(/Model B.*in use.*how much it thinks: Default/)).toBeVisible();
+    // Another model shows what is kept for it, and one without levels says nothing of them.
+    await expect.poll(() => row(/Model C/).element().lastChild?.textContent).toBe('High');
+    await expect.element(row(/Model A/)).not.toHaveTextContent('thinks');
+
+    await level('Extra high').click();
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-b', level: 'xhigh' });
+    await expect.element(list()).not.toBeInTheDocument();
+    await expect.element(button()).toHaveFocus();
+  });
+
+  it('show under another model once it is clicked, which leaves the list open, and a click on that model closes it', async () => {
+    const { posted, show, tell } = await opened();
+
+    await row(/Model C/).click();
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-c', stay: true });
+    tell('model-c', { level: 'high' });
+    show('model-c');
+    await expect.element(level('High')).toHaveAttribute('aria-pressed', 'true');
+    expect(line().getByRole('button').elements()).toHaveLength(3);
+    // The cursor is still where the arrow keys are heard.
+    await expect
+      .element(page.getByRole('combobox', { name: 'Search models or type a model name' }))
+      .toHaveFocus();
+
+    await row(/Model C/).click();
+    await expect.element(list()).not.toBeInTheDocument();
+  });
+
+  it('close with the click on a model that has none', async () => {
+    const { posted } = await opened();
+
+    await row(/Model A/).click();
+
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+    await expect.element(list()).not.toBeInTheDocument();
+  });
+
+  it('change with the left and right keys for the highlighted model, and count once Enter picks it', async () => {
+    const { posted } = await opened({ level: 'xhigh' });
+    await expect.element(level('Extra high')).toHaveAttribute('aria-pressed', 'true');
+
+    // The last one is the end of the line.
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}');
+    await expect.element(level('Max')).toHaveAttribute('aria-pressed', 'true');
+    const before = posted.length;
+    await userEvent.keyboard('{Escape}');
+    expect(posted.slice(before)).toEqual([{ type: 'modelsClosed' }]);
+    expect(posted.some((message) => message.type === 'pickModel')).toBe(false);
+  });
+
+  it('are picked with another model by Enter, and the keys move the cursor in what is typed', async () => {
+    const { posted } = await opened();
+
+    await userEvent.keyboard('{ArrowDown}{ArrowLeft}');
+    await expect.element(row(/Model C.*how much it thinks: Low/)).toBeVisible();
+    expect(row(/Model C/).element().lastChild?.textContent).toBe('Low');
+    await userEvent.keyboard('{ArrowLeft}{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-c', level: 'default' });
+    await expect.element(list()).not.toBeInTheDocument();
+
+    await button().click();
+    await userEvent.keyboard('model-{ArrowLeft}{ArrowRight}b{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-b' });
+  });
+
+  it('are there for a model in use that the provider does not list', async () => {
+    const { store } = await opened({ levels: ['high'] });
+    store.receive({
+      type: 'models',
+      models: { state: 'failed', words: 'This server does not list its models.' },
+    });
+
+    await expect.element(row(/model-b.*in use/)).toBeVisible();
+    expect(line().getByRole('button').elements()).toHaveLength(2);
+    // Another name that is typed can still be used.
+    await userEvent.keyboard('model');
+    await expect.element(row(/Use the name "model"/)).toBeVisible();
+  });
+
+  it('stay on one line without touching in the narrowest panel that shows them all', async () => {
+    await opened({ level: 'medium' });
+    const frame = button().element().closest<HTMLElement>('[style*="width"]');
+    if (frame === null) {
+      throw new Error('the panel has no width');
+    }
+    for (const width of ['280px', '420px']) {
+      frame.style.width = width;
+      await expect
+        .poll(() => {
+          const room = line().element().getBoundingClientRect();
+          const words = line()
+            .getByRole('button')
+            .elements()
+            .map((one) => one.getBoundingClientRect());
+          return words.every(
+            (one, place) =>
+              one.top === words[0]?.top &&
+              one.right <= room.right &&
+              one.left >= (words[place - 1]?.right ?? room.left),
+          );
+        })
+        .toBe(true);
+    }
   });
 });
 
