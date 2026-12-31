@@ -21,17 +21,31 @@ purifier.addHook('uponSanitizeAttribute', (_element, attribute) => {
   }
 });
 
+/** The most shapes that all copies in a picture can hold together. */
+const MOST_COPIED = 5_000;
+
 /**
  * Copies of copies grow by themselves until they fill the memory: a few
- * lines can ask for millions of shapes. So a copy cannot hold another one.
+ * lines can ask for millions of shapes. So a copy cannot hold another one,
+ * and all of them together hold no more than can be drawn.
  */
-function dropNestedCopies(parts: DocumentFragment): void {
+function boundCopies(parts: DocumentFragment): void {
+  // Of two parts with one name, a browser copies the first.
+  const named = new Map(
+    [...parts.querySelectorAll('[id]')].reverse().map((part) => [part.id, part]),
+  );
+  let copied = 0;
   for (const copy of parts.querySelectorAll('use')) {
     const name = copy.getAttribute('href') ?? copy.getAttribute('xlink:href') ?? '';
-    const original = [...parts.querySelectorAll('[id]')].find(({ id }) => id === name.slice(1));
+    const original = named.get(name.slice(1));
     if (original?.matches('use') === true || original?.querySelector('use')) {
       copy.remove();
+    } else if (original !== undefined) {
+      copied += 1 + original.querySelectorAll('*').length;
     }
+  }
+  if (copied > MOST_COPIED) {
+    throw new Error(`its copies hold more than ${String(MOST_COPIED)} shapes`);
   }
 }
 
@@ -58,8 +72,8 @@ export function clean(markup: string): DocumentFragment {
     ],
   });
   if (parts === null) {
-    throw new Error('It cannot be read as SVG or HTML.');
+    throw new Error('it cannot be read as SVG or HTML');
   }
-  dropNestedCopies(parts);
+  boundCopies(parts);
   return parts;
 }
