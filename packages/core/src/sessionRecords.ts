@@ -10,6 +10,7 @@ import {
   type ToolState,
 } from '@icode/protocol';
 import { type Shortening, userMessage } from './conversation.js';
+import { codeBlocks, withoutBlocks } from './drawings.js';
 import { endpointId } from './endpoint.js';
 import {
   EMPTY_STATE,
@@ -118,8 +119,19 @@ export interface ToolFact {
 }
 
 /**
- * One message a turn added after the person's: a reply of the model, or the
- * results of the tools that reply asked for. Written the moment it is
+ * A drawing a reply wrote in place of an earlier one of its turn: the place of
+ * that one among the code blocks of all replies of the turn, and the place of
+ * the new one among those of this reply, both from zero.
+ */
+export interface Redrawn {
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * One message a turn added after the person's: a reply of the model, the
+ * results of the tools that reply asked for, or a note of iCode that asks for
+ * a correction. Written the moment it is
  * complete, so that a turn is on disk up to its last whole step.
  */
 export interface Step extends Timed {
@@ -131,6 +143,8 @@ export interface Step extends Timed {
   readonly thinking?: readonly ThinkingNote[];
   /** On a step of results: what the person was shown of each request. */
   readonly tools?: readonly ToolFact[];
+  /** On a reply that corrects drawings: which of them, for the display. */
+  readonly redrawn?: readonly Redrawn[];
 }
 
 /** What the core measured for a turn, each part known or left out. */
@@ -643,10 +657,10 @@ export function readStep(body: Readonly<Record<string, unknown>>): Step | string
     return "a reply of the model holds a tool's result, a note of iCode or words of the person";
   }
   // A step of results holds its results, and after them only iCode's notes
-  // and what the person sent meanwhile.
+  // and what the person sent meanwhile. Notes alone ask for a correction.
   if (
     message.role === 'user' &&
-    ((notes.length > 0 && results.length === 0) ||
+    ((results.length === 0 && parts.some((part) => part.kind === 'text' && part.note !== true)) ||
       results.length + notes.length !== parts.length ||
       parts.slice(0, results.length).some((part) => part.kind !== 'tool-result'))
   ) {
@@ -687,14 +701,65 @@ export function readStep(body: Readonly<Record<string, unknown>>): Step | string
       tools.push(fact);
     }
   }
+  if (
+    body.redrawn !== undefined &&
+    (message.role !== 'assistant' || !isRedrawnList(body.redrawn))
+  ) {
+    return 'a step does not say which drawings it corrects';
+  }
   return known({
     turn: body.turn,
     index: body.index,
+    redrawn: body.redrawn?.map(({ from, to }) => ({ from, to })),
     message: { role: message.role === 'user' ? ('user' as const) : ('assistant' as const), parts },
     thinking: measured.thinking,
     tools,
     at: measured.at,
   });
+}
+
+function isRedrawnList(value: unknown): value is Redrawn[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((one: unknown) => isObject(one) && isCount(one.from) && isCount(one.to))
+  );
+}
+
+/**
+ * Puts the drawings a reply corrected in their places in what is shown of its
+ * turn, and gives the words of that reply that stand beside them.
+ *
+ * @param earlier The texts of the replies of the turn before this one.
+ * @param shown What is shown of the turn. The texts in it are changed.
+ */
+function placeRedrawn(
+  redrawn: readonly Redrawn[],
+  text: string,
+  earlier: readonly string[],
+  shown: DisplayEntry[],
+): string {
+  const before = earlier.flatMap((one) =>
+    codeBlocks(one).map(({ start, end }) => one.slice(start, end)),
+  );
+  const blocks = codeBlocks(text);
+  const placed = redrawn.flatMap(({ from, to }) => {
+    const was = before[from];
+    const now = blocks[to];
+    const at =
+      was === undefined || now === undefined
+        ? -1
+        : shown.findIndex((entry) => entry.kind === 'reply' && entry.text.includes(was));
+    const entry = shown[at];
+    if (was === undefined || now === undefined || entry?.kind !== 'reply') {
+      return [];
+    }
+    // A function, so that no sign in the drawing has a meaning of its own.
+    const changed = entry.text.replace(was, () => text.slice(now.start, now.end));
+    shown[at] = { ...entry, text: changed };
+    return [now];
+  });
+  return withoutBlocks(text, placed);
 }
 
 function readMeasured(body: Readonly<Record<string, unknown>>): (Measured & Timed) | string {
@@ -1274,7 +1339,12 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       }
       if (before !== undefined) {
         const asked = before.role === 'assistant' ? toolRequestsOf(before.parts) : [];
-        if (before.role === 'assistant' && asked.length === 0) {
+        // A reply that asked for nothing is followed only by a note of iCode.
+        if (
+          before.role === 'assistant' &&
+          asked.length === 0 &&
+          !step.message.parts.every((part) => part.kind === 'text')
+        ) {
           return 'a step follows a reply that asked for no tool';
         }
         const answered = step.message.parts.flatMap((part) =>
@@ -1291,7 +1361,22 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       turn.steps.push(step);
       lastAt = later(lastAt, step.at);
       if (step.message.role === 'assistant') {
-        const text = messageText(step.message);
+        let text = messageText(step.message);
+        if (step.redrawn !== undefined) {
+          const first = display.findIndex((entry) => entry.turn === step.turn);
+          const shown = display.splice(first);
+          text = placeRedrawn(
+            step.redrawn,
+            text,
+            turn.steps.flatMap(({ message }) =>
+              message.role === 'assistant' && message !== step.message
+                ? [messageText(message)]
+                : [],
+            ),
+            shown,
+          );
+          display.push(...shown);
+        }
         const thought = step.thinking !== undefined && step.thinking.length > 0;
         if (text !== '' || thought) {
           display.push(

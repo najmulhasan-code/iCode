@@ -16,6 +16,7 @@ import {
 } from './model.js';
 import {
   INTERNAL_FAILURE,
+  type Redrawn,
   type RequestDescription,
   type Step,
   SessionRecordError,
@@ -2248,7 +2249,7 @@ describe("a step of results with iCode's notes", () => {
     expect(step('user', [note, result])).toBe(
       'a step of results holds more than results, notes of iCode and messages sent meanwhile',
     );
-    expect(step('user', [note])).toBe(
+    expect(step('user', [note, { kind: 'text', text: 'wait', sent: 1 }])).toBe(
       'a step of results holds more than results, notes of iCode and messages sent meanwhile',
     );
     expect(step('user', [result, { kind: 'text', text: 'words' }])).toBe(
@@ -2260,5 +2261,82 @@ describe("a step of results with iCode's notes", () => {
     expect(step('user', [result, { ...note, note: 'yes' }])).toBe(
       'a note of iCode is not a plain text',
     );
+  });
+});
+
+describe('a turn in which a drawing was corrected', () => {
+  const block = (value: string) => `\`\`\`mermaid\n${value}\n\`\`\``;
+  const said = (value: string, index: number, redrawn?: readonly Redrawn[]): Line => [
+    'step',
+    stepBody({
+      turn: 0,
+      index,
+      message: { role: 'assistant', parts: [text(value)] },
+      ...(redrawn === undefined ? {} : { redrawn }),
+    }),
+  ];
+  const asks = (index: number): Line => [
+    'step',
+    stepBody({
+      turn: 0,
+      index,
+      message: { role: 'user', parts: [{ kind: 'text', text: 'Again.', note: true }] },
+    }),
+  ];
+  const ended = (count: number): Line =>
+    end({ turn: 0, outcome: 'reply', stopReason: 'end', text: '', kept: count });
+  const shown = (lines: readonly Line[]) =>
+    reading([start(0), ...lines]).display.flatMap((entry) =>
+      entry.kind === 'reply' ? [entry.text] : [],
+    );
+
+  it('shows the last correction where the drawing stood, and words beside it after', () => {
+    expect(
+      shown([
+        said(`One\n${block('a')}\n${block('b')}\nEnd`, 0),
+        asks(1),
+        said(`${block('b 2')}\nSimpler.`, 2, [{ from: 1, to: 0 }]),
+        asks(3),
+        said(block('b 3'), 4, [{ from: 2, to: 0 }]),
+        ended(5),
+      ]),
+    ).toEqual([`One\n${block('a')}\n${block('b 3')}\nEnd`, 'Simpler.']);
+  });
+
+  it('shows a correction where it was written when what it names is not there', () => {
+    expect(
+      shown([said(block('a'), 0), asks(1), said(block('b'), 2, [{ from: 5, to: 0 }]), ended(3)]),
+    ).toEqual([block('a'), block('b')]);
+  });
+
+  it('keeps what was said when the turn broke off before the correction', () => {
+    const read = reading([start(0), said(block('a'), 0), asks(1)]);
+
+    expect(read.messages.map(({ role }) => role)).toEqual(['user', 'assistant', 'user']);
+  });
+
+  it('says which drawings only on a reply, by their places', () => {
+    const step = (role: string, redrawn: unknown) =>
+      readStep({
+        turn: 0,
+        index: 0,
+        message: {
+          role,
+          parts: [{ kind: 'text', text: 'x', ...(role === 'user' && { note: true }) }],
+        },
+        redrawn,
+      });
+
+    expect(step('assistant', [{ from: 0, to: 0 }])).toMatchObject({
+      redrawn: [{ from: 0, to: 0 }],
+    });
+    for (const [role, wrong] of [
+      ['user', [{ from: 0, to: 0 }]],
+      ['assistant', []],
+      ['assistant', [{ from: -1, to: 0 }]],
+      ['assistant', 'all'],
+    ] as const) {
+      expect(step(role, wrong)).toBe('a step does not say which drawings it corrects');
+    }
   });
 });

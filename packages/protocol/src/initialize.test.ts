@@ -74,3 +74,12 @@ describe('a client that shows commands', () => {
     expect(isInitializeParams({ ...whole, commands: 'yes' })).toBe(false);
   });
 });
+
+describe('a client that draws', () => {
+  it('names the kinds it draws, and no others', () => {
+    expect(isInitializeParams({ ...WHOLE, drawings: ['mermaid', 'picture'] })).toBe(true);
+    expect(isInitializeParams({ ...WHOLE, drawings: [] })).toBe(true);
+    expect(isInitializeParams({ ...WHOLE, drawings: ['svg'] })).toBe(false);
+    expect(isInitializeParams({ ...WHOLE, drawings: 'mermaid' })).toBe(false);
+  });
+});
