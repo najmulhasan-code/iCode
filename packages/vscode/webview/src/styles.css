@@ -1110,8 +1110,13 @@ body {
   min-height: 24px;
 }
 
+/* At the first line of the words, where the line above it ends. */
 .dot-place {
+  display: flex;
   flex: 0 0 12px;
+  align-items: center;
+  align-self: flex-start;
+  height: max(24px, var(--row-talk));
 }
 
 .dot {

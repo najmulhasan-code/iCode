@@ -2806,7 +2806,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.question')).toBeNull();
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your answer: npm test');
+      .toHaveTextContent('Waiting for your OK to run this command: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {
