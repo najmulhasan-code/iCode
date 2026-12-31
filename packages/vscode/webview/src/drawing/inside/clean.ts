@@ -1,4 +1,5 @@
 import createDOMPurify from 'dompurify';
+import { COPIED_INTO_FORM, FORMS } from '../frame';
 
 /**
  * Keeps of a picture what can be drawn. No script runs where pictures are
@@ -42,6 +43,9 @@ function boundCopies(parts: DocumentFragment): void {
       copy.remove();
     } else if (original !== undefined) {
       copied += 1 + original.querySelectorAll('*').length;
+      if (copy.closest(FORMS) !== null) {
+        original.setAttribute(COPIED_INTO_FORM, '');
+      }
     }
   }
   if (copied > MOST_COPIED) {
