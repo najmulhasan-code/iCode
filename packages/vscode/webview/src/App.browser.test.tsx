@@ -1087,7 +1087,7 @@ describe('a message sent while a reply is written', () => {
     );
     await box.fill('one more');
     await userEvent.keyboard('{Enter}');
-    await expect.element(page.getByText(/20 messages wait already/).last()).toBeVisible();
+    await expect.element(page.getByText(/20 messages are already waiting/).last()).toBeVisible();
     await expect.element(box).toHaveValue('one more');
   });
 

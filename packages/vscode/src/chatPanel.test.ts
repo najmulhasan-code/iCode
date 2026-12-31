@@ -4213,7 +4213,7 @@ describe('a message sent while a reply is written', () => {
     expect(port.draft).toBe('one more');
     expect(port.waits.at(-1)).toMatchObject({
       type: 'back',
-      why: expect.stringContaining('wait already') as unknown,
+      why: expect.stringContaining('already waiting') as unknown,
     });
     sends[0]?.end('end');
     await settle();

@@ -656,7 +656,7 @@ export function whyNotSent(
     return 'This message is too long to send. Make it shorter.';
   }
   if (waiting.length >= MAX_WAITING) {
-    return `${String(MAX_WAITING)} messages wait already. Send this one when some of them are read.`;
+    return `${String(MAX_WAITING)} messages are already waiting. Send this one after iCode has read some of them.`;
   }
   const together = wordsOf([...waiting, { text }]).length;
   return waiting.length > 0 && together > MAX_MESSAGE_CHARS

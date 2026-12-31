@@ -1393,7 +1393,7 @@ describe('a message sent while a reply is written', () => {
     expect(page.store.send()).toBe(false);
     expect(page.posted.slice(count).map(({ type }) => type)).toEqual(['draft']);
     expect(page.state()).toMatchObject({ draft: 'one more', sends: sends + 1 });
-    expect(page.state().notSent).toContain('wait already');
+    expect(page.state().notSent).toContain('already waiting');
     page.store.receive({ type: 'waiting', chat: 1, waiting: waiting([], 2) });
     expect(page.state().notSent).toBeNull();
     expect(page.store.send()).toBe(true);
