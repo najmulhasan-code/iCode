@@ -303,6 +303,11 @@ body {
     column-gap: 0;
   }
 
+  /* Smaller still, so that it fits in the wider fonts of other systems too. */
+  .composer-choice .soft-word {
+    font-size: 0.82em;
+  }
+
   .context-meter .meter-short {
     display: none;
   }
