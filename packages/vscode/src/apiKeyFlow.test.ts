@@ -197,7 +197,7 @@ describe('saving a key that was typed', () => {
 });
 
 describe('only the latest look-up', () => {
-  it('passes on the answer of the latest run when an earlier one answers late, and nothing of one that fails', async () => {
+  it('passes on the answer of the latest run when an earlier one answers late, and says when it fails', async () => {
     const answers: ((value: string) => void)[] = [];
     const passed: string[] = [];
     let fail = false;
@@ -209,6 +209,7 @@ describe('only the latest look-up', () => {
               answers.push(resolve);
             }),
       (found) => passed.push(found),
+      () => passed.push('failed'),
     );
 
     look();
@@ -221,6 +222,6 @@ describe('only the latest look-up', () => {
     fail = true;
     look();
     await Promise.resolve();
-    expect(passed).toEqual(['second']);
+    expect(passed).toEqual(['second', 'failed']);
   });
 });

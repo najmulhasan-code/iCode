@@ -95,9 +95,13 @@ export async function saveKey(
 /**
  * Runs a look-up each time it is asked to, and passes on only the answer
  * of the latest run: an earlier one that answers late is dropped. A
- * look-up that fails passes nothing on.
+ * look-up that fails passes nothing on, and is told of when it is the latest.
  */
-export function latestOnly<T>(look: () => Promise<T>, pass: (found: T) => void): () => void {
+export function latestOnly<T>(
+  look: () => Promise<T>,
+  pass: (found: T) => void,
+  failed: () => void = () => undefined,
+): () => void {
   let latest = 0;
   return () => {
     latest += 1;
@@ -108,7 +112,11 @@ export function latestOnly<T>(look: () => Promise<T>, pass: (found: T) => void):
           pass(found);
         }
       },
-      () => undefined,
+      () => {
+        if (mine === latest) {
+          failed();
+        }
+      },
     );
   };
 }

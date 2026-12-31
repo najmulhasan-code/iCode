@@ -311,14 +311,6 @@ body {
   .context-meter .meter-short {
     display: none;
   }
-
-  /*
-   * While a reply is written Stop stands beside Send, and there is no room
-   * for all. The name of the model stays; its button still tells the level.
-   */
-  .composer-row:has(.stop-button) :is(.context-meter, .composer-choice .soft-word) {
-    display: none;
-  }
 }
 
 /*
@@ -1568,6 +1560,25 @@ button.changed-row:hover {
 
 .sheet {
   box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
+}
+
+/*
+ * A list that is still asked for. One that is known comes in a moment, and is
+ * then the first thing seen. Else the sheet shows with the room for a list,
+ * so that it opens once and does not grow, also while other keys are asked.
+ */
+.sheet.roomy {
+  height: min(60vh, 360px);
+}
+
+.sheet.waits {
+  animation: sheet-shows 0s 200ms both;
+}
+
+@keyframes sheet-shows {
+  from {
+    opacity: 0;
+  }
 }
 
 .sheet-item:hover,
