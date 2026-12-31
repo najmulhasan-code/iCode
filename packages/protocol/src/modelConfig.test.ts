@@ -5,7 +5,7 @@ import {
   isListModelsParams,
   isListModelsResult,
   isSetModelParams,
-  isEffortChoicesResult,
+  isEffortLevelsResult,
 } from './modelConfig.js';
 
 describe('isSetModelParams', () => {
@@ -77,19 +77,28 @@ describe('isListModelsResult', () => {
     ['an id that is too long', { models: [{ id: 'x'.repeat(MAX_MODEL_TEXT + 1) }] }],
     ['an empty name', { models: [{ id: 'a', name: '' }] }],
     ['a name that is too long', { models: [{ id: 'a', name: 'x'.repeat(MAX_MODEL_TEXT + 1) }] }],
+    ['a level that is not known', { models: [{ id: 'a', levels: ['much'] }] }],
     ['more that is not true', { models: [], more: false }],
   ])('rejects %s', (_name, value) => {
     expect(isListModelsResult(value)).toBe(false);
   });
 });
 
-describe('isEffortChoicesResult', () => {
-  it('takes the three kinds of choice, and nothing else', () => {
-    for (const choices of ['none', 'medium-high', 'default-high']) {
-      expect(isEffortChoicesResult({ choices })).toBe(true);
+describe('isEffortLevelsResult', () => {
+  it('takes known levels in their order, none, and that they are not known', () => {
+    for (const levels of [[], ['high'], ['low', 'medium', 'high', 'xhigh', 'max'], undefined]) {
+      expect(isEffortLevelsResult({ levels })).toBe(true);
     }
-    for (const value of [{ choices: 'high' }, { choices: 1 }, {}, null, [], 'none']) {
-      expect(isEffortChoicesResult(value)).toBe(false);
+    for (const value of [
+      { levels: 'high' },
+      { levels: ['highest'] },
+      { levels: ['high', 'low'] },
+      { levels: ['high', 'high'] },
+      { levels: [null] },
+      null,
+      [],
+    ]) {
+      expect(isEffortLevelsResult(value)).toBe(false);
     }
   });
 });

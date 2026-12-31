@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type ChatBackend,
   ChatPanelController,
+  type PanelActions,
   type PanelMessage,
   type PanelPort,
   type ShownChanges,
@@ -33,8 +34,7 @@ import type { ChangeDecision, ChangeQuestion } from './changeDecisions';
 import type { CommandDecision, CommandQuestion } from './commandDecisions';
 import {
   type ChangeMode,
-  type Effort,
-  type EffortChoices,
+  type Level,
   MAX_MESSAGE_CHARS,
   MAX_WAITING,
   OWN_NUMBERS,
@@ -276,13 +276,10 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
   const states: Extract<PanelMessage, { type: 'chatState' }>[] = [];
   /** What the page was told of messages sent while a reply is written, in order. */
   const waits: Extract<PanelMessage, { type: 'waiting' | 'began' | 'back' }>[] = [];
-  /** The efforts and choices the page was told, in order. */
-  const efforts: Omit<Extract<PanelMessage, { type: 'effort' }>, 'type'>[] = [];
   const port = {
     posted,
     shows,
     modes,
-    efforts,
     states,
     waits,
     get key() {
@@ -302,10 +299,6 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
       }
       if (message.type === 'mode') {
         modes.push(message.mode);
-        return;
-      }
-      if (message.type === 'effort') {
-        efforts.push({ effort: message.effort, choices: message.choices });
         return;
       }
       if (message.type === 'chatState') {
@@ -2263,6 +2256,33 @@ describe('the list of models and the pages that come and go', () => {
     expect(models(second)).toEqual([]);
   });
 
+  it('is in one page at a time, also when two pages asked for it', async () => {
+    const { controller, done, models } = withModels();
+    const first = page(controller);
+    const second = page(controller);
+    controller.attach(first);
+    controller.attach(second, {});
+    await settle();
+    controller.handle(first, { type: 'models' });
+    controller.showModels(READY);
+
+    controller.handle(second, { type: 'models' });
+    expect(first.posted.at(-1)).toEqual({ type: 'modelsClosed' });
+    controller.showModels(READY);
+    // That the first one closed leaves the list of the second alone.
+    controller.handle(first, { type: 'modelsClosed' });
+    controller.showModels(READY);
+
+    // A pick that was on its way brings the list along.
+    controller.handle(first, { type: 'pickModel', id: 'model-a', stay: true });
+    expect(second.posted.at(-1)).toEqual({ type: 'modelsClosed' });
+    controller.showModels(READY);
+
+    expect(models(second)).toEqual([READY, READY]);
+    expect(models(first)).toEqual([READY, READY]);
+    expect(done).not.toContain('close');
+  });
+
   it('is closed when the page that asked for it goes away before anything was shown', async () => {
     const { controller, done } = withModels();
     const first = page(controller);
@@ -2650,157 +2670,121 @@ describe('a change to a file', () => {
     expect(await send.change(question())).toBe('refuse');
   });
 
-  describe('and the effort', () => {
-    /** A controller whose backend answers each question about the choices when told to. */
-    async function withChoices() {
+  describe('and the levels of the model', () => {
+    type Levels = readonly Level[] | undefined;
+    const A = { provider: 'Anthropic', hasKey: true, model: 'Model A', id: 'a' } as const;
+    const B = { provider: 'Anthropic', hasKey: true, model: 'Model B', id: 'b' } as const;
+
+    /** A controller whose backend answers each question about the levels when told to. */
+    async function withLevels(stored?: unknown) {
       const chat = fakeChat();
-      const asked: ((choices: EffortChoices) => void)[] = [];
-      const kept: Effort[] = [];
+      const asked: ((levels: Levels) => void)[] = [];
+      const storage = { stored };
       const controller = new ChatPanelController(
         {
           ...chat.backend,
-          effortChoices: () =>
-            new Promise<EffortChoices>((resolve) => {
-              asked.push(resolve);
-            }),
-        },
-        {
-          effort: {
-            read: () => 'medium',
-            keep: (effort) => {
-              kept.push(effort);
-            },
-          },
-        },
-      );
-      const port = page(controller);
-      controller.attach(port);
-      await settle();
-      return { ...chat, controller, port, asked, kept };
-    }
-
-    it('is told when a page opens, with the choices once they are known, and only the latest answer counts', async () => {
-      const context = await withChoices();
-      expect(context.port.efforts).toEqual([{ effort: 'medium', choices: 'none' }]);
-
-      // Two changes of the key: the first answer comes last and is dropped.
-      context.controller.setAccess({ provider: 'anthropic', hasKey: true });
-      context.controller.setAccess({ provider: 'anthropic', hasKey: true, model: 'other' });
-      context.asked[1]?.('medium-high');
-      context.asked[0]?.('default-high');
-      await settle();
-
-      expect(context.port.efforts).toEqual([
-        { effort: 'medium', choices: 'none' },
-        { effort: 'medium', choices: 'medium-high' },
-      ]);
-    });
-
-    it('a page opens with the model and choices last shown, and what is known now is kept for next time', async () => {
-      const chat = fakeChat();
-      const asked: ((choices: EffortChoices) => void)[] = [];
-      let stored: unknown = {
-        access: { provider: 'anthropic', hasKey: true, model: 'Model B' },
-        choices: 'medium-high',
-      };
-      const controller = new ChatPanelController(
-        {
-          ...chat.backend,
-          effortChoices: () =>
-            new Promise<EffortChoices>((resolve) => {
+          effortLevels: () =>
+            new Promise<Levels>((resolve) => {
               asked.push(resolve);
             }),
         },
         {
           lastSeen: {
-            read: () => stored,
+            read: () => storage.stored,
             keep: (seen) => {
-              stored = seen;
+              storage.stored = seen;
             },
           },
         },
       );
       const port = page(controller);
       controller.attach(port);
-
-      // All of it is told at once, before the engine answers anything.
-      expect(port.efforts).toEqual([{ effort: 'medium', choices: 'medium-high' }]);
-      expect(port.posted).toContainEqual({
-        type: 'access',
-        access: { provider: 'anthropic', hasKey: true, model: 'Model B' },
-      });
-
-      // A question about Model B is still out when the model changes.
-      controller.refreshEffortChoices();
-      controller.setAccess({ provider: 'openai', hasKey: true, model: 'Model C' });
-      expect(asked).toHaveLength(2);
-      // Another model is kept only with its own choices, and an answer asked before it is dropped.
-      expect(stored).toMatchObject({ access: { model: 'Model B' } });
-      asked[0]?.('none');
+      const told = () =>
+        port.posted.flatMap((message) => (message.type === 'access' ? [message.access] : []));
       await settle();
-      expect(stored).toMatchObject({ access: { model: 'Model B' } });
-      asked.at(-1)?.('default-high');
+      return { ...chat, controller, port, asked, told, storage };
+    }
+
+    it('are told with the model once they are known, and only the latest answer counts', async () => {
+      const { controller, asked, told } = await withLevels();
+
+      // Two changes of the model: the first answer comes last and is dropped.
+      controller.setAccess(A);
+      controller.setAccess({ ...B, level: 'max' });
+      asked[1]?.(['high', 'max']);
+      asked[0]?.(['low']);
       await settle();
-      expect(stored).toEqual({
-        access: { provider: 'openai', hasKey: true, model: 'Model C' },
-        choices: 'default-high',
-      });
+
+      expect(told()).toEqual([
+        A,
+        { ...B, level: 'max' },
+        { ...B, level: 'max', levels: ['high', 'max'] },
+      ]);
     });
 
-    it('says from the start that a model must be chosen, when that was so before', () => {
+    it('go with the model they are of, and stay when the engine does not know them just now', async () => {
+      const { controller, asked, told } = await withLevels();
+      controller.setAccess(A);
+      asked[0]?.(['low']);
+      await settle();
+
+      // The same model with another level keeps its levels. Another model does not have them.
+      controller.setAccess({ ...A, level: 'low' });
+      asked[1]?.(undefined);
+      await settle();
+      expect(told().at(-1)).toEqual({ ...A, level: 'low', levels: ['low'] });
+      controller.setAccess(B);
+      expect(told().at(-1)).toEqual(B);
+    });
+
+    it('are shown as last seen when a page opens, and what is known now is kept for next time', async () => {
+      const seen = { ...B, level: 'high', levels: ['low', 'high'] } as const;
+      const { controller, asked, told, storage } = await withLevels({ access: seen });
+
+      // All of it is told at once, before the engine answers anything.
+      expect(told()).toEqual([seen]);
+
+      controller.setAccess(A);
+      expect(storage.stored).toEqual({ access: A });
+      asked[0]?.([]);
+      await settle();
+      expect(storage.stored).toEqual({ access: { ...A, levels: [] } });
+    });
+
+    it('says from the start that a model must be chosen, when that was so before', async () => {
       const access = {
         provider: 'OpenAI',
         hasKey: true,
         model: 'Choose a model',
         modelNeeded: true,
       } as const;
-      const controller = new ChatPanelController(fakeChat().backend, {
-        lastSeen: { read: () => ({ access, choices: 'none' }), keep: () => undefined },
-      });
-      const port = page(controller);
-      controller.attach(port);
-      expect(port.posted).toContainEqual({ type: 'access', access });
+      const { told } = await withLevels({ access });
+      expect(told()).toEqual([access]);
     });
 
-    it('ignores what storage holds when it is not what was kept', () => {
+    it('ignores what storage holds when it is not what was kept', async () => {
       for (const stored of [
         undefined,
         'Model B',
-        { access: { provider: 'anthropic', hasKey: 'yes' }, choices: 'none' },
-        { access: { provider: 'anthropic', hasKey: true }, choices: 'most' },
+        { access: { provider: 'Anthropic', hasKey: 'yes' } },
+        { access: { ...A, level: 'most' } },
+        { access: { ...A, levels: ['most'] } },
       ]) {
-        const controller = new ChatPanelController(fakeChat().backend, {
-          lastSeen: { read: () => stored, keep: () => undefined },
-        });
-        const port = page(controller);
-        controller.attach(port);
-        expect(port.efforts).toEqual([{ effort: 'medium', choices: 'none' }]);
-        expect(port.posted.some((message) => message.type === 'access')).toBe(false);
+        const { told } = await withLevels(stored);
+        expect(told()).toEqual([]);
       }
     });
 
-    it('from the page is kept and told back, and an effort it does not know changes nothing', async () => {
-      const context = await withChoices();
-
-      context.controller.handle(context.port, { type: 'effort', effort: 'high' });
-      context.controller.handle(context.port, { type: 'effort', effort: 'highest' });
-      context.controller.handle(context.port, { type: 'effort', effort: 'high' });
-
-      expect(context.kept).toEqual(['high']);
-      expect(context.port.efforts.map((told) => told.effort)).toEqual(['medium', 'high']);
-    });
-
-    it('is not asked while no page is open, since asking starts the engine, and is asked when one opens', async () => {
-      const chat = fakeChat();
+    it('are not asked while no page is open, since asking starts the engine, and are asked when one opens', async () => {
       let asked = 0;
       const controller = new ChatPanelController({
-        ...chat.backend,
-        effortChoices: () => {
+        ...fakeChat().backend,
+        effortLevels: () => {
           asked += 1;
-          return Promise.resolve('medium-high');
+          return Promise.resolve(['high'] as const);
         },
       });
-      controller.setAccess({ provider: 'anthropic', hasKey: true });
+      controller.setAccess(A);
       expect(asked).toBe(0);
 
       const port = page(controller);
@@ -2808,16 +2792,59 @@ describe('a change to a file', () => {
       await settle();
 
       expect(asked).toBe(1);
-      expect(port.efforts.at(-1)).toEqual({ effort: 'medium', choices: 'medium-high' });
+      expect(port.posted).toContainEqual({ type: 'access', access: { ...A, levels: ['high'] } });
     });
 
-    it('has its choices asked again after a reply, when the model may have refused High', async () => {
-      const context = await withChoices();
-      context.port.send(1, 'hi');
-      context.sends[0]?.end('end');
+    it('are asked again with a message, and after its reply, when the model may have refused one', async () => {
+      const context = await withLevels();
+      context.controller.setAccess({ ...A, level: 'high' });
+      context.asked[0]?.(['high']);
       await settle();
 
-      expect(context.asked).toHaveLength(1);
+      // The provider cannot be asked by now, so the level is not sent.
+      context.port.send(1, 'hi');
+      expect(context.asked).toHaveLength(2);
+      context.asked[1]?.([]);
+      await settle();
+      expect(context.told().at(-1)).toEqual({ ...A, level: 'high', levels: [] });
+
+      context.sends[0]?.end('end');
+      await settle();
+      expect(context.asked).toHaveLength(3);
+    });
+
+    it('are picked with the model, and the list stays open only when the page says so', () => {
+      const picked: unknown[] = [];
+      const controller = new ChatPanelController(fakeChat().backend, {
+        actions: {
+          models: {
+            open: () => undefined,
+            pick: (name, choice) => picked.push([name, choice]),
+            close: () => picked.push('close'),
+          },
+        } as Partial<PanelActions> as PanelActions,
+      });
+      const port = page(controller);
+      controller.attach(port);
+      controller.handle(port, { type: 'models' });
+      const pick = (more: object): void => {
+        controller.handle(port, { type: 'pickModel', id: 'a', ...more });
+      };
+
+      pick({ stay: true });
+      controller.showModels({ state: 'ready', items: [{ id: 'a' }] });
+      expect(port.posted.at(-1)).toMatchObject({ type: 'models' });
+      pick({ level: 'xhigh' });
+      pick({ level: 'default' });
+      // A level that is not known is left out, and the model is still picked.
+      pick({ level: 'most', stay: 'yes' });
+
+      expect(picked).toEqual([
+        ['a', { stay: true }],
+        ['a', { level: 'xhigh' }],
+        ['a', { level: 'default' }],
+        ['a', {}],
+      ]);
     });
   });
 

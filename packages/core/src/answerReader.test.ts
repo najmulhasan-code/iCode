@@ -134,6 +134,7 @@ describe('the reading of an answer about a command', () => {
     expect(asked?.system).not.toContain('agreed already');
     // One word needs no long work.
     expect(asked?.effort).toBe('medium');
+    expect(asked?.effortIsOwn).toBe(true);
   });
 
   it('gives the model the file of a change the person was asked about, and nothing it holds', async () => {

@@ -1,4 +1,4 @@
-import type { EffortChoices } from '@icode/protocol';
+import type { EffortLevel } from '@icode/protocol';
 import type { ToolDefinition, ToolRequest, ToolResult } from './tools.js';
 
 /**
@@ -95,8 +95,8 @@ export function messageText(message: ChatMessage): string {
   return message.parts.map(partText).join('');
 }
 
-/** The levels of work a person can choose: the default, and more. */
-export type Effort = 'medium' | 'high';
+/** How much a model is asked to think. */
+export type Effort = EffortLevel;
 
 export interface ModelRequest {
   /**
@@ -115,11 +115,17 @@ export interface ModelRequest {
   /** Aborted when the reply is no longer wanted. */
   readonly signal: AbortSignal;
   /**
-   * How much work the person asked for, where the model offers a choice.
-   * Left out, the request is the one sent when no choice was made. An
-   * adapter sends a level only where the provider says the model has it.
+   * How much the model is asked to think. Left out, nothing is sent and the
+   * provider's own default holds. An adapter sends only a level the model
+   * has; another one is left out and logged, and never fails the request.
    */
   readonly effort?: Effort;
+  /**
+   * Set when iCode asks for the level itself, for a small request of its
+   * own, and the person chose none. Such a level never turns thinking on:
+   * an adapter that cannot be sure of that leaves it out.
+   */
+  readonly effortIsOwn?: true;
   /**
    * Names the reply this request belongs to: every request of one reply,
    * from the first to the last after tool results, carries the same name,
@@ -299,18 +305,12 @@ export interface Model {
    */
   limits?(): Promise<ModelLimits>;
   /**
-   * The effort choices this model has. Left out by an adapter that offers
-   * none. Never rejects: when the provider cannot be asked, it has none.
+   * The levels a person can choose for this model, the least first. Left
+   * out by an adapter that offers none. Gives nothing when the provider
+   * cannot be asked just now and a chosen level is sent all the same.
    */
-  effortChoices?(): Promise<EffortChoices>;
+  effortLevels?(): Promise<readonly Effort[] | undefined>;
 }
-
-/**
- * The effort choices of a model: none; Medium and High, both sent as the
- * model takes them; or the model's own default, which sends nothing, and
- * High.
- */
-export type { EffortChoices };
 
 /** What went wrong with a model request, in terms a client can act on. */
 export type ModelErrorKind =

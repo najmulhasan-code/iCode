@@ -9,7 +9,13 @@ import {
   type SentRequest,
   isListModelsResult,
 } from '@icode/protocol';
-import { MOST_MODELS, type ModelLine, type ModelsNote } from './panelProtocol';
+import {
+  type Level,
+  MOST_MODELS,
+  type ModelLine,
+  type ModelsNote,
+  type PickedModel,
+} from './panelProtocol';
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;
@@ -77,20 +83,29 @@ function sentence(words: string): string {
   return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`;
 }
 
+/** The level the person chose for a model of an address, when they chose one. */
+export type LevelOf = (baseUrl: string, model: string) => Level | undefined;
+
 /** The models of one list as the page shows them. */
 function modelLines(
   listed: ListModelsResult,
   inUse: string | undefined,
   key?: string,
+  levelOf?: (model: string) => Level | undefined,
 ): ModelLine[] {
-  return listed.models.map((model) => ({
-    id: model.id,
-    ...(model.name === undefined ? {} : { name: model.name }),
-    ...(model.id === inUse ? { inUse: true as const } : {}),
-    ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
-    ...(model.retires === undefined ? {} : { retires: model.retires }),
-    ...(key === undefined ? {} : { key }),
-  }));
+  return listed.models.map((model) => {
+    const level = levelOf?.(model.id);
+    return {
+      id: model.id,
+      ...(model.name === undefined ? {} : { name: model.name }),
+      ...(model.id === inUse ? { inUse: true as const } : {}),
+      ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
+      ...(model.retires === undefined ? {} : { retires: model.retires }),
+      ...(key === undefined ? {} : { key }),
+      ...(model.levels === undefined ? {} : { levels: model.levels }),
+      ...(level === undefined ? {} : { level }),
+    };
+  });
 }
 
 /**
@@ -103,13 +118,14 @@ export function combinedNote(
   sources: readonly ModelSource[],
   lists: ReadonlyMap<string, ListModelsResult>,
   failures: ReadonlyMap<string, string>,
+  levelOf?: LevelOf,
 ): ModelsNote | undefined {
   const [only] = sources;
   if (sources.length === 1 && only?.inUse === true) {
     const listed = lists.get(only.id);
     const words = failures.get(only.id);
     return listed !== undefined
-      ? modelsNote(listed, only.model)
+      ? modelsNote(listed, only.model, (model) => levelOf?.(only.baseUrl, model))
       : words === undefined
         ? undefined
         : { state: 'failed', words };
@@ -124,7 +140,9 @@ export function combinedNote(
     if (listed !== undefined) {
       const inUse = source.inUse === true ? source.model : undefined;
       // No more than the page takes: what is left out can be typed.
-      const lines = modelLines(listed, inUse, source.id).slice(0, MOST_MODELS - items.length);
+      const lines = modelLines(listed, inUse, source.id, (model) =>
+        levelOf?.(source.baseUrl, model),
+      ).slice(0, MOST_MODELS - items.length);
       items.push(...lines);
       more ||= listed.more === true || lines.length < listed.models.length;
     }
@@ -146,16 +164,14 @@ export function combinedNote(
 }
 
 /** The list as the page shows it. The model in use is marked. */
-export function modelsNote(listed: ListModelsResult, inUse: string | undefined): ModelsNote {
+export function modelsNote(
+  listed: ListModelsResult,
+  inUse: string | undefined,
+  levelOf?: (model: string) => Level | undefined,
+): ModelsNote {
   return {
     state: 'ready',
-    items: listed.models.map((model) => ({
-      id: model.id,
-      ...(model.name === undefined ? {} : { name: model.name }),
-      ...(model.id === inUse ? { inUse: true as const } : {}),
-      ...(model.shelf === undefined ? {} : { shelf: model.shelf }),
-      ...(model.retires === undefined ? {} : { retires: model.retires }),
-    })),
+    items: modelLines(listed, inUse, undefined, levelOf),
     ...(listed.more === true ? { more: true as const } : {}),
   };
 }
@@ -195,6 +211,10 @@ export interface ModelChoiceHost {
   list(params: ListModelsParams, signal: AbortSignal): Promise<ListModelsResult>;
   /** Keeps the model with the saved key it was chosen for. */
   keepModel(id: string, model: string): PromiseLike<void>;
+  /** The level the person chose for a model of an address. */
+  levelOf: LevelOf;
+  /** Keeps a level for a model of an address. With none, the model's own default holds. */
+  keepLevel(baseUrl: string, model: string, level: Level | undefined): void;
   /** Shows the list, or that it is being asked for, or why it did not come. Nothing closes it. */
   show(note: ModelsNote): void;
   /** Keeps what a list taught, for the provider and the address it was asked of. */
@@ -204,8 +224,26 @@ export interface ModelChoiceHost {
 
 /** A list that is open, and the saved key it was asked with once that is known. */
 interface Asked {
-  of?: { readonly ids: ReadonlySet<string>; readonly inUse: string | undefined };
+  /** The saved keys of the list, in the order it was opened with. The one in use is marked. */
+  sources?: readonly ModelSource[];
+  /** Shows the list as it is now, when that is not what is shown. */
+  show?: () => void;
   readonly stop: AbortController;
+}
+
+/** A saved key of an open list, once a model of one of them was picked. */
+function marked(source: ModelSource, target: string, model: string): ModelSource {
+  const { id, provider, baseUrl, apiKey, label } = source;
+  const own = id === target ? model : source.model;
+  return {
+    id,
+    provider,
+    baseUrl,
+    apiKey,
+    label,
+    ...(own === undefined ? {} : { model: own }),
+    ...(id === target ? { inUse: true as const } : {}),
+  };
 }
 
 /**
@@ -228,6 +266,8 @@ export class ModelChoice {
    * for again behind it.
    */
   readonly #lists = new Map<string, ListModelsResult>();
+  /** Picks are taken one after another: a list that stays open can be picked from again at once. */
+  #picks: Promise<void> = Promise.resolve();
 
   constructor(host: ModelChoiceHost) {
     this.#host = host;
@@ -304,10 +344,7 @@ export class ModelChoice {
       this.#host.show({ state: 'failed', words: 'No API key is in use.' });
       return;
     }
-    asked.of = {
-      ids: new Set(sources.map((source) => source.id)),
-      inUse: sources.find((source) => source.inUse === true)?.id,
-    };
+    asked.sources = sources;
     /** What each key is known to list, and why one did not. */
     const lists = new Map<string, ListModelsResult>();
     const failures = new Map<string, string>();
@@ -319,7 +356,9 @@ export class ModelChoice {
     }
     let last = '';
     const show = (): void => {
-      const note = combinedNote(sources, lists, failures);
+      const note = combinedNote(asked.sources ?? [], lists, failures, (baseUrl, model) =>
+        this.#host.levelOf(baseUrl, model),
+      );
       const written = JSON.stringify(note);
       // The same list again would only move what the person is looking at.
       if (note !== undefined && written !== last && this.#open === asked) {
@@ -327,6 +366,7 @@ export class ModelChoice {
         this.#host.show(note);
       }
     };
+    asked.show = show;
     show();
     for (const source of sources) {
       try {
@@ -364,20 +404,25 @@ export class ModelChoice {
 
   /**
    * The person picked a model of the list, or typed a name. It counts only
-   * while a list is open, and closes it. A model of another saved key than
-   * the one in use makes that key the one in use.
-   *
-   * @param key The saved key the model is of. Left out, it is the key in use.
+   * while a list is open, and closes it unless the list is to stay. A model
+   * of another saved key than the one in use makes that key the one in use.
    */
-  async pick(name: string, key?: string): Promise<void> {
+  async pick(name: string, choice: PickedModel = {}): Promise<void> {
     const asked = this.#open;
     if (asked === undefined) {
       return;
     }
-    this.close();
-    const model = name.trim();
-    const target = key ?? asked.of?.inUse;
-    if (model === '' || asked.of === undefined) {
+    if (choice.stay !== true) {
+      this.close();
+    }
+    this.#picks = this.#picks.then(() => this.#take(asked, name.trim(), choice));
+    await this.#picks;
+  }
+
+  async #take(asked: Asked, model: string, { key, level }: PickedModel): Promise<void> {
+    const inUse = asked.sources?.find((source) => source.inUse === true)?.id;
+    const target = key ?? inUse;
+    if (model === '' || asked.sources === undefined) {
       return;
     }
     if (target === undefined) {
@@ -385,7 +430,8 @@ export class ModelChoice {
       return;
     }
     // Only a key whose models were in the list that was open.
-    if (!asked.of.ids.has(target)) {
+    const source = asked.sources.find((one) => one.id === target);
+    if (source === undefined) {
       return;
     }
     const problem = nameProblem(model);
@@ -400,11 +446,15 @@ export class ModelChoice {
       this.#host.warn('The saved API key could not be read, so the model was not changed.');
       return;
     }
-    if (now?.id !== asked.of.inUse) {
+    if (now?.id !== inUse) {
       this.#host.warn('Another key is in use by now, so the model was not changed.');
       return;
     }
+    if (level !== undefined) {
+      this.#host.keepLevel(source.baseUrl, model, level === 'default' ? undefined : level);
+    }
     if (target === now?.id && model === now.model) {
+      asked.show?.();
       return;
     }
     try {
@@ -420,8 +470,12 @@ export class ModelChoice {
         this.#host.warn(
           'The model was kept with its key, but that key could not be made the one in use.',
         );
+        return;
       }
     }
+    // A list that stays open marks the model now in use, and keeps its order.
+    asked.sources = asked.sources.map((one) => marked(one, target, model));
+    asked.show?.();
   }
 }
 

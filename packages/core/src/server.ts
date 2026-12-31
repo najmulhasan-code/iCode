@@ -70,8 +70,8 @@ import {
   type RequestTiming,
   SET_MODEL_METHOD,
   LIST_MODELS_METHOD,
-  EFFORT_CHOICES_METHOD,
-  type EffortChoicesResult,
+  EFFORT_LEVELS_METHOD,
+  type EffortLevelsResult,
   type ListModelsParams,
   type ListModelsResult,
   isListModelsParams,
@@ -676,14 +676,15 @@ export async function serve(options: ServerOptions): Promise<void> {
   };
 
   /**
-   * The effort choices of the model in use, as it was when asked: a model
-   * set meanwhile does not change the answer, and the client knows which
-   * model it asked about. Without a model there is no choice.
+   * The levels of the model in use, as it was when asked: a model set
+   * meanwhile does not change the answer, and the client knows which model
+   * it asked about. Without a model there are none.
    */
-  const effortChoices = async (request: RequestMessage): Promise<void> => {
+  const effortLevels = async (request: RequestMessage): Promise<void> => {
     const asked = model;
-    const choices = (await asked?.effortChoices?.().catch(() => 'none' as const)) ?? 'none';
-    const result: EffortChoicesResult = { choices };
+    const levels =
+      asked?.effortLevels === undefined ? [] : await asked.effortLevels().catch(() => undefined);
+    const result: EffortLevelsResult = levels === undefined ? {} : { levels };
     await reply(request.id, result);
   };
 
@@ -2151,8 +2152,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       setModel(request);
       return;
     }
-    if (request.method === EFFORT_CHOICES_METHOD) {
-      const task: Promise<void> = effortChoices(request)
+    if (request.method === EFFORT_LEVELS_METHOD) {
+      const task: Promise<void> = effortLevels(request)
         .catch((error: unknown) => {
           closeConnection(error);
         })

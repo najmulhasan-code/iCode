@@ -158,12 +158,15 @@ describe('readEffort', () => {
     [{ conversationId: 'c', text: 'hi', effort: 'medium' }, 'medium'],
     [{ conversationId: 'c', text: 'hi', effort: 'high' }, 'high'],
     [{ conversationId: 'c', text: 'hi' }, undefined],
-    [{ effort: 'low' }, undefined],
+    [{ effort: 'low' }, 'low'],
+    [{ effort: 'xhigh' }, 'xhigh'],
+    [{ effort: 'max' }, 'max'],
+    [{ effort: 'none' }, undefined],
     [{ effort: 'High' }, undefined],
     [{ effort: 2 }, undefined],
     ['effort', undefined],
     [null, undefined],
-  ])('reads Medium and High, and nothing else', (params, effort) => {
+  ])('reads the levels, and nothing else', (params, effort) => {
     expect(readEffort(params)).toBe(effort);
   });
 });

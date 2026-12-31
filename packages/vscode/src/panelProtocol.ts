@@ -1,6 +1,6 @@
 import type {
   ChatTurnLinesResult,
-  EffortChoices,
+  EffortLevel,
   FileChange,
   LineCount,
   ProposedChange,
@@ -61,15 +61,24 @@ export interface ThinkingNote {
   readonly afterCall?: number;
 }
 
-/** How much work the person asks of the model: Medium, the default, or High. */
-export const EFFORTS = ['medium', 'high'] as const;
-export type Effort = (typeof EFFORTS)[number];
+/** How much a model can be asked to think, the least first. Each model has some of these or none. */
+export const LEVELS = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const satisfies readonly EffortLevel[];
+export type Level = EffortLevel;
 
-/**
- * The effort choices of the model in use: none, so no choice is shown;
- * Medium and High; or the model's own default and High.
- */
-export type { EffortChoices };
+export function isLevel(value: unknown): value is Level {
+  return (LEVELS as readonly unknown[]).includes(value);
+}
+
+/** Whether a value is the levels of a model. */
+export function isLevels(value: unknown): value is readonly Level[] {
+  return Array.isArray(value) && value.length <= LEVELS.length && value.every(isLevel);
+}
 
 /** How the person wants changes to their files made: at once, or each one shown first. */
 export const CHANGE_MODES = ['auto', 'ask'] as const;
@@ -307,6 +316,12 @@ export interface ModelAccess {
   readonly model?: string;
   /** Set when a model must be chosen before a message can be sent. */
   readonly modelNeeded?: true;
+  /** The id of the model in use, as its provider names it. */
+  readonly id?: string;
+  /** The level the person chose for the model. Left out, its own default holds. */
+  readonly level?: Level;
+  /** The levels the model has, once they are known. */
+  readonly levels?: readonly Level[];
 }
 
 /** The company a key is of, as far as the way it begins says. */
@@ -495,6 +510,20 @@ export interface ModelLine {
   readonly retires?: string;
   /** The saved key the model is of, when the list holds the models of several. */
   readonly key?: string;
+  /** The levels the model has, when it has any. */
+  readonly levels?: readonly Level[];
+  /** The level the person chose for the model. */
+  readonly level?: Level;
+}
+
+/** What a page says with the model the person picked. */
+export interface PickedModel {
+  /** The saved key a listed model is of. Left out, it is the key in use. */
+  readonly key?: string;
+  /** The level picked with it. Left out, the one kept for the model holds. */
+  readonly level?: Level | 'default';
+  /** Set when the list stays open. */
+  readonly stay?: true;
 }
 
 /** One saved key whose models are in a list, by the name the person gave it. */
@@ -560,7 +589,11 @@ export function isModelsNote(value: unknown): value is ModelsNote {
         ((item as { retires?: unknown }).retires === undefined ||
           (typeof (item as { retires?: unknown }).retires === 'string' &&
             /^\d{4}-\d{2}-\d{2}$/.test((item as { retires: string }).retires))) &&
-        ((item as { key?: unknown }).key === undefined || text((item as { key?: unknown }).key)),
+        ((item as { key?: unknown }).key === undefined || text((item as { key?: unknown }).key)) &&
+        ((item as { levels?: unknown }).levels === undefined ||
+          isLevels((item as { levels?: unknown }).levels)) &&
+        ((item as { level?: unknown }).level === undefined ||
+          isLevel((item as { level?: unknown }).level)),
     ) &&
     (note.groups === undefined ||
       (Array.isArray(note.groups) &&
@@ -1008,15 +1041,12 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
-  /**
-   * The effort the person chose, and the choices of the model in use. Sent
-   * when a page opens and when either changes.
-   */
-  | { readonly type: 'effort'; readonly effort: Effort; readonly choices: EffortChoices }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */
   | { readonly type: 'models'; readonly models: ModelsNote }
+  /** The list of models is shown in another page now, and closes in this one. */
+  | { readonly type: 'modelsClosed' }
   /**
    * The saved keys. Sent when a page opens and when they change. With
    * `open`, the person asked for the list outside the page, and it is shown.

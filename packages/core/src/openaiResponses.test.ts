@@ -1,6 +1,13 @@
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import { type ChatMessage, type ModelEvent, ModelError, textMessage } from './model.js';
+import { RefusedLevels } from './effort.js';
+import {
+  type ChatMessage,
+  type Effort,
+  type ModelEvent,
+  ModelError,
+  textMessage,
+} from './model.js';
 import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
 import { standIn } from './testing/standIn.js';
@@ -440,39 +447,57 @@ describe('the OpenAI Responses adapter', () => {
     };
     const choose = async (
       model: ReturnType<typeof modelFor>,
-      effort: 'medium' | 'high',
+      effort: Effort,
+      more: { effortIsOwn?: true } = {},
     ): Promise<ModelEvent[]> => {
       const events: ModelEvent[] = [];
       for await (const event of model.stream({
         messages: [QUESTION],
         signal: new AbortController().signal,
         effort,
+        ...more,
       })) {
         events.push(event);
       }
       return events;
     };
+    const withLevels = (
+      baseURL: string,
+      model: string,
+      more: { log?: (line: string) => void; refusedLevels?: RefusedLevels } = {},
+    ) => createOpenAIResponsesModel({ apiKey: 'test-key', model, baseURL, maxRetries: 0, ...more });
     const reasoningOf = (body: Body) => (body as { reasoning?: unknown }).reasoning;
 
-    it('sends High as asked, and nothing for the default, on a model that takes only High', async () => {
-      const api = await standIn((response, request) => {
-        const reasoning = reasoningOf(request.body) as { effort?: unknown } | undefined;
-        if (reasoning?.effort !== undefined && reasoning.effort !== 'high') {
-          refuse(response, 'reasoning.effort');
-        } else {
-          send(response, [words('ok'), completed]);
-        }
+    it('sends a level the model has as asked, and leaves out one it does not have', async () => {
+      const api = await standIn((response) => {
+        send(response, [words('ok'), completed]);
       });
-      const model = modelFor(api.url);
+      const lines: string[] = [];
+      const model = withLevels(api.url, 'gpt-5.5-pro', { log: (line) => lines.push(line) });
+      expect(await model.effortLevels?.()).toEqual(['medium', 'high', 'xhigh']);
 
-      await choose(model, 'high');
-      await choose(model, 'medium');
+      await choose(model, 'xhigh');
+      await choose(model, 'max');
+      await choose(model, 'max');
 
-      expect(reasoningOf(api.requests[0]?.body ?? {})).toEqual({ summary: 'auto', effort: 'high' });
-      expect(reasoningOf(api.requests[1]?.body ?? {})).toEqual({ summary: 'auto' });
+      expect(api.requests.map(({ body }) => reasoningOf(body))).toEqual([
+        { summary: 'auto', effort: 'xhigh' },
+        { summary: 'auto' },
+        { summary: 'auto' },
+      ]);
+      expect(lines).toEqual(['the effort max was left out: the model is not known to take it']);
     });
 
-    it('is sent again once without High when High is refused, keeping the other fields, and from there on', async () => {
+    it('leaves out a level the person did not choose: it could turn thinking on', async () => {
+      const api = await standIn((response) => {
+        send(response, [words('ok'), completed]);
+      });
+      await choose(withLevels(api.url, 'gpt-5.1'), 'medium', { effortIsOwn: true });
+
+      expect(reasoningOf(api.requests[0]?.body ?? {})).toEqual({ summary: 'auto' });
+    });
+
+    it('is sent again once without a refused level, keeping the other fields and the other levels', async () => {
       const api = await standIn((response, request) => {
         const reasoning = reasoningOf(request.body) as { effort?: unknown } | undefined;
         if (reasoning?.effort === undefined) {
@@ -481,14 +506,18 @@ describe('the OpenAI Responses adapter', () => {
           refuse(response, 'reasoning.effort');
         }
       });
-      const model = modelFor(api.url);
-      expect(await model.effortChoices?.()).toBe('default-high');
+      const refusedLevels = new RefusedLevels();
+      const model = withLevels(api.url, 'gpt-5.5-pro', { refusedLevels });
 
       expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
       await choose(model, 'high');
 
-      // A model that refused High offers no choice.
-      expect(await model.effortChoices?.()).toBe('none');
+      expect(await model.effortLevels?.()).toEqual(['medium', 'xhigh']);
+      // The same model set anew remembers it, and another model is not touched.
+      const again = withLevels(api.url, 'gpt-5.5-pro', { refusedLevels });
+      expect(await again.effortLevels?.()).toEqual(['medium', 'xhigh']);
+      const other = withLevels(api.url, 'gpt-5.1', { refusedLevels });
+      expect(await other.effortLevels?.()).toEqual(['low', 'medium', 'high']);
 
       expect(api.requests).toHaveLength(3);
       for (const request of api.requests.slice(1)) {
@@ -506,7 +535,7 @@ describe('the OpenAI Responses adapter', () => {
         }
       });
 
-      await choose(modelFor(api.url), 'high');
+      await choose(withLevels(api.url, 'gpt-5.5'), 'high');
 
       expect(api.requests).toHaveLength(2);
       expect(api.requests[1]?.body).not.toHaveProperty('reasoning');
