@@ -360,6 +360,7 @@ describe('whether the person asked for a command', () => {
   type Client = ReturnType<typeof connect>;
   const RUN: ScriptedReply = { steps: [{ tool: 'run_command' }] };
   const YES: ScriptedReply = { steps: [{ text: 'yes' }] };
+  const NO: ScriptedReply = { steps: [{ text: 'other' }] };
   const KEEP: ScriptedReply = { steps: [{ tool: 'do_next', input: { message: 1 } }] };
 
   const waits = (client: Client) =>
@@ -387,10 +388,10 @@ describe('whether the person asked for a command', () => {
     messageText(client.model.asked[at]?.messages.at(-1) ?? { role: 'user', parts: [] });
 
   it.each<[string, readonly ScriptedReply[], boolean]>([
-    ['is kept', [READ, KEEP, RUN, YES, DONE], false],
+    ['is kept', [READ, KEEP, RUN, NO, DONE], false],
     [
       'is kept in the very step of the command',
-      [READ, { steps: [...KEEP.steps, ...RUN.steps] }, YES, DONE],
+      [READ, { steps: [...KEEP.steps, ...RUN.steps] }, NO, DONE],
       false,
     ],
     [
@@ -400,7 +401,7 @@ describe('whether the person asked for a command', () => {
         KEEP,
         { steps: [{ tool: 'do_next', input: { message: 1, drop: true } }] },
         RUN,
-        YES,
+        NO,
         DONE,
       ],
       false,
@@ -438,6 +439,48 @@ describe('whether the person asked for a command', () => {
     expect(told.filter((text) => text.includes('they took back message 1'))).toHaveLength(
       takes ? 1 : 0,
     );
+    await client.end();
+  });
+
+  it.each<[string, string, readonly string[]]>([
+    ['is asked first when a message kept for later forbids it', 'do not push', ['yes', 'no']],
+    ['is asked first when the reading with such a message is not clear', 'later', ['yes', 'hm']],
+    ['is not run by a message kept for later alone', 'after this, git push', ['other']],
+  ])('%s', async (_name, text, readings) => {
+    const work = slow();
+    const push = command();
+    const client = connect(
+      [READ, KEEP, RUN, ...readings.map((word) => ({ steps: [{ text: word }] })), DONE],
+      [work.tool, push.tool],
+    );
+    const turn = client.chat('Fix it, then git push.');
+    await work.begun;
+    await client.add(text);
+    work.finish();
+    await decide(client, 0, { decision: 'read' });
+    await decide(client, 1, { decision: 'refuse' });
+    await client.answer(turn);
+
+    expect(waits(client)[1]?.wanted).not.toBe(true);
+    // The kept message is only looked at once the others said yes.
+    const own = { text: 'Fix it, then git push.' };
+    expect(read(client)).toEqual(
+      [[own], [own, { text, meanwhile: true }]].slice(0, readings.length),
+    );
+    await client.end();
+  });
+
+  it('is run when the person asked for it, also with a message kept for later that says nothing of it', async () => {
+    const work = slow();
+    const client = connect([READ, KEEP, RUN, YES, YES, DONE], [work.tool, command().tool]);
+    const turn = client.chat('Fix it, then git push.');
+    await work.begun;
+    await client.add('after this, update the README');
+    work.finish();
+    await decide(client, 0, { decision: 'read' });
+    await decide(client, 1, { decision: 'refuse' });
+    await client.answer(turn);
+    expect(waits(client)[1]?.wanted).toBe(true);
     await client.end();
   });
 

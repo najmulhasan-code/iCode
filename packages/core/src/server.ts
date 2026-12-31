@@ -117,7 +117,7 @@ import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from '.
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { leadFor } from './shortening.js';
-import { Conversation, personsWords } from './conversation.js';
+import { Conversation, type Written, personsWords } from './conversation.js';
 import { takenBackNote } from './keptMessages.js';
 import { SentMessages, doNextTool } from './sentMessages.js';
 import {
@@ -1428,27 +1428,36 @@ export async function serve(options: ServerOptions): Promise<void> {
       let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
       if (first === 'read' && !asksFirst) {
         const line = command?.command.trim();
-        const words = personsWords([...turn.whole, ...steps], sent.kept);
+        const whole = [...turn.whole, ...steps];
+        const words = personsWords(whole, sent.kept);
         // They asked for it once, and it is done: a second time, such as
         // to publish again, is for them to say, by what they wrote since.
         // One that failed is tried again.
         const done = [...readBefore].findLast(
           ([key, before]) => before.line === line && facts.get(key)?.state === 'succeeded',
         );
-        const since = words.filter(({ at }) => done?.[1].words.has(at) !== true);
-        if (line !== undefined) {
-          readBefore.set(asked.key, { line, words: new Set(words.map(({ at }) => at)) });
-        }
-        const meant =
-          since.length === 0
+        const meaningOf = (written: readonly Written[]) => {
+          const since = written.filter(({ at }) => done?.[1].words.has(at) !== true);
+          return since.length === 0
             ? 'other'
-            : await readRequest(
+            : readRequest(
                 model,
                 since.map(({ message }) => message),
                 about,
                 signal,
                 { log },
               );
+        };
+        if (line !== undefined) {
+          readBefore.set(asked.key, { line, words: new Set(words.map(({ at }) => at)) });
+        }
+        let meant = await meaningOf(words);
+        // A message kept for later asks for nothing yet, but it can forbid:
+        // with its words back in their place, it must still be a yes.
+        const all = personsWords(whole, sent.kept, { taken: sent.taken });
+        if (meant === 'yes' && all.length > words.length) {
+          meant = await meaningOf(all);
+        }
         // They wrote something meanwhile: the model hears that before anything is asked.
         if (command !== undefined && sent.waiting) {
           return { accept: false, held: true };

@@ -81,6 +81,23 @@ describe('a message kept as a job of its own', () => {
     ).toEqual([...others, 'round it down']);
   });
 
+  it('is read again where it was written, unless the person took it back or it began', () => {
+    const again = (messages: readonly ChatMessage[], taken: readonly number[] = []) =>
+      personsWords(messages, new Set([1]), { taken: new Set(taken) }).map(
+        ({ message }) => message.text,
+      );
+    const all = ['Add a discount.', 'after this, git push', 'not for students'];
+    const others = ['Add a discount.', 'not for students'];
+    const kept = [...begun, ...keeps(1)];
+    expect(again(begun)).toEqual(all);
+    expect(again(kept)).toEqual(all);
+    expect(again([...kept, ...keeps(1, { drop: true })])).toEqual(all);
+    expect(again(kept, [1])).toEqual(others);
+    expect(again([...kept, { role: 'user', parts: [result('b'), note] }])).toEqual(others);
+    const start = 'after this, git push';
+    expect(again([...kept, textMessage('user', start)])).toEqual([...others, start]);
+  });
+
   it('is one that was really kept, or may have been', () => {
     const failed = (content: string) =>
       keptIn([...begun, ...keeps(1, {}, { failed: true, content })]);

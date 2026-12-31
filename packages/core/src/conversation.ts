@@ -75,12 +75,29 @@ const NONE: ReadonlySet<number> = new Set();
  * job starts, its words come back as a message. `kept` are the numbers of
  * those just kept, which the messages may not say yet. A bare yes sent while
  * the model worked answered no question, so it is left out as well.
+ *
+ * With `withKept`, a message that is kept, or was and is not needed any more,
+ * stands in its place all the same: what it forbids holds from the moment it
+ * is written. Not one the person took back, `taken` being the numbers of
+ * those the messages may not say yet, nor one that began.
  */
 export function personsWords(
   messages: readonly ChatMessage[],
   kept: ReadonlySet<number> = NONE,
+  withKept?: { readonly taken: ReadonlySet<number> },
 ): readonly Written[] {
   const states = keptIn(messages);
+  /** Whether a message the person sent while the model worked is left out. */
+  const leftOut = (part: MessagePart, number: number): boolean => {
+    const state = states.get(part) ?? (kept.has(number) ? 'next' : undefined);
+    return (
+      state !== undefined &&
+      (withKept === undefined ||
+        state === 'taken' ||
+        state === 'started' ||
+        withKept.taken.has(number))
+    );
+  };
   return messages.flatMap(({ role, parts }, index) => {
     if (role !== 'user') {
       return [];
@@ -98,7 +115,7 @@ export function personsWords(
         return [];
       }
       if (part.sent !== undefined) {
-        return states.has(part) || kept.has(part.sent) || isPlainYes(part.text)
+        return leftOut(part, part.sent) || isPlainYes(part.text)
           ? []
           : [{ at, message: { text: part.text, meanwhile: true } }];
       }

@@ -22,6 +22,8 @@ export class SentMessages {
   #read: SentMessage[] = [];
   #next: SentMessage[] = [];
   readonly #kept = new Set<number>();
+  /** Of those, the ones the person took back. */
+  readonly #taken = new Set<number>();
   /** Those the person took back since the model was last told. */
   #back: number[] = [];
 
@@ -40,6 +42,18 @@ export class SentMessages {
     return this.#kept;
   }
 
+  /** Every message that was kept as next and that the person took back. */
+  get taken(): ReadonlySet<number> {
+    return this.#taken;
+  }
+
+  #tookBack(numbers: readonly number[]): void {
+    for (const number of numbers) {
+      this.#taken.add(number);
+      this.#back.push(number);
+    }
+  }
+
   /** A turn begins: messages are taken from here on. */
   begin(): void {
     this.#open = true;
@@ -56,7 +70,7 @@ export class SentMessages {
     this.#unread = [];
     this.#read = [];
     if (!byItself) {
-      this.#back.push(...this.#next.map(({ number }) => number));
+      this.#tookBack(this.#next.map(({ number }) => number));
       this.#next = [];
     }
   }
@@ -91,7 +105,7 @@ export class SentMessages {
     const before = this.#unread.length + this.#next.length;
     // After the turn it is taken to be started, which is no taking back.
     if (this.#open && this.#next.some((message) => message.number === number)) {
-      this.#back.push(number);
+      this.#tookBack([number]);
     }
     // One the model has read already cannot be kept as next again.
     this.#read = others(this.#read);
