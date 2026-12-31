@@ -22,10 +22,11 @@ import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
 // file must have one writer at a time (chatLock.ts), and what is checked
 // here is that this is still the one, and what else was written meanwhile.
 //
-// What a crash can leave is the beginning of the last write, since every
-// write before it was forced to the disk. So the file is good up to its
-// last whole line. What follows that line is cut off before the next write,
-// and never by reading.
+// Every write is forced to the disk before the next one. So a crash can
+// leave only the last write unfinished: its beginning, or, after a power
+// cut, a last line with zero bytes where a part of it never arrived. What
+// follows the last good line is then cut off before the next write, and
+// never by reading.
 //
 // A window that lost the chat while it was held up can still add the line it
 // was about to add. The window that has the chat then finds the file longer
@@ -198,7 +199,8 @@ async function isFolder(path: string): Promise<boolean> {
 
 /**
  * Forces the names in a folder to the disk, so that a file made in it is
- * still there after a power cut. Windows has no such step.
+ * still there after a power cut. Windows has no such step, and neither have
+ * some shared folders: a chat is saved there all the same.
  */
 async function forceFolder(path: string): Promise<void> {
   if (process.platform === 'win32') {
@@ -207,6 +209,11 @@ async function forceFolder(path: string): Promise<void> {
   const handle = await open(path, 'r');
   try {
     await handle.sync();
+  } catch (error) {
+    const code = codeOf(error);
+    if (code !== 'EINVAL' && code !== 'ENOTSUP') {
+      throw error;
+    }
   } finally {
     await handle.close();
   }
@@ -304,6 +311,15 @@ async function readWhole(handle: FileHandle, size: number): Promise<Uint8Array> 
   return bytes.subarray(0, at);
 }
 
+/**
+ * Whether what follows the good lines is one last line of which a part never
+ * reached the disk. A disk shows zero bytes there, and a line as it is
+ * written holds none.
+ */
+function endsUnfinished(rest: Uint8Array): boolean {
+  return rest.indexOf(0x0a) === rest.length - 1 && rest.includes(0);
+}
+
 /** Hands all bytes to the system in one call. Fewer than all taken is a full disk. */
 async function writeAtOnce(handle: FileHandle, bytes: Uint8Array): Promise<void> {
   const { bytesWritten } = await handle.write(bytes, 0, bytes.length, null);
@@ -373,11 +389,15 @@ const sizesOf = (sizes: ChatFileSizes): Required<ChatFileSizes> => ({
  */
 export class ChatFile {
   readonly group: ChatGroup;
-  /** The name of the chat, by which it is opened again. */
+  /**
+   * The name of the chat, by which it is opened again. The first line keeps
+   * the name the file was made with, which a copy of the file still has.
+   */
   readonly name: string;
   /**
    * Why the chat is read only, when it is: a line before its end is not as
-   * it was written. What is given of the chat is what comes before that line.
+   * it was written, or holds something it may not. The reading of the chat
+   * ends before that line.
    */
   readonly damage: string | undefined;
   readonly #path: string;
@@ -429,7 +449,8 @@ export class ChatFile {
 
   /**
    * Makes a chat with its first line and what comes with it. The chat is on
-   * the disk when this is done; when it is not done, no file of it is left.
+   * the disk when this is done. When it is not done the file is removed
+   * again, and a crash before that can leave one that is empty.
    */
   static async create(
     group: ChatGroup,
@@ -539,7 +560,9 @@ export class ChatFile {
     }
     const damage =
       reading.damage ??
-      (journal.end === 'damaged' ? (journal.reason ?? 'a line is damaged') : undefined);
+      (journal.end === 'damaged' && !endsUnfinished(bytes.subarray(journal.validBytes))
+        ? (journal.reason ?? 'a line is damaged')
+        : undefined);
     const content: Content = { records, state, reading, bytes: journal.validBytes };
     return {
       outcome: 'done',
@@ -622,7 +645,7 @@ export class ChatFile {
   async #write(added: Uint8Array): Promise<ChatFileRefusal | 'again' | undefined> {
     const { bytes } = this.#content;
     if (this.#length > bytes) {
-      const cut = await this.#cut(this.#length);
+      const cut = await this.#cut(this.#length, this.#length);
       if (cut !== undefined) {
         return cut;
       }
@@ -660,7 +683,7 @@ export class ChatFile {
         return why;
       }
       // Some of the lines may be in the file: it goes back to where it ended.
-      const cut = await this.#cut(bytes + added.length);
+      const cut = await this.#cut(bytes, bytes + added.length);
       if (cut === 'taken') {
         return cut;
       }
@@ -672,7 +695,7 @@ export class ChatFile {
       if (this.#writer === undefined || size < bytes) {
         return this.#end('conflict').outcome;
       }
-      return (await this.#cut(size)) ?? 'again';
+      return (await this.#cut(size, size)) ?? 'again';
     }
     try {
       // Taken in the middle of the write, the lines may be cut off by the window that took it.
@@ -687,10 +710,12 @@ export class ChatFile {
   }
 
   /**
-   * Cuts off what follows the last whole line. Without a lock, only when the
-   * file is not longer than what this writer knows of. Gives why it could not.
+   * Cuts off what follows the last good line, when the length of the file is
+   * one that this writer can have left: from `least` to `most`. Any other
+   * length means that something else wrote. With a lock everything after that
+   * line goes, since no other window may write. Gives why it could not.
    */
-  async #cut(most: number): Promise<ChatFileRefusal | undefined> {
+  async #cut(least: number, most: number): Promise<ChatFileRefusal | undefined> {
     const { bytes } = this.#content;
     let handle: FileHandle;
     try {
@@ -700,7 +725,8 @@ export class ChatFile {
     }
     try {
       const { size } = await handle.stat();
-      if (size < bytes || (this.#writer === undefined && size > most)) {
+      const own = this.#writer !== undefined ? size >= bytes : size >= least && size <= most;
+      if (!own) {
         return this.#end('conflict').outcome;
       }
       if (!this.#isMine()) {

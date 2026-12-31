@@ -248,6 +248,22 @@ describe('a new chat', () => {
       expect((await stat(fileOf(chat))).mode & 0o777).toBe(0o600);
     },
   );
+
+  it.skipIf(process.platform === 'win32').each([
+    ['EINVAL', 'done'],
+    ['EIO', 'failed'],
+  ])(
+    'is made when the folder answers %s to being forced to the disk: %s',
+    async (code, outcome) => {
+      hooks.opened = (path, handle) => {
+        if (path === folder()) {
+          handle.sync = () => Promise.reject(Object.assign(new Error('no'), { code }));
+        }
+      };
+
+      expect((await ChatFile.create(group, { at: AT, lines: [start(0)] })).outcome).toBe(outcome);
+    },
+  );
 });
 
 describe('adding to a chat', () => {
@@ -550,6 +566,30 @@ describe('a chat after a crash in the middle of a write', () => {
 
     expect(await read.append([end(0)])).toEqual({ outcome: 'conflict' });
     expect(await readFile(fileOf(chat))).toEqual(before);
+  });
+
+  it('is not cut when another cut it and wrote a shorter line in its place', async () => {
+    const chat = await begun();
+    await appendFile(fileOf(chat), 'half'.repeat(1000));
+    const late = await reopened(chat);
+    done(await (await reopened(chat)).append([step(0)]));
+    const before = await readFile(fileOf(chat));
+
+    expect(await late.append([end(0)])).toEqual({ outcome: 'conflict' });
+    expect(await readFile(fileOf(chat))).toEqual(before);
+  });
+
+  it('is a last line a part of which never reached the disk, and the chat goes on', async () => {
+    const chat = await begun();
+    const good = chat.bytes;
+    done(await chat.append([step(0, 'a long answer '.repeat(1000))]));
+    const bytes = await readFile(fileOf(chat));
+    await writeFile(fileOf(chat), bytes.fill(0, good + 500, good + 5000));
+
+    const read = await reopened(chat);
+    expect(read.damage).toBeUndefined();
+    done(await read.append([end(0)]));
+    expect(kinds(await reopened(chat))).toBe('header turn-start turn-end');
   });
 
   // Every write of several lines that a chat gets, ended after each of its
