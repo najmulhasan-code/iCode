@@ -55,6 +55,17 @@ describe('the scenes that run', () => {
     expect(log.slice(-2)).toEqual(['a gives up', 'e starts']);
   });
 
+  it('ask another one while the first still leaves its picture', () => {
+    const log: string[] = [];
+    const slow: Seat = { ...scene('slow', log), giveUp: () => log.push('slow is going') };
+    seats.takeSeat(slow);
+    seats.started(slow);
+    run(['a', 'b', 'c'], log);
+    log.length = 0;
+    run(['d', 'e'], log);
+    expect(log).toEqual(['slow is going', 'd starts', 'a gives up', 'e starts']);
+  });
+
   it('all start again, one by one, when it is not known which one is stuck', () => {
     const log: string[] = [];
     const [a, b] = run(['a', 'b'], log) as [Seat, Seat];

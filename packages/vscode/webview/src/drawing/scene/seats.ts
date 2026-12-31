@@ -20,6 +20,8 @@ export interface Seat {
 /** Those that run, the one that came last at the end. */
 let taken: Seat[] = [];
 let waiting: Seat[] = [];
+/** Those that were asked to make room, and still leave their picture. */
+const going = new Set<Seat>();
 let starting: Seat | undefined;
 /** Whether no scene may start, since the frames are leaving. */
 let closed = false;
@@ -36,8 +38,11 @@ function startNext(): void {
   const next = starting;
   const others = taken.filter((one) => one !== next);
   taken = [...others, next];
-  if (others.length >= MOST_RUNNING) {
-    (others.find((one) => !one.inView()) ?? others[0])?.giveUp();
+  const staying = others.filter((one) => !going.has(one));
+  const leaves = staying.find((one) => !one.inView()) ?? staying[0];
+  if (leaves !== undefined && staying.length >= MOST_RUNNING) {
+    going.add(leaves);
+    leaves.giveUp();
   }
   next.start();
 }
@@ -60,6 +65,7 @@ export function started(seat: Seat): void {
 export function leaveSeat(seat: Seat): void {
   waiting = waiting.filter((one) => one !== seat);
   taken = taken.filter((one) => one !== seat);
+  going.delete(seat);
   started(seat);
 }
 
@@ -96,6 +102,7 @@ keepFrames({
       seat.leave();
     }
     taken = [];
+    going.clear();
     starting = undefined;
   },
   comeBack: () => {
