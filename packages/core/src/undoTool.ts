@@ -300,7 +300,6 @@ export function undoTool(
       const unnamed = found
         .filter((file) => !canShow(file))
         .map(({ folder, path }): UndoneFile => ({
-          turn: '',
           folder,
           path,
           state: 'left',

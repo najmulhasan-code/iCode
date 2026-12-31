@@ -306,6 +306,22 @@ describe('what only looks', () => {
     await expect.poll(heads).toEqual(['Read b/c.ts']);
   });
 
+  it('opens a page on this computer and a file from the links of a reply', async () => {
+    const { store, posted } = await open();
+    const text = '[Open the shop](http://127.0.0.1:8000) or see [the total](src/a.ts#L12).';
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text, stopReason: 'end' },
+    ]);
+    const before = posted.length;
+    await page.getByRole('link', { name: 'Open the shop' }).click();
+    await page.getByRole('link', { name: 'the total' }).click();
+    expect(sent(posted, before)).toEqual([
+      { type: 'openLink', url: 'http://127.0.0.1:8000/' },
+      { type: 'openFile', path: 'src/a.ts', line: 12 },
+    ]);
+  });
+
   it('opens a file by its name, with the pointer and with the keyboard', async () => {
     const { store, posted } = await open();
     show(store, [
@@ -621,13 +637,17 @@ describe('a finished task', () => {
   const colors = (): string[] =>
     [...document.querySelectorAll('.stripe > span')].map((one) => one.className);
 
-  it('stays open until the next begins, then keeps its last words and a stripe of its work', async () => {
-    const { store, ask } = await open();
+  it('stays open while it is the last, and in an older chat keeps its last words and a stripe of its work', async () => {
+    const { store } = await open();
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
     await expect.element(page.getByText('I look first.')).toBeVisible();
     expect(stripe().elements()).toHaveLength(0);
 
-    await ask('second');
+    const later = [
+      { kind: 'user', text: 'second' },
+      { kind: 'reply', text: 'Yes.', stopReason: 'end' },
+    ];
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work), ...later], 10);
     await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
     expect(colors()).toEqual(['line-talk', 'line-look', 'line-bad', 'line-command']);
     await expect.element(page.getByText('It works now.')).toBeVisible();
@@ -635,8 +655,70 @@ describe('a finished task', () => {
     await expect.poll(() => document.querySelector('.task .box')).toBeNull();
   });
 
-  it('keeps in sight what the person sent into its work, each once, in order', async () => {
+  it('glides up as one when a message is sent, and folds the task before only out of sight', async () => {
+    const { store, box } = await open();
+    const lines = Array.from({ length: 40 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply(`${lines}\n\nThe end.`, work)]);
+    const last = page.getByText('The end.', { exact: true });
+    await expect.element(last).toBeVisible();
+    const task = document.querySelector('.task');
+    const place = () => last.element().getBoundingClientRect();
+    const [start, height] = [place(), task?.clientHeight ?? 0];
+
+    await box.fill('second');
+    await userEvent.keyboard('{Enter}');
+    const tops: number[] = [];
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      tops.push(place().top);
+    }
+
+    // It moves one way, in many small steps, and nothing in it changes.
+    expect(tops.every((top, at) => top <= (tops[at - 1] ?? start.top) + 0.5)).toBe(true);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect(start.top - (tops.at(-1) ?? 0)).toBeGreaterThan(40);
+    expect(place().height).toBe(start.height);
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(task?.clientHeight ?? 0).toBeGreaterThanOrEqual(height);
+
+    // The next reply pushes it off the page: then it folds, and what is read stays where it is.
+    const { id } = store.getState().pending ?? {};
+    for (const line of [...lines.split('\n\n'), 'Second end.']) {
+      // A line comes in every frame, also in the one in which the task folds.
+      store.receive({ type: 'text', id, text: `${line}\n\n` });
+      await new Promise(requestAnimationFrame);
+    }
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
+    await expect.element(page.getByText('Second end.', { exact: true })).toBeInViewport();
+    const log = page.getByRole('log').element();
+    await expect.poll(() => log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
+  });
+
+  it('does not fold while the person marks text in it or has the cursor there', async () => {
     const { store, ask } = await open();
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
+    const id = await ask('second');
+    const words = page.getByText('It works now.', { exact: true }).element();
+    getSelection()?.selectAllChildren(words);
+
+    store.receive({ type: 'text', id, text: `${lines}\n\nThe end.` });
+    await expect.element(page.getByText('The end.', { exact: true })).toBeInViewport();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(getSelection()?.toString()).toBe('It works now.');
+
+    // It folds the next time it leaves.
+    getSelection()?.removeAllRanges();
+    const log = page.getByRole('log').element();
+    log.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    log.scrollTop = log.scrollHeight;
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
+  });
+
+  it('keeps in sight what the person sent into its work, each once, in order', async () => {
+    const { store } = await open();
     const sent = (key: number, text: string, more: object = {}) => ({
       kind: 'sent',
       key,
@@ -651,8 +733,9 @@ describe('a finished task', () => {
         sent(3, 'and the README', { state: 'taken' }),
         sent(4, 'round it down', { state: 'left' }),
       ]),
+      { kind: 'user', text: 'second' },
+      { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ]);
-    await ask('second');
     await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => document.querySelector('.task .work .box')).toBeNull();
     expect(textsOf('.task.past .bubble-words')).toEqual([
@@ -2315,7 +2398,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect
       .element(page.getByRole('checkbox', { name: /OpenAI, work.*api\.openai\.com/ }))
       .toBeChecked();
-    // A key is typed in a box of the editor, never in this page.
+    // The list holds no field: a key is typed in the form that opens from it.
     expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
     expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });
@@ -2806,7 +2889,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.question')).toBeNull();
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your answer: npm test');
+      .toHaveTextContent('Waiting for your OK to run this command: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {
@@ -2816,7 +2899,7 @@ describe('a question about a command', () => {
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
-    expect(status()).toBe('Waiting for you');
+    expect(status()).toBe('Waiting for your OK to run this command');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -3045,7 +3128,7 @@ describe('a question about a change', () => {
     expect(page.getByRole('button', { name: /Accept|Reject/ }).elements()).toHaveLength(0);
 
     const since = posted.length;
-    await page.getByPlaceholder('Answer iCode').fill('sure, do it');
+    await page.getByPlaceholder('Yes, no, or something else').fill('sure, do it');
     await userEvent.keyboard('{Enter}');
     expect(sent(posted, since)).toContainEqual({
       type: 'answer',

@@ -20,7 +20,7 @@ import { SECRET_GLOBS, type Workspace } from './workspace.js';
 // repository ignores. That is meant: ignoring is about tidiness, and a
 // model may ask for a build folder by name.
 
-/** The limits of the two tools. Provisional until they are measured on real tasks. */
+/** The limits of the two tools. */
 export const SEARCH_LIMITS = {
   /** The most matching lines `search_text` gives. */
   maxMatches: 100,

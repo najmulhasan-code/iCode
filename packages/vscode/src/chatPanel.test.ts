@@ -410,8 +410,8 @@ async function setup(mode: ChangeMode = 'ask') {
       openFile: (root, path) => {
         opened.push(`${root}|${path}`);
       },
-      openNamed: (path) => {
-        opened.push(path);
+      openNamed: (path, line) => {
+        opened.push(line === undefined ? path : `${path}:${String(line)}`);
       },
       say: (message) => {
         said.push(message);
@@ -1724,7 +1724,9 @@ describe('the chat list in the panel', () => {
     // A file named in the chat is given as it was named: only the extension knows the folders.
     controller.handle(port, { type: 'openFile', path: 'src/a.ts' });
     controller.handle(port, { type: 'openFile', path: 5 });
-    expect(opened.splice(2)).toEqual(['src/a.ts']);
+    controller.handle(port, { type: 'openFile', path: 'src/a.ts', line: 7 });
+    controller.handle(port, { type: 'openFile', path: 'src/a.ts', line: 'x' });
+    expect(opened.splice(2)).toEqual(['src/a.ts', 'src/a.ts:7', 'src/a.ts']);
     // That they changed is said with the answer that told it, and no longer after.
     saved.rules.set('c1', { files: [file('/work/app')] });
     await exchange(context, 2, 'topic B');
@@ -1968,7 +1970,6 @@ describe('the saved keys', () => {
               `save ${key} ${String(place)} ${String(address)}${name === undefined ? '' : ` as ${name}`}`,
             ),
           rename: (id, name) => done.push(`rename ${id} ${name}`),
-          use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
           keepOld: (provider, place, address) =>
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
@@ -2090,7 +2091,6 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey', key: 'k'.repeat(3000) });
     controller.handle(port, { type: 'saveKey', key: 'k-4', address: { href: 'x' } });
     controller.handle(port, { type: 'saveKey' });
-    controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
     controller.handle(port, { type: 'renameKey', id: 'id-a', name: 'Work' });
     // A name is text, and only a key the page was told of is named.
@@ -2100,9 +2100,9 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey', key: 'k-5', name: 'Work' });
     controller.handle(port, { type: 'saveKey', key: 'k-6', name: 5 });
     // Not keys the page was told of.
-    controller.handle(port, { type: 'useKey', id: 'id-of-another' });
+    controller.handle(port, { type: 'removeKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
-    controller.handle(port, { type: 'useKey' });
+    controller.handle(port, { type: 'removeKey' });
     // Whether the models of a key are listed is a yes or a no, of a key the page was told of.
     controller.handle(port, { type: 'showKey', id: 'id-a', shown: false });
     controller.handle(port, { type: 'showKey', id: 'id-a', shown: 'no' });
@@ -2112,7 +2112,6 @@ describe('the saved keys', () => {
       'save k-1 undefined undefined',
       'save k-2 openai-server https://models.example/v1',
       'save k-3 undefined undefined',
-      'use id-b',
       'remove id-a',
       'rename id-a Work',
       'save k-5 undefined undefined as Work',
@@ -2379,7 +2378,11 @@ describe('copying and links asked for by the page', () => {
       controller.handle(port, { type: 'openLink', url });
     }
 
-    expect(opened).toEqual(['https://example.com/docs', 'mailto:someone@example.com']);
+    expect(opened).toEqual([
+      'https://example.com/docs',
+      'http://example.com/',
+      'mailto:someone@example.com',
+    ]);
   });
 
   it('ignores both from a page that is gone', async () => {
@@ -2560,6 +2563,21 @@ describe('a change to a file', () => {
       text,
     });
   };
+
+  it('tells every page the size of text in chats, also one that opens later', async () => {
+    const { controller, port } = await setup();
+    const told = (to: { posted: readonly PanelMessage[] }): number[] =>
+      to.posted.flatMap((message) => (message.type === 'textSize' ? [message.px] : []));
+    expect(told(port)).toEqual([]);
+
+    controller.setTextSize(13);
+    controller.setTextSize(20);
+    const later = page(controller);
+    controller.attach(later, {});
+
+    expect(told(port)).toEqual([13, 20]);
+    expect(told(later)).toEqual([20]);
+  });
 
   it('tells a page that opens how changes are made', async () => {
     expect((await setup('auto')).port.modes).toEqual(['auto']);

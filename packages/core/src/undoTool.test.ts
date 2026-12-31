@@ -160,7 +160,7 @@ describe('the tool that gets back what files held', () => {
     ]);
     const { prepare, asked } = setup(
       [reply(1, ...files)],
-      [{ turn: 't1', folder: '/work', path: 'a.ts', state: 'restored' }],
+      [{ folder: '/work', path: 'a.ts', state: 'restored' }],
     );
     const got = await prepare({ replies: [1] });
 
@@ -189,8 +189,8 @@ describe('the tool that gets back what files held', () => {
     const { prepare } = setup(
       [reply(3, ['/work', 'a.ts']), reply(1, ['/work', 'a.ts'])],
       [
-        { ...file, turn: 't3', state: 'restored' },
-        { ...file, turn: 't1', state: 'left', why: ALREADY_BACK },
+        { ...file, state: 'restored' },
+        { ...file, state: 'left', why: ALREADY_BACK },
       ],
     );
     const got = await prepare({ replies: [1, 3] });
@@ -203,7 +203,7 @@ describe('the tool that gets back what files held', () => {
 
   it('advises to ask the person only when that can help: not after they were asked', async () => {
     const left = (why: string): UndoneFile[] => [
-      { turn: 't1', folder: '/work', path: 'a.ts', state: 'left', why },
+      { folder: '/work', path: 'a.ts', state: 'left', why },
     ];
     const says = async (why: string, question?: string): Promise<string> => {
       const { prepare } = setup([reply(1, ['/work', 'a.ts'])], left(why));
@@ -224,8 +224,8 @@ describe('the tool that gets back what files held', () => {
     const { prepare } = setup(
       [reply(2, ['/work', 'a.ts']), reply(1, ['/work', 'a.ts'])],
       [
-        { ...file, turn: 't2', state: 'restored' },
-        { ...file, turn: 't1', state: 'left', why: 'it was changed since' },
+        { ...file, state: 'restored' },
+        { ...file, state: 'left', why: 'it was changed since' },
       ],
     );
     const got = await prepare({ replies: [1, 2] });

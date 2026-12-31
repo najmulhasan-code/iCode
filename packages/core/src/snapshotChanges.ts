@@ -94,7 +94,7 @@ export interface SnapshotFolder {
 }
 
 /** How many turns of a conversation are kept. */
-export const MAX_KEPT_TURNS = 100;
+const MAX_KEPT_TURNS = 100;
 
 export const SNAPSHOT_WAITS = {
   /**
@@ -1017,7 +1017,6 @@ export class SnapshotChanges implements ChangeRecorder {
       for (const path of paths) {
         const state = made.get(path) ?? 'left';
         done.push({
-          turn: kept.turn,
           folder,
           path,
           state,

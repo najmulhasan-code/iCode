@@ -167,7 +167,7 @@ export interface ChatTakeResult {
  * - `next`: the model keeps it as a job of its own, for after this turn.
  * - `dropped`: it is no longer kept as next.
  */
-export const ADDED_STATES = ['read', 'next', 'dropped'] as const;
+const ADDED_STATES = ['read', 'next', 'dropped'] as const;
 export type AddedState = (typeof ADDED_STATES)[number];
 
 export interface ChatAddedParams {
@@ -459,27 +459,6 @@ export const MAX_WRITING_TAIL_CHARS = 4_000;
  * as plain text, and does not take it as free of anything the model has
  * seen. `call` is the order in which requests are first told, which is not
  * always the order the model asked in.
- *
- * `output` is given with the end of a tool that got something the person
- * can read: what a command wrote, as the model is given it, or the names
- * or lines a search found. It has many lines and is text of a program or a
- * file: a client draws it as plain text.
- * While a command runs, `output` steps tell the end of what it wrote so
- * far, each in place of the one before, a few times a second at most. They
- * come after the start and before the end of their request.
- *
- * `writing` steps tell a request while the model still writes it, before
- * anything of it runs: one as soon as the model begins it, then one as its
- * input grows, each in place of the one before, a few times a second at
- * most. `target` is what the request will work on, once the model has
- * written that, and `lines` is how many lines of a file's content it has
- * written so far. `tail` is the last few of those lines, long ones cut, for
- * the person to see the file being written: a client draws it as plain
- * text. It is left out while the file is not named yet, and for a file that
- * by its name usually holds secrets. They come before the start of their
- * request, and a request the model never finishes writing is told by them
- * alone. The last one of a request the model wrote whole has `written`:
- * from then on the request waits for its turn to run.
  */
 export type ChatToolParams =
   | {
@@ -489,16 +468,37 @@ export type ChatToolParams =
       readonly name: string;
       readonly target?: string;
     }
+  /**
+   * A request while the model still writes it, before anything of it runs:
+   * one step as soon as the model begins it, then one as its input grows,
+   * each in place of the one before, a few times a second at most. They come
+   * before the start of their request, and a request the model never
+   * finishes writing is told by them alone.
+   */
   | {
       readonly requestId: RequestId;
       readonly call: number;
       readonly step: 'writing';
       readonly name: string;
+      /** What the request will work on, once the model has written that. */
       readonly target?: string;
+      /** How many lines of a file's content the model has written so far. */
       readonly lines?: number;
+      /**
+       * The last few of those lines, long ones cut, for the person to see the
+       * file being written: a client draws it as plain text. It is left out
+       * while the file is not named yet, and for a file that by its name
+       * usually holds secrets.
+       */
       readonly tail?: string;
+      /** The model wrote the request whole: from then on it waits for its turn to run. */
       readonly written?: true;
     }
+  /**
+   * While a command runs: the end of what it wrote so far, each in place of
+   * the one before, a few times a second at most. They come after the start
+   * and before the end of their request.
+   */
   | {
       readonly requestId: RequestId;
       readonly call: number;
@@ -513,6 +513,12 @@ export type ChatToolParams =
       readonly name: string;
       readonly state: ToolState;
       readonly summary?: string;
+      /**
+       * Given with the end of a tool that got something the person can read:
+       * what a command wrote, as the model is given it, or the names or lines
+       * a search found. It has many lines and is text of a program or a file:
+       * a client draws it as plain text.
+       */
       readonly output?: string;
     };
 
@@ -520,7 +526,7 @@ export type ChatToolParams =
 export const MAX_CHANGE_CHARS = 1024 * 1024;
 
 /** The most lines around a change that are shown with it, on each side. */
-export const MAX_CONTEXT_LINES = 3;
+const MAX_CONTEXT_LINES = 3;
 
 /**
  * One change to one file, as the person is shown it. `removed` and `added`
@@ -565,8 +571,8 @@ export interface ChatApprovalParams {
    * Whether the engine holds that the person must be asked, whatever they
    * chose: the change cannot be taken back, or it is to a file through
    * which a change runs by itself. A client never accepts such a change
-   * for the person, except one that is `wanted`. It may still answer that the file is not saved, or
-   * refuse it without asking.
+   * for the person, except one that is `wanted`. It may still answer that
+   * the file is not saved, or refuse it without asking.
    *
    * For every other change the client decides. Whether the person wants
    * to be asked about each change is theirs to choose, and the client
@@ -639,24 +645,6 @@ export interface ProposedCommand {
  * A command the core asks the client about, under `chat/approval` like a
  * change, and answered the same way. Sent only to a client that said at
  * `initialize` that it shows commands.
- *
- * `mustAsk` is true when `toAllow` is left out: the client never accepts
- * such a command for the person. Any other command the client accepts
- * without asking only when every part in `toAllow` is, word for word, on
- * the list of commands the person allowed for this folder. That list is
- * the person's own and the client keeps it: never in a setting of the
- * workspace, which a project they open could carry. An answer of "always"
- * adds the parts of `toAllow` to it. A command marked `ordinary` the
- * client may also accept without asking while the person has chosen that
- * work goes on unasked, whatever `mustAsk` says.
- *
- * Before it asks the person about any other command, a client whose person
- * chose that work goes on unasked answers `read`. The core then reads
- * whether the person's own messages already ask for exactly this, and asks
- * the client once more with what it found, as `wanted`. True is the only
- * other reason to accept a command, or a change marked `mustAsk`, for the
- * person, and only while their choice stands. False says that they are to be
- * asked: they did not ask for it, or want to be asked first.
  */
 export interface ChatCommandApprovalParams {
   readonly requestId: RequestId;
@@ -664,7 +652,28 @@ export interface ChatCommandApprovalParams {
   readonly approval: string;
   readonly name: string;
   readonly command: ProposedCommand;
+  /**
+   * True when `toAllow` is left out: the client never accepts such a
+   * command for the person. Any other command the client accepts without
+   * asking only when every part in `toAllow` is, word for word, on the list
+   * of commands the person allowed for this folder. That list is the
+   * person's own and the client keeps it: never in a setting of the
+   * workspace, which a project they open could carry. An answer of "always"
+   * adds the parts of `toAllow` to it. A command marked `ordinary` the
+   * client may also accept without asking while the person has chosen that
+   * work goes on unasked, whatever `mustAsk` says.
+   */
   readonly mustAsk: boolean;
+  /**
+   * What the core found in the person's own messages. Before it asks the
+   * person about a command, a client whose person chose that work goes on
+   * unasked answers `read`. The core then reads whether those
+   * messages already ask for exactly this, and asks the client once more
+   * with what it found. True is the only other reason to accept a command,
+   * or a change marked `mustAsk`, for the person, and only while their
+   * choice stands. False says that they are to be asked: they did not ask
+   * for it, or want to be asked first.
+   */
   readonly wanted?: boolean;
 }
 
@@ -899,7 +908,7 @@ export function wholeChange(value: unknown): ProposedChange | undefined {
 }
 
 /** Whether a text can name a change that waits: 32 hexadecimal digits. */
-export function isApprovalId(value: unknown): value is string {
+function isApprovalId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
@@ -1076,7 +1085,7 @@ export const MAX_REVIEW_FILES = 200;
 export const MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024;
 
 /** The most characters of a reason a side of a file is not shown. */
-export const MAX_REVIEW_WHY = 1024;
+const MAX_REVIEW_WHY = 1024;
 
 /** The most lines, and the most characters of them, one answer of `chat/turnLines` gives. */
 export const MAX_SHOWN_LINES = 2000;
@@ -1100,7 +1109,7 @@ export type ReviewNow =
   ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
 
 /** What a turn did to a file. */
-export const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
+const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
 export type FileChange = (typeof FILE_CHANGES)[number];
 
 /** How many lines a turn put into a file and took out of it. */
@@ -1262,7 +1271,7 @@ function isDuration(value: unknown): value is number {
 }
 
 /** The longest wait a client is believed to report before its request. */
-export const MAX_WAITED_MS = 600_000;
+const MAX_WAITED_MS = 600_000;
 
 /**
  * The time a client says the person waited before a request. A longer wait
@@ -1365,17 +1374,14 @@ export const CoreErrorCode = {
  * the turn is part of the conversation all the same: a tool was asked for
  * and answered before the failure, and what it did cannot be taken back by
  * forgetting it. The message of the person is then in the conversation
- * already, and sending it again would put it there twice.
+ * already, and sending it again would put it there twice. The other fields
+ * are as in the answer to a turn that ended well.
  */
 export interface TurnFailedData extends Partial<RequestTiming> {
   readonly kept?: true;
-  /** As in the answer to a turn that ended well. */
   readonly changes?: ChangedByTurn;
-  /** As in the answer to a turn that ended well. */
   readonly chatId?: string;
-  /** As in the answer to a turn that ended well. */
   readonly notSaved?: NotSavedReason;
-  /** As in the answer to a turn that ended well. */
   readonly rules?: RulesInUse;
 }
 
