@@ -601,13 +601,15 @@ export class ChatStore {
       return pending === null ? this.#submit(draft, undefined, true) : this.#add(draft);
     }
     const text = draft.trim();
+    if (chatKey === null || text === '') {
+      return false;
+    }
     // A draft from before the question was shown is no answer to it: the
     // person has not read what it asks yet. It stays until they change it.
-    if (
-      chatKey === null ||
-      text === '' ||
-      this.#writtenFor !== `${String(pending.id)}:${String(call)}`
-    ) {
+    if (this.#writtenFor !== `${String(pending.id)}:${String(call)}`) {
+      this.#set(
+        this.#told('This was written before the question. Change it to send it as your answer.'),
+      );
       return false;
     }
     this.#writtenFor = undefined;

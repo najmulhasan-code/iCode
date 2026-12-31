@@ -1309,8 +1309,10 @@ describe('a message sent while a reply is written', () => {
     });
     expect(page.store.send()).toBe(false);
     expect(page.state().draft).toBe('yes, go ahead\nno');
+    expect(page.state().notSent).toContain('written before the question');
     // Once the person changes it, they have read what is asked.
     page.store.setDraft('no');
+    expect(page.state().notSent).toBeNull();
     expect(page.store.send()).toBe(true);
     expect(page.posted.filter(({ type }) => type === 'answer')).toMatchObject([{ text: 'no' }]);
   });
