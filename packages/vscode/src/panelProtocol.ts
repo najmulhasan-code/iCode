@@ -917,6 +917,8 @@ export type PanelMessage =
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */
   | { readonly type: 'models'; readonly models: ModelsNote }
+  /** The list of models is shown in another page now, and closes in this one. */
+  | { readonly type: 'modelsClosed' }
   /**
    * The saved keys. Sent when a page opens and when they change. With
    * `open`, the person asked for the list outside the page, and it is shown.

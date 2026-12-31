@@ -2217,6 +2217,33 @@ describe('the list of models and the pages that come and go', () => {
     expect(models(second)).toEqual([]);
   });
 
+  it('is in one page at a time, also when two pages asked for it', async () => {
+    const { controller, done, models } = withModels();
+    const first = page(controller);
+    const second = page(controller);
+    controller.attach(first);
+    controller.attach(second, {});
+    await settle();
+    controller.handle(first, { type: 'models' });
+    controller.showModels(READY);
+
+    controller.handle(second, { type: 'models' });
+    expect(first.posted.at(-1)).toEqual({ type: 'modelsClosed' });
+    controller.showModels(READY);
+    // That the first one closed leaves the list of the second alone.
+    controller.handle(first, { type: 'modelsClosed' });
+    controller.showModels(READY);
+
+    // A pick that was on its way brings the list along.
+    controller.handle(first, { type: 'pickModel', id: 'model-a', stay: true });
+    expect(second.posted.at(-1)).toEqual({ type: 'modelsClosed' });
+    controller.showModels(READY);
+
+    expect(models(second)).toEqual([READY, READY]);
+    expect(models(first)).toEqual([READY, READY]);
+    expect(done).not.toContain('close');
+  });
+
   it('is closed when the page that asked for it goes away before anything was shown', async () => {
     const { controller, done } = withModels();
     const first = page(controller);
@@ -2729,13 +2756,22 @@ describe('a change to a file', () => {
       expect(port.posted).toContainEqual({ type: 'access', access: { ...A, levels: ['high'] } });
     });
 
-    it('are asked again after a reply, when the model may have refused one', async () => {
+    it('are asked again with a message, and after its reply, when the model may have refused one', async () => {
       const context = await withLevels();
-      context.port.send(1, 'hi');
-      context.sends[0]?.end('end');
+      context.controller.setAccess({ ...A, level: 'high' });
+      context.asked[0]?.(['high']);
       await settle();
 
-      expect(context.asked).toHaveLength(1);
+      // The provider cannot be asked by now, so the level is not sent.
+      context.port.send(1, 'hi');
+      expect(context.asked).toHaveLength(2);
+      context.asked[1]?.([]);
+      await settle();
+      expect(context.told().at(-1)).toEqual({ ...A, level: 'high', levels: [] });
+
+      context.sends[0]?.end('end');
+      await settle();
+      expect(context.asked).toHaveLength(3);
     });
 
     it('are picked with the model, and the list stays open only when the page says so', () => {

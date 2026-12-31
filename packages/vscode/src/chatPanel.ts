@@ -1009,8 +1009,10 @@ export class ChatPanelController {
         }
       }
     } else if (message.type === 'models') {
-      this.#modelsPage = page;
+      this.#showModelsIn(page);
       this.#actions?.models?.open();
+      // What the levels of the model in use are can be known by now.
+      this.refreshLevels();
     } else if (message.type === 'pickModel' && typeof message.id === 'string') {
       const { key, level } = message;
       // The list stays open to show the levels of the model that was picked.
@@ -1018,6 +1020,7 @@ export class ChatPanelController {
       // Only a key the page was told of is named by a page.
       const known =
         typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
+      this.#showModelsIn(page);
       if (!stay) {
         this.#models = undefined;
         this.#modelsPage = undefined;
@@ -1033,9 +1036,12 @@ export class ChatPanelController {
         this.#actions?.models?.close();
       }
     } else if (message.type === 'modelsClosed') {
-      this.#models = undefined;
-      this.#modelsPage = undefined;
-      this.#actions?.models?.close();
+      // Not from a page whose list gave way to the one of another page.
+      if (this.#modelsPage === undefined || this.#modelsPage === page) {
+        this.#models = undefined;
+        this.#modelsPage = undefined;
+        this.#actions?.models?.close();
+      }
     } else if (message.type === 'send') {
       this.#handleSend(page, message);
     } else if (message.type === 'answer') {
@@ -1134,6 +1140,14 @@ export class ChatPanelController {
     this.#modelsPage?.port.post({ type: 'models', models });
   }
 
+  /** The list of models is in one page at a time: another page that shows it closes it. */
+  #showModelsIn(page: PageState): void {
+    if (this.#modelsPage !== undefined && this.#modelsPage !== page) {
+      this.#modelsPage.port.post({ type: 'modelsClosed' });
+    }
+    this.#modelsPage = page;
+  }
+
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
     const before = this.#access;
@@ -1157,7 +1171,9 @@ export class ChatPanelController {
 
   /**
    * Asks again which levels the model in use has: when the key or the model
-   * changes, and after a reply, during which a model can refuse one. An
+   * changes, with a message, whose level hangs on what the provider says of
+   * the model by then, and after its reply, during which a model can refuse
+   * one. An
    * answer that a later question overtook is dropped, and one that does not
    * know leaves what was known.
    */
@@ -1838,6 +1854,7 @@ export class ChatPanelController {
       record.done = this.#run(id, trimmed, record, this.#elapsed()).finally(() => {
         this.refreshLevels();
       });
+      this.refreshLevels();
     }
   }
 

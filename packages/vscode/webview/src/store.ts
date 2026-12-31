@@ -471,6 +471,10 @@ export class ChatStore {
           this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }
         return;
+      case 'modelsClosed':
+        // The list is in another page now, which nothing is said back about.
+        this.#set({ models: null });
+        return;
       case 'text':
       case 'end':
       case 'error':
