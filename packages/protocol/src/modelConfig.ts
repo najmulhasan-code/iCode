@@ -17,6 +17,13 @@ export interface SetModelParams {
   readonly model?: string;
   /** Address of the API, for another host or a local server. */
   readonly baseUrl?: string;
+  /**
+   * A random text of the client that stays the same after a restart. With it
+   * the core names the account of a key in a saved chat, so that thinking
+   * goes back only to the account it came from. It is never saved in a chat,
+   * so a saved chat alone says nothing about a key.
+   */
+  readonly accountSecret?: string;
 }
 
 function isOptionalText(value: unknown): boolean {
@@ -34,7 +41,8 @@ export function isSetModelParams(value: unknown): value is SetModelParams {
     typeof params.apiKey === 'string' &&
     params.apiKey !== '' &&
     isOptionalText(params.model) &&
-    isOptionalText(params.baseUrl)
+    isOptionalText(params.baseUrl) &&
+    isOptionalText(params.accountSecret)
   );
 }
 
@@ -42,7 +50,7 @@ export function isSetModelParams(value: unknown): value is SetModelParams {
 export const LIST_MODELS_METHOD = 'model/list';
 
 /** As `SetModelParams`, without a model: the credential travels only in this message. */
-export type ListModelsParams = Omit<SetModelParams, 'model'>;
+export type ListModelsParams = Omit<SetModelParams, 'model' | 'accountSecret'>;
 
 /** The most models one answer names. */
 export const MAX_LISTED_MODELS = 500;

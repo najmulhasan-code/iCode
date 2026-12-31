@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
+import { keptSecret } from './accountSecret';
 import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
 import {
   ChatPanelController,
@@ -204,20 +205,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       .sort((one, other) => Number(other.inUse === true) - Number(one.inUse === true));
   };
   const levels = new KeptLevels(context.globalState);
+  const accountSecret = keptSecret(context.secrets);
   const session = new ChatSession({
     core,
     level: ({ baseUrl, model }) =>
       baseUrl === undefined || model === undefined ? undefined : levels.of(baseUrl, model),
     readModel: async () => {
       const now = await source();
-      return now === undefined
-        ? undefined
-        : {
-            provider: now.provider,
-            apiKey: now.apiKey,
-            baseUrl: now.baseUrl,
-            ...(now.model === undefined ? {} : { model: now.model }),
-          };
+      if (now === undefined) {
+        return undefined;
+      }
+      const secret = await accountSecret(now.provider);
+      return {
+        provider: now.provider,
+        apiKey: now.apiKey,
+        baseUrl: now.baseUrl,
+        ...(now.model === undefined ? {} : { model: now.model }),
+        ...(secret === undefined ? {} : { accountSecret: secret }),
+      };
     },
   });
   routes.chat = session;
