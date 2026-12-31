@@ -2,12 +2,12 @@ import type { MessagePart } from './model.js';
 
 // Tools in the model interface: how a model is told which tools exist, how
 // its requests for them arrive, and how results go back. Nothing here runs a
-// tool. The loop that does comes after, and so do the tools themselves.
+// tool: the loop of a turn does.
 //
-// Three things are kept apart from the start. What happened is a record
-// that is never changed. What a provider is sent is built from that record
-// for each request. What a client is shown is a third thing, and never
-// holds a block that belongs to a provider.
+// Three things are kept apart. What happened is a record that is never
+// changed. What a provider is sent is built from that record for each
+// request. What a client is shown is a third thing, and never holds a block
+// that belongs to a provider.
 
 /** A tool a model may ask for. */
 export interface ToolDefinition {

@@ -454,9 +454,9 @@ const CodeRow = memo(function CodeRow({
 });
 
 /**
- * The lines of a file, the last of them in sight: up to eleven while they are
- * written, and five once they are there. It always holds whole lines, and its
- * height changes slowly, so nothing around it jumps.
+ * The lines of a file, the last of them in sight: up to `LINES_LIVE` while
+ * they are written, and `LINES_DONE` once they are there. It always holds
+ * whole lines, and its height changes slowly, so nothing around it jumps.
  */
 function Code({
   code,

@@ -283,8 +283,8 @@ describe('taking the changes of a turn back', () => {
     changes.end();
 
     expect(states(await back(changes, 't1'))).toEqual(['left', 'restored']);
-    // Seen at more than 8 s with every test file running at once: each write
-    // here is flushed to disk.
+    // Each write here is flushed to disk, which is slow while other test
+    // files run.
   }, 20_000);
 
   it('puts a file back later that it could not put back for now', async () => {

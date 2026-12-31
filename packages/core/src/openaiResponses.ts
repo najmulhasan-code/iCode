@@ -697,7 +697,7 @@ function toInput(
     }
     // iCode's notes after results go as a developer message: a message of
     // the user there would end the turn, and with it the model's reasoning
-    // so far (seen with gpt-5.5). They come before the person's words.
+    // so far. They come before the person's words.
     if (noted !== '') {
       sent.push({ role: 'developer', content: noted });
     }

@@ -714,7 +714,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       };
       // Only a reply that ended by waiting for tools has its requests acted on.
       if (reason !== 'tool_use') {
-        // A declined reply keeps nothing, as before.
+        // A declined reply keeps nothing.
         if (reason !== 'refusal') {
           await keepAsSaid();
         }

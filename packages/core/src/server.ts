@@ -263,7 +263,7 @@ export interface ServerOptions {
   readonly openChats?: (root: string) => Promise<SavedChatsStore>;
   /**
    * The tools a model may ask for, in the order they are offered. Without
-   * any, a turn is one reply of the model, as it always was.
+   * any, a turn is one reply of the model.
    */
   readonly tools?: readonly Tool[];
   /**

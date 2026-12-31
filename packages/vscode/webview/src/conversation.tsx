@@ -711,7 +711,7 @@ function Words({
   );
 }
 
-/** The text of a reply, drawn again only when it has changed: turning Markdown into a page is the dearest part of it. */
+/** The text of a reply, drawn again only when it has changed, since turning Markdown into a page is slow. */
 const ReplyText = memo(function ReplyText({
   text,
   streaming,

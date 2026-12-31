@@ -2314,7 +2314,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect
       .element(page.getByRole('checkbox', { name: /OpenAI, work.*api\.openai\.com/ }))
       .toBeChecked();
-    // A key is typed in a box of the editor, never in this page.
+    // The list holds no field: a key is typed in the form that opens from it.
     expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
     expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });

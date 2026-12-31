@@ -44,17 +44,16 @@ const CHANGING = ['edit_file', 'create_file'];
 
 /**
  * How a task begins, so that the person sees at once where it goes. How it
- * is worked through is left to the model: told to make one change and check
- * it before the next, a model that plans well only took more steps.
+ * is worked through is left to the model.
  */
 export const SAY_FIRST =
   'When a task has several steps, say in one short sentence what you will do first, and start on it in the same reply.';
 
 /**
  * How a reply is written. The person may read only its first line, so that
- * line carries the answer. What follows is measured by what they cannot see:
- * asked for detail in general, a model tells the whole work a second time. A
- * failure is said all the same: its row folds away with the next message.
+ * line carries the answer. What follows holds what they cannot see for
+ * themselves, and does not repeat the work. A failure is said all the same:
+ * its row folds away with the next message.
  */
 export const REPLY =
   'Write as a capable colleague would in a chat. Begin with the answer itself, in one short sentence that stands on its own: what the person wanted to know, what you did and whether it worked, or what you must ask. After small work, add only what they need and cannot see: the chat shows the files you edited and the commands you ran, but not all that a command changed. Always say what failed, what is left undone and what they must decide, also when the chat shows it. Say more when the question calls for it. Claim only what you checked, and say what you did not check.';
@@ -163,9 +162,8 @@ async function openSnapshots(
 }
 
 /**
- * Folders a conversation works in: the person's own, or later a copy of
- * them. Each place keeps its own snapshots and its own record of who wrote
- * when, so that a command in one place never counts as a write in another.
+ * The folders a conversation works in, with their snapshots and the record
+ * of who wrote in them when.
  */
 export interface Place {
   readonly workspace: Workspace;

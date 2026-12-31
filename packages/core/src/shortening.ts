@@ -25,16 +25,14 @@ export const SHORTEN_STEP = 'shorten_chat';
 /**
  * When a conversation is made shorter, in two points.
  *
- * At the first it is time and not yet needed: models answer worse, and
- * every request costs more, the longer a conversation is, also far below
- * the window. So it is done where nothing is under way: when a message of
- * the person begins a turn. It lies at three quarters of the window, and at
- * 200,000 tokens where the window is larger or not known.
+ * At the first it is time and not yet needed, so it is done where nothing is
+ * under way: when a message of the person begins a turn. It lies at three
+ * quarters of the window, and at 200,000 tokens where the window is larger
+ * or not known.
  *
  * At the second it cannot wait, also in the middle of a task: only the room
- * the note itself needs is left. That is 24,000 tokens, since a thorough
- * note with the thinking before it can take more than 16,000, and a quarter
- * of a small window.
+ * the note itself needs is left. That is 24,000 tokens, or a quarter of a
+ * small window.
  */
 export const SHORTEN_AT = {
   share: 0.75,

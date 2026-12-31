@@ -345,7 +345,7 @@ export class SnapshotStore {
       '* -text -eol -filter -ident -working-tree-encoding\n',
     );
     if (process.platform !== 'win32') {
-      // A store made before this rule.
+      // A folder that was there already keeps its permissions, so they are set here.
       await chmod(realStore, 0o700);
     }
     await made.#used();

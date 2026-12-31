@@ -555,7 +555,6 @@ export type ModelsNote =
     }
   | { readonly state: 'failed'; readonly words: string };
 
-/** The bounds the core keeps for a list: how many models, and how long an id or a name. */
 /** The most models of one list. The models of several saved keys are listed together. */
 export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
