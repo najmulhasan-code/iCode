@@ -16,9 +16,7 @@ const LOW_TO_HIGH: readonly Effort[] = ['low', 'medium', 'high'];
  * gpt-6.2-sol from https://developers.openai.com/api/docs/models. All were
  * read on 2026-12-29.
  *
- * Only models whose levels these pages name are here. The guide at
- * https://developers.openai.com/api/docs/guides/reasoning names no level that
- * every reasoning model takes, so a model that is missing here gets none.
+ * Only models whose levels these pages name are here.
  * `none`, which some of them take too, turns thinking off and is no level.
  */
 const OPENAI_LEVELS: ReadonlyMap<string, readonly Effort[]> = new Map([
@@ -44,9 +42,19 @@ const OPENAI_LEVELS: ReadonlyMap<string, readonly Effort[]> = new Map([
   ['gpt-5.1', LOW_TO_HIGH],
 ]);
 
+/**
+ * What a model that is not written down is offered from this version on: the
+ * levels that every model above has. A model that takes neither refuses them,
+ * and they are no longer offered for it.
+ */
+const COMMON: readonly Effort[] = ['medium', 'high'];
+const COMMON_FROM = 5;
+
 /** The levels of a model of OpenAI. A dated copy of a model has those of the model. */
 export function openaiLevels(model: string): readonly Effort[] {
-  return OPENAI_LEVELS.get(model.replace(/-\d{4}-\d{2}-\d{2}$/, '')) ?? [];
+  const known = OPENAI_LEVELS.get(model.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
+  const [, version] = /^gpt-(\d+)/.exec(model) ?? [];
+  return known ?? (Number(version) >= COMMON_FROM ? COMMON : []);
 }
 
 /**

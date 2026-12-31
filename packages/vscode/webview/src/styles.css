@@ -333,6 +333,8 @@ body {
 
 .level-line {
   display: flex;
+  /* Only for a font so wide that the words do not fit: none of them is cut. */
+  flex-wrap: wrap;
   gap: 5px;
   padding: 1px 12px 6px 29px;
 }
