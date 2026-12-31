@@ -144,6 +144,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
           <StatusLine key={pending.id} pending={pending} />
         )}
         {state.waiting.length > 0 && <Waiting items={state.waiting} store={store} />}
+        {state.notSent !== null && <p className="waits-not">{state.notSent}</p>}
       </div>
     </div>
   );
@@ -808,33 +809,49 @@ function Waiting({ items, store }: { items: readonly SentNote[]; store: ChatStor
             </div>
             <div className="waits-foot">
               {state === 'unread' && <span>{late === true ? STAYS : 'Not read yet'}</span>}
-              {late !== true && (
-                <span className="waits-words">
-                  <button
-                    type="button"
-                    aria-label={`Edit: ${named}`}
-                    onClick={() => {
-                      store.takeBack(key, true);
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove: ${named}`}
-                    onClick={() => {
-                      store.takeBack(key, false);
-                    }}
-                  >
-                    Remove
-                  </button>
-                </span>
-              )}
+              {late !== true && <AskBack id={key} named={named} store={store} />}
             </div>
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** The words by which a message that waits is asked back. */
+function AskBack({ id, named, store }: { id: number; named: string; store: ChatStore }): ReactNode {
+  const words = useRef<HTMLSpanElement>(null);
+  // They go once the model has read the message, also from under the cursor,
+  // which would then be nowhere.
+  useLayoutEffect(() => {
+    const element = words.current;
+    return () => {
+      if (element?.contains(document.activeElement) === true) {
+        store.toComposer();
+      }
+    };
+  }, [store]);
+  return (
+    <span ref={words} className="waits-words">
+      <button
+        type="button"
+        aria-label={`Edit: ${named}`}
+        onClick={() => {
+          store.takeBack(id, true);
+        }}
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        aria-label={`Remove: ${named}`}
+        onClick={() => {
+          store.takeBack(id, false);
+        }}
+      >
+        Remove
+      </button>
+    </span>
   );
 }
 

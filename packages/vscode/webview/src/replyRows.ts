@@ -38,9 +38,11 @@ function noteOf({ state, late }: SentPart): string | undefined {
     ? 'Not needed any more'
     : state === 'taken'
       ? 'Taken back'
-      : late === true
-        ? STAYS
-        : undefined;
+      : state === 'left'
+        ? 'Not started'
+        : late === true
+          ? STAYS
+          : undefined;
 }
 
 /** The request by which a message is kept for later. The message itself shows that it is. */

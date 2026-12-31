@@ -24,16 +24,19 @@ import {
   isWaitingNote,
   type PanelMessage,
   type ReplyPart,
+  type ReturnedText,
   type RunningNote,
   type RulesLine,
   type SentNote,
   type ThinkingNote,
   type WaitingNote,
   textOf,
+  whyNotSent,
   withSent,
   withText,
   withTool,
   withoutDrafts,
+  wordsOf,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
 
@@ -82,7 +85,9 @@ export interface ChatState {
   readonly pending: Pending | null;
   /** What the person sent while a reply is written, and still waits, in the order it is shown. */
   readonly waiting: readonly SentNote[];
-  /** Grows each time the person sends such a message, so that the page goes to it. */
+  /** Why the message in the composer was not sent while a reply is written, in words. */
+  readonly notSent: string | null;
+  /** Grows each time the person sends such a message, or could not, so that the page goes to it. */
   readonly sends: number;
   /** The text in the composer. */
   readonly draft: string;
@@ -151,6 +156,7 @@ const INITIAL: ChatState = {
   entries: [],
   pending: null,
   waiting: [],
+  notSent: null,
   sends: 0,
   draft: '',
   context: null,
@@ -324,6 +330,17 @@ function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;
 }
 
+/** Whether a value from the extension is a list of messages that come back. */
+function isReturned(value: unknown): value is readonly ReturnedText[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item: unknown) => {
+      const { key, text } = (item ?? {}) as Record<string, unknown>;
+      return isCount(key) && typeof text === 'string';
+    })
+  );
+}
+
 function filterItems(items: readonly ChatListItem[], query: string): readonly ChatListItem[] {
   const wanted = query.trim().toLowerCase();
   return items.filter((item) => item.title.toLowerCase().includes(wanted));
@@ -342,6 +359,8 @@ function filterItems(items: readonly ChatListItem[], query: string): readonly Ch
  */
 export class ChatStore {
   #state: ChatState = INITIAL;
+  /** The messages that came back into the draft, at its start, in the order they were written. */
+  #cameBack: readonly ReturnedText[] = [];
   /** The question the draft was written under, as its reply and tool request. */
   #writtenFor: string | undefined;
   readonly #post: (message: PageMessage) => void;
@@ -371,7 +390,12 @@ export class ChatStore {
   };
 
   #set(change: Partial<ChatState>): void {
-    this.#state = { ...this.#state, ...change };
+    // Why a message was not sent goes with that message, and with the reply it was for.
+    const over = change.draft === '' || change.pending === null;
+    this.#state = { ...this.#state, ...(over ? { notSent: null } : {}), ...change };
+    if (change.draft === '') {
+      this.#cameBack = [];
+    }
     for (const listener of this.#listeners) {
       listener();
     }
@@ -432,6 +456,7 @@ export class ChatStore {
       case 'unanswered':
         // The command no longer waited: what was written is not lost.
         if (typeof data.text === 'string') {
+          this.#writtenFor = undefined;
           this.#set({
             draft: joinDraft(data.text, this.#state.draft),
             focusComposer: this.#state.focusComposer + 1,
@@ -447,8 +472,12 @@ export class ChatStore {
             pending !== null && read?.id === pending.id && Array.isArray(read.parts)
               ? read.parts.filter(isSentPart).reduce(withSent, pending.parts)
               : undefined;
+          const before = this.#state.waiting.length;
+          const waiting = this.#waitingOf(data.waiting);
           this.#set({
-            waiting: this.#waitingOf(data.waiting),
+            waiting,
+            // There may be room again.
+            ...(waiting.length < before ? { notSent: null } : {}),
             ...(pending === null || parts === undefined ? {} : { pending: { ...pending, parts } }),
           });
         }
@@ -460,7 +489,11 @@ export class ChatStore {
         return;
       case 'back':
         // Of another chat, the extension keeps it until that chat is shown.
-        if (data.chat === this.#state.chatKey && isWaitingNote(data.waiting)) {
+        if (
+          data.chat === this.#state.chatKey &&
+          isWaitingNote(data.waiting) &&
+          isReturned(data.items)
+        ) {
           this.#takeIn(data);
         }
         return;
@@ -544,7 +577,7 @@ export class ChatStore {
     const call = pending === null ? undefined : askedAbout(pending.parts);
     this.#writtenFor =
       pending === null || call === undefined ? undefined : `${String(pending.id)}:${String(call)}`;
-    this.#set({ draft: text });
+    this.#set({ draft: text, notSent: null });
     this.#reportDraft();
   }
 
@@ -592,6 +625,11 @@ export class ChatStore {
   takeBack(key: number, edit: boolean): void {
     this.#post({ type: 'takeBack', chat: this.#state.chatKey, key, edit });
     // What was pressed can go away, and the cursor is wanted in the text.
+    this.#set({ focusComposer: this.#state.focusComposer + 1 });
+  }
+
+  /** The page took away what had the cursor: it goes to the message box. */
+  toComposer(): void {
     this.#set({ focusComposer: this.#state.focusComposer + 1 });
   }
 
@@ -897,6 +935,11 @@ export class ChatStore {
     if (chatKey === null || trimmed === '') {
       return false;
     }
+    const why = whyNotSent(trimmed, this.#state.waiting);
+    if (why !== undefined) {
+      this.#set(this.#told(why));
+      return false;
+    }
     const id = this.#nextId;
     this.#nextId += 1;
     const note: SentNote = { key: id, text: trimmed, state: 'unread' };
@@ -919,6 +962,11 @@ export class ChatStore {
   /** The extension began a reply with a message that had waited. */
   #began(data: Extract<PanelMessage, { type: 'began' }>): void {
     const { pending } = this.#state;
+    if (pending?.id === data.id) {
+      // The page has shown it since it sent it.
+      this.#set({ waiting: this.#waitingOf(data.waiting) });
+      return;
+    }
     if (pending?.token !== undefined) {
       this.#withdrawPending();
     } else if (pending !== null) {
@@ -927,6 +975,7 @@ export class ChatStore {
     }
     this.#set({
       waiting: this.#waitingOf(data.waiting),
+      notSent: null,
       pending: {
         id: data.id,
         text: data.text,
@@ -939,21 +988,48 @@ export class ChatStore {
     });
   }
 
-  /** Text the person had sent comes back into the composer, before what is there. */
-  #takeIn(data: Extract<PanelMessage, { type: 'back' }>): void {
-    this.#returned.push(data.id);
-    const { why } = data;
+  /** Messages the person had sent come back into the composer. */
+  #takeIn({ id, items, waiting, why, asked }: Extract<PanelMessage, { type: 'back' }>): void {
+    this.#returned.push(id);
+    // Whatever was asked since, they were not written as its answer.
+    this.#writtenFor = undefined;
     this.#set({
-      waiting: this.#waitingOf(data.waiting),
-      draft: joinDraft(data.text, this.#state.draft),
-      ...(why === undefined
-        ? {}
-        : { entries: [...this.#state.entries, { kind: 'error' as const, text: why }] }),
-      ...(why === undefined && data.asked !== true
+      waiting: this.#waitingOf(waiting),
+      notSent: null,
+      draft: this.#withReturned(items),
+      ...(why === undefined ? {} : this.#told(why)),
+      ...(why === undefined && asked !== true
         ? {}
         : { focusComposer: this.#state.focusComposer + 1 }),
     });
     this.#reportDraft();
+  }
+
+  /** Why a message was not sent, at the end of the chat: below the reply while one is written. */
+  #told(why: string): Partial<ChatState> {
+    return this.#state.pending === null
+      ? { entries: [...this.#state.entries, { kind: 'error', text: why }] }
+      : { notSent: why, sends: this.#state.sends + 1 };
+  }
+
+  /**
+   * The draft with messages that come back into it. They stand before what
+   * is typed, and in the order they were written, also with those that came
+   * back before. Where the person changed one of those already, a later
+   * message goes after all of it.
+   */
+  #withReturned(items: readonly ReturnedText[]): string {
+    const { draft } = this.#state;
+    const before = this.#cameBack;
+    const head = wordsOf(before);
+    this.#cameBack = [...before, ...items].toSorted((one, other) => one.key - other.key);
+    if (before.length > 0 && (draft === head || draft.startsWith(`${head}\n`))) {
+      return joinDraft(wordsOf(this.#cameBack), draft.slice(head.length + 1));
+    }
+    const last = Math.max(...before.map(({ key }) => key));
+    return before.length > 0 && items.every(({ key }) => key > last)
+      ? wordsOf([{ text: draft }, ...items])
+      : joinDraft(wordsOf(items), draft);
   }
 
   /** A step of the model's thinking. Each block starts once and ends once; the rest is ignored. */
@@ -1000,6 +1076,20 @@ export class ChatStore {
   #answer(data: Extract<PanelMessage, { type: 'text' | 'end' | 'error' }>): void {
     const { pending } = this.#state;
     if (pending?.id !== data.id) {
+      // Sent as another reply began here, and refused after that one had ended.
+      const own = this.#own.filter(({ key }) => key === data.id);
+      if (data.type === 'error' && data.withdraw === true && own.length > 0) {
+        this.#own = this.#own.filter(({ key }) => key !== data.id);
+        this.#returned.push(data.id);
+        this.#writtenFor = undefined;
+        this.#set({
+          waiting: this.#state.waiting.filter(({ key }) => key !== data.id),
+          draft: this.#withReturned(own),
+          ...this.#told(data.message),
+          focusComposer: this.#state.focusComposer + 1,
+        });
+        this.#reportDraft();
+      }
       return;
     }
     if (data.type === 'text') {
@@ -1118,6 +1208,8 @@ export class ChatStore {
     this.#returned = [];
     // What was sent there just before has reached the extension by now, which keeps it with that chat.
     this.#own = [];
+    this.#cameBack = [];
+    this.#writtenFor = undefined;
     const waiting = isWaitingNote(data.waiting) ? data.waiting : { items: [], taken: 0 };
     // The page's next message takes a number of its own.
     this.#nextId = Math.max(this.#nextId, waiting.taken + 1);

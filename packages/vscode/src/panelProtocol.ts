@@ -584,14 +584,15 @@ export function isModelsNote(value: unknown): value is ModelsNote {
  * A message the person sent while the reply was written, where the model
  * read it. One the model keeps for later is `next`, and is shown with what
  * waits, not here. It is `dropped` once the model says that it is not
- * needed any more, and `taken` once it went back to the person.
+ * needed any more, and `taken` once it went back to the person. In a chat
+ * that was opened again it is `left` when it was kept and never began.
  */
 export interface SentPart {
   readonly kind: 'sent';
   /** The number it is known by in its chat. */
   readonly key: number;
   readonly text: string;
-  readonly state?: 'next' | 'dropped' | 'taken';
+  readonly state?: 'next' | 'dropped' | 'taken' | 'left';
   /** The person asked for it back when the model had read it already. */
   readonly late?: true;
 }
@@ -628,6 +629,52 @@ export interface WaitingNote {
  */
 export const OWN_NUMBERS = 2 ** 40;
 
+/** Whether a value is a number a page gives its messages. */
+export function isPageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value < OWN_NUMBERS;
+}
+
+/**
+ * The most characters of one message. As text on the line to the engine it
+ * can grow to six times that, which still fits into one line there.
+ */
+export const MAX_MESSAGE_CHARS = 2_000_000;
+
+/** The most messages that wait in one chat. */
+export const MAX_WAITING = 20;
+
+/**
+ * Why a message cannot be sent, in words, when it cannot: it is too long, or
+ * too much waits already. What waits can become one message, so all of it
+ * together is no longer than one may be.
+ */
+export function whyNotSent(
+  text: string,
+  waiting: readonly { readonly text: string }[],
+): string | undefined {
+  if (text.length > MAX_MESSAGE_CHARS) {
+    return 'This message is too long to send. Make it shorter.';
+  }
+  if (waiting.length >= MAX_WAITING) {
+    return `${String(MAX_WAITING)} messages wait already. Send this one when some of them are read.`;
+  }
+  const together = wordsOf([...waiting, { text }]).length;
+  return waiting.length > 0 && together > MAX_MESSAGE_CHARS
+    ? 'The messages that wait are too long together with this one. Send it when they are read.'
+    : undefined;
+}
+
+/** The words of several messages as one text. */
+export function wordsOf(items: readonly { readonly text: string }[]): string {
+  return items.map(({ text }) => text).join('\n\n');
+}
+
+/** The text of a message that goes back to the person, by the number of that message. */
+export interface ReturnedText {
+  readonly key: number;
+  readonly text: string;
+}
+
 /** Whether a value from the extension is a list of the messages that wait. */
 export function isWaitingNote(value: unknown): value is WaitingNote {
   const { items, taken } = (value ?? {}) as Record<string, unknown>;
@@ -653,7 +700,7 @@ export function isSentPart(value: unknown): value is SentPart {
     kind === 'sent' &&
     isAmount(key) &&
     typeof text === 'string' &&
-    [undefined, 'next', 'dropped', 'taken'].includes(state as undefined) &&
+    [undefined, 'next', 'dropped', 'taken', 'left'].includes(state as undefined) &&
     (late === undefined || late === true)
   );
 }
@@ -1039,14 +1086,15 @@ export type PanelMessage =
       readonly waiting: WaitingNote;
     }
   /**
-   * Text the person had sent goes back into the composer of chat `chat`,
-   * before what is there. The page reports `id` once it holds the text.
+   * Messages the person had sent, in the order they were written, go back
+   * into the composer of chat `chat`, before what is there. The page reports
+   * `id` once it holds their text.
    */
   | {
       readonly type: 'back';
       readonly chat: number;
       readonly id: number;
-      readonly text: string;
+      readonly items: readonly ReturnedText[];
       readonly waiting: WaitingNote;
       /** The person asked for it, to change it: the cursor goes with it. */
       readonly asked?: true;

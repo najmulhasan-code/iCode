@@ -187,6 +187,7 @@ describe('a message the person sent meanwhile', () => {
         sent(3, 'and the README', { state: 'dropped' }),
         sent(4, 'and the docs', { state: 'taken' }),
         sent(5, 'faster', { late: true }),
+        sent(6, 'and the site', { state: 'left' }),
       ],
       true,
     );
@@ -197,6 +198,7 @@ describe('a message the person sent meanwhile', () => {
       ['sent 3', 'and the README', 'Not needed any more'],
       ['sent 4', 'and the docs', 'Taken back'],
       ['sent 5', 'faster', STAYS],
+      ['sent 6', 'and the site', 'Not started'],
     ]);
   });
 

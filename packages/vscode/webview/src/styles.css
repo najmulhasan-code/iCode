@@ -967,6 +967,15 @@ body {
   }
 }
 
+/* Why one more was not sent. It is still in the message box. */
+.waits-not {
+  padding: 10px 6px 0 26px;
+  color: var(--talk-ink-2);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+}
+
 /* ------------------------------------------------------------- the status */
 
 .status {

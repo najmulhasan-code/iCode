@@ -236,23 +236,31 @@ function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): Re
   );
 }
 
-/** Where the message the person sent last while a reply is written stands, for a screen reader. */
-function waitingWords({ waiting, pending }: ChatState): string {
+/**
+ * Where the messages the person sent while a reply is written stand, for a
+ * screen reader. They are counted, so that each one more, and each one that
+ * was read, changes the words and is said.
+ */
+function waitingWords({ waiting, pending, notSent }: ChatState): string {
   const last = waiting.reduce<SentNote | undefined>(
     (latest, note) => (latest === undefined || note.key > latest.key ? note : latest),
     undefined,
   );
-  const stays =
-    last === undefined
-      ? pending?.parts.findLast((part) => part.kind === 'sent')?.late === true
-      : last.late === true;
-  return stays
-    ? STAYS
-    : last === undefined
-      ? ''
-      : last.state === 'next'
-        ? 'Your message is next'
-        : 'Your message is not read yet';
+  const sent = pending?.parts.filter((part) => part.kind === 'sent') ?? [];
+  if (notSent !== null) {
+    return notSent;
+  }
+  if ((last ?? sent.at(-1))?.late === true) {
+    return STAYS;
+  }
+  const count = (many: number, one: string, more: string): readonly string[] =>
+    many === 0 ? [] : [many === 1 ? `Your message ${one}` : `${String(many)} messages ${more}`];
+  const next = waiting.filter(({ state }) => state === 'next').length;
+  return [
+    ...count(sent.filter(({ state }) => state === undefined).length, 'was read', 'were read'),
+    ...count(next, 'is next', 'are next'),
+    ...count(waiting.length - next, 'is not read yet', 'are not read yet'),
+  ].join('. ');
 }
 
 /** What the status line says while a request waits for the person, if one does. */

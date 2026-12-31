@@ -35,8 +35,12 @@ import {
   type ChangeMode,
   type Effort,
   type EffortChoices,
+  MAX_MESSAGE_CHARS,
+  MAX_WAITING,
+  OWN_NUMBERS,
   type ToolStep,
   withText,
+  wordsOf,
 } from './panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
@@ -312,7 +316,8 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
         waits.push(message);
         if (message.type === 'back' && options.deaf !== true) {
           state.returned.push(message.id);
-          port.type(state.draft === '' ? message.text : `${message.text}\n${state.draft}`);
+          const words = wordsOf(message.items);
+          port.type(state.draft === '' ? words : `${words}\n${state.draft}`);
         }
         return;
       }
@@ -4069,6 +4074,146 @@ describe('a message sent while a reply is written', () => {
     expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'use a coupon in its place']);
   });
 
+  it('is held by a second Stop too, and what comes after that one begins the next reply', async () => {
+    const { controller, port, sends } = await working();
+    const stop = () => {
+      controller.handle(port, { type: 'cancel', chat: port.key });
+    };
+    stop();
+    port.add(2, 'push it');
+    stop();
+    port.add(3, 'show me the changes');
+    await settle();
+    sends[0]?.end('cancelled');
+    await settle();
+    expect(port.draft).toBe('push it');
+    expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'show me the changes']);
+  });
+
+  it('begins nothing in a chat that is deleted, and is unsent text there when that fails', async () => {
+    for (const fails of [false, true]) {
+      const { backend, controller, port, sends, saved } = await working();
+      if (fails) {
+        backend.deleteSaved = () => Promise.reject(new ChatError('It is in use.'));
+      }
+      saved.chatOf.set('c1', 'saved-1');
+      sends[0]?.saved('saved-1');
+      controller.handle(port, { type: 'cancel', chat: port.key });
+      port.add(2, 'push it');
+      const key = port.key ?? 0;
+      await controller.newChat();
+      const gone = controller.deleteChat(key).catch(() => 'failed');
+      await settle();
+      sends[0]?.end('cancelled');
+      expect(await gone).toBe(fails ? 'failed' : true);
+      await settle();
+      expect(sends).toHaveLength(1);
+      if (fails) {
+        await controller.open(key);
+        expect(port.draft).toBe('push it');
+      }
+    }
+  });
+
+  it.each(['limit', 'max_tokens', 'refusal'] as const)(
+    'that was to follow a reply cut short by %s goes back, and what was not read goes on',
+    async (reason) => {
+      const { port, sends } = await working();
+      port.add(2, 'then push it');
+      await settle();
+      sends[0]?.added(1, 'read');
+      sends[0]?.added(1, 'next');
+      port.add(3, 'not for students');
+      sends[0]?.end(reason);
+      await settle();
+      expect(port.draft).toBe('then push it');
+      expect(sends.map(({ text }) => text)).toEqual(['add a discount', 'not for students']);
+      sends[1]?.end('end');
+      await settle();
+      expect(sends).toHaveLength(2);
+    },
+  );
+
+  it('comes back in the order it was written when a page that took it did not say so', async () => {
+    const { controller, port, sends } = await working();
+    controller.detach(port);
+    const deaf = page(controller, { deaf: true });
+    controller.attach(deaf);
+    await settle();
+    deaf.add(2, 'not for students');
+    deaf.add(3, 'and round it down');
+    deaf.takeBack(3, true);
+    await settle();
+    deaf.takeBack(2, true);
+    await settle();
+    controller.detach(deaf);
+    const last = page(controller);
+    controller.attach(last);
+    await settle();
+    expect(last.draft).toBe('not for students\n\nand round it down');
+    sends[0]?.end('end');
+  });
+
+  it('is told to the page as the reply that begins, when another began and ended just before', async () => {
+    const { port, sends } = await working();
+    port.add(2, 'not for students');
+    sends[0]?.end('end');
+    await settle();
+    sends[1]?.fail('The provider could not be reached.');
+    await settle();
+    const told = port.waits.length;
+    // It left the page before that one was heard of.
+    port.send(3, 'and the docs');
+    expect(port.waits.slice(told)).toMatchObject([
+      { type: 'began', id: 3, text: 'and the docs', waiting: { items: [], taken: 3 } },
+    ]);
+    sends[2]?.end('end');
+    await settle();
+    // From then on the page and the panel agree again.
+    port.send(4, 'thanks');
+    expect(port.waits).toHaveLength(told + 1);
+  });
+
+  it('counts only with a whole number that a page gives', async () => {
+    const { controller, port, sends, adds } = await working();
+    for (const id of [Number.NaN, 0, -1, 1.5, OWN_NUMBERS, Number.POSITIVE_INFINITY, '2']) {
+      controller.handle(port, { type: 'send', chat: port.key, id, text: 'push it', adds: true });
+    }
+    await settle();
+    expect(adds).toEqual([]);
+    sends[0]?.end('end');
+    await settle();
+    port.send(Number.NaN, 'push it');
+    expect(sends).toHaveLength(1);
+  });
+
+  it('goes back with the reason when too many wait, or when it is too long', async () => {
+    const { port, sends, adds } = await working();
+    for (let at = 0; at < MAX_WAITING; at += 1) {
+      port.add(at + 2, `note ${String(at)}`);
+    }
+    port.add(90, 'one more');
+    await settle();
+    expect(adds).toHaveLength(MAX_WAITING);
+    expect(port.draft).toBe('one more');
+    expect(port.waits.at(-1)).toMatchObject({
+      type: 'back',
+      why: expect.stringContaining('wait already') as unknown,
+    });
+    sends[0]?.end('end');
+    await settle();
+    sends[1]?.end('end');
+    await settle();
+    // The same limit holds for a message that begins a reply.
+    port.send(91, 'x'.repeat(MAX_MESSAGE_CHARS + 1));
+    expect(port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      withdraw: true,
+      message: expect.stringContaining('too long') as unknown,
+    });
+    expect(sends).toHaveLength(2);
+  });
+
   it('goes back when the reply ended by itself as the person stopped it', async () => {
     const { controller, port, sends } = await working();
     port.add(2, 'not for students');
@@ -4135,7 +4280,7 @@ describe('a message sent while a reply is written', () => {
     expect(sends).toHaveLength(1);
     expect(port.waits.at(-1)).toMatchObject({
       type: 'back',
-      text: 'and the tests',
+      items: [{ key: 2, text: 'and the tests' }],
       why: expect.stringContaining('being switched') as unknown,
     });
   });

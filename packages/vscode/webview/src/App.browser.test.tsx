@@ -1038,7 +1038,7 @@ describe('a message sent while a reply is written', () => {
       type: 'back',
       chat: 1,
       id: 7,
-      text: 'round it down',
+      items: [{ key: 3, text: 'round it down' }],
       asked: true,
       waiting: { items: [{ key: 2, text: 'then the README', state: 'next' }], taken: 99 },
     });
@@ -1054,6 +1054,41 @@ describe('a message sent while a reply is written', () => {
     expect(page.getByRole('button', { name: 'Edit: not for students' }).elements()).toEqual([]);
     const said = [...document.querySelectorAll('[aria-live]')].map((one) => one.textContent);
     expect(said).toContain(STAYS);
+  });
+
+  it('leaves the cursor in the message box when it is read under the words that have it', async () => {
+    const { tell, box } = await working([{ key: 2, text: 'not for students', state: 'unread' }]);
+    await focus(page.getByRole('button', { name: 'Remove: not for students' }));
+    tell([], { kind: 'sent', key: 2, text: 'not for students' });
+    await expect.element(box).toHaveFocus();
+  });
+
+  it('is counted for a screen reader, with those that were read', async () => {
+    const one = { key: 2, text: 'not for students', state: 'unread' as const };
+    const two = { key: 3, text: 'round it down', state: 'unread' as const };
+    const { tell } = await working([one]);
+    const said = () => [...document.querySelectorAll('[aria-live]')].map((at) => at.textContent);
+    await expect.poll(said).toContain('Your message is not read yet');
+    tell([one, two]);
+    await expect.poll(said).toContain('2 messages are not read yet');
+    tell([two], { kind: 'sent', key: 2, text: 'not for students' });
+    await expect.poll(said).toContain('Your message was read. Your message is not read yet');
+    tell([], { kind: 'sent', key: 3, text: 'round it down' });
+    await expect.poll(said).toContain('2 messages were read');
+  });
+
+  it('says why one more is not sent, and keeps it in the message box', async () => {
+    const { box } = await working(
+      Array.from({ length: 20 }, (_, at) => ({
+        key: at + 2,
+        text: `note ${String(at)}`,
+        state: 'unread' as const,
+      })),
+    );
+    await box.fill('one more');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText(/20 messages wait already/).last()).toBeVisible();
+    await expect.element(box).toHaveValue('one more');
   });
 
   it('fits a panel 280 pixels wide, however long a word of it is', async () => {

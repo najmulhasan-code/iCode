@@ -2,6 +2,33 @@ import { describe, expect, it } from 'vitest';
 import { chatEntriesOf } from './savedChats';
 
 describe('a saved chat as the panel draws it', () => {
+  it('shows a message kept for later once, and says what became of one that never began', () => {
+    const [reply] = chatEntriesOf([
+      {
+        kind: 'reply',
+        parts: [
+          { kind: 'tool', call: 0, name: 'do_next', state: 'succeeded' },
+          { kind: 'sent', text: 'read' },
+          { kind: 'sent', text: 'began', state: 'started' },
+          { kind: 'sent', text: 'waits', state: 'next' },
+          { kind: 'sent', text: 'dropped', state: 'dropped' },
+          { kind: 'sent', text: 'taken', state: 'taken' },
+        ],
+      },
+    ]);
+    const parts = reply?.kind === 'reply' ? (reply.parts ?? []) : [];
+    // One that is `next` in a reply is shown where it began, and not here.
+    expect(
+      parts.flatMap((part) => (part.kind === 'sent' ? [[part.text, part.state]] : [])),
+    ).toEqual([
+      ['read', undefined],
+      ['began', 'next'],
+      ['waits', 'left'],
+      ['dropped', 'dropped'],
+      ['taken', 'taken'],
+    ]);
+  });
+
   it('keeps the order of text, tools and messages, and words each notice', () => {
     expect(
       chatEntriesOf([
