@@ -1,5 +1,6 @@
-import { MAX_LISTED_MODELS } from '@icode/protocol';
+import { type ListModelsParams, MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
+import { RefusedLevels } from './effort.js';
 import { ModelListError, listModels } from './modelList.js';
 
 interface Answer {
@@ -73,20 +74,62 @@ describe('where a listed model stands', () => {
       { fetch: fake },
     );
 
+    // Not written down, with a name of a model that reasons: the levels that every known one has.
+    const NEWER = ['medium', 'high'];
     expect(listed.models).toEqual([
-      { id: 'gpt-9.1-astra', name: 'GPT-9.1 Astra' },
-      { id: 'gpt-9.1-astra-2026-01-02', shelf: 'older' },
-      { id: 'gpt-8', name: 'GPT-8', shelf: 'older', retires: '2027-01-14' },
+      { id: 'gpt-9.1-astra', name: 'GPT-9.1 Astra', levels: NEWER },
+      { id: 'gpt-9.1-astra-2026-01-02', shelf: 'older', levels: NEWER },
+      { id: 'gpt-8', name: 'GPT-8', shelf: 'older', retires: '2027-01-14', levels: NEWER },
       { id: 'gpt-image-3', shelf: 'other' },
       { id: 'gpt-live-1.1', shelf: 'other' },
       { id: 'text-embedding-3-small', shelf: 'other' },
       // A dated model with no lasting name beside it is the one to choose.
-      { id: 'o9-2026-01-02' },
+      { id: 'o9-2026-01-02', levels: NEWER },
       { id: 'chat-latest' },
       // What a person named a model they tuned says nothing of what it is for.
       { id: 'ft:gpt-9.1-astra:acme:support-live-v2:Abc123' },
-      { id: 'gpt-7', name: 'GPT-7' },
+      { id: 'gpt-7', name: 'GPT-7', levels: NEWER },
     ]);
+  });
+
+  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and High elsewhere', async () => {
+    const levels = async (params: ListModelsParams, data: object[]) => {
+      const { fake } = network(() => ({ body: { data } }));
+      const refusedLevels = new RefusedLevels();
+      refusedLevels.add('https://models.example', 'model-a', ['low']);
+      const listed = await listModels(params, { fetch: fake, refusedLevels });
+      return listed.models.map((model) => model.levels);
+    };
+    const effort = {
+      supported: true,
+      low: { supported: true },
+      high: { supported: true },
+      xhigh: null,
+    };
+    // A level the model refused before is not listed.
+    expect(
+      await levels(ANTHROPIC, [
+        { id: 'model-a', capabilities: { effort } },
+        { id: 'model-b', capabilities: { effort } },
+        { id: 'model-c', capabilities: null },
+      ]),
+    ).toEqual([['high'], ['low', 'high'], undefined]);
+    expect(
+      await levels({ provider: 'openai-compatible', apiKey: 'k-3' }, [
+        made('gpt-5.5'),
+        made('gpt-5.5-2026-04-23'),
+        made('gpt-4.1'),
+        made('gpt-99'),
+        made('o4-mini'),
+      ]),
+    ).toEqual([
+      ['low', 'medium', 'high', 'xhigh'],
+      ['low', 'medium', 'high', 'xhigh'],
+      undefined,
+      ['medium', 'high'],
+      ['medium', 'high'],
+    ]);
+    expect(await levels(COMPATIBLE, [made('gpt-5.5')])).toEqual([['high']]);
   });
 
   it('goes by the naming of OpenAI for its own address only', async () => {
@@ -96,7 +139,7 @@ describe('where a listed model stands', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed.models).toEqual([{ id: 'gpt-9-astra' }, { id: 'acme/live-coder' }]);
+    expect(listed.models).toMatchObject([{ id: 'gpt-9-astra' }, { id: 'acme/live-coder' }]);
   });
 
   it('puts apart what Anthropic says it retires, with the day', async () => {
@@ -229,7 +272,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'new' }, { id: 'old' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['new', 'old']);
     expect(asked).toEqual([{ url: 'https://models.example/v1/models', key: 'Bearer k-2' }]);
   });
 
@@ -280,7 +323,7 @@ describe('the models a key can use', () => {
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
     expect(listed.models).toHaveLength(MAX_LISTED_MODELS);
-    expect(listed.models[0]).toEqual({ id: `m${String(MAX_LISTED_MODELS + 4)}` });
+    expect(listed.models[0]?.id).toBe(`m${String(MAX_LISTED_MODELS + 4)}`);
     expect(listed.more).toBe(true);
   });
 
@@ -308,7 +351,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'good' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['good']);
   });
 
   it.each([[ANTHROPIC], [COMPATIBLE]])(
@@ -332,7 +375,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'real' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['real']);
   });
 
   it('have a name on one line without hidden characters, or none', async () => {

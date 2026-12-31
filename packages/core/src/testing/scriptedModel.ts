@@ -49,6 +49,7 @@ export interface ScriptedAsk {
   readonly tools: readonly ToolDefinition[];
   readonly system?: string;
   readonly effort?: Effort;
+  readonly effortIsOwn?: true;
   readonly reply?: string;
 }
 
@@ -73,6 +74,7 @@ export function createScriptedModel(
           tools,
           ...(request.system === undefined ? {} : { system: request.system }),
           ...(request.effort === undefined ? {} : { effort: request.effort }),
+          ...(request.effortIsOwn === undefined ? {} : { effortIsOwn: request.effortIsOwn }),
           ...(request.reply === undefined ? {} : { reply: request.reply }),
         }),
       );

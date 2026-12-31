@@ -7,6 +7,7 @@ import { createOpenAICompatibleModel } from './openai.js';
 import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { serve } from './server.js';
 import { listModels } from './modelList.js';
+import { RefusedLevels } from './effort.js';
 import { ChatStore } from './chatStore.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
@@ -28,6 +29,9 @@ function writeLog(text: string): void {
 `);
 }
 
+/** Shared by every model and the list of models, for as long as the core runs. */
+const refusedLevels = new RefusedLevels();
+
 /** Builds the adapter for the provider the client chose. */
 function createModel(params: SetModelParams): Model {
   if (params.model === undefined) {
@@ -38,6 +42,7 @@ function createModel(params: SetModelParams): Model {
     model: params.model,
     ...(params.baseUrl === undefined ? {} : { baseURL: params.baseUrl }),
     log: writeLog,
+    refusedLevels,
   };
   if (params.provider === 'anthropic') {
     return createAnthropicModel(shared);
@@ -67,7 +72,7 @@ async function main(): Promise<void> {
     input: process.stdin as AsyncIterable<string>,
     write: writeToStdout,
     createModel,
-    listModels: (params, signal) => listModels(params, { signal }),
+    listModels: (params, signal) => listModels(params, { signal, refusedLevels }),
     openChats: (root) => ChatStore.open({ root }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },

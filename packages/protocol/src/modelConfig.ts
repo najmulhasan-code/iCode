@@ -50,6 +50,33 @@ export const MAX_LISTED_MODELS = 500;
 /** The most characters an id or a name of a listed model has. */
 export const MAX_MODEL_TEXT = 200;
 
+/**
+ * How much a model can be asked to think, the least first. Each model has
+ * some of these levels or none. With none chosen nothing is sent, and the
+ * provider's own default holds.
+ */
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+export function isEffortLevel(value: unknown): value is EffortLevel {
+  return (EFFORT_LEVELS as readonly unknown[]).includes(value);
+}
+
+/** Whether a value is the levels of a model: known ones, each once and in their order. */
+export function isEffortLevels(value: unknown): value is readonly EffortLevel[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= EFFORT_LEVELS.length &&
+    value.every(
+      (level: unknown, place) =>
+        isEffortLevel(level) &&
+        (place === 0 ||
+          EFFORT_LEVELS.indexOf(level) > EFFORT_LEVELS.indexOf(value[place - 1] as EffortLevel)),
+    )
+  );
+}
+
 export interface ListedModel {
   /** The id to give with `model/set`. */
   readonly id: string;
@@ -64,6 +91,8 @@ export interface ListedModel {
   readonly shelf?: ModelShelf;
   /** The day the provider takes the model away, when it says: year, month, day. */
   readonly retires?: string;
+  /** The levels a person can choose for the model. Left out when it has none. */
+  readonly levels?: readonly EffortLevel[];
 }
 
 export type ModelShelf = 'older' | 'other';
@@ -103,35 +132,30 @@ export function isListModelsResult(value: unknown): value is ListModelsResult {
           text((one as { name?: unknown }).name)) &&
         [undefined, 'older', 'other'].includes((one as { shelf?: unknown }).shelf as undefined) &&
         ((one as { retires?: unknown }).retires === undefined ||
-          isModelDay((one as { retires?: unknown }).retires)),
+          isModelDay((one as { retires?: unknown }).retires)) &&
+        ((one as { levels?: unknown }).levels === undefined ||
+          isEffortLevels((one as { levels?: unknown }).levels)),
     ) &&
     (result.more === undefined || result.more === true)
   );
 }
 
 /**
- * Request: the effort choices of the model in use. It changes nothing, and
- * its answer is about the model set when it was asked. Asked again after a
- * reply, since a model can refuse High during one.
+ * Request: the levels of the model in use. It changes nothing, and its
+ * answer is about the model set when it was asked. Asked again after a
+ * reply, since a model can refuse a level during one.
  */
-export const EFFORT_CHOICES_METHOD = 'model/effort';
+export const EFFORT_LEVELS_METHOD = 'model/effort';
 
-/**
- * None; Medium and High; or the model's own default and High. A client
- * shows the choice only when there is one.
- */
-export const EFFORT_CHOICES = ['none', 'medium-high', 'default-high'] as const;
-
-export type EffortChoices = (typeof EFFORT_CHOICES)[number];
-
-export interface EffortChoicesResult {
-  readonly choices: EffortChoices;
+export interface EffortLevelsResult {
+  /** Left out when the provider could not be asked just now. */
+  readonly levels?: readonly EffortLevel[];
 }
 
-export function isEffortChoicesResult(value: unknown): value is EffortChoicesResult {
+export function isEffortLevelsResult(value: unknown): value is EffortLevelsResult {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
-  const { choices } = value as Record<string, unknown>;
-  return typeof choices === 'string' && (EFFORT_CHOICES as readonly string[]).includes(choices);
+  const { levels } = value as Record<string, unknown>;
+  return levels === undefined || isEffortLevels(levels);
 }

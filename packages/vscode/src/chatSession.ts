@@ -53,9 +53,9 @@ import {
   isChatApprovalParams,
   isChatCommandApprovalParams,
   SET_MODEL_METHOD,
-  EFFORT_CHOICES_METHOD,
-  type EffortChoices,
-  isEffortChoicesResult,
+  EFFORT_LEVELS_METHOD,
+  type EffortLevel,
+  isEffortLevelsResult,
   type SetModelParams,
   type StopReason,
   isChatThinkingParams,
@@ -146,11 +146,11 @@ export interface ChatSessionDependencies {
   /** Milliseconds on a clock that only moves forward. By default the system's. */
   readonly elapsed?: () => number;
   /**
-   * The effort the person has chosen, read when a message is accepted, so
-   * that a choice made while it waits goes with the next message. Left
-   * out, no effort is sent.
+   * The level the person chose for a model, read together with the model
+   * itself, so that a choice made while a message waits goes with the next
+   * one. Without a level none is sent, and the model's own default holds.
    */
-  readonly effort?: () => 'medium' | 'high';
+  readonly level?: (model: SetModelParams) => EffortLevel | undefined;
 }
 
 /** The words for a failure of the model, by the kind the core names it with. */
@@ -520,17 +520,17 @@ export class ChatSession {
   }
 
   /**
-   * The effort choices of the model in use: none when no key is in use, the
-   * core cannot be reached, or the core gives no answer it can read. The
-   * model is set the same way a message sets it, in turn with the messages
-   * of every chat, so the answer is about the model the next message uses.
+   * The levels of the model in use: none when no key is in use, and nothing
+   * when they are not known, as when the core cannot be reached. The model
+   * is set the same way a message sets it, in turn with the messages of
+   * every chat, so the answer is about the model the next message uses.
    */
-  async effortChoices(): Promise<EffortChoices> {
+  async effortLevels(): Promise<readonly EffortLevel[] | undefined> {
     try {
       const { core, readModel } = this.#dependencies;
       const params = await readModel();
       if (params === undefined) {
-        return 'none';
+        return [];
       }
       const session = await core.session();
       const asked = this.#handing.then(async () => {
@@ -545,13 +545,13 @@ export class ChatSession {
         // Out of the turn once it has left: the core reads which model is in
         // use as the question arrives, so a message after it need not wait
         // for the provider's answer about the model.
-        return { answer: session.connection.request(EFFORT_CHOICES_METHOD) };
+        return { answer: session.connection.request(EFFORT_LEVELS_METHOD) };
       });
       this.#handing = asked.catch(() => undefined);
       const answer = await (await asked).answer;
-      return isEffortChoicesResult(answer) ? answer.choices : 'none';
+      return isEffortLevelsResult(answer) ? answer.levels : undefined;
     } catch {
-      return 'none';
+      return undefined;
     }
   }
 
@@ -591,7 +591,6 @@ export class ChatSession {
     // model is chosen. The core is told how long, and adds it to its own time.
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
-    const effort = this.#dependencies.effort?.();
     let turn: TurnRef | undefined;
     let ended!: () => void;
     line.sendDone = new Promise((resolve) => {
@@ -605,6 +604,7 @@ export class ChatSession {
           'No API key is in use. Add one, or choose one, with the key button at the top of the panel.',
         );
       }
+      const effort = this.#dependencies.level?.(params);
       if (cancelled()) {
         return { stopReason: 'cancelled' };
       }

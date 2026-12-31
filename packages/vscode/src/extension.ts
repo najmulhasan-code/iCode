@@ -13,6 +13,7 @@ import {
   type WorkingCount,
 } from './chatPanel';
 import { ChatTabs } from './chatTab';
+import type { Level } from './panelProtocol';
 import { ChatViewProvider } from './chatView';
 import { latestOnly, saveKey } from './apiKeyFlow';
 import type { KeyPlace } from './keyRules';
@@ -29,12 +30,11 @@ import {
 import {
   keepAllowedCommands,
   keepChangeMode,
-  keepEffort,
   readAllowedCommands,
   readChangeMode,
-  readEffort,
   readModelSettings,
 } from './settings';
+import { KeptLevels } from './keptLevels';
 import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
 import { isOpenUnsaved } from './unsavedFiles';
 import { findSearchProgram, workspaceConfig } from './workspaceConfig';
@@ -42,7 +42,7 @@ import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
 import { namedFile } from './namedFile';
 
-/** Where the model and effort choices the panel last showed are kept, per folder. */
+/** Where the model and its levels the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
 
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
@@ -203,12 +203,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }))
       .sort((one, other) => Number(other.inUse === true) - Number(one.inUse === true));
   };
-  // The effort the person chose, as the panel and the settings last said.
-  let effort = readEffort();
-  const effortWrites = { last: Promise.resolve(), pending: 0 };
+  const levels = new KeptLevels(context.globalState);
   const session = new ChatSession({
     core,
-    effort: () => effort,
+    level: ({ baseUrl, model }) =>
+      baseUrl === undefined || model === undefined ? undefined : levels.of(baseUrl, model),
     readModel: async () => {
       const now = await source();
       return now === undefined
@@ -249,24 +248,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     lastSeen: {
       read: () => context.workspaceState.get(LAST_SEEN),
       keep: (seen) => void context.workspaceState.update(LAST_SEEN, seen),
-    },
-    effort: {
-      read: () => effort,
-      keep: (chosen) => {
-        effort = chosen;
-        effortWrites.pending += 1;
-        effortWrites.last = effortWrites.last
-          .then(() => keepEffort(chosen))
-          .catch(() => {
-            // The choice still counts in this window.
-            void vscode.window.showWarningMessage(
-              'iCode could not save the effort to your settings. The choice holds until this window closes.',
-            );
-          })
-          .finally(() => {
-            effortWrites.pending -= 1;
-          });
-      },
     },
     changes: {
       mode: readChangeMode,
@@ -414,7 +395,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       },
       models: {
         open: () => void late.choice?.open(true),
-        pick: (name, key) => void late.choice?.pick(name, key),
+        pick: (name, choice) => void late.choice?.pick(name, choice),
         close: () => late.choice?.close(),
       },
     },
@@ -461,6 +442,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const old = await keys.oldKeys();
       const found = await keys.found();
       let model: string | undefined;
+      let level: Level | undefined;
       if (now !== undefined) {
         const { provider, address } = now.connection;
         const names = known(provider, address);
@@ -472,6 +454,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           void late.choice?.learn();
         }
         model = modelLabel(now.info.model, names);
+        level = now.info.model === undefined ? undefined : levels.of(address, now.info.model);
       }
       const access = {
         provider: now?.info.label ?? '',
@@ -480,6 +463,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         ...(now !== undefined && now.info.model === undefined
           ? { modelNeeded: true as const }
           : {}),
+        ...(now?.info.model === undefined ? {} : { id: now.info.model }),
+        ...(level === undefined ? {} : { level }),
       };
       // Told at once: looking for servers can take a second, and a message
       // can be sent as soon as a model is chosen.
@@ -599,6 +584,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await keys.keepModel(id, model);
       tellAccess();
     },
+    levelOf: (baseUrl, model) => levels.of(baseUrl, model),
+    keepLevel: (baseUrl, model, level) => {
+      levels.keep(baseUrl, model, level).catch(() => {
+        // The choice still counts in this window.
+        warn('iCode could not save this choice. It holds until this window closes.');
+      });
+      tellAccess();
+    },
     show: (note) => {
       panel.showModels(note);
     },
@@ -653,10 +646,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());
-      }
-      if (changed.affectsConfiguration('icode.effort') && effortWrites.pending === 0) {
-        effort = readEffort();
-        panel.setEffort(effort);
       }
     }),
     // The saved keys are listed in the panel, above the message box.

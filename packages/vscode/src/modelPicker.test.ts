@@ -19,7 +19,7 @@ import {
   modelsNote,
   nameProblem,
 } from './modelPicker';
-import type { ModelsNote } from './panelProtocol';
+import type { Level, ModelsNote } from './panelProtocol';
 
 interface Settings {
   provider: ModelProvider;
@@ -48,6 +48,8 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
     hold: false,
     failKey: false,
     others: [] as ModelSource[],
+    /** The level kept for each model, by its address and id. */
+    levels: new Map<string, Level>(),
   };
   const made: ModelChoiceHost = {
     current: () =>
@@ -99,7 +101,17 @@ function host(settings: Settings, answers: { key?: string; listed?: ListModelsRe
         return Promise.reject(new Error('read-only settings'));
       }
       done.push(`keep ${model}`);
+      state.settings = { ...state.settings, model };
       return Promise.resolve();
+    },
+    levelOf: (baseUrl, model) => state.levels.get(`${baseUrl} ${model}`),
+    keepLevel: (baseUrl, model, level) => {
+      done.push(`level ${model} ${level ?? 'default'}`);
+      if (level === undefined) {
+        state.levels.delete(`${baseUrl} ${model}`);
+      } else {
+        state.levels.set(`${baseUrl} ${model}`, level);
+      }
     },
     show: (note) => shown.push(note),
     learned: (provider, baseUrl, known) =>
@@ -373,6 +385,52 @@ describe('choosing the model', () => {
     expect(same.done).toEqual([]);
   });
 
+  it('keeps a level that is picked for the model of that address, and takes it back for the default', async () => {
+    const { made, done, shown, state } = host(
+      { provider: 'anthropic', model: 'model-b' },
+      { key: 'k', listed: { models: [{ id: 'model-b', levels: ['low', 'high'] }] } },
+    );
+    const choice = new ModelChoice(made);
+    await choice.open(true);
+    done.length = 0;
+
+    await choice.pick('model-b', { level: 'high' });
+    expect(state.levels.get(`${OWN} model-b`)).toBe('high');
+    await choice.open(true);
+    expect(shown.at(-1)).toMatchObject({
+      items: [{ id: 'model-b', inUse: true, levels: ['low', 'high'], level: 'high' }],
+    });
+    await choice.pick('model-b', { level: 'default' });
+
+    expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
+      'level model-b high',
+      'level model-b default',
+    ]);
+    expect(state.levels.size).toBe(0);
+  });
+
+  it('shows the list again with the picked model in use when the list is to stay, and takes the next pick', async () => {
+    const { made, done, shown, state } = host(
+      { provider: 'anthropic', model: 'model-b' },
+      { key: 'k' },
+    );
+    const choice = new ModelChoice(made);
+    await choice.open(true);
+
+    // Both at once: each is taken after the one before.
+    const first = choice.pick('model-a', { stay: true });
+    const second = choice.pick('model-b', { stay: true });
+    await Promise.all([first, second]);
+    expect(shown.slice(-2)).toEqual([modelsNote(LISTED, 'model-a'), modelsNote(LISTED, 'model-b')]);
+
+    const before = shown.length;
+    await choice.pick('model-a', { level: 'high' });
+    expect(done.slice(-2)).toEqual(['level model-a high', 'keep model-a']);
+    expect(state.settings.model).toBe('model-a');
+    // That pick closed the list.
+    expect(shown).toHaveLength(before);
+  });
+
   it('says so when the model could not be saved', async () => {
     const { made, done, state } = host({ provider: 'anthropic' }, { key: 'k' });
     state.failKeep = true;
@@ -424,6 +482,26 @@ describe('the models of several saved keys', () => {
     expect(JSON.stringify(shown)).not.toContain('k-2');
   });
 
+  it('stay in their order when a model of another key is picked and the list stays', async () => {
+    const { made, shown, state } = host({ provider: 'anthropic' }, { key: 'k-1' });
+    state.others = [OTHER];
+    const choice = new ModelChoice(made);
+    await choice.open(true);
+
+    await choice.pick('model-b', { key: 'id-2', stay: true });
+
+    expect(shown.at(-1)).toMatchObject({
+      items: [
+        { id: 'model-b', key: 'id-1' },
+        { id: 'model-a', key: 'id-1' },
+        { id: 'model-b', key: 'id-2', inUse: true },
+        { id: 'model-a', key: 'id-2' },
+      ],
+      groups: [{ id: 'id-1' }, { id: 'id-2', inUse: true }],
+    });
+    expect(JSON.stringify(shown.at(-1)).match(/inUse/g)).toHaveLength(2);
+  });
+
   it('say of a key that could not be listed why, beside the models of the others', () => {
     const first: ModelSource = { ...OTHER, id: 'id-1', label: 'First', inUse: true };
     const note = combinedNote(
@@ -463,7 +541,7 @@ describe('the models of several saved keys', () => {
     expect(done.at(-1)).toBe('warn No key is in use. Pick a model of the list.');
 
     await choice.open(true);
-    await choice.pick('model-a', 'id-2');
+    await choice.pick('model-a', { key: 'id-2' });
     expect(done.slice(-2)).toEqual(['keep model-a', 'use id-2']);
   });
 
@@ -474,7 +552,7 @@ describe('the models of several saved keys', () => {
 
     await choice.open(true);
     state.failKey = true;
-    await choice.pick('model-b', 'id-2');
+    await choice.pick('model-b', { key: 'id-2' });
     expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
       'warn The saved API key could not be read, so the model was not changed.',
     ]);
@@ -483,7 +561,7 @@ describe('the models of several saved keys', () => {
     done.length = 0;
     made.use = () => Promise.reject(new Error('the key is no longer saved'));
     await choice.open(true);
-    await choice.pick('model-b', 'id-2');
+    await choice.pick('model-b', { key: 'id-2' });
     expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
       'keep model-b',
       'warn The model was kept with its key, but that key could not be made the one in use.',
@@ -496,7 +574,7 @@ describe('the models of several saved keys', () => {
     const choice = new ModelChoice(made);
 
     await choice.open(true);
-    await choice.pick('model-b', 'id-2');
+    await choice.pick('model-b', { key: 'id-2' });
     expect(done.filter((line) => !line.startsWith('learned'))).toEqual([
       'keep model-b',
       'use id-2',
@@ -505,7 +583,7 @@ describe('the models of several saved keys', () => {
     done.length = 0;
     state.id = 'id-1';
     await choice.open(true);
-    await choice.pick('model-b', 'id-never-listed');
+    await choice.pick('model-b', { key: 'id-never-listed' });
     expect(done.filter((line) => !line.startsWith('learned'))).toEqual([]);
   });
 });

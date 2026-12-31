@@ -1,4 +1,5 @@
 import type { RequestId } from './messages.js';
+import { type EffortLevel, isEffortLevel } from './modelConfig.js';
 
 /** Request: start a new, empty conversation. The core answers with its id. */
 export const CONVERSATION_CREATE_METHOD = 'conversation/create';
@@ -126,11 +127,11 @@ export interface ChatSendParams {
    */
   readonly waitedMs?: number;
   /**
-   * How much work the person chose for this message: `medium`, the default,
-   * or `high`. The core sends it only to a model that says it takes it.
-   * Left out, or any other value, the request is made as without a choice.
+   * How much the person wants the model to think about this message. The
+   * core sends it only to a model that has the level. Left out, or any other
+   * value, the request is made as without a choice.
    */
-  readonly effort?: 'medium' | 'high';
+  readonly effort?: EffortLevel;
 }
 
 export interface ChatAddParams {
@@ -1263,9 +1264,9 @@ export function readWaitedMs(params: unknown): number {
 }
 
 /** The effort a send asks for, when it names one the core knows. */
-export function readEffort(params: unknown): 'medium' | 'high' | undefined {
+export function readEffort(params: unknown): EffortLevel | undefined {
   const effort = isRecord(params) ? params.effort : undefined;
-  return effort === 'medium' || effort === 'high' ? effort : undefined;
+  return isEffortLevel(effort) ? effort : undefined;
 }
 
 /** Reads what the core measured about a request from an answer or from the data of a failure. */

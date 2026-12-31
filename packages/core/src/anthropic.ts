@@ -1,9 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash, randomUUID } from 'node:crypto';
+import { EFFORT_LEVELS } from '@icode/protocol';
+import { ONLY_HIGH, RefusedLevels, levelCheck } from './effort.js';
 import {
   type ChatMessage,
   type Effort,
-  type EffortChoices,
   type MessagePart,
   type Model,
   ModelError,
@@ -61,6 +62,8 @@ export interface AnthropicModelOptions {
   readonly describeWaitMs?: number;
   /** Writes a line to the core's log. Never given content from a reply. */
   readonly log?: (text: string) => void;
+  /** The levels refused so far, shared with the other models and the list of models. */
+  readonly refusedLevels?: RefusedLevels;
 }
 
 /** Streaming has no response timeout to fit under, so the reply gets room. */
@@ -83,7 +86,8 @@ const ADAPTER = 'anthropic';
  * The list has a second use, as a fallback. Whether a model accepts adaptive
  * thinking is asked from the provider. When the provider cannot be asked,
  * the models listed here are known to accept it, and every other model gets
- * no thinking setting, because an older model rejects it.
+ * no thinking setting, because an older model rejects it. These models take
+ * levels too, so a chosen one is sent while the answer about them is missing.
  */
 const HISTORY_CHECKED = new Set([
   'claude-fable-5-2',
@@ -108,6 +112,12 @@ const PREFIX_MISMATCH = /bound to a different conversation/i;
  * answers with status 400 and no code of its own for this case.
  */
 const TOO_LONG = /prompt is too long/i;
+
+/**
+ * A refused request whose reason names the effort, or the field it is sent
+ * in, which holds nothing else. The API has no code of its own for it.
+ */
+const EFFORT_REFUSED = /\b(?:effort|output_config)\b/i;
 
 /** A provider that does not answer a question about a model must not hold anything up. */
 const LIMITS_TIMEOUT_MS = 10_000;
@@ -135,16 +145,17 @@ type Described =
       readonly limits: ModelLimits;
       readonly adaptiveThinking: boolean | undefined;
       readonly effort: EffortPlan;
+      readonly levels: readonly Effort[];
     }
   | { readonly error: ModelError };
 
 /**
- * What a person's choice of effort becomes for one model: named levels,
- * a budget of thinking tokens for High on a model that has no levels, or
- * nothing at all.
+ * What a person's choice of effort becomes for one model: one of its named
+ * levels, a budget of thinking tokens for High on a model that has no
+ * levels, or nothing at all.
  */
 export type EffortPlan =
-  | { readonly kind: 'levels' }
+  | { readonly kind: 'levels'; readonly levels: readonly Effort[] }
   | { readonly kind: 'budget'; readonly budget: number }
   | { readonly kind: 'none' };
 
@@ -168,20 +179,18 @@ function readPath(info: unknown, keys: readonly string[]): unknown {
 }
 
 /**
- * The effort plan of a model, from what the provider says about it. Levels
- * when it says the model takes both `medium` and `high`. Else a budget for
- * High when it says the model takes thinking with a budget, and its output
+ * The effort plan of a model, from what the provider says about it. The
+ * levels it says the model takes, when it takes any. Else a budget for High when it says the model takes thinking with a budget, and its output
  * ceiling leaves room for one: half of what a reply may hold, at most
  * 16,000 and at least the 1,024 the API asks for. Else nothing.
  */
 export function effortPlan(info: unknown, maxTokens: number): EffortPlan {
   const says = (...keys: string[]): boolean => readPath(info, ['capabilities', ...keys]) === true;
-  if (
-    says('effort', 'supported') &&
-    says('effort', 'medium', 'supported') &&
-    says('effort', 'high', 'supported')
-  ) {
-    return { kind: 'levels' };
+  const levels = says('effort', 'supported')
+    ? EFFORT_LEVELS.filter((level) => says('effort', level, 'supported'))
+    : [];
+  if (levels.length > 0) {
+    return { kind: 'levels', levels };
   }
   const ceiling = readPath(info, ['max_tokens']);
   if (
@@ -198,10 +207,16 @@ export function effortPlan(info: unknown, maxTokens: number): EffortPlan {
   return { kind: 'none' };
 }
 
+/** The levels a person can choose for a model, from what the provider says about it. */
+export function effortLevels(info: unknown, maxTokens = DEFAULT_MAX_TOKENS): readonly Effort[] {
+  const plan = effortPlan(info, maxTokens);
+  return plan.kind === 'levels' ? plan.levels : plan.kind === 'budget' ? ONLY_HIGH : [];
+}
+
 /**
  * Models that accept adaptive thinking but have thinking off unless a request
  * turns it on. Turning it on changes what a reply costs and how long it
- * takes, so until the person can choose, these keep the provider's default.
+ * takes, so until the person chooses a level, these keep the provider's default.
  * The list is closed: every later model has thinking on by default.
  */
 const THINKING_OFF_BY_DEFAULT = [
@@ -235,8 +250,15 @@ const KEPT_DECISIONS = 64;
 /** How one reply thinks, decided at its first request. */
 interface Thinking {
   readonly adaptive: boolean;
+  /** Whether it thinks adaptively without a level too. */
+  readonly adaptiveAlone: boolean;
   readonly level?: Effort;
   readonly budget?: number;
+}
+
+/** Whether what the provider says about a model is missing, and may come later. */
+function stillUnknown(answer: Described | undefined): boolean {
+  return answer === undefined || ('error' in answer && PASSING_FAILURES.has(answer.error.kind));
 }
 
 /** Whether the provider said the model takes adaptive thinking. */
@@ -262,6 +284,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
   const log = options.log ?? (() => undefined);
+  const refused = options.refusedLevels ?? new RefusedLevels();
+  const checkLevel = levelCheck(log);
   const checked = HISTORY_CHECKED.has(model);
   // Noted in a conversation once the API has confirmed a mismatch in it. The
   // API drops failing blocks for one request only, and the history is never
@@ -307,6 +331,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
           }),
           adaptiveThinking: adaptiveSupport(info),
           effort: effortPlan(info, maxTokens),
+          levels: effortLevels(info, maxTokens),
         }),
         (failure: unknown): Described => {
           const error = toModelError(failure);
@@ -346,9 +371,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
 
   /**
    * The provider's answer about the model, waited for a short while: none
-   * when the provider is slow, cannot be asked, or the request is off.
+   * when the provider is slow or the request is off. With `whole` it is
+   * waited for until the question itself ends.
    */
-  const answerFor = async (signal: AbortSignal): Promise<Described | undefined> => {
+  const answerFor = async (signal: AbortSignal, whole: boolean): Promise<Described | undefined> => {
     // Nothing to wait for: the answer is here, or the request is already off.
     const asking = describe();
     if (settled !== undefined || signal.aborted) {
@@ -361,7 +387,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
         onAbort = (): void => {
           resolve(undefined);
         };
-        timer = setTimeout(onAbort, describeWaitMs);
+        timer = whole ? undefined : setTimeout(onAbort, describeWaitMs);
         signal.addEventListener('abort', onAbort);
       });
       return await Promise.race([asking, waited]);
@@ -372,6 +398,22 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       }
     }
   };
+
+  /**
+   * The levels a request can carry by the provider's answer, without the
+   * refused ones. While the answer is missing, a model known to take levels
+   * is sent any of them, and one it does not have comes back refused.
+   */
+  const levelsOf = (answer: Described | undefined): readonly Effort[] =>
+    refused.without(
+      endpoint,
+      model,
+      answer !== undefined && 'limits' in answer
+        ? answer.levels
+        : checked && stillUnknown(answer)
+          ? EFFORT_LEVELS
+          : [],
+    );
 
   /**
    * How a request thinks: adaptively or not, at which level, with which
@@ -386,15 +428,29 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
     if (kept !== undefined) {
       return kept;
     }
-    const answer = await answerFor(request.signal);
-    const plan: EffortPlan =
-      answer !== undefined && 'limits' in answer ? answer.effort : { kind: 'none' };
+    const own = request.effortIsOwn === true;
+    // Whether a level the person chose is in use on a model this code does
+    // not know hangs on the answer, and so does what the person is told.
+    const answer = await answerFor(
+      request.signal,
+      request.effort !== undefined && !own && !checked,
+    );
+    const levels = levelsOf(answer);
     // The person's choice, as this model takes it: a level, or for High a budget.
-    const level = plan.kind === 'levels' ? request.effort : undefined;
-    const budget = plan.kind === 'budget' && request.effort === 'high' ? plan.budget : undefined;
+    const chosen = own
+      ? levels.find((one) => one === request.effort)
+      : checkLevel(request.effort, levels);
+    const plan = answer !== undefined && 'limits' in answer ? answer.effort : undefined;
+    const level = plan === undefined || plan.kind === 'levels' ? chosen : undefined;
+    const budget =
+      plan?.kind === 'budget' && chosen !== undefined && !own ? plan.budget : undefined;
+    const adaptiveAlone = thinksAdaptively(answer);
     const decided: Thinking = {
-      // High asks for adaptive thinking wherever the model takes it.
-      adaptive: thinksAdaptively(answer) || (level === 'high' && answerAdaptive(answer)),
+      // A level the person chose says how much to think, so the model is
+      // asked to think wherever it takes that, also when its thinking is off
+      // by default. A level of iCode's own leaves that as it is.
+      adaptive: adaptiveAlone || (level !== undefined && !own && answerAdaptive(answer)),
+      adaptiveAlone,
       ...(level === undefined ? {} : { level }),
       ...(budget === undefined ? {} : { budget }),
     };
@@ -412,12 +468,15 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
   };
 
   return {
-    async effortChoices(): Promise<EffortChoices> {
-      const answer = await describe().catch(() => undefined);
-      const plan = answer !== undefined && 'limits' in answer ? answer.effort.kind : 'none';
-      // Levels send Medium and High alike. A budget is sent for High only:
-      // the other choice sends nothing, which is the model's own default.
-      return plan === 'levels' ? 'medium-high' : plan === 'budget' ? 'default-high' : 'none';
+    async effortLevels(): Promise<readonly Effort[] | undefined> {
+      const answer = await describe();
+      const levels = levelsOf(answer);
+      // Of a model known to take levels, a failure that can pass says
+      // nothing, and a chosen level is sent unless it was refused. Of another
+      // one no level is sent until the provider has answered, so none is told of.
+      return checked && stillUnknown(answer) && levels.length === EFFORT_LEVELS.length
+        ? undefined
+        : levels;
     },
     async limits(): Promise<ModelLimits> {
       const answer = await describe();
@@ -434,7 +493,9 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       if (unpaired !== undefined) {
         throw new Error(`the conversation cannot be sent: ${unpaired}`);
       }
-      const { adaptive, level, budget } = await decideThinking(request);
+      const decided = await decideThinking(request);
+      const { adaptiveAlone, budget } = decided;
+      let { adaptive, level } = decided;
       // Read through a function: the signal can change at any time, and a
       // plain check here would tell the compiler that it never does.
       const stopped = (): boolean => request.signal.aborted;
@@ -460,8 +521,9 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       let yielded = false;
       // After the API confirms that a replayed thinking block no longer matches
       // its conversation, the request is sent once more, asking the API to
-      // drop the failing blocks. The stored history is never changed.
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      // drop the failing blocks. The stored history is never changed. A
+      // request whose level is refused is sent once more without it.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         const recover = checked && request.memory?.get(dropNote) === 'yes';
         // A second attempt writes its reply anew.
         calls = new Map();
@@ -674,6 +736,26 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
               'a replayed thinking block no longer matched its conversation; from now on the API is asked to drop failing blocks',
             );
             request.memory.set(dropNote, 'yes');
+            continue;
+          }
+          if (
+            level !== undefined &&
+            !yielded &&
+            error instanceof Anthropic.APIError &&
+            error.status === 400 &&
+            EFFORT_REFUSED.test(error.message)
+          ) {
+            log(
+              `the API refused the effort ${level} for this model; it is sent from now on without`,
+            );
+            refused.add(endpoint, model, [level]);
+            level = undefined;
+            // Thinking that only the level turned on goes with it.
+            adaptive = adaptiveAlone;
+            // The later requests of the reply go without it too.
+            if (request.reply !== undefined) {
+              decisions.set(request.reply, { adaptive, adaptiveAlone });
+            }
             continue;
           }
           throw toModelError(error);
