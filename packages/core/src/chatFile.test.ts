@@ -397,7 +397,8 @@ describe('a write that fails', () => {
     hooks.opened = (path, handle) => {
       short?.(path, handle);
       hooks.opened = (_path, cutting) => {
-        cutting.truncate = () => Promise.reject(new Error('no'));
+        void cutting.close();
+        throw new Error('no');
       };
     };
 
@@ -410,6 +411,109 @@ describe('a write that fails', () => {
     expect(await readFile(fileOf(chat))).toEqual(left);
     // Read anew, the chat is good up to its last whole line.
     expect((await (await reopened(chat)).append([end(0)])).outcome).toBe('done');
+  });
+});
+
+describe('a chat that is written with a lock', () => {
+  /** A lock that says what the test says. */
+  const lock = { has: true, mine: () => lock.has };
+  const held = async (): Promise<ChatFile> => {
+    lock.has = true;
+    return done(await (await begun()).writeWith(lock));
+  };
+  /** Does something once, directly before the next write reaches the file, or directly after it. */
+  const around = (when: 'before' | 'after', work: () => Promise<void>): void => {
+    hooks.opened = (_path, handle) => {
+      const write = handle.write.bind(handle) as (...given: unknown[]) => Promise<unknown>;
+      handle.write = (async (...given: unknown[]) => {
+        hooks.opened = undefined;
+        if (when === 'before') {
+          await work();
+        }
+        const written = await write(...given);
+        if (when === 'after') {
+          await work();
+        }
+        return written;
+      }) as Handle['write'];
+    };
+  };
+  const LATE = '{"a line":"of a window that lost the chat"}\n';
+
+  it('is not written once the lock is lost', async () => {
+    const chat = await held();
+    const before = await readFile(fileOf(chat));
+    lock.has = false;
+
+    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
+    lock.has = true;
+    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
+    expect(await readFile(fileOf(chat))).toEqual(before);
+  });
+
+  it('answers that a line is not done when the lock was lost while it was written', async () => {
+    const chat = await held();
+    around('after', () => {
+      lock.has = false;
+      return Promise.resolve();
+    });
+
+    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
+  });
+
+  it('loses a late line of another window, wherever it came', async () => {
+    const chat = await held();
+    await appendFile(fileOf(chat), LATE);
+    done(await chat.append([step(0)]));
+    around('before', () => appendFile(fileOf(chat), LATE));
+    done(await chat.append([NOTE]));
+    around('after', () => appendFile(fileOf(chat), LATE));
+    done(await chat.append([end(0)]));
+
+    const read = await reopened(chat);
+    expect(read.damage).toBeUndefined();
+    expect(kinds(read)).toBe('header turn-start step note turn-end');
+    expect((await stat(fileOf(chat))).size).toBe(chat.bytes);
+  });
+
+  it('has nothing cut off by a window that lost it', async () => {
+    const chat = await held();
+    let asked = 0;
+    // Lost after the write was begun: what is found behind it is the other window's.
+    around('after', async () => {
+      await appendFile(fileOf(chat), LATE);
+      lock.has = false;
+      asked += 1;
+    });
+
+    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
+    expect(asked).toBe(1);
+    expect((await readFile(fileOf(chat), 'utf8')).endsWith(LATE)).toBe(true);
+  });
+
+  it('is not written when nothing can be told of the lock', async () => {
+    const chat = await held();
+    const before = await readFile(fileOf(chat));
+    const mine = lock.mine;
+    lock.mine = () => {
+      throw new Error('no');
+    };
+
+    expect(await chat.append([step(0)])).toEqual({ outcome: 'failed' });
+    expect(await readFile(fileOf(chat))).toEqual(before);
+    lock.mine = mine;
+    expect((await chat.append([step(0)])).outcome).toBe('done');
+  });
+
+  it('is to be read again when another window wrote before the lock was taken', async () => {
+    const chat = await begun();
+    done(await (await reopened(chat)).append([step(0)]));
+    lock.has = true;
+
+    expect(await chat.writeWith(lock)).toEqual({ outcome: 'conflict' });
+    const read = await reopened(chat);
+    done(await read.writeWith(lock));
+    expect((await read.append([end(0)])).outcome).toBe('done');
   });
 });
 

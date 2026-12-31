@@ -1,5 +1,5 @@
 import { createHash, randomInt } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, ftruncateSync } from 'node:fs';
 import { type FileHandle, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import {
   EMPTY_STATE,
@@ -19,13 +19,18 @@ import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
 // One saved chat is one file of lines, and the file is all there is of it.
 // This module names such a file, makes it, reads it and adds to it. Who may
 // write to a chat when several windows are open is not decided here: a
-// file must have one writer at a time, and what is checked here is only
-// that nothing was written since this writer last looked.
+// file must have one writer at a time (chatLock.ts), and what is checked
+// here is that this is still the one, and what else was written meanwhile.
 //
 // What a crash can leave is the beginning of the last write, since every
 // write before it was forced to the disk. So the file is good up to its
 // last whole line. What follows that line is cut off before the next write,
 // and never by reading.
+//
+// A window that lost the chat while it was held up can still add the line it
+// was about to add. The window that has the chat then finds the file longer
+// than it left it, and cuts that off. So a write counts as done only when
+// the chat was still this window's after it.
 //
 // Lines that belong together go to the disk in one write. When only some of
 // them arrived, those are a chat as well: each may be the last line.
@@ -51,6 +56,8 @@ export const CHAT_FILE_LIMITS = {
   title: 200,
   /** How many names are tried for a new chat. */
   nameTries: 20,
+  /** How often a write is begun again after a line of another window was cut off. */
+  writeTries: 5,
 } as const;
 
 /** Ways something with the file of a chat is answered without its value. */
@@ -69,6 +76,8 @@ export type ChatFileRefusal =
   | 'damaged'
   /** The file is not as this writer left it: something else wrote to it. */
   | 'conflict'
+  /** Another window has the chat now. */
+  | 'taken'
   /** Another program holds the file for the moment. Nothing was written. */
   | 'busy'
   /** The disk is full. */
@@ -96,6 +105,12 @@ export interface ChatStart {
   readonly title?: string;
   /** The lines after the first, written together with it. */
   readonly lines?: readonly JournalLine[];
+}
+
+/** What says that this window may write to a chat: its lock. */
+export interface ChatWriter {
+  /** Whether it still may. Answered at once, and throws when that cannot be told. */
+  mine(): boolean;
 }
 
 /** Smaller in tests. */
@@ -171,7 +186,8 @@ export function isChatName(name: string): boolean {
 }
 
 const chatsOf = (group: ChatGroup): string => inside(group.root, CHATS_FOLDER);
-const folderOf = (group: ChatGroup): string => inside(chatsOf(group), group.name);
+/** The folder of a group. */
+export const folderOf = (group: ChatGroup): string => inside(chatsOf(group), group.name);
 const pathOf = (group: ChatGroup, name: string): string =>
   inside(folderOf(group), `${name}${CHAT_FILE_END}`);
 
@@ -197,7 +213,7 @@ async function forceFolder(path: string): Promise<void> {
 }
 
 /** Makes a folder that only this person may read, when it is not there. Says whether a folder is there now. */
-async function makeFolder(path: string, parent: string): Promise<boolean> {
+export async function makeFolder(path: string, parent: string): Promise<boolean> {
   try {
     await mkdir(path, { mode: 0o700 });
   } catch (error) {
@@ -371,6 +387,8 @@ export class ChatFile {
   #length: number;
   /** Set when the file can no longer be written: what every later write is answered. */
   #over: ChatFileRefusal | undefined;
+  /** The lock this window has on the chat, once it has one. */
+  #writer: ChatWriter | undefined;
   /** The writes, one after the other. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -540,6 +558,37 @@ export class ChatFile {
     return run;
   }
 
+  /**
+   * Writes from now on with the lock this window took on the chat. Answered
+   * `conflict` when the chat is not as it was read, since another window
+   * wrote before the lock was taken: it is then to be opened again.
+   */
+  writeWith(writer: ChatWriter): Promise<ChatFileOutcome<ChatFile>> {
+    const run = this.#last.then(() => this.#writeWith(writer));
+    this.#last = run;
+    return run;
+  }
+
+  async #writeWith(writer: ChatWriter): Promise<ChatFileOutcome<ChatFile>> {
+    if (this.#over !== undefined) {
+      return { outcome: this.#over };
+    }
+    try {
+      const handle = await openChat(this.group, this.#path, TO_READ);
+      try {
+        if ((await handle.stat()).size !== this.#length) {
+          return { outcome: 'conflict' };
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      return { outcome: refusalOf(error) };
+    }
+    this.#writer = writer;
+    return { outcome: 'done', value: this };
+  }
+
   async #append(lines: readonly JournalLine[]): Promise<ChatFileOutcome<ChatFile>> {
     if (this.#over !== undefined) {
       return { outcome: this.#over };
@@ -551,56 +600,95 @@ export class ChatFile {
     if (typeof next === 'string') {
       return { outcome: next };
     }
-    if (this.#length > this.#content.bytes) {
+    for (let tries = 0; tries < CHAT_FILE_LIMITS.writeTries; tries += 1) {
+      const wrote = await this.#write(next.added);
+      if (wrote === undefined) {
+        this.#content = next.content;
+        this.#length = next.content.bytes;
+        return { outcome: 'done', value: this };
+      }
+      if (wrote !== 'again') {
+        return { outcome: wrote };
+      }
+    }
+    return this.#end('conflict');
+  }
+
+  /**
+   * Writes bytes after the last line. Gives nothing when they are there for
+   * good, `again` when something of another window was cut off, and otherwise
+   * why they were not written.
+   */
+  async #write(added: Uint8Array): Promise<ChatFileRefusal | 'again' | undefined> {
+    const { bytes } = this.#content;
+    if (this.#length > bytes) {
       const cut = await this.#cut(this.#length);
       if (cut !== undefined) {
-        return { outcome: cut };
+        return cut;
       }
     }
     let handle: FileHandle;
     try {
       handle = await openChat(this.group, this.#path, TO_ADD);
     } catch (error) {
-      return { outcome: refusalOf(error) };
+      return refusalOf(error);
     }
     let wrong: unknown;
     let begun = false;
     let size: number | undefined;
     try {
-      if ((await handle.stat()).size !== this.#length) {
-        return this.#end('conflict');
-      }
-      begun = true;
-      await writeAtOnce(handle, next.added);
-      await handle.datasync();
       size = (await handle.stat()).size;
+      if (size === bytes) {
+        if (!this.#isMine()) {
+          return this.#end('taken').outcome;
+        }
+        begun = true;
+        size = undefined;
+        await writeAtOnce(handle, added);
+        await handle.datasync();
+        size = (await handle.stat()).size;
+      }
     } catch (error) {
       wrong = error;
+      size = undefined;
     } finally {
       await handle.close().catch(() => undefined);
     }
     if (size === undefined) {
       const why = refusalOf(wrong);
       if (!begun) {
-        return { outcome: why };
+        return why;
       }
       // Some of the lines may be in the file: it goes back to where it ended.
-      const cut = await this.#cut(this.#length + next.added.length);
+      const cut = await this.#cut(bytes + added.length);
+      if (cut === 'taken') {
+        return cut;
+      }
       const told = why === 'full' ? 'full' : 'failed';
-      return cut === undefined ? { outcome: told } : this.#end(told);
+      return cut === undefined ? told : this.#end(told).outcome;
     }
-    if (size !== next.content.bytes) {
-      // Something else wrote at the same moment. Which bytes are whose is not known here.
-      return this.#end('conflict');
+    if (!begun || size !== bytes + added.length) {
+      // Something else wrote. What is not of the window that has the chat goes.
+      if (this.#writer === undefined || size < bytes) {
+        return this.#end('conflict').outcome;
+      }
+      return (await this.#cut(size)) ?? 'again';
     }
-    this.#content = next.content;
-    this.#length = size;
-    return { outcome: 'done', value: this };
+    try {
+      // Taken in the middle of the write, the lines may be cut off by the window that took it.
+      return this.#isMine() ? undefined : this.#end('taken').outcome;
+    } catch {
+      return this.#end('failed').outcome;
+    }
+  }
+
+  #isMine(): boolean {
+    return this.#writer?.mine() ?? true;
   }
 
   /**
-   * Cuts off what follows the last whole line, when the file is not longer
-   * than what this writer knows of. Gives why it could not.
+   * Cuts off what follows the last whole line. Without a lock, only when the
+   * file is not longer than what this writer knows of. Gives why it could not.
    */
   async #cut(most: number): Promise<ChatFileRefusal | undefined> {
     const { bytes } = this.#content;
@@ -612,10 +700,14 @@ export class ChatFile {
     }
     try {
       const { size } = await handle.stat();
-      if (size < bytes || size > most) {
+      if (size < bytes || (this.#writer === undefined && size > most)) {
         return this.#end('conflict').outcome;
       }
-      await handle.truncate(bytes);
+      if (!this.#isMine()) {
+        return this.#end('taken').outcome;
+      }
+      // At once after the look: what a window that has the chat now wrote must not go.
+      ftruncateSync(handle.fd, bytes);
       await handle.datasync();
       this.#length = bytes;
       return undefined;
