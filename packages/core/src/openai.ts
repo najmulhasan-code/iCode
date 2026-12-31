@@ -54,6 +54,12 @@ export interface OpenAICompatibleModelOptions {
   readonly refusedLevels?: RefusedLevels;
   /** What services said of the levels of their models, shared with the list of models. */
   readonly toldLevels?: ToldLevels;
+  /**
+   * Names the account of the key in what a reply keeps. The same one after a
+   * restart lets a saved chat go on with its reasoning. Without it, reasoning
+   * goes back only until the core ends.
+   */
+  readonly accountSecret?: string;
   /** The time in milliseconds, for tests. */
   readonly now?: () => number;
 }
@@ -176,7 +182,12 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
   const checkLevel = levelCheck(log);
   /** Set once the server refused reasoning sent back, and answered without. */
   let refusesReplay = false;
-  const account = accountOf(options.apiKey);
+  const account = accountOf(options.apiKey, options.accountSecret ?? ACCOUNT_SECRET);
+  /** What a reply keeps to send back, as a part of its message. */
+  const partOf = (block: Replay): Extract<MessagePart, { kind: 'provider' }> => ({
+    kind: 'provider',
+    source: { adapter: ADAPTER, endpoint: baseURL, model: options.model, block },
+  });
 
   return {
     async effortLevels(): Promise<readonly Effort[]> {
@@ -202,6 +213,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       let refused = false;
       /** What the reply carries to send back, and its size so far. */
       let reasoningContent = '';
+      /** How much of it was told, for a reply that is stopped. */
+      let reasoningTold = 0;
       let reasoningText = '';
       const listed = new ListedContent();
       const details: unknown[] = [];
@@ -331,6 +344,13 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             } else if (text !== '') {
               written += text;
               listed.addText(text);
+              // A stopped reply is an earlier turn like any other, and a
+              // server that needs this field needs it of each of them.
+              if (reasoningContent.length > reasoningTold) {
+                reasoningTold = reasoningContent.length;
+                const block = { account, reasoning_content: reasoningContent };
+                yield { type: 'kept', part: partOf(block) };
+              }
               yield { type: 'text', text };
             }
           }
@@ -429,7 +449,13 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         }
         // A refusal of reasoning sent back was tried again without it, so
         // what a server said here quotes none of it.
-        throw toModelError(error, options.apiKey);
+        const failure = toModelError(error, options.apiKey);
+        // The field is the server's own name for what it wants back.
+        throw isRefusal(error) &&
+          failure.message.includes('reasoning_content') &&
+          history.some((sent) => sent.role === 'assistant' && !('reasoning_content' in sent))
+          ? new ModelError('missing_reasoning', failure.message, failure.status)
+          : failure;
       }
       // A cancelled stream can also end without an error.
       if (request.signal.aborted) {
@@ -461,20 +487,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               ...(details.length === 0 ? {} : { reasoning_details: details }),
               ...(Object.keys(callExtras).length === 0 ? {} : { callExtras }),
             };
-      const kept: MessagePart[] =
-        replay === undefined
-          ? []
-          : [
-              {
-                kind: 'provider',
-                source: {
-                  adapter: ADAPTER,
-                  endpoint: baseURL,
-                  model: options.model,
-                  block: replay,
-                },
-              },
-            ];
+      const kept: MessagePart[] = replay === undefined ? [] : [partOf(replay)];
       const requests = ordered.map(([, call]) =>
         writtenRequest(call, reason === 'tool_use', offered),
       );
@@ -527,18 +540,19 @@ const ADAPTER = 'openai-compatible';
 export const MAX_REPLAY_BYTES = 1024 * 1024;
 
 /**
- * Made new each time iCode starts and never saved, so a saved chat holds
- * nothing that could check a guessed key. Servers want reasoning back only
- * within the turn that made it, and no turn outlives a restart.
+ * Used when the client gives no secret that lasts. It is made new each time
+ * the core starts, so the reasoning in a saved chat is then not sent after a
+ * restart, and a server that wants all of it back refuses to go on.
  */
 const ACCOUNT_SECRET = randomBytes(32);
 
 /**
  * Names the account a key belongs to without revealing the key: reasoning
- * kept with one key is never sent with another, even to the same server.
+ * kept with one key is never sent with another, even to the same server. The
+ * secret is never saved in a chat, which alone cannot check a guessed key.
  */
-function accountOf(apiKey: string): string {
-  return createHmac('sha256', ACCOUNT_SECRET).update(apiKey).digest('hex').slice(0, 16);
+function accountOf(apiKey: string, secret: string | Buffer): string {
+  return createHmac('sha256', secret).update(apiKey).digest('hex').slice(0, 16);
 }
 
 /** Whether a message sent carries a model's earlier reasoning back. */

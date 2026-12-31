@@ -211,6 +211,10 @@ const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
     'context_overflow',
     'This is more than the model accepts in one conversation. Shorten the message, or start a new chat.',
   ],
+  [
+    'missing_reasoning',
+    'This service needs the thinking behind every earlier reply of a chat, and iCode cannot give it all for this one. Start a new chat, or choose a model of another service.',
+  ],
   ['rate_limit', 'The provider is limiting requests right now. Try again in a moment.'],
   [
     'overloaded',
