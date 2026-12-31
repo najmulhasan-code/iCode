@@ -199,6 +199,8 @@ export class CoreProcess {
       approvals: true,
       // And about every command, before it runs.
       commands: true,
+      // Messages are sent while a reply is written, and those kept for later are started.
+      adds: true,
       ...(workspace === undefined ? {} : { workspace }),
       ...(storage === undefined ? {} : { storage }),
     };

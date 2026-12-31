@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplyPart } from '../../src/panelProtocol';
-import { type Step, backgroundFacts, lineOf, rowsOf } from './replyRows';
+import { STAYS, type Step, backgroundFacts, lineOf, rowsOf } from './replyRows';
 
 const tool = (call: number, name: string, more: object = {}): Step => ({
   kind: 'tool',
@@ -167,5 +167,49 @@ describe('what a chat knows of its commands in the background', () => {
       {},
       { 0: { command: 'npm start' } },
     ]);
+  });
+});
+
+describe('a message the person sent meanwhile', () => {
+  const sent = (key: number, words: string, more: object = {}): ReplyPart => ({
+    kind: 'sent',
+    key,
+    text: words,
+    ...more,
+  });
+
+  it('stands where the model read it, with what came of it', () => {
+    const rows = rowsOf(
+      [
+        text('One.'),
+        tool(0, 'read_file', done),
+        sent(2, 'not for students'),
+        sent(3, 'and the README', { state: 'dropped' }),
+        sent(4, 'and the docs', { state: 'taken' }),
+        sent(5, 'faster', { late: true }),
+        sent(6, 'and the site', { state: 'left' }),
+      ],
+      true,
+    );
+    expect(
+      rows.flatMap((row) => (row.kind === 'answered' ? [[row.key, row.text, row.note]] : [])),
+    ).toEqual([
+      ['sent 2', 'not for students', undefined],
+      ['sent 3', 'and the README', 'Not needed any more'],
+      ['sent 4', 'and the docs', 'Taken back'],
+      ['sent 5', 'faster', STAYS],
+      ['sent 6', 'and the site', 'Not started'],
+    ]);
+  });
+
+  it('that is kept for later is not there, nor is the request that keeps it, and the words around stay apart', () => {
+    expect(
+      inShort([
+        text('Rounded.'),
+        sent(2, 'then the README', { state: 'next' }),
+        tool(0, 'do_next', done),
+        text('I will do that next.'),
+      ]),
+    ).toEqual(['Rounded.', 'I will do that next.']);
   });
 });

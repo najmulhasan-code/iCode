@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { MAX_ELAPSED_MS } from '@icode/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
+import { takenBackNote } from './keptMessages.js';
 import { Conversation } from './conversation.js';
 import { type JournalKind, type JournalRecord, encodeLine, readJournal } from './journal.js';
 import {
@@ -15,7 +16,6 @@ import {
 } from './model.js';
 import {
   INTERNAL_FAILURE,
-  NOT_KNOWN_RESULT,
   type RequestDescription,
   type Step,
   SessionRecordError,
@@ -32,7 +32,7 @@ import {
   turnEndBody,
   turnStartBody,
 } from './sessionRecords.js';
-import { type ToolRequest, unpairedTools } from './tools.js';
+import { NOT_KNOWN_RESULT, type ToolRequest, unpairedTools } from './tools.js';
 
 type Body = Readonly<Record<string, unknown>>;
 type Line = [JournalKind, Body];
@@ -2116,6 +2116,52 @@ describe('a turn with tools, saved step by step', () => {
     expect(read.damage).toBeUndefined();
     expect(read.messages[2]).toEqual(results);
     expect(read.display).toContainEqual({ kind: 'sent', turn: 0, text: 'not for students' });
+  });
+
+  it('shows what became of a message that was kept for later', () => {
+    const kept: ChatMessage = {
+      role: 'assistant',
+      parts: [
+        {
+          kind: 'tool-request',
+          request: {
+            key: 'b',
+            name: 'do_next',
+            rawInput: '{"message":1}',
+            state: 'valid',
+            input: { message: 1 },
+          },
+        },
+      ],
+    };
+    const first = [
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, {
+        role: 'user',
+        parts: [
+          ...answers('a').parts,
+          { kind: 'text', text: 'then the README', sent: 1, before: 'a' },
+        ],
+      }),
+      step(0, 2, kept),
+      step(0, 3, answers('b')),
+      step(0, 4, textMessage('assistant', 'Done.')),
+      reply(0, 5),
+    ] as const;
+    const state = (...after: Parameters<typeof reading>[0]) =>
+      reading([...first, ...after]).display.find((entry) => entry.kind === 'sent');
+
+    expect(state()).toEqual({ kind: 'sent', turn: 0, text: 'then the README', state: 'next' });
+    expect(state(start(1, 'then the README'))).toMatchObject({ state: 'started' });
+    expect(state(['pending', pendingBody(takenBackNote(1))])).toMatchObject({ state: 'taken' });
+  });
+
+  it('refuses a message sent before an answer that is not there', () => {
+    const wait = { kind: 'text' as const, text: 'wait', sent: 1, before: 'z' };
+    expect(() => step(0, 1, { role: 'user', parts: [...answers('a').parts, wait] })).toThrow(
+      'came before an answer the step does not hold',
+    );
   });
 
   it('refuses kept steps that end on requests without results', () => {

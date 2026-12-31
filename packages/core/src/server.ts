@@ -117,7 +117,8 @@ import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from '.
 import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
 import { chatItem, pastEntries } from './savedChatsView.js';
 import { leadFor } from './shortening.js';
-import { Conversation, personsWords } from './conversation.js';
+import { Conversation, type Written, personsWords } from './conversation.js';
+import { takenBackNote } from './keptMessages.js';
 import { SentMessages, doNextTool } from './sentMessages.js';
 import {
   INTERNAL_FAILURE,
@@ -459,9 +460,24 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** What the person sent into each conversation while it worked. */
   const sentIn = new WeakMap<Conversation, SentMessages>();
   const sentOf = (conversation: Conversation): SentMessages => {
-    const sent = sentIn.get(conversation) ?? new SentMessages();
+    // Numbers go on from those the conversation holds, so that each names one message.
+    const sent =
+      sentIn.get(conversation) ??
+      new SentMessages(
+        conversation.messages
+          .flatMap(({ parts }) => parts)
+          .reduce((most, part) => Math.max(most, part.kind === 'text' ? (part.sent ?? 0) : 0), 0),
+      );
     sentIn.set(conversation, sent);
     return sent;
+  };
+  /** Has the model told with the next message what the person took back since it was told last. */
+  const noteTakenBack = (conversation: Conversation): void => {
+    for (const number of sentOf(conversation).takenBack()) {
+      const note = takenBackNote(number);
+      conversation.note(note);
+      void savers.get(conversation)?.saver.between(note);
+    }
   };
   /**
    * The changes that wait for the person, each by the name it was asked
@@ -1047,9 +1063,22 @@ export async function serve(options: ServerOptions): Promise<void> {
     sent.begin();
     /** Whether the turn has let go of what was sent into it. */
     let sentEnded = false;
+    /** Lets go of it. What went back to the person since is told with their next message. */
+    const endSent = (byItself: boolean): void => {
+      sent.end(byItself);
+      noteTakenBack(conversation);
+    };
     const tellAdded = async (message: number, state: AddedState): Promise<void> => {
       const params: ChatAddedParams = { requestId: request.id, message, state };
       await send({ jsonrpc: '2.0', method: CHAT_ADDED_METHOD, params });
+    };
+    /** The messages the client was told the model has read. */
+    const toldRead = new Set<number>();
+    const tellRead = (message: number): void => {
+      if (!toldRead.has(message)) {
+        toldRead.add(message);
+        void tellAdded(message, 'read');
+      }
     };
     // The project rules: told with the first message, and again only when
     // they changed. Read before the turn begins, and the conversation is
@@ -1279,7 +1308,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     /** The replies and results this turn added so far, which hold the answers of the person in it. */
     const steps: ChatMessage[] = [];
     /** The commands of this turn for which the person's messages were read, by the key of their request. */
-    const readBefore = new Map<string, { readonly line: string; readonly words: number }>();
+    const readBefore = new Map<
+      string,
+      { readonly line: string; readonly words: ReadonlySet<string> }
+    >();
     /** Tells a request as started once more: until now words of the person were read, and nothing was done. */
     const startsNow = (asked: ApprovalRequest): void => {
       if (controller.signal.aborted) {
@@ -1342,16 +1374,29 @@ export async function serve(options: ServerOptions): Promise<void> {
             approval = randomBytes(16).toString('hex');
           }
           const stop = (): void => {
-            done({ accept: false });
+            if (ends()) {
+              resolve({ accept: false });
+            }
           };
-          const done = (decision: ApprovalDecision | 'read'): void => {
-            // Once, and the name is gone in the same step.
+          /** Once, and the name is gone in the same step. */
+          const ends = (): boolean => {
             if (waiting.get(approval) !== done) {
-              return;
+              return false;
             }
             waiting.delete(approval);
             signal.removeEventListener('abort', stop);
-            resolve(decision);
+            return true;
+          };
+          const done = (decision: ApprovalDecision | 'read'): void => {
+            if (!ends()) {
+              return;
+            }
+            // Which messages came before the answer is only known now. Of
+            // an answer without words the person may know nothing.
+            const theirs =
+              decision !== 'read' &&
+              (decision.said !== undefined || (!decision.accept && decision.why === undefined));
+            resolve(theirs ? { ...decision, after: sent.last } : decision);
           };
           waiting.set(approval, done);
           signal.addEventListener('abort', stop, { once: true });
@@ -1388,19 +1433,36 @@ export async function serve(options: ServerOptions): Promise<void> {
       let decision: ApprovalDecision = first === 'read' ? { accept: false } : first;
       if (first === 'read' && !asksFirst) {
         const line = command?.command.trim();
-        const words = personsWords([...turn.whole, ...steps]);
+        const whole = [...turn.whole, ...steps];
+        const words = personsWords(whole, sent.kept);
         // They asked for it once, and it is done: a second time, such as
         // to publish again, is for them to say, by what they wrote since.
         // One that failed is tried again.
         const done = [...readBefore].findLast(
           ([key, before]) => before.line === line && facts.get(key)?.state === 'succeeded',
         );
-        const since = done === undefined ? words : words.slice(done[1].words);
+        const meaningOf = (written: readonly Written[]) => {
+          const since = written.filter(({ at }) => done?.[1].words.has(at) !== true);
+          return since.length === 0
+            ? 'other'
+            : readRequest(
+                model,
+                since.map(({ message }) => message),
+                about,
+                signal,
+                { log },
+              );
+        };
         if (line !== undefined) {
-          readBefore.set(asked.key, { line, words: words.length });
+          readBefore.set(asked.key, { line, words: new Set(words.map(({ at }) => at)) });
         }
-        const meant =
-          since.length === 0 ? 'other' : await readRequest(model, since, about, signal, { log });
+        let meant = await meaningOf(words);
+        // A message kept for later asks for nothing yet, but it can forbid:
+        // with its words back in their place, it must still be a yes.
+        const all = personsWords(whole, sent.kept, { taken: sent.taken });
+        if (meant === 'yes' && all.length > words.length) {
+          meant = await meaningOf(all);
+        }
         // They wrote something meanwhile: the model hears that before anything is asked.
         if (command !== undefined && sent.waiting) {
           return { accept: false, held: true };
@@ -1416,11 +1478,12 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       // The person answered with a message: the model of this turn reads
       // whether they agree to exactly what they saw.
-      const { said = '' } = decision;
+      const { said = '', after } = decision;
+      const when = after === undefined ? {} : { after };
       // Kept at once, for a stop while it is read. Not a bare yes: the stop
       // took that back, and later it could pass for a yes to something else.
       if (!isPlainYes(said)) {
-        asked.heard?.(said);
+        asked.heard?.(said, after);
       }
       const question = command?.question;
       const meant = await readAnswer(
@@ -1441,10 +1504,10 @@ export async function serve(options: ServerOptions): Promise<void> {
         (question !== undefined || change !== undefined || command?.restores !== undefined) &&
         isPlainYes(said);
       if (meant !== 'yes' && !byItself) {
-        return { accept: false, said, meant };
+        return { accept: false, said, meant, ...when };
       }
       startsNow(asked);
-      return { accept: true, said };
+      return { accept: true, said, ...when };
     };
     askLimits(model);
     let changes: ConversationTools['changes'];
@@ -1541,7 +1604,9 @@ export async function serve(options: ServerOptions): Promise<void> {
       const outcome = await runTurn({
         model,
         tools:
-          adds && own.tools.length > 0 ? [...own.tools, doNextTool(sent, tellAdded)] : own.tools,
+          adds && own.tools.length > 0
+            ? [...own.tools, doNextTool(sent, (number, state) => void tellAdded(number, state))]
+            : own.tools,
         sent: {
           get waiting() {
             return sent.waiting;
@@ -1549,7 +1614,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           read: () => sent.read(),
           given: (messages) => {
             for (const { number } of messages) {
-              void tellAdded(number, 'read');
+              tellRead(number);
             }
           },
         },
@@ -1573,9 +1638,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         },
         ...(options.bounds === undefined ? {} : { bounds: options.bounds }),
         onEvent,
-        ...(nested === undefined
-          ? {}
-          : { notesAfter: (requests, results) => nested.after(requests, results) }),
+        notesAfter: async (requests, results) => {
+          // The rules of folders are left out when they cannot be read, and nothing else is.
+          const rulesOfFolders = await Promise.resolve(nested?.after(requests, results)).catch(
+            () => undefined,
+          );
+          return [...(rulesOfFolders ?? []), ...sent.takenBack().map(takenBackNote)];
+        },
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
         onMessage: (message: ChatMessage) => {
@@ -1617,6 +1686,14 @@ export async function serve(options: ServerOptions): Promise<void> {
       const kept = turn.endWith(outcome.messages, acted);
       if (kept) {
         conversation.size = outcome.size;
+        // One that went into the conversation just before a stop or a failure
+        // stays in it, though no answer began. A client that was not told
+        // would send it again.
+        for (const part of outcome.messages.flatMap(({ parts }) => parts)) {
+          if (part.kind === 'text' && part.sent !== undefined) {
+            tellRead(part.sent);
+          }
+        }
       }
       // Checked again here: a model is not always one of this code base's adapters.
       const counts: TokenUsage | undefined =
@@ -1669,7 +1746,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       }
       // In the step in which the answer is made up: what comes from here on is for the next turn.
       sentEnded = true;
-      sent.end(!controller.signal.aborted && end.kind !== 'stopped' && end.kind !== 'failed');
+      endSent(!controller.signal.aborted && end.kind === 'reply' && end.reason === 'end');
       if (end.kind === 'failed' && !controller.signal.aborted) {
         keptThoughFailed = kept;
         throw end.error;
@@ -1741,7 +1818,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       running.delete(request.id);
       // For a turn that broke off before its end was known. The next one may have begun otherwise.
       if (!sentEnded) {
-        sent.end(false);
+        endSent(false);
       }
     }
   };
@@ -1970,7 +2047,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, result);
   };
 
-  /** Takes back a message that was not read, or that is kept as next. */
+  /** Takes out a message that was not read, or that is kept as next. */
   const takeMessage = (request: RequestMessage): void => {
     if (!isChatTakeParams(request.params)) {
       void fail(
@@ -1985,7 +2062,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    const result: ChatTakeResult = { taken: sentOf(conversation).take(request.params.message) };
+    const sent = sentOf(conversation);
+    const { message, starts } = request.params;
+    const result: ChatTakeResult = { taken: sent.take(message, starts) };
+    // A running turn tells the model itself, with its next step.
+    if (!sent.open) {
+      noteTakenBack(conversation);
+    }
     void reply(request.id, result);
   };
 

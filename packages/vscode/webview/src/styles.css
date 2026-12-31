@@ -311,6 +311,14 @@ body {
   .context-meter .meter-short {
     display: none;
   }
+
+  /*
+   * While a reply is written Stop stands beside Send, and there is no room
+   * for all. The name of the model stays; its button still tells the level.
+   */
+  .composer-row:has(.stop-button) :is(.context-meter, .composer-choice .soft-word) {
+    display: none;
+  }
 }
 
 /*
@@ -569,6 +577,8 @@ body {
   --talk-code: #1a1c22;
   --talk-terminal: #060708;
   --talk-past: #2b2e36;
+  /* Around a message that waits. */
+  --talk-waits: #596070;
   --talk-rule: #343840;
   --line-talk: #6b717d;
   --line-answer: #eceef2;
@@ -602,6 +612,7 @@ body {
   --talk-code: #f7f8fa;
   --talk-terminal: #e6e9ee;
   --talk-past: #e6e9ee;
+  --talk-waits: #a0a7b3;
   --talk-rule: #d5d9e0;
   --line-talk: #9aa1ad;
   --line-answer: #1d1f24;
@@ -969,6 +980,97 @@ body {
 :is(.reply-rows, .kept):is(:hover, :focus-within) > .copy-reply > .copy-button,
 .conversation .copy-button.said {
   opacity: 1;
+}
+
+/* -------------------------------------------------------------- what waits */
+
+.waits-item {
+  padding: 16px 0 0 26px;
+}
+
+.waits-item + .waits-item {
+  padding-top: 10px;
+}
+
+.waits-word,
+.waits-foot,
+.bubble-note {
+  color: var(--talk-ink-3);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+}
+
+.waits-word {
+  padding: 0 6px 4px;
+}
+
+.waits-foot,
+.bubble-note {
+  padding: 3px 6px 0;
+}
+
+.waits-foot {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  gap: 0 10px;
+  justify-content: flex-end;
+  min-height: 21px;
+}
+
+.waits > .bubble {
+  padding: 8px 14px;
+  border: 1px solid var(--talk-waits);
+  color: var(--talk-ink);
+  background: transparent;
+  font-weight: 400;
+}
+
+.waits-press .bubble {
+  cursor: pointer;
+}
+
+.waits-press .bubble:hover {
+  border-color: var(--talk-ink-3);
+}
+
+.waits-words {
+  display: flex;
+  gap: 10px;
+  order: -1;
+  opacity: 0;
+}
+
+.waits-words button {
+  font: inherit;
+  color: inherit;
+}
+
+.waits-words button:hover {
+  color: var(--talk-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.waits-item:is(:hover, :focus-within) .waits-words {
+  opacity: 1;
+}
+
+/* Nothing hovers there, so the words are always in sight. */
+@media (hover: none) {
+  .waits-words {
+    opacity: 1;
+  }
+}
+
+/* Why one more was not sent. It is still in the message box. */
+.waits-not {
+  padding: 10px 6px 0 26px;
+  color: var(--talk-ink-2);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+  text-wrap: balance;
 }
 
 /* ------------------------------------------------------------- the status */

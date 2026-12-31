@@ -1213,3 +1213,78 @@ describe('ChatSession what a reply changed', () => {
     expect(context.sent).toHaveLength(count);
   });
 });
+
+describe('ChatSession messages sent while a reply is written', () => {
+  const written = (context: ReturnType<typeof setup>, method: string) =>
+    context.sent.filter(
+      (message): message is Message & { id: number; params: unknown } =>
+        'method' in message && message.method === method,
+    );
+
+  it('are sent once the message of the reply has left, and what becomes of them is told', async () => {
+    const context = setup();
+    const { fromCore } = context;
+    const line = context.chat.chat();
+    const told: string[] = [];
+    const reply = line.send(
+      'add a discount',
+      () => undefined,
+      ...([undefined, undefined, undefined, undefined, undefined] as const),
+      (message, state) => told.push(`${String(message)} ${state}`),
+    );
+    const numbers = [line.add('not for students'), line.add('round it down')];
+    await settle();
+    fromCore({ id: 1, result: {} });
+    await settle();
+    expect(written(context, 'chat/add')).toEqual([]);
+    fromCore({ id: 2, result: { conversationId: 'c1' } });
+    await settle();
+    const id = written(context, 'chat/send')[0]?.id;
+    const adds = written(context, 'chat/add');
+    expect(adds.map(({ params }) => params)).toEqual([
+      { conversationId: 'c1', text: 'not for students' },
+      { conversationId: 'c1', text: 'round it down' },
+    ]);
+    fromCore({ id: adds[0]?.id, result: { message: 1 } });
+    // The reply has ended for the core.
+    fromCore({ id: adds[1]?.id, error: { code: -32016, message: 'no reply is being written' } });
+    expect(await Promise.all(numbers)).toEqual([1, undefined]);
+
+    fromCore({ method: 'chat/added', params: { requestId: id, message: 1, state: 'read' } });
+    fromCore({ method: 'chat/added', params: { requestId: id, message: 1, state: 'lost' } });
+    fromCore({ method: 'chat/added', params: { requestId: 99, message: 1, state: 'next' } });
+    expect(told).toEqual(['1 read']);
+
+    const taken = line.take(1);
+    await settle();
+    fromCore({ id: written(context, 'chat/take')[0]?.id, result: { taken: true } });
+    expect(await taken).toBe(true);
+    fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+    // Nothing is sent into a reply that has ended.
+    expect(await line.add('too late')).toBeUndefined();
+    expect(written(context, 'chat/add')).toHaveLength(2);
+    // One that is kept for later can still be taken back.
+    const later = line.take(2);
+    await settle();
+    fromCore({ id: written(context, 'chat/take')[1]?.id, result: { taken: true } });
+    expect(await later).toBe(true);
+    expect(written(context, 'chat/take')[1]?.params).toEqual({ conversationId: 'c1', message: 2 });
+  });
+
+  it('are taken back from the core just before one that was kept for later is sent', async () => {
+    const context = setup();
+    const line = context.chat.chat();
+    const none = [undefined, undefined, undefined, undefined, undefined, undefined] as const;
+    const reply = line.send('update the README', () => undefined, ...none, 4);
+    const id = await prepare(context);
+    expect(context.methods().slice(-2)).toEqual(['chat/take', 'chat/send']);
+    expect(written(context, 'chat/take')[0]?.params).toEqual({
+      conversationId: 'c1',
+      message: 4,
+      starts: true,
+    });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+  });
+});

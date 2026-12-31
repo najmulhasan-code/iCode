@@ -22,6 +22,8 @@ describe('the status of a reply', () => {
     expect(words([tool('run_command', { target: 'npm test' })])).toBe('Running npm test');
     expect(words([tool('fetch_page', { target: 'x' })])).toBe('Using fetch_page x');
     expect(words([tool('undo_changes')])).toBe('Looking at earlier changes');
+    // That a message is kept for later is said with the message.
+    expect(words([tool('do_next')])).toBe('Thinking');
     expect(words([tool('run_command', { target: 'npm test', state: 'succeeded' })])).toBe(
       'Thinking',
     );

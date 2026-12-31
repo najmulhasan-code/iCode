@@ -1,6 +1,6 @@
-import type { PastEntry } from '@icode/protocol';
+import type { PastEntry, PastSentState } from '@icode/protocol';
 import { failureWords } from './chatSession';
-import { type ChatEntry, type ReplyPart, textOf, usedTools } from './panelProtocol';
+import { type ChatEntry, type ReplyPart, type SentPart, textOf, usedTools } from './panelProtocol';
 
 /** Why saving stopped, in words that finish "Nothing after this was saved, because". */
 const STOPPED_BECAUSE: ReadonlyMap<string, string> = new Map([
@@ -9,6 +9,18 @@ const STOPPED_BECAUSE: ReadonlyMap<string, string> = new Map([
   ['full', 'the saved chats reached their largest size'],
   ['failed', 'a write to the saved chats failed'],
 ]);
+
+/**
+ * How a message stands in the reply that read it, by what became of it. One
+ * that began is a message of its own further down, and is not shown twice.
+ */
+const SENT_STATES: Readonly<Record<PastSentState | 'read', SentPart['state']>> = {
+  read: undefined,
+  started: 'next',
+  next: 'left',
+  dropped: 'dropped',
+  taken: 'taken',
+};
 
 /** The words for a notice of a saved chat. */
 function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
@@ -35,23 +47,29 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
           ...(entry.at === undefined ? {} : { at: entry.at }),
         };
       case 'reply': {
-        const parts = entry.parts.flatMap((part): ReplyPart[] =>
-          part.kind === 'sent'
-            ? []
-            : part.kind === 'text'
-              ? [{ kind: 'text', text: part.text }]
-              : [
-                  {
-                    kind: 'tool',
-                    call: part.call,
-                    name: part.name,
-                    state: part.state,
-                    ...(part.target === undefined ? {} : { target: part.target }),
-                    ...(part.summary === undefined ? {} : { summary: part.summary }),
-                    ...(part.output === undefined ? {} : { output: part.output }),
-                  },
-                ],
-        );
+        const parts = entry.parts.map((part, key): ReplyPart => {
+          if (part.kind === 'text') {
+            return { kind: 'text', text: part.text };
+          }
+          if (part.kind === 'sent') {
+            const state = SENT_STATES[part.state ?? 'read'];
+            return {
+              kind: 'sent',
+              key,
+              text: part.text,
+              ...(state === undefined ? {} : { state }),
+            };
+          }
+          return {
+            kind: 'tool',
+            call: part.call,
+            name: part.name,
+            state: part.state,
+            ...(part.target === undefined ? {} : { target: part.target }),
+            ...(part.summary === undefined ? {} : { summary: part.summary }),
+            ...(part.output === undefined ? {} : { output: part.output }),
+          };
+        });
         return {
           kind: 'reply',
           text: textOf(parts),

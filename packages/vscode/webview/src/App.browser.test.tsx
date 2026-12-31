@@ -4,6 +4,7 @@ import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
 import { QUIET_AFTER_MS } from './boxes';
 import { CLOCK_AFTER_MS, TEXT_PAUSE_MS } from './conversation';
+import { STAYS } from './replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 
@@ -933,6 +934,182 @@ describe('the Send button', () => {
   });
 });
 
+describe('a message sent while a reply is written', () => {
+  const words = () => document.body.innerText;
+  /** A reply that is written, and the messages the extension says wait. */
+  const working = async (items: object[] = []) => {
+    const opened = await open();
+    const id = await opened.ask('Add a discount');
+    const tell = (waiting: object[], read?: object) => {
+      opened.store.receive({
+        type: 'waiting',
+        chat: 1,
+        waiting: { items: waiting, taken: 99 },
+        ...(read === undefined ? {} : { read: { id, parts: [read] } }),
+      });
+    };
+    if (items.length > 0) {
+      tell(items);
+      await expect.element(page.getByText('Edit').first()).toBeInTheDocument();
+    }
+    return { ...opened, id, tell };
+  };
+  const asked = (posted: readonly PageMessage[]) =>
+    posted.filter((one) => one.type === 'takeBack').map((one) => ({ ...one }));
+
+  it('goes with one Enter, or with Send beside Stop, and shows at once that it is not read yet', async () => {
+    const { box, sends, tell } = await working();
+    await box.fill('not for students');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText('not for students')).toBeVisible();
+    await expect.element(page.getByText('Not read yet')).toBeVisible();
+    await expect.element(box).toHaveValue('');
+
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+    await box.fill('round it down');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await expect.poll(() => page.getByText('Not read yet').elements().length).toBe(2);
+    expect(sends().slice(1)).toMatchObject([
+      { text: 'not for students', adds: true },
+      { text: 'round it down', adds: true },
+    ]);
+
+    // Once read, it is a message like every other, in its place in the reply.
+    tell([], { kind: 'sent', key: 2, text: 'not for students' });
+    await expect.poll(words).not.toContain('Not read yet');
+    await expect.element(page.getByText('not for students')).toBeVisible();
+  });
+
+  it('says that it is next, under one word for all of them, and what became of one no longer needed', async () => {
+    const { tell } = await working([
+      { key: 4, text: 'round it down', state: 'unread' },
+      { key: 2, text: 'then the README', state: 'next' },
+      { key: 3, text: 'then the docs', state: 'next' },
+    ]);
+    const next = page.getByText('Next', { exact: true });
+    await expect.element(next.first()).toBeVisible();
+    expect(next.elements().filter((one) => !one.classList.contains('sr-only'))).toHaveLength(1);
+    expect(words()).toMatch(/round it down[^]*Not read yet[^]*Next[^]*then the README/);
+
+    tell([], { kind: 'sent', key: 2, text: 'then the README', state: 'dropped' });
+    await expect.element(page.getByText('Not needed any more')).toBeVisible();
+    await expect.element(page.getByText('then the README')).toBeVisible();
+  });
+
+  it('is asked back by a click on it, or with Edit and Remove, which show on hover and on focus', async () => {
+    const { posted, box } = await working([{ key: 2, text: 'not for students', state: 'unread' }]);
+    const shown = (name: string) =>
+      Number(
+        getComputedStyle(
+          page.getByRole('button', { name }).element().closest('.waits-words') ?? document.body,
+        ).opacity,
+      );
+    await page.getByRole('textbox', { name: 'Message' }).hover();
+    await expect.poll(() => shown('Edit: not for students')).toBe(0);
+    await focus(page.getByRole('button', { name: 'Edit: not for students' }));
+    await expect.poll(() => shown('Edit: not for students')).toBe(1);
+    await userEvent.keyboard('{Enter}');
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => shown('Edit: not for students')).toBe(0);
+    await page.getByText('not for students', { exact: true }).hover();
+    await expect.poll(() => shown('Remove: not for students')).toBe(1);
+    await page.getByText('not for students', { exact: true }).click();
+    await page.getByRole('button', { name: 'Remove: not for students' }).click();
+    // The words that were pressed go away, so the cursor does not stay on them.
+    await expect.element(box).toHaveFocus();
+    expect(asked(posted)).toEqual(
+      [true, true, false].map((edit) => ({ type: 'takeBack', chat: 1, key: 2, edit })),
+    );
+  });
+
+  it('is asked back with Up in an empty message box, the last one first, and comes back into it', async () => {
+    const { store, posted, box } = await working([
+      { key: 3, text: 'round it down', state: 'unread' },
+      { key: 2, text: 'then the README', state: 'next' },
+    ]);
+    await box.fill('typed');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(asked(posted)).toEqual([]);
+    await box.fill('');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(asked(posted)).toEqual([{ type: 'takeBack', chat: 1, key: 3, edit: true }]);
+
+    store.receive({
+      type: 'back',
+      chat: 1,
+      id: 7,
+      items: [{ key: 3, text: 'round it down' }],
+      asked: true,
+      waiting: { items: [{ key: 2, text: 'then the README', state: 'next' }], taken: 99 },
+    });
+    await expect.element(box).toHaveValue('round it down');
+    await expect.element(box).toHaveFocus();
+    await expect.poll(() => page.getByText('Not read yet').elements().length).toBe(0);
+  });
+
+  it('stays when the model read it just before, and says so, also to a screen reader', async () => {
+    const { tell } = await working([{ key: 2, text: 'not for students', state: 'unread' }]);
+    tell([], { kind: 'sent', key: 2, text: 'not for students', late: true });
+    await expect.element(page.getByText(STAYS).first()).toBeVisible();
+    expect(page.getByRole('button', { name: 'Edit: not for students' }).elements()).toEqual([]);
+    const said = [...document.querySelectorAll('[aria-live]')].map((one) => one.textContent);
+    expect(said).toContain(STAYS);
+  });
+
+  it('leaves the cursor in the message box when it is read under the words that have it', async () => {
+    const { tell, box } = await working([{ key: 2, text: 'not for students', state: 'unread' }]);
+    await focus(page.getByRole('button', { name: 'Remove: not for students' }));
+    tell([], { kind: 'sent', key: 2, text: 'not for students' });
+    await expect.element(box).toHaveFocus();
+  });
+
+  it('is counted for a screen reader, with those that were read', async () => {
+    const one = { key: 2, text: 'not for students', state: 'unread' as const };
+    const two = { key: 3, text: 'round it down', state: 'unread' as const };
+    const { tell } = await working([one]);
+    const said = () => [...document.querySelectorAll('[aria-live]')].map((at) => at.textContent);
+    await expect.poll(said).toContain('Your message is not read yet');
+    tell([one, two]);
+    await expect.poll(said).toContain('2 messages are not read yet');
+    tell([two], { kind: 'sent', key: 2, text: 'not for students' });
+    await expect.poll(said).toContain('Your message was read. Your message is not read yet');
+    tell([], { kind: 'sent', key: 3, text: 'round it down' });
+    await expect.poll(said).toContain('2 messages were read');
+  });
+
+  it('says why one more is not sent, and keeps it in the message box', async () => {
+    const { box } = await working(
+      Array.from({ length: 20 }, (_, at) => ({
+        key: at + 2,
+        text: `note ${String(at)}`,
+        state: 'unread' as const,
+      })),
+    );
+    await box.fill('one more');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText(/20 messages are already waiting/).last()).toBeVisible();
+    await expect.element(box).toHaveValue('one more');
+  });
+
+  it('fits a panel 280 pixels wide, however long a word of it is', async () => {
+    await working([
+      { key: 2, text: `see ${'a-very-long-name-'.repeat(12)}.ts`, state: 'unread' },
+      { key: 3, text: 'b'.repeat(300), state: 'next' },
+    ]);
+    const panel = document.querySelector<HTMLElement>('[style*="320px"]');
+    if (panel === null) {
+      throw new Error('the page is not there');
+    }
+    panel.style.width = '280px';
+    const right = panel.getBoundingClientRect().right;
+    for (const one of document.querySelectorAll('.waiting *')) {
+      if (one.closest('.sr-only') === null) {
+        expect(one.getBoundingClientRect().right).toBeLessThanOrEqual(right);
+      }
+    }
+  });
+});
+
 describe('the context meter', () => {
   it('is reached with Tab, shows its numbers while it has the focus, and hides them when the focus moves on', async () => {
     const { exchange, box } = await open();
@@ -1222,9 +1399,9 @@ describe('the controls in the message box', () => {
     // Every control of the row stays within the box, on both sides, and Send keeps its size.
     const inside = () => {
       const box = document.querySelector('.composer')?.getBoundingClientRect();
-      const parts = [...document.querySelectorAll('.composer-row > *')].map((part) =>
-        part.getBoundingClientRect(),
-      );
+      const parts = [...document.querySelectorAll('.composer-row > *')]
+        .map((part) => part.getBoundingClientRect())
+        .filter((part) => part.width > 0);
       return (
         box !== undefined &&
         send().width === 26 &&
@@ -1252,6 +1429,22 @@ describe('the controls in the message box', () => {
     frame.style.width = '600px';
     await expect.poll(() => cut(name)).toBe(false);
     expect(inside()).toBe(true);
+
+    // Stop stands beside Send while a reply is written. Then nothing runs over
+    // the button of the model either, and some of its name can be read.
+    await userEvent.fill(page.getByRole('textbox', { name: 'Message' }), 'second');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+    for (const width of ['170px', '200px', '280px']) {
+      frame.style.width = width;
+      await expect.poll(inside).toBe(true);
+      await expect
+        .poll(() => name.getBoundingClientRect().width > 10 || width === '280px')
+        .toBe(true);
+      expect(level.getBoundingClientRect().right).toBeLessThanOrEqual(
+        model().element().getBoundingClientRect().right,
+      );
+    }
   });
 });
 
@@ -2515,7 +2708,6 @@ describe('a question about a command', () => {
   it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
     const { ask, store, posted, box } = await open();
     const id = await ask('Run the tests');
-    expect(page.getByRole('button', { name: 'Send' }).elements()).toHaveLength(0);
     store.receive({ type: 'tool', id, ...allowable });
     await box.fill('not now');
     await page.getByRole('button', { name: 'Send' }).click();

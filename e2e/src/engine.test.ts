@@ -504,6 +504,7 @@ export const engineTests: readonly TestCase[] = [
               'run_command',
               'command_output',
               'stop_command',
+              'do_next',
             ]);
             // What the engine read went back to the model as the result of its request.
             const sent = second?.body.messages as { role: string; content?: string }[];

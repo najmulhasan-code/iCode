@@ -30,8 +30,9 @@ export const CHAT_TAKE_METHOD = 'chat/take';
  * Notification from the core: what became of a message sent with
  * `chat/add`. Told before the end of the turn. A message of which nothing
  * was told when the turn ends was not read: the client has its words, and
- * starts the next turn with them. When the turn was stopped or failed, the
- * core keeps nothing as next either.
+ * starts the next turn with them. When the turn did not come to its own end
+ * (stop reason `end`), the core keeps nothing as next either: such a message
+ * is the person's again.
  */
 export const CHAT_ADDED_METHOD = 'chat/added';
 
@@ -148,6 +149,12 @@ export interface ChatAddResult {
 export interface ChatTakeParams {
   readonly conversationId: string;
   readonly message: number;
+  /**
+   * The message is taken to begin the next turn with it. Without this, the
+   * person took it back: when it was kept as next, the model is told that it
+   * does not start.
+   */
+  readonly starts?: true;
 }
 
 export interface ChatTakeResult {
@@ -155,7 +162,8 @@ export interface ChatTakeResult {
 }
 
 /**
- * - `read`: the model was given it, and has begun to answer.
+ * - `read`: it stands in the conversation. The model has begun to answer it,
+ *   or, after a stop or a failure, is given it with the next message.
  * - `next`: the model keeps it as a job of its own, for after this turn.
  * - `dropped`: it is no longer kept as next.
  */
@@ -182,7 +190,10 @@ export function isChatAddResult(value: unknown): value is ChatAddResult {
 
 export function isChatTakeParams(value: unknown): value is ChatTakeParams {
   return (
-    isRecord(value) && typeof value.conversationId === 'string' && isMessageNumber(value.message)
+    isRecord(value) &&
+    typeof value.conversationId === 'string' &&
+    isMessageNumber(value.message) &&
+    (value.starts === undefined || value.starts === true)
   );
 }
 

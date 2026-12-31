@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type ReplyPart, usedTools } from '../../src/panelProtocol';
+import { OWN_NUMBERS, type ReplyPart, type SentNote, usedTools } from '../../src/panelProtocol';
 import { type BoxActions, Files, Pieces, Reads, StepBox } from './boxes';
 import { ChangedFiles } from './changes';
 import { CopyButton } from './copy';
@@ -20,6 +20,7 @@ import {
   type BackgroundFacts,
   type LineColor,
   type ReplyRow,
+  STAYS,
   backgroundFacts,
   lineOf,
   partsOf,
@@ -33,7 +34,13 @@ import { cutShort, formatElapsed } from './timing';
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const { hold, ...follow } = useFollow(scroller, content, state.pending?.id);
+  const { hold, ...follow } = useFollow(
+    scroller,
+    content,
+    // Not for a reply that begins by itself: the person may be reading further up.
+    state.pending === null || state.pending.id >= OWN_NUMBERS ? undefined : state.pending.id,
+    state.sends,
+  );
   const actions = useMemo(
     (): BoxActions => ({
       openFile: (path) => {
@@ -136,6 +143,8 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
         ) : (
           <StatusLine key={pending.id} pending={pending} />
         )}
+        {state.waiting.length > 0 && <Waiting items={state.waiting} store={store} />}
+        {state.notSent !== null && <p className="waits-not">{state.notSent}</p>}
       </div>
     </div>
   );
@@ -154,6 +163,8 @@ function useFollow(
   scroller: RefObject<HTMLDivElement | null>,
   content: RefObject<HTMLDivElement | null>,
   request: number | undefined,
+  /** How many messages the person sent while a reply was written. */
+  sends: number,
 ): {
   readonly onScroll: () => void;
   readonly onWheel: (event: { readonly deltaY: number; readonly target: EventTarget }) => void;
@@ -171,11 +182,11 @@ function useFollow(
     }
   }, [scroller]);
   useLayoutEffect(() => {
-    if (request !== undefined) {
+    if (request !== undefined || sends > 0) {
       following.current = true;
       toEnd();
     }
-  }, [request, toEnd]);
+  }, [request, sends, toEnd]);
   useLayoutEffect(() => {
     toEnd();
     // Told before the page is painted, so the end never shows out of place.
@@ -401,7 +412,7 @@ const TaskView = memo(
     return (
       <div className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
-        {past && user?.kind === 'user' && <Bubble text={user.text} past />}
+        {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
         {past && (
           <div
             className={`kept ${has ? 'opens' : ''}`}
@@ -576,7 +587,12 @@ const ReplyRowView = memo(function ReplyRowView({
   return (
     <LineRow line={line}>
       {row.kind === 'text' && <Words row={row} streaming={streaming} files={files} store={store} />}
-      {row.kind === 'answered' && <Bubble text={row.text} />}
+      {row.kind === 'answered' && (
+        <>
+          <Bubble text={row.text} />
+          {row.note !== undefined && <p className="bubble-note">{row.note}</p>}
+        </>
+      )}
       {row.kind === 'reads' && <Reads steps={row.steps} live={live} actions={actions} />}
       {row.kind === 'files' && <Files steps={row.steps} actions={actions} />}
       {row.kind === 'step' && (
@@ -605,7 +621,9 @@ function sameRow(
     return (
       a.kind === b.kind &&
       a.text === b.text &&
-      (a.kind !== 'text' || a.question === (b as typeof a).question)
+      (a.kind === 'text'
+        ? a.question === (b as typeof a).question
+        : a.note === (b as typeof a).note)
     );
   }
   const steps = (row: ReplyRow) =>
@@ -700,7 +718,14 @@ function CopyReply({ entry, store }: { entry: Shown | undefined; store: ChatStor
 const BUBBLE_LINES = 8;
 
 /** What the person wrote. A very long message shows its first lines. */
-function Bubble({ text, past = false }: { text: string; past?: boolean }): ReactNode {
+function Bubble({
+  text,
+  look = '',
+}: {
+  text: string;
+  /** Of a folded task, or not read yet. */
+  look?: 'past' | 'waits' | '';
+}): ReactNode {
   const words = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
   const [whole, setWhole] = useState(false);
@@ -720,7 +745,7 @@ function Bubble({ text, past = false }: { text: string; past?: boolean }): React
     };
   }, [text]);
   return (
-    <div className={`bubble-row ${past ? 'past' : ''}`}>
+    <div className={`bubble-row ${look}`}>
       <div className="bubble">
         <div
           ref={words}
@@ -743,6 +768,90 @@ function Bubble({ text, past = false }: { text: string; past?: boolean }): React
         )}
       </div>
     </div>
+  );
+}
+
+// ------------------------------------------------------------ what waits
+
+/** The most of a message that is said with a control for it. */
+const NAMED = 60;
+
+/**
+ * The messages that wait, under the work they were sent into: those kept for
+ * later, and those the model has not read. A press on one, or its plain word,
+ * brings it back into the message box.
+ */
+function Waiting({ items, store }: { items: readonly SentNote[]; store: ChatStore }): ReactNode {
+  return (
+    <div className="waiting" role="group" aria-label="Messages that wait">
+      {items.map(({ key, text, state, late }, at) => {
+        const named = text.length > NAMED ? `${text.slice(0, NAMED)}…` : text;
+        return (
+          <div key={key} className="waits-item">
+            {state === 'next' && (
+              // Said of each, and shown above the first.
+              <div className={items[at - 1]?.state === 'next' ? 'sr-only' : 'waits-word'}>Next</div>
+            )}
+            <div
+              className={late === true ? '' : 'waits-press'}
+              onClick={(event) => {
+                if (
+                  late !== true &&
+                  (event.target as Element).closest('.bubble') !== null &&
+                  (event.target as Element).closest('button') === null &&
+                  getSelection()?.isCollapsed !== false
+                ) {
+                  store.takeBack(key, true);
+                }
+              }}
+            >
+              <Bubble text={text} look="waits" />
+            </div>
+            <div className="waits-foot">
+              {state === 'unread' && <span>{late === true ? STAYS : 'Not read yet'}</span>}
+              {late !== true && <AskBack id={key} named={named} store={store} />}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The words by which a message that waits is asked back. */
+function AskBack({ id, named, store }: { id: number; named: string; store: ChatStore }): ReactNode {
+  const words = useRef<HTMLSpanElement>(null);
+  // They go once the model has read the message, also from under the cursor,
+  // which would then be nowhere.
+  useLayoutEffect(() => {
+    const element = words.current;
+    return () => {
+      if (element?.contains(document.activeElement) === true) {
+        store.toComposer();
+      }
+    };
+  }, [store]);
+  return (
+    <span ref={words} className="waits-words">
+      <button
+        type="button"
+        aria-label={`Edit: ${named}`}
+        onClick={() => {
+          store.takeBack(id, true);
+        }}
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        aria-label={`Remove: ${named}`}
+        onClick={() => {
+          store.takeBack(id, false);
+        }}
+      >
+        Remove
+      </button>
+    </span>
   );
 }
 

@@ -9,7 +9,7 @@ import {
   type ModelUsage,
   messageText,
 } from './model.js';
-import type { SentMessage } from './sentMessages.js';
+import { STOPPED_DURING, type SentMessage } from './sentMessages.js';
 import { MAX_TIMER_MS, orStopped, readReply } from './replyReader.js';
 import { SHORTEN_STEP, isTimeToShorten, writeNote } from './shortening.js';
 import {
@@ -90,7 +90,11 @@ export interface Proposal {
 /** What the person decided about a change. */
 export type ApprovalDecision =
   /** `said` is what the person agreed with, when they wrote it. The model is told it with the result. */
-  | { readonly accept: true; readonly said?: string }
+  | {
+      readonly accept: true;
+      readonly said?: string;
+      readonly after?: number;
+    }
   /**
    * `why` is worded by whoever asked, for the model, when it is more than a
    * refusal. `said` is what the person wrote in place of a yes, in their
@@ -100,6 +104,8 @@ export type ApprovalDecision =
       readonly accept: false;
       readonly why?: string;
       readonly said?: string;
+      /** The number of the last message the person had sent when they answered, where they did. */
+      readonly after?: number;
       /**
        * Set when `said` was read as an answer: whether it was read as a clear no, or as something else, such as a question, or
        * could not be read.
@@ -119,7 +125,7 @@ export interface ApprovalRequest {
    * Takes what the person wrote as soon as it is there, before it is read:
    * a turn stopped while it is read keeps their words with the request.
    */
-  heard?(said: string): void;
+  heard?(said: string, after?: number): void;
 }
 
 /** A tool the loop can run. */
@@ -393,8 +399,6 @@ export interface TurnOptions {
 }
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
-const STOPPED_DURING =
-  'Stopped by the person while it ran. What it had done until then is not known.';
 const TIMED_OUT = 'Stopped: it took longer than it may. What it had done until then is not known.';
 const STILL_RUNNING =
   'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.';
@@ -504,6 +508,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   /** One message alone holds nothing that could go. */
   const canShorten = (): boolean => !staysLong && sent().length > 1;
   let failedSteps = 0;
+  /** The number of the last message the person had sent when they answered about a request, by its key. */
+  const lastSent = new Map<string, number>();
   /** Whether the person answered a question with neither yes nor no in this step. */
   let talked = false;
   const outcome = (end: TurnEnd): TurnOutcome => {
@@ -758,7 +764,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             text: `${text}\n\n`,
             note: true as const,
           })),
-          ...sentNow.map(({ number, text }) => ({ kind: 'text' as const, text, sent: number })),
+          ...sentNow.map(({ number, text }) => {
+            // The person answers one question at a time, in the order of the requests.
+            const before = keys.find((key) => number <= (lastSent.get(key) ?? 0));
+            return {
+              kind: 'text' as const,
+              text,
+              sent: number,
+              ...(before === undefined ? {} : { before }),
+            };
+          }),
         ],
       });
       if (isStopped()) {
@@ -787,6 +802,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     >();
     /** What the person answered about a request, for its result. */
     const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
+    const answeredAt = (request: ToolRequest, after: unknown): void => {
+      if (typeof after === 'number') {
+        lastSent.set(request.key, after);
+      }
+    };
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
@@ -1083,7 +1103,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
                 name: request.name,
                 step,
                 ask: proposal.ask,
-                heard: (said) => answers.set(request.key, { said }),
+                heard: (said, after) => {
+                  answers.set(request.key, { said });
+                  answeredAt(request, after);
+                },
               },
               signal,
             ),
@@ -1109,8 +1132,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
       // Only exactly true is a yes.
       const answer = decision as
-        | { accept?: unknown; why?: unknown; said?: unknown; meant?: unknown; held?: unknown }
+        | {
+            accept?: unknown;
+            why?: unknown;
+            said?: unknown;
+            meant?: unknown;
+            held?: unknown;
+            after?: unknown;
+          }
         | undefined;
+      answeredAt(request, answer?.after);
       if (answer?.held === true) {
         await hold(request);
         return;

@@ -1,5 +1,5 @@
 import type { ReplyPart } from '../../src/panelProtocol';
-import { type LineColor, type Step, isGoing } from './replyRows';
+import { type LineColor, type Step, isGoing, isKeeping } from './replyRows';
 import { askedAbout } from './store';
 import { aboutOf, fileName, isFileStep, isLook, stateOf, verbOf } from './toolWords';
 
@@ -82,7 +82,7 @@ export function statusOf(
   if (askedAbout(parts) !== undefined) {
     return { about: 'asked', words: 'Waiting for you', color: 'answer', rests: true };
   }
-  const steps = parts.filter((part) => part.kind === 'tool');
+  const steps = parts.filter((part) => part.kind === 'tool').filter((step) => !isKeeping(step));
   const step =
     steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
     steps.findLast((one) => one.state === undefined && one.draft === 'written');

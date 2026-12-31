@@ -9,6 +9,8 @@ const backend: ChatBackend = {
     sending: false,
     send: () => new Promise(() => undefined),
     cancel: () => undefined,
+    add: () => Promise.resolve(undefined),
+    take: () => Promise.resolve(false),
   }),
 };
 

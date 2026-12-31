@@ -42,6 +42,12 @@ export type MessagePart =
        * text is theirs unchanged; a model is given it by `partText`.
        */
       readonly sent?: number;
+      /**
+       * Set on such a message when the person sent it before they answered a
+       * question of the same step: the key of the first request they answered
+       * after it. The results stand first, so its place does not say that.
+       */
+      readonly before?: string;
     }
   | { readonly kind: 'provider'; readonly source: ProviderBlock }
   /** The model asks for a tool. Only in a message of the assistant. */
@@ -81,7 +87,7 @@ export function partText(part: MessagePart): string {
   }
   return part.sent === undefined
     ? part.text
-    : `Message ${String(part.sent)} from the person, sent while you worked:\n${part.text}\n\n`;
+    : `Message ${String(part.sent)} from the person, sent while you worked${part.before === undefined ? '' : ', before their last answer above'}:\n${part.text}\n\n`;
 }
 
 /** The text of a message: its text parts, joined. */

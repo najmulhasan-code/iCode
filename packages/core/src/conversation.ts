@@ -1,4 +1,5 @@
-import type { PersonsMessage } from './answerReader.js';
+import { type PersonsMessage, isPlainYes } from './answerReader.js';
+import { inOrder, keptIn } from './keptMessages.js';
 import { type ChatMessage, type MessagePart, messageText } from './model.js';
 import { bytesOf } from './shortening.js';
 
@@ -54,30 +55,72 @@ function sentMessages(
   return [{ role: 'user', parts: [...parts, ...rest] }, ...messages.slice(at + 1)];
 }
 
+/** Something the person wrote, with its place in the conversation, which no other has. */
+export interface Written {
+  readonly at: string;
+  readonly message: PersonsMessage;
+}
+
+const NONE: ReadonlySet<number> = new Set();
+
 /**
- * What the person wrote in the messages of a conversation, in order. Their
- * own messages: the last text of one that is no note of iCode's own, as
- * `userMessage` puts it, and what they sent while the model worked. And what they answered when they were asked about a
- * tool request, unless it was a yes: that was for this one request alone,
- * and could pass for a yes to the next.
+ * What the person wrote in the messages of a conversation, in the order they
+ * wrote it. Their own messages: the last text of one that is no note of
+ * iCode's own, as `userMessage` puts it, and what they sent while the model
+ * worked. And what they answered when they were asked about a tool request,
+ * unless it was a yes: that was for this one request alone, and could pass
+ * for a yes to the next.
+ *
+ * A message kept as a job of its own asks for nothing from then on: when the
+ * job starts, its words come back as a message. `kept` are the numbers of
+ * those just kept, which the messages may not say yet. A bare yes sent while
+ * the model worked answered no question, so it is left out as well.
+ *
+ * With `withKept`, a message that is kept, or was and is not needed any more,
+ * stands in its place all the same: what it forbids holds from the moment it
+ * is written. Not one the person took back, `taken` being the numbers of
+ * those the messages may not say yet, nor one that began.
  */
-export function personsWords(messages: readonly ChatMessage[]): readonly PersonsMessage[] {
-  return messages.flatMap((message) => {
-    if (message.role !== 'user') {
+export function personsWords(
+  messages: readonly ChatMessage[],
+  kept: ReadonlySet<number> = NONE,
+  withKept?: { readonly taken: ReadonlySet<number> },
+): readonly Written[] {
+  const states = keptIn(messages);
+  /** Whether a message the person sent while the model worked is left out. */
+  const leftOut = (part: MessagePart, number: number): boolean => {
+    const state = states.get(part) ?? (kept.has(number) ? 'next' : undefined);
+    return (
+      state !== undefined &&
+      (withKept === undefined ||
+        state === 'taken' ||
+        state === 'started' ||
+        withKept.taken.has(number))
+    );
+  };
+  return messages.flatMap(({ role, parts }, index) => {
+    if (role !== 'user') {
       return [];
     }
-    const answers = message.parts.flatMap((part) =>
-      part.kind === 'tool-result' && part.result.said !== undefined && part.result.agreed !== true
-        ? [{ text: part.result.said, answer: true as const }]
-        : [],
-    );
-    const last = message.parts.at(-1);
-    const wrote = message.parts.flatMap((part) =>
-      part.kind === 'text' && (part.sent !== undefined || (part === last && part.note !== true))
-        ? [{ text: part.text }]
-        : [],
-    );
-    return [...answers, ...wrote];
+    const last = parts.at(-1);
+    return inOrder(parts).flatMap((part): Written[] => {
+      const at = `${String(index)} ${String(parts.indexOf(part))}`;
+      if (part.kind === 'tool-result') {
+        const { said, agreed } = part.result;
+        return said === undefined || agreed === true
+          ? []
+          : [{ at, message: { text: said, answer: true } }];
+      }
+      if (part.kind !== 'text') {
+        return [];
+      }
+      if (part.sent !== undefined) {
+        return leftOut(part, part.sent) || isPlainYes(part.text)
+          ? []
+          : [{ at, message: { text: part.text, meanwhile: true } }];
+      }
+      return part === last && part.note !== true ? [{ at, message: { text: part.text } }] : [];
+    });
   });
 }
 

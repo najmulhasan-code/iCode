@@ -613,9 +613,137 @@ export function isModelsNote(value: unknown): value is ModelsNote {
   );
 }
 
-/** A piece of a reply in which tools were used: text of the model, or one tool request. */
+/**
+ * A message the person sent while the reply was written, where the model
+ * read it. One the model keeps for later is `next`, and is shown with what
+ * waits, not here. It is `dropped` once the model says that it is not
+ * needed any more, and `taken` once it went back to the person. In a chat
+ * that was opened again it is `left` when it was kept and never began.
+ */
+export interface SentPart {
+  readonly kind: 'sent';
+  /** The number it is known by in its chat. */
+  readonly key: number;
+  readonly text: string;
+  readonly state?: 'next' | 'dropped' | 'taken' | 'left';
+  /** The person asked for it back when the model had read it already. */
+  readonly late?: true;
+}
+
+/**
+ * A piece of a reply in which tools were used: text of the model, one tool
+ * request, or a message the person sent meanwhile.
+ */
 export type ReplyPart =
-  { readonly kind: 'text'; readonly text: string } | ({ readonly kind: 'tool' } & ToolNote);
+  | { readonly kind: 'text'; readonly text: string }
+  | ({ readonly kind: 'tool' } & ToolNote)
+  | SentPart;
+
+/** A message the person sent while a reply is written, for as long as it waits. */
+export interface SentNote {
+  readonly key: number;
+  readonly text: string;
+  /** The model has not read it yet, or keeps it as a job of its own for after this reply. */
+  readonly state: 'unread' | 'next';
+  /** The person asked for it back when the model had read it already. */
+  readonly late?: true;
+}
+
+/** The messages of a chat that wait, in the order they are shown. */
+export interface WaitingNote {
+  readonly items: readonly SentNote[];
+  /** The highest number of a message of this chat that has arrived: one up to it that is not here waits no longer. */
+  readonly taken: number;
+}
+
+/**
+ * The first number of the requests and messages the extension begins by
+ * itself. A page counts its own from one, and never gets here.
+ */
+export const OWN_NUMBERS = 2 ** 40;
+
+/** Whether a value is a number a page gives its messages. */
+export function isPageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value < OWN_NUMBERS;
+}
+
+/**
+ * The most characters of one message. As text on the line to the engine it
+ * can grow to six times that, which still fits into one line there.
+ */
+export const MAX_MESSAGE_CHARS = 2_000_000;
+
+/** The most messages that wait in one chat. */
+export const MAX_WAITING = 20;
+
+/**
+ * Why a message cannot be sent, in words, when it cannot: it is too long, or
+ * too much waits already. What waits can become one message, so all of it
+ * together is no longer than one may be.
+ */
+export function whyNotSent(
+  text: string,
+  waiting: readonly { readonly text: string }[],
+): string | undefined {
+  if (text.length > MAX_MESSAGE_CHARS) {
+    return 'This message is too long to send. Make it shorter.';
+  }
+  if (waiting.length >= MAX_WAITING) {
+    return `${String(MAX_WAITING)} messages are already waiting. Send this one after iCode has read some of them.`;
+  }
+  const together = wordsOf([...waiting, { text }]).length;
+  return waiting.length > 0 && together > MAX_MESSAGE_CHARS
+    ? 'The messages that wait are too long together with this one. Send it when they are read.'
+    : undefined;
+}
+
+/** The words of several messages as one text. */
+export function wordsOf(items: readonly { readonly text: string }[]): string {
+  return items.map(({ text }) => text).join('\n\n');
+}
+
+/** The text of a message that goes back to the person, by the number of that message. */
+export interface ReturnedText {
+  readonly key: number;
+  readonly text: string;
+}
+
+/** Whether a value from the extension is a list of the messages that wait. */
+export function isWaitingNote(value: unknown): value is WaitingNote {
+  const { items, taken } = (value ?? {}) as Record<string, unknown>;
+  return (
+    isAmount(taken) &&
+    Array.isArray(items) &&
+    items.every((item: unknown) => {
+      const { key, text, state, late } = (item ?? {}) as Record<string, unknown>;
+      return (
+        isAmount(key) &&
+        typeof text === 'string' &&
+        (state === 'unread' || state === 'next') &&
+        (late === undefined || late === true)
+      );
+    })
+  );
+}
+
+/** Whether a value from the extension is a message the model read. */
+export function isSentPart(value: unknown): value is SentPart {
+  const { kind, key, text, state, late } = (value ?? {}) as Record<string, unknown>;
+  return (
+    kind === 'sent' &&
+    isAmount(key) &&
+    typeof text === 'string' &&
+    [undefined, 'next', 'dropped', 'taken', 'left'].includes(state as undefined) &&
+    (late === undefined || late === true)
+  );
+}
+
+/** The parts of a reply with a message the model read, in place of what was known of it, or last. */
+export function withSent(parts: readonly ReplyPart[], sent: SentPart): readonly ReplyPart[] {
+  return parts.some((part) => part.kind === 'sent' && part.key === sent.key)
+    ? parts.map((part) => (part.kind === 'sent' && part.key === sent.key ? sent : part))
+    : [...parts, sent];
+}
 
 /**
  * The parts of a reply with a piece of text added. Text that follows a tool
@@ -819,16 +947,16 @@ export function withoutDrafts(parts: readonly ReplyPart[]): readonly ReplyPart[]
   for (const part of parts) {
     if (part.kind === 'text') {
       kept = withText(kept, part.text);
-    } else if (part.draft === undefined) {
+    } else if (part.kind === 'sent' || part.draft === undefined) {
       kept = [...kept, part];
     }
   }
   return kept;
 }
 
-/** Whether a tool was asked for in a reply. */
+/** Whether a reply is more than its text: a tool was asked for, or the person sent something meanwhile. */
 export function usedTools(parts: readonly ReplyPart[]): boolean {
-  return parts.some((part) => part.kind === 'tool');
+  return parts.some((part) => part.kind !== 'text');
 }
 
 /**
@@ -967,6 +1095,42 @@ export type PanelMessage =
       /** The project rules the model follows in the chat, when there are any. */
       readonly rules?: RulesLine;
     }
+  /** The messages of chat `chat` that wait, all of them. With what the model read of them meanwhile. */
+  | {
+      readonly type: 'waiting';
+      readonly chat: number;
+      readonly waiting: WaitingNote;
+      /** What changed among the messages the model read in request `id`. */
+      readonly read?: { readonly id: number; readonly parts: readonly SentPart[] };
+    }
+  /**
+   * The extension began a reply by itself in chat `chat`, with a message the
+   * person had sent before. The page shows it as one it sent.
+   */
+  | {
+      readonly type: 'began';
+      readonly chat: number;
+      readonly id: number;
+      readonly text: string;
+      readonly at: number;
+      readonly waiting: WaitingNote;
+    }
+  /**
+   * Messages the person had sent, in the order they were written, go back
+   * into the composer of chat `chat`, before what is there. The page reports
+   * `id` once it holds their text.
+   */
+  | {
+      readonly type: 'back';
+      readonly chat: number;
+      readonly id: number;
+      readonly items: readonly ReturnedText[];
+      readonly waiting: WaitingNote;
+      /** The person asked for it, to change it: the cursor goes with it. */
+      readonly asked?: true;
+      /** Why it was not sent, when it was turned away. */
+      readonly why?: string;
+    }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**
    * Show this chat. The page answers with `switched`, naming `seq` and the
@@ -988,6 +1152,8 @@ export type PanelMessage =
       readonly rules?: RulesLine;
       /** The reply of this chat that is being written. The page goes on showing it. */
       readonly running?: RunningNote;
+      /** The messages that wait, once any was sent while a reply was written. */
+      readonly waiting?: WaitingNote;
       /**
        * The number of the reply of the chat the page leaves that goes on
        * being written. A message the page still waits for with another
