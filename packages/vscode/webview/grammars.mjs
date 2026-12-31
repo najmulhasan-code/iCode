@@ -21,8 +21,19 @@ const PERMISSIVE = new Set([
 ]);
 
 /**
+ * The licenses that hold for the files they are given to, and leave the rest
+ * of the package its own. They ask that whoever gets the package is told
+ * where the source of those files can be had, so the notice of such a
+ * grammar has the address of its source.
+ */
+const WITH_SOURCE = new Set(['MPL-2.0']);
+
+/** The address of one file as it was at one time: a branch would move on from what is included. */
+const SOURCE_FILE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[0-9a-f]{40}\/.+$/;
+
+/**
  * The grammars that are not included. Code in these languages is shown
- * without colours. Some have a license that asks for more than a notice.
+ * without colours. Some have a license that asks to share the work they are in.
  * Some have none at their source. Of the others the license was read only in
  * another repository than the one they come from: once it is read at their
  * source, they can come back with their notice. The last ones have a notice
@@ -35,9 +46,6 @@ export const LEFT_OUT = {
   org: 'GPL-3.0',
   racket: 'GPL-3.0',
   ahk2: 'LGPL-3.0',
-  bird2: 'MPL-2.0',
-  hcl: 'MPL-2.0',
-  terraform: 'MPL-2.0',
   dax: 'none',
   'dream-maker': 'none',
   glsl: 'none',
@@ -56,10 +64,12 @@ export const LEFT_OUT = {
 
 const THEMES = ['light-plus', 'dark-plus'];
 
-/** The grammars a file of notices names, each with its license. */
+/** The grammars a file of notices names, each with its license and the address of its source. */
 export function grammarsNamed(text = readFileSync(NOTICES, 'utf8')) {
   return new Map(
-    [...text.matchAll(/^- `([^`]+)`: ([^,\n]+), </gm)].map(([, id, license]) => [id, license]),
+    [...text.matchAll(/^- `([^`]+)`: ([^,\n]+)(?:, <([^>\n]*)>)?$/gm)].map(
+      ([, id, license, source = '']) => [id, { license, source }],
+    ),
   );
 }
 
@@ -72,8 +82,11 @@ export function grammarProblems(modules, named = grammarsNamed()) {
   const joined = new Set(parts.filter(({ kind }) => kind === 'langs').map(({ name }) => name));
   return [
     ...[...named]
-      .filter(([, license]) => !PERMISSIVE.has(license))
-      .map(([name, license]) => `the grammar ${name} is under ${license}`),
+      .filter(([, { license }]) => !PERMISSIVE.has(license) && !WITH_SOURCE.has(license))
+      .map(([name, { license }]) => `the grammar ${name} is under ${license}`),
+    ...[...named]
+      .filter(([, { license, source }]) => WITH_SOURCE.has(license) && !SOURCE_FILE.test(source))
+      .map(([name]) => `the grammar ${name} has no address of its source`),
     ...[...joined]
       .filter((name) => !named.has(name))
       .map((name) => `the grammar ${name} is included and has no notice`),

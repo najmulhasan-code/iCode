@@ -14,7 +14,7 @@ const grammar = (name: string): string => `/n/node_modules/@shikijs/langs/dist/$
 const theme = (name: string): string => `/n/node_modules/@shikijs/themes/dist/${name}.mjs`;
 
 describe('the grammars of the chat page', () => {
-  it('are each named with a license that asks for a notice only, and none that is left out is', () => {
+  it('are each named with a license that lets them be here, and none that is left out is', () => {
     const named = page.grammarsNamed();
     expect(named.size).toBeGreaterThan(200);
     expect(page.grammarProblems([...named.keys()].map(grammar))).toEqual([]);
@@ -22,7 +22,7 @@ describe('the grammars of the chat page', () => {
   });
 
   it('stop the build when one comes back, has no notice or is under another license', () => {
-    const named = new Map([['css', 'MIT']]);
+    const named = page.grammarsNamed('- `css`: MIT, <https://example.com/css>');
     const all = [grammar('css'), theme('light-plus'), theme('dark-plus')];
     expect(page.grammarProblems(all, named)).toEqual([]);
     expect(page.grammarProblems([...all, grammar('nginx')], named)).toEqual([
@@ -35,11 +35,30 @@ describe('the grammars of the chat page', () => {
       'the theme aurora-x is included',
     ]);
     expect(
-      page.grammarProblems([...all, grammar('v')], new Map([...named, ['v', 'GPL-2.0']])),
+      page.grammarProblems(
+        [...all, grammar('v')],
+        new Map([...named, ['v', { license: 'GPL-2.0', source: '' }]]),
+      ),
     ).toEqual(['the grammar v is under GPL-2.0']);
     expect(page.grammarProblems([], named)).toEqual([
       'the grammar css has a notice and is not included',
     ]);
+  });
+
+  it('stop the build when one has to name its source and does not name the very file', () => {
+    const themes = [theme('light-plus'), theme('dark-plus')];
+    const problems = (line: string): string[] =>
+      page.grammarProblems([...themes, grammar('hcl')], page.grammarsNamed(line));
+    const file = `https://github.com/one/two/blob/${'0a'.repeat(20)}/hcl.json`;
+    expect(problems(`- \`hcl\`: MPL-2.0, <${file}>`)).toEqual([]);
+    for (const line of [
+      '- `hcl`: MPL-2.0',
+      '- `hcl`: MPL-2.0, <>',
+      '- `hcl`: MPL-2.0, <https://github.com/one/two>',
+      '- `hcl`: MPL-2.0, <https://github.com/one/two/blob/main/hcl.json>',
+    ]) {
+      expect(problems(line), line).toEqual(['the grammar hcl has no address of its source']);
+    }
   });
 });
 
@@ -104,6 +123,11 @@ describe('the colours of code', () => {
 
   it.each([
     ['ts', 'const one: number = 1; // one'],
+    ['bird2', 'router id 10.0.0.1; # done'],
+    ['bird', 'router id 10.0.0.1; # done'],
+    ['hcl', 'one = "one" # done'],
+    ['terraform', 'variable "one" {} # done'],
+    ['tf', 'variable "one" {} # done'],
     // These can hold code of a language that is left out.
     ['cpp', 'int main() { return 0; } // done'],
     ['elm', 'main = text "one" -- done'],
@@ -119,7 +143,7 @@ describe('the colours of code', () => {
   it('are left out for each language without its grammar, and the code is whole', async () => {
     const text = 'let one = "one"; # { 1 }\n-- done';
     // By another name of such a language too.
-    for (const language of [...Object.keys(page.LEFT_OUT), 'tf', 'gql']) {
+    for (const language of [...Object.keys(page.LEFT_OUT), 'gql']) {
       expect(await coloured(language, text), language).toEqual({ text, colours: 1 });
     }
   });
