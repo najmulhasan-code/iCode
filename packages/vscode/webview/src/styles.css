@@ -1565,10 +1565,13 @@ button.changed-row:hover {
 /*
  * A list that is still asked for. One that is known comes in a moment, and is
  * then the first thing seen. Else the sheet shows with the room for a list,
- * so that it opens once and does not grow.
+ * so that it opens once and does not grow, also while other keys are asked.
  */
-.sheet.waits {
+.sheet.roomy {
   height: min(60vh, 360px);
+}
+
+.sheet.waits {
   animation: sheet-shows 0s 200ms both;
 }
 

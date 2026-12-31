@@ -548,9 +548,12 @@ export class ChatStore {
         // The note that the list is asked for opens it, also when a command
         // asked. What came of the asking counts only while the list is
         // open: a note that was on its way when the person left is dropped.
+        // A list that is shown stays until the new one is there.
         if (
           isModelsNote(data.models) &&
-          (data.models.state === 'loading' || this.#state.models !== null)
+          (data.models.state === 'loading'
+            ? this.#state.models?.state !== 'ready'
+            : this.#state.models !== null)
         ) {
           this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }

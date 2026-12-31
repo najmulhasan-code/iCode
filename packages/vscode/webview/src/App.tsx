@@ -347,12 +347,15 @@ function Sheet({
   opener,
   onClose,
   waits = false,
+  roomy = false,
   children,
 }: {
   opener: RefObject<HTMLElement | null>;
   onClose: () => void;
   /** What it shows is still asked for. */
   waits?: boolean;
+  /** It has its full height, because more is still to come. */
+  roomy?: boolean;
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
@@ -397,7 +400,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className={`${waits ? 'waits' : ''} sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
+      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -1259,16 +1262,19 @@ function ModelList({
   const rank = (line: ModelLine): number =>
     line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
   // The model in use is on top when the list opens. It keeps that place while
-  // the list is open: another pick must not move the rows under the pointer.
-  const [first, setFirst] = useState<string | null>(null);
-  const inUse = items.find((item) => item.inUse === true);
-  if (first === null && inUse !== undefined) {
-    setFirst(markOf(inUse));
+  // the list is open: another pick must not change the order under the pointer.
+  // Decided once, also when no model is in use yet.
+  const [first, setFirst] = useState<string | null>();
+  if (first === undefined && models.state === 'ready') {
+    const inUse = items.find((item) => item.inUse === true);
+    setFirst(inUse === undefined ? null : markOf(inUse));
   }
   const places = new Map(groups.map((group, place) => [group.id, place]));
   const groupOf = (line: ModelLine): number => places.get(line.key ?? '') ?? -1;
   const found = matchingModels(items, query)
-    .filter((line) => wide || line.shelf === undefined || line.inUse === true)
+    .filter(
+      (line) => wide || line.shelf === undefined || line.inUse === true || markOf(line) === first,
+    )
     .map((line, place) => ({ line, place }))
     .sort(
       (one, other) =>
@@ -1534,6 +1540,9 @@ function ModelList({
   );
 }
 
+/** How long clicks in the place of Stop still count as meant for it. */
+const AFTER_STOP_MS = 700;
+
 const NO_KEYS: KeysNote = { items: [], old: [] };
 
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
@@ -1563,10 +1572,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // After a reply the cursor comes back here, unless the person has put it
   // somewhere else, such as on a line of the reply they opened.
   useEffect(() => {
-    if (composerTakesFocus(document.activeElement, document.body, input.current)) {
+    if (
+      !keysShown.current &&
+      composerTakesFocus(document.activeElement, document.body, input.current)
+    ) {
       input.current?.focus();
     }
   }, [state.replyEnded]);
+  // When Stop was pressed: Send comes to its place once a message that waited is back in the box.
+  const stopped = useRef(-Infinity);
   const placeholder = asking
     ? 'Answer iCode'
     : state.entries.length === 0
@@ -1652,6 +1666,10 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         <Sheet
           opener={modelButton}
           waits={state.models.state === 'loading'}
+          roomy={
+            state.models.state === 'loading' ||
+            (state.models.state === 'ready' && state.models.asking === true)
+          }
           onClose={() => {
             firstChoice.current = false;
             store.closeModels();
@@ -1788,6 +1806,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 if (event.detail > 1) {
                   return;
                 }
+                stopped.current = event.timeStamp;
                 store.stop();
                 // The button goes away, so the cursor returns to the text.
                 input.current?.focus();
@@ -1803,6 +1822,12 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               aria-label="Send"
               title="Send"
               disabled={!canSend}
+              onClick={(event) => {
+                // One more click of a hand that still presses Stop sends nothing. A key press has no detail.
+                if (event.detail > 0 && event.timeStamp - stopped.current < AFTER_STOP_MS) {
+                  event.preventDefault();
+                }
+              }}
               className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
             >
               {/* The ">" of the iCode mark turned to point up, in the same weight. */}

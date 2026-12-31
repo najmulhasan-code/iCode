@@ -480,6 +480,11 @@ describe('the models of several saved keys', () => {
       ],
     });
     expect(JSON.stringify(shown)).not.toContain('k-2');
+    // Until the last key has answered, the list says that more is to come.
+    expect(shown.map((note) => note.state === 'ready' && note.asking === true)).toEqual([
+      true,
+      false,
+    ]);
   });
 
   it('stay in their order when a model of another key is picked and the list stays', async () => {

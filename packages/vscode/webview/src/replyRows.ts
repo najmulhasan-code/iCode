@@ -27,7 +27,7 @@ export type ReplyRow =
       readonly text: string;
       /** What became of it, when it is not simply read. */
       readonly note?: string;
-      /** Sent while the reply was written, and part of its work. */
+      /** Sent while the reply was written, and shown nowhere else in the chat. */
       readonly joined?: true;
     };
 
@@ -102,7 +102,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         key: `sent ${String(part.key)}`,
         text: part.text,
         ...(note === undefined ? {} : { note }),
-        ...(part.state === undefined ? { joined: true as const } : {}),
+        ...(part.state !== 'taken' ? { joined: true as const } : {}),
       });
       continue;
     }

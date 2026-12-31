@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ReactNode,
   type RefObject,
   memo,
@@ -359,10 +360,21 @@ const TaskView = memo(
     // words would move with them. The page moves along, so they stay in place.
     const words = useRef<HTMLDivElement>(null);
     const stood = useRef<number>(undefined);
+    // At the top of a short chat the page cannot move that far. What was left
+    // is taken off when it folds again, if the page is still where it was.
+    const rest = useRef({ at: 0, by: 0 });
     useLayoutEffect(() => {
       const scroller = words.current?.closest('[role="log"]');
       if (words.current && scroller && stood.current !== undefined) {
-        scroller.scrollTop += words.current.getBoundingClientRect().top - stood.current;
+        const before = scroller.scrollTop;
+        const by =
+          words.current.getBoundingClientRect().top -
+          stood.current +
+          (rest.current.at === before ? rest.current.by : 0);
+        scroller.scrollTop = before + by;
+        const at = scroller.scrollTop;
+        // Parts of a pixel are the rounding of the page.
+        rest.current = { at, by: Math.abs(before + by - at) < 1 ? 0 : before + by - at };
       }
       stood.current = undefined;
     }, [open]);
@@ -429,7 +441,10 @@ const TaskView = memo(
         {shut &&
           rows.map(({ key, row }) =>
             row?.kind === 'answered' && row.joined === true ? (
-              <Bubble key={key} text={row.text} look="past" />
+              <Fragment key={key}>
+                <Bubble text={row.text} look="past" />
+                {row.note !== undefined && <p className="bubble-note">{row.note}</p>}
+              </Fragment>
             ) : null,
           )}
         {past && (

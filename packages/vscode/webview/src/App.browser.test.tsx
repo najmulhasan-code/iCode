@@ -649,7 +649,7 @@ describe('a finished task', () => {
         ...work,
         sent(2, 'an empty list gives 0'),
         sent(3, 'and the README', { state: 'taken' }),
-        sent(4, 'round it down'),
+        sent(4, 'round it down', { state: 'left' }),
       ]),
     ]);
     await ask('second');
@@ -661,6 +661,18 @@ describe('a finished task', () => {
       'round it down',
     ]);
     await expect.element(page.getByText('an empty list gives 0')).toBeVisible();
+    // One that was never started says so.
+    await expect.element(page.getByText('Not started')).toBeVisible();
+
+    // Opened and folded again at the top of a short chat, it is as it was.
+    const top = () => stripe().element().getBoundingClientRect().top;
+    const before = top();
+    for (const now of ['true', 'false']) {
+      await stripe().click();
+      await expect.element(stripe()).toHaveAttribute('aria-expanded', now);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    expect(Math.abs(top() - before)).toBeLessThan(2);
 
     // Opened, each stands only where it was read.
     await stripe().click();
@@ -983,6 +995,29 @@ describe('the Stop button', () => {
     store.receive({ type: 'end', id, stopReason: 'cancelled' });
     await expect.element(stop).not.toBeInTheDocument();
     await expect.element(send).toBeDisabled();
+  });
+
+  it('pressed again while a message that waited comes back sends nothing, and Enter still does', async () => {
+    let running = 0;
+    const { ask, box, sends } = await open((message, own) => {
+      if (message.type === 'cancel') {
+        const waiting = { items: [], taken: 99 };
+        const items = [{ key: 3, text: 'also the tax' }];
+        own.receive({ type: 'back', chat: 1, id: 900, items, waiting });
+        own.receive({ type: 'end', id: running, stopReason: 'cancelled' });
+      }
+    });
+    running = await ask('hello');
+    await page.getByRole('button', { name: 'Stop' }).click();
+    // A click of its own, not the second of a double click.
+    await expect.element(box).toHaveValue('also the tax');
+    await page.getByRole('button', { name: 'Send' }).click();
+    expect(sends()).toHaveLength(1);
+    await expect.element(box).toHaveValue('also the tax');
+
+    await focus(box);
+    await userEvent.keyboard('{Enter}');
+    expect(sends()).toHaveLength(2);
   });
 
   it('pressed with the pointer stops once and gives the cursor to the text box', async () => {
@@ -1331,6 +1366,18 @@ describe('deleting a saved chat from the list', () => {
 });
 
 describe('the key button above the panel', () => {
+  it('opens the keys from the list of chats, and they stay open', async () => {
+    const { store } = await open();
+    const keys = { items: [{ id: 'a', label: 'Work', place: 'api.anthropic.com' }], old: [] };
+    store.receive({ type: 'keys', keys });
+    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    await expect.element(page.getByRole('combobox', { name: 'Search chats' })).toBeVisible();
+    store.receive({ type: 'keys', keys, open: true });
+    await expect.element(page.getByText('Work')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.element(page.getByText('Work')).toBeVisible();
+  });
+
   it('always opens something: that the keys are read, that they could not be, or the keys', async () => {
     const { store } = await open();
     store.receive({ type: 'keysUnknown', open: true });
@@ -1673,6 +1720,64 @@ describe('the model, chosen above the message box', () => {
     store.receive({ type: 'models', models: { state: 'ready', items } });
     await expect.element(row(/model-1$/)).toBeInTheDocument();
     expect(sheet()?.offsetHeight).toBe(before);
+  });
+
+  it('keeps its height while the models of another key are still asked for', async () => {
+    const { store } = await withKey();
+    await model().click();
+    const height = () => document.querySelector<HTMLElement>('.sheet')?.offsetHeight ?? 0;
+    const full = height();
+    const note = {
+      state: 'ready',
+      items: [{ id: 'model-one', key: 'k1', inUse: true }],
+      groups: [
+        { id: 'k1', label: 'First', inUse: true },
+        { id: 'k2', label: 'Second' },
+      ],
+    };
+    store.receive({ type: 'models', models: { ...note, asking: true } });
+    await expect.element(row(/model-one/)).toBeVisible();
+    expect(height()).toBe(full);
+    // Asked for again by a command, the list that is shown stays.
+    store.receive({ type: 'models', models: { state: 'loading' } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(row(/model-one/)).toBeVisible();
+    store.receive({ type: 'models', models: note });
+    await expect.poll(height).toBeLessThan(full);
+  });
+
+  it('keeps its order when the first model is picked, and an older one that was in use stays', async () => {
+    const { store } = await open();
+    const ids = () =>
+      [...document.querySelectorAll('#model-rows [role=option]')].map(
+        (one) => /model-(?:old|a|b)/.exec(one.textContent)?.[0],
+      );
+    const list = (inUse?: string) => {
+      store.receive({
+        type: 'models',
+        models: {
+          state: 'ready',
+          items: [{ id: 'model-a' }, { id: 'model-b' }, { id: 'model-old', shelf: 'older' }].map(
+            (one) => ({ ...one, ...(one.id === inUse ? { inUse: true } : {}) }),
+          ),
+        },
+      });
+    };
+    store.receive({ type: 'models', models: { state: 'loading' } });
+    list();
+    await expect.poll(ids).toEqual(['model-a', 'model-b']);
+    list('model-b');
+    await expect.element(row(/model-b.*in use/)).toBeVisible();
+    expect(ids()).toEqual(['model-a', 'model-b']);
+
+    store.closeModels();
+    await expect.poll(ids).toEqual([]);
+    store.receive({ type: 'models', models: { state: 'loading' } });
+    list('model-old');
+    await expect.poll(ids).toEqual(['model-old', 'model-a', 'model-b']);
+    list('model-a');
+    await expect.element(row(/model-a.*in use/)).toBeVisible();
+    expect(ids()).toEqual(['model-old', 'model-a', 'model-b']);
   });
 
   it('has the model in use on top, and keeps the order while it is open', async () => {

@@ -550,6 +550,8 @@ export type ModelsNote =
       readonly more?: true;
       /** The saved keys the models are of, in order, when there are several. */
       readonly groups?: readonly ModelGroup[];
+      /** Set while the models of some of these keys are still asked for. */
+      readonly asking?: true;
     }
   | { readonly state: 'failed'; readonly words: string };
 
@@ -578,6 +580,7 @@ export function isModelsNote(value: unknown): value is ModelsNote {
     note.state === 'ready' &&
     Array.isArray(note.items) &&
     note.items.length <= MOST_MODELS &&
+    [undefined, true].includes(note.asking as undefined) &&
     note.items.every(
       (item: unknown) =>
         typeof item === 'object' &&
