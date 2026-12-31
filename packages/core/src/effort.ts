@@ -100,25 +100,22 @@ function fieldsOf(value: unknown): Record<string, unknown> {
 }
 
 /**
- * What services said of the levels of their models, by the address. It is
- * read from each list of models and held for as long as the core runs, so
- * that the model in use need not ask for a list the person has just seen.
+ * What services said of the levels of their models, by the address and the
+ * key, since a service can list other models for another key. It is read from
+ * each list of models and held in memory for as long as the core runs, so that
+ * the model in use need not ask for a list the person has just seen.
  */
 export class ToldLevels {
   readonly #lists = new Map<string, ReadonlyMap<string, Told>>();
 
-  /** Keeps what the newest list of an address says, in place of an older one. */
-  keep(address: string, told: ReadonlyMap<string, Told>): void {
-    this.#lists.set(address, told);
+  /** Keeps what the newest list for a key says, in place of an older one. */
+  keep(address: string, apiKey: string, told: ReadonlyMap<string, Told>): void {
+    this.#lists.set(`${address}\n${apiKey}`, told);
   }
 
-  /** Whether a list of this address was read. */
-  knows(address: string): boolean {
-    return this.#lists.has(address);
-  }
-
-  of(address: string, model: string): Told | undefined {
-    return this.#lists.get(address)?.get(model);
+  /** What the list for a key says, by the model. Nothing when none was read. */
+  of(address: string, apiKey: string): ReadonlyMap<string, Told> | undefined {
+    return this.#lists.get(`${address}\n${apiKey}`);
   }
 }
 

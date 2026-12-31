@@ -475,12 +475,13 @@ describe('OpenAI-compatible adapter', () => {
 });
 
 describe('the effort the person chose', () => {
-  const choose = async (model: Model, effort: Effort): Promise<ModelEvent[]> => {
+  const choose = async (model: Model, effort: Effort, reply?: string): Promise<ModelEvent[]> => {
     const events: ModelEvent[] = [];
     for await (const event of model.stream({
       messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
       signal: new AbortController().signal,
       effort,
+      ...(reply === undefined ? {} : { reply }),
     })) {
       events.push(event);
     }
@@ -490,7 +491,11 @@ describe('the effort the person chose', () => {
   /** A model whose service has said that it takes High. */
   const takesHigh = (url: string, told: Partial<Told> = {}): Model => {
     const toldLevels = new ToldLevels();
-    toldLevels.keep(url, new Map([['some-model', { levels: ['high'], nested: false, ...told }]]));
+    toldLevels.keep(
+      url,
+      'test-key',
+      new Map([['some-model', { levels: ['high'], nested: false, ...told }]]),
+    );
     return createOpenAICompatibleModel({
       apiKey: 'test-key',
       model: 'some-model',
@@ -519,17 +524,14 @@ describe('the effort the person chose', () => {
 
   it('is learned once from the list of the server, and again a minute after that failed', async () => {
     let lists = 0;
-    let works = false;
+    let answer = (): Response => new Response('', { status: 503 });
     let time = 0;
     const bodies: Record<string, unknown>[] = [];
     const network: typeof fetch = (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
       if (url.endsWith('/models')) {
         lists += 1;
-        const entry = { id: 'some-model', reasoning: { supported_efforts: ['low'] } };
-        return Promise.resolve(
-          works ? Response.json({ data: [entry] }) : new Response('', { status: 503 }),
-        );
+        return Promise.resolve(answer());
       }
       const body = typeof init?.body === 'string' ? init.body : '{}';
       bodies.push(JSON.parse(body) as Record<string, unknown>);
@@ -550,16 +552,30 @@ describe('the effort the person chose', () => {
 
     // Without the word of the server no level is shown, and none is sent.
     expect(await model.effortLevels?.()).toEqual([]);
-    await choose(model, 'low');
+    await choose(model, 'low', 'first');
     expect(lists).toBe(1);
-    expect(bodies[0]).not.toHaveProperty('reasoning');
 
-    works = true;
+    // An empty list, as of a server that is still starting, says nothing either.
+    answer = () => Response.json({ data: [] });
     time = 60_000;
-    await choose(model, 'low');
-    expect(await model.effortLevels?.()).toEqual(['low']);
+    expect(await model.effortLevels?.()).toEqual([]);
     expect(lists).toBe(2);
-    expect(bodies[1]?.reasoning).toEqual({ effort: 'low' });
+
+    const entry = { id: 'some-model', reasoning: { supported_efforts: ['low'] } };
+    answer = () => Response.json({ data: [entry] });
+    time = 120_000;
+    expect(await model.effortLevels?.()).toEqual(['low']);
+    // The reply that began without a level goes on without one.
+    await choose(model, 'low', 'first');
+    await choose(model, 'low', 'second');
+    await choose(model, 'low', 'second');
+    expect(lists).toBe(3);
+    expect(bodies.map(({ reasoning }) => reasoning)).toEqual([
+      undefined,
+      undefined,
+      { effort: 'low' },
+      { effort: 'low' },
+    ]);
   });
 
   it.each([400, 422])(

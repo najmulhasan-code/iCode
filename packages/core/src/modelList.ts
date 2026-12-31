@@ -378,7 +378,10 @@ export async function listModels(
         told.set(one.id, said);
       }
     }
-    options.toldLevels?.keep(address, told);
+    // A server that is still starting can answer with an empty list, which says nothing.
+    if (valid.length > 0) {
+      options.toldLevels?.keep(address, params.apiKey, told);
+    }
   }
   const levelsOf = (one: Entry): readonly Effort[] => {
     const levels =

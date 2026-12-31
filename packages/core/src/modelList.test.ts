@@ -1,6 +1,6 @@
 import { type ListModelsParams, MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { RefusedLevels } from './effort.js';
+import { RefusedLevels, ToldLevels } from './effort.js';
 import { ModelListError, listModels } from './modelList.js';
 
 interface Answer {
@@ -154,6 +154,26 @@ describe('where a listed model stands', () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it('has the levels told for one key kept apart from those for another', async () => {
+    const toldLevels = new ToldLevels();
+    const list = (apiKey: string, supported_efforts: string[]) =>
+      listModels(
+        { ...COMPATIBLE, apiKey },
+        {
+          fetch: network(() => ({
+            body: { data: [{ ...made('a'), reasoning: { supported_efforts } }] },
+          })).fake,
+          toldLevels,
+        },
+      );
+
+    await list('k-1', ['high']);
+    await list('k-2', ['low']);
+
+    const levels = (key: string) => toldLevels.of(COMPATIBLE.baseUrl, key)?.get('a')?.levels;
+    expect([levels('k-1'), levels('k-2'), levels('k-3')]).toEqual([['high'], ['low'], undefined]);
   });
 
   it('goes by the naming of OpenAI for its own address only', async () => {
