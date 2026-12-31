@@ -395,10 +395,8 @@ describe('taking the changes of a turn back', () => {
     const done = await changes.takeBack({ turns: ['t1', 't3'] });
     changes.end();
 
-    expect(done?.map(({ turn, state }) => [turn, state])).toEqual([
-      ['t3', 'restored'],
-      ['t1', 'restored'],
-    ]);
+    // In any other order the first would find content that is not its own, and be left.
+    expect(done?.map(({ state }) => state)).toEqual(['restored', 'restored']);
     expect(await text('src/a.ts')).toBe('one\n');
     // The way back is a change like any other, and is taken back in one step.
     expect(changes.files('t4')).toHaveLength(1);
@@ -442,9 +440,8 @@ describe('taking the changes of a turn back', () => {
     changes.begin('t3');
 
     expect(await changes.takeBack({ turns: ['t1', 't2'] })).toEqual([
-      { turn: 't2', folder: root, path: 'src/b.ts', state: 'restored' },
+      { folder: root, path: 'src/b.ts', state: 'restored' },
       {
-        turn: 't1',
         folder: root,
         path: 'src/a.ts',
         state: 'left',

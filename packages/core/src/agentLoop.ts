@@ -7,7 +7,6 @@ import {
   ModelError,
   type ModelEvent,
   type ModelUsage,
-  messageText,
 } from './model.js';
 import { STOPPED_DURING, type SentMessage } from './sentMessages.js';
 import { MAX_TIMER_MS, orStopped, readReply } from './replyReader.js';
@@ -1348,15 +1347,4 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       };
     });
   }
-}
-
-/** Whether a failure of a turn is one of the model, with a kind a client can act on. */
-export function isModelFailure(error: unknown): error is ModelError {
-  return error instanceof ModelError;
-}
-
-/** The text of the last reply of a turn, for whoever shows only that. */
-export function lastReplyText(messages: readonly ChatMessage[]): string {
-  const last = messages.findLast((message) => message.role === 'assistant');
-  return last === undefined ? '' : messageText(last);
 }

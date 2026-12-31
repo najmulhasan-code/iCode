@@ -96,7 +96,6 @@ export interface TakeBack {
 
 /** What became of one file of one turn that was taken back. */
 export interface UndoneFile extends FileName {
-  readonly turn: string;
   /** Put back to what it held, taken away because the turn made it, or left as it is. */
   readonly state: 'restored' | 'removed' | 'left';
   /** Why it was left, in words for the person. */
@@ -404,7 +403,7 @@ export class TurnChanges implements ChangeRecorder {
       // Let go for what was put back of a later turn, a moment ago.
       for (const { folder, path } of files) {
         if (asked.wanted?.({ folder, path }) !== false) {
-          done.push({ turn, folder, path, state: 'left', why: LET_GO });
+          done.push({ folder, path, state: 'left', why: LET_GO });
         }
       }
       return;
@@ -442,7 +441,6 @@ export class TurnChanges implements ChangeRecorder {
       // Set by what was made of the file, which the compiler does not follow.
       const became = state as UndoneFile['state'];
       done.push({
-        turn,
         folder,
         path,
         state: became,

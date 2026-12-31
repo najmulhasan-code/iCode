@@ -19,11 +19,6 @@
 /** The shell a command is written for. */
 export type CommandShell = 'posix' | 'cmd' | 'powershell';
 
-/** The shell this system starts for a command line of its own. */
-export function systemShell(platform: string = process.platform): 'posix' | 'cmd' {
-  return platform === 'win32' ? 'cmd' : 'posix';
-}
-
 /** One plain command: the program and its arguments, as the shell would pass them on. */
 export type CommandWords = readonly string[];
 
@@ -369,11 +364,6 @@ export function lookedAt(
     return undefined;
   }
   return [...paths, ...rest];
-}
-
-/** Whether a plain command only looks, judged by how it is written alone. */
-export function onlyLooks(words: CommandWords, shell: CommandShell): boolean {
-  return lookedAt(words, shell) !== undefined;
 }
 
 /** The most folders a path of one command is judged from. */

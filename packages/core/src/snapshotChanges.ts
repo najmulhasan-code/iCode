@@ -1017,7 +1017,6 @@ export class SnapshotChanges implements ChangeRecorder {
       for (const path of paths) {
         const state = made.get(path) ?? 'left';
         done.push({
-          turn: kept.turn,
           folder,
           path,
           state,

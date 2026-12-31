@@ -128,10 +128,9 @@ const MIN_GIT: readonly [number, number] = [2, 32];
 /** One snapshot: the name of its tree, and what was left out of it. */
 export interface Snapshot {
   readonly id: string;
-  /** New files left out for their size. Paths from the folder, with forward slashes. */
-  readonly tooLarge: readonly string[];
   /**
-   * Everything left out: files and folders, without a slash at the end.
+   * Everything left out: files and folders, as paths from the folder with
+   * forward slashes, without a slash at the end.
    * What lies in a folder named here is left out with it.
    */
   readonly leftOut: readonly string[];
@@ -664,7 +663,6 @@ export class SnapshotStore {
     ).map((path) => (path.endsWith('/') ? path.slice(0, -1) : path));
     // What is new since the last snapshot.
     const fresh = listed(await this.#run(['ls-files', '--others', '--exclude-standard', '-z']));
-    const tooLarge: string[] = [];
     const leftOut = new Set<string>();
     /** For each folder on the way to something new: the folder to leave out, when it is a link. */
     const links = new Map<string, string | undefined>();
@@ -700,7 +698,6 @@ export class SnapshotStore {
       try {
         const found = await lstat(join(this.#folder, path));
         if (found.isFile() && found.size > this.#maxNewFileBytes) {
-          tooLarge.push(path);
           leftOut.add(path);
         }
       } catch {
@@ -752,7 +749,7 @@ export class SnapshotStore {
         }
       }
     }
-    return { id, tooLarge, leftOut: all, leftOutOnDisk, takenAt };
+    return { id, leftOut: all, leftOutOnDisk, takenAt };
   }
 
   /**

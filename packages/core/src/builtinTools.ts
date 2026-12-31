@@ -162,30 +162,6 @@ async function openSnapshots(
 }
 
 /**
- * The folders a conversation works in, with their snapshots and the record
- * of who wrote in them when.
- */
-export interface Place {
-  readonly workspace: Workspace;
-  readonly snapshots: readonly SnapshotFolder[] | undefined;
-  readonly writes: WriteRecord;
-  /** The whole output of its long commands, kept for the model to read, when commands are offered. */
-  readonly saved: SavedOutputs | undefined;
-}
-
-/** The tools the core brings, for the person's folders or for another place. */
-export interface BuiltinToolSet extends ToolSet {
-  /** The tools for one conversation, in the person's folders unless a place is given. */
-  forConversation(place?: Place): ConversationTools;
-  /**
-   * Opens a place by its folders, with snapshots as the tools were offered.
-   *
-   * @throws Error when the folders cannot be opened. The message names no path.
-   */
-  openPlace(folders: WorkspaceConfig['folders']): Promise<Place>;
-}
-
-/**
  * Opens the workspace and makes its tools. The tools that search need the
  * search program of the client; without one that is a file at a whole
  * path, they are left out and the rest is offered.
@@ -197,19 +173,16 @@ export async function openBuiltinTools(
   log: (text: string) => void = () => undefined,
   offer: ToolOffer = { changes: false },
   platform: string = process.platform,
-): Promise<BuiltinToolSet> {
-  const openPlace = async (folders: WorkspaceConfig['folders']): Promise<Place> => {
-    const workspace = await Workspace.open(folders);
-    const snapshots =
-      offer.changes && offer.snapshots !== undefined
-        ? await openSnapshots(workspace, offer.snapshots, log)
-        : undefined;
-    // Each place keeps its own: a conversation reads the outputs of its own folders only.
-    const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
-    return { workspace, snapshots, writes: new WriteRecord(), saved };
-  };
-  const home = await openPlace(config.folders);
-  const { workspace } = home;
+): Promise<ToolSet> {
+  const workspace = await Workspace.open(config.folders);
+  const snapshots =
+    offer.changes && offer.snapshots !== undefined
+      ? await openSnapshots(workspace, offer.snapshots, log)
+      : undefined;
+  // Who wrote in the folders when, of every conversation.
+  const writes = new WriteRecord();
+  // The whole output of long commands, kept for the model to read.
+  const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
   let program: string | undefined;
   if (config.searchProgram !== undefined) {
     try {
@@ -225,12 +198,7 @@ export async function openBuiltinTools(
   }
   // The commands that keep running, of every conversation: the limit is the engine's.
   const background = new BackgroundCommands();
-  const forConversation = ({
-    workspace,
-    snapshots,
-    writes,
-    saved,
-  }: Place = home): ConversationTools => {
+  const forConversation = (): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
@@ -292,6 +260,5 @@ export async function openBuiltinTools(
     nested: (rules, conversation) => new NestedRules(workspace, rules, conversation),
     forConversation,
     close: () => background.stop(),
-    openPlace,
   };
 }
