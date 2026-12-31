@@ -43,7 +43,8 @@ const OPENAI_LEVELS: ReadonlyMap<string, readonly Effort[]> = new Map([
 ]);
 
 /**
- * What a model that is not written down is offered from this version on: the
+ * What a model that is not written down is offered when its name says that it
+ * reasons: one of the o series, or a GPT from this version on. These are the
  * levels that every model above has. A model that takes neither refuses them,
  * and they are no longer offered for it.
  */
@@ -54,7 +55,8 @@ const COMMON_FROM = 5;
 export function openaiLevels(model: string): readonly Effort[] {
   const known = OPENAI_LEVELS.get(model.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
   const [, version] = /^gpt-(\d+)/.exec(model) ?? [];
-  return known ?? (Number(version) >= COMMON_FROM ? COMMON : []);
+  const reasons = Number(version) >= COMMON_FROM || /^o\d/.test(model);
+  return known ?? (reasons ? COMMON : []);
 }
 
 /**

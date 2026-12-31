@@ -74,7 +74,7 @@ describe('where a listed model stands', () => {
       { fetch: fake },
     );
 
-    // Newer than what is written down: the levels that every known one has.
+    // Not written down, with a name of a model that reasons: the levels that every known one has.
     const NEWER = ['medium', 'high'];
     expect(listed.models).toEqual([
       { id: 'gpt-9.1-astra', name: 'GPT-9.1 Astra', levels: NEWER },
@@ -84,7 +84,7 @@ describe('where a listed model stands', () => {
       { id: 'gpt-live-1.1', shelf: 'other' },
       { id: 'text-embedding-3-small', shelf: 'other' },
       // A dated model with no lasting name beside it is the one to choose.
-      { id: 'o9-2026-01-02' },
+      { id: 'o9-2026-01-02', levels: NEWER },
       { id: 'chat-latest' },
       // What a person named a model they tuned says nothing of what it is for.
       { id: 'ft:gpt-9.1-astra:acme:support-live-v2:Abc123' },
@@ -120,11 +120,13 @@ describe('where a listed model stands', () => {
         made('gpt-5.5-2026-04-23'),
         made('gpt-4.1'),
         made('gpt-99'),
+        made('o4-mini'),
       ]),
     ).toEqual([
       ['low', 'medium', 'high', 'xhigh'],
       ['low', 'medium', 'high', 'xhigh'],
       undefined,
+      ['medium', 'high'],
       ['medium', 'high'],
     ]);
     expect(await levels(COMPATIBLE, [made('gpt-5.5')])).toEqual([['high']]);
