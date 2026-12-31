@@ -14,6 +14,7 @@ const LOW_TO_HIGH: readonly Effort[] = ['low', 'medium', 'high'];
  * so they are written down here, each from the page of the model at
  * https://developers.openai.com/api/docs/models/<id>, and those of
  * gpt-6.2-sol from https://developers.openai.com/api/docs/models.
+ * They hold as of 2026-12-29.
  *
  * Only models whose levels these pages name are here.
  * `none`, which some of them take too, turns thinking off and is no level.
