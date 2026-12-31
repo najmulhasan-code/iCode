@@ -733,8 +733,8 @@ const ReplyText = memo(function ReplyText({
       onOpenLink={(url) => {
         store.openLink(url);
       }}
-      onOpenFile={(path) => {
-        store.openFile(path);
+      onOpenFile={(path, line) => {
+        store.openFile(path, line);
       }}
     />
   );

@@ -64,7 +64,7 @@ export const REPLY =
  * picture writes a diagram in a language the chat shows as code.
  */
 export const CHAT_DRAWS =
-  'The chat draws Markdown, with tables, links and code blocks in colour. It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.';
+  'The chat draws Markdown, with tables, links and code blocks in colour. A link opens a web address, also one on this computer such as http://localhost:3000, or a file of the workspace by its path. It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.';
 
 /**
  * The standing instructions for a model that works with these tools. They

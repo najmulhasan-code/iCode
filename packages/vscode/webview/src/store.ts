@@ -858,9 +858,9 @@ export class ChatStore {
     this.#post({ type: 'openRules', index });
   }
 
-  /** Asks the extension to open a file named in the chat. The extension checks the path. */
-  openFile(path: string): void {
-    this.#post({ type: 'openFile', path });
+  /** Asks the extension to open a file named in the chat, at a line when one is given. The extension checks the path. */
+  openFile(path: string, line?: number): void {
+    this.#post({ type: 'openFile', path, ...(line === undefined ? {} : { line }) });
   }
 
   /**

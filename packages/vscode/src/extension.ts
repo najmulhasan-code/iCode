@@ -304,7 +304,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
-      openNamed: (name) => {
+      openNamed: (name, line = 0) => {
         const folders = (vscode.workspace.workspaceFolders ?? [])
           .filter((folder) => folder.uri.scheme === 'file')
           .map((folder) => folder.uri.fsPath);
@@ -312,7 +312,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         if (file === undefined) {
           return;
         }
-        void vscode.window.showTextDocument(vscode.Uri.file(file)).then(undefined, () => {
+        const at = new vscode.Position(Math.max(0, line - 1), 0);
+        const options = line > 0 ? { selection: new vscode.Range(at, at) } : {};
+        void vscode.window.showTextDocument(vscode.Uri.file(file), options).then(undefined, () => {
           void vscode.window.showInformationMessage(`iCode could not open ${name}.`);
         });
       },

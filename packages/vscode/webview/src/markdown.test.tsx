@@ -9,6 +9,7 @@ function render(text: string): string {
       text={text}
       streaming={false}
       onOpenLink={() => undefined}
+      onOpenFile={() => undefined}
       onCopy={() => Promise.resolve(true)}
     />,
   );
@@ -91,17 +92,26 @@ describe('a reply in the panel', () => {
     expect(html).not.toMatch(/<a[\s>]/i);
   });
 
+  it('keeps a link to a page on this computer, and one to a file', () => {
+    expect(render('[Open it](http://127.0.0.1:8000)')).toContain('title="http://127.0.0.1:8000/"');
+    const html = render('See [the page](index.html) and [the total](src/my%20a.ts#L12).');
+    expect(html).toContain('title="index.html"');
+    expect(html).toContain('title="src/my a.ts"');
+    expect(html).not.toMatch(/href=/i);
+  });
+
   it.each([
     ['a script link', '[click](javascript:alert(1))'],
-    ['a plain web link', '[click](http://example.com)'],
-    ['a relative link', '[click](docs/readme.md)'],
     ['a protocol-relative link', '[click](//example.com)'],
     ['a file link', '[click](file:///C:/secret.txt)'],
     ['a command link', '[click](command:workbench.action.terminal.new)'],
     ['a data link', '[click](data:text/html,<b>x</b>)'],
     ['an encoded script link', '[click](javascript&#58;alert(1))'],
-  ])('turns %s into plain text', (_name, text) => {
+  ])('turns %s into plain text with its address behind it', (_name, text) => {
     const html = render(text);
+    const [, address = ''] = /\]\((.*?)\)/.exec(text.replaceAll('&#58;', ':')) ?? [];
+
+    expect(html).toContain(`click (${address.slice(0, 10)}`);
 
     expect(html).not.toMatch(/<a /i);
     expect(html).not.toMatch(/href=/i);

@@ -306,6 +306,22 @@ describe('what only looks', () => {
     await expect.poll(heads).toEqual(['Read b/c.ts']);
   });
 
+  it('opens a page on this computer and a file from the links of a reply', async () => {
+    const { store, posted } = await open();
+    const text = '[Open the shop](http://127.0.0.1:8000) or see [the total](src/a.ts#L12).';
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text, stopReason: 'end' },
+    ]);
+    const before = posted.length;
+    await page.getByRole('link', { name: 'Open the shop' }).click();
+    await page.getByRole('link', { name: 'the total' }).click();
+    expect(sent(posted, before)).toEqual([
+      { type: 'openLink', url: 'http://127.0.0.1:8000/' },
+      { type: 'openFile', path: 'src/a.ts', line: 12 },
+    ]);
+  });
+
   it('opens a file by its name, with the pointer and with the keyboard', async () => {
     const { store, posted } = await open();
     show(store, [
