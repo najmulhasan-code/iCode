@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { Markdown } from './markdown';
 
 /** Renders a reply as the page would, to its markup. */
-function render(text: string): string {
+function render(text: string, files = ''): string {
   return renderToStaticMarkup(
     <Markdown
       text={text}
       streaming={false}
+      files={files}
       onOpenLink={() => undefined}
       onOpenFile={() => undefined}
       onCopy={() => Promise.resolve(true)}
@@ -96,8 +97,15 @@ describe('a reply in the panel', () => {
     expect(render('[Open it](http://127.0.0.1:8000)')).toContain('title="http://127.0.0.1:8000/"');
     const html = render('See [the page](index.html) and [the total](src/my%20a.ts#L12).');
     expect(html).toContain('title="index.html"');
-    expect(html).toContain('title="src/my a.ts"');
+    expect(html).toContain('title="src/my a.ts:12"');
     expect(html).not.toMatch(/href=/i);
+  });
+
+  it('gives a file name inside a link to the link alone, and leaves a footnote as it is', () => {
+    const html = render('See [`a.ts`](http://example.com/x) and `a.ts`.', 'src/a.ts');
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toMatch(/title="http:\/\/example\.com\/x"[^>]*><code/);
+    expect(render('A fact[^1].\n\n[^1]: The source.')).not.toContain('(#');
   });
 
   it.each([

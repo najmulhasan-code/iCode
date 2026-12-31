@@ -31,30 +31,50 @@ export function validateLink(value: string): string {
   return url.href;
 }
 
-/** A file a link names: its path as it was written, and the line when the link names one. */
+/** A file or a folder a link names: its path as it was written, and the line when the link names one. */
 export interface FileLink {
   readonly path: string;
   readonly line?: number;
 }
 
+/** A whole path of the disk: from a drive, or from one slash. Two name a server. */
+const WHOLE = /^(?:[a-z]:[\\/]|\/(?![\\/]))/i;
+
+/** Whether a relative path stays below the folder it starts from, and is not that folder. */
+function staysInside(path: string): boolean {
+  let depth = 0;
+  for (const name of path.split(/[\\/]/)) {
+    depth += name === '..' ? -1 : name === '' || name === '.' ? 0 : 1;
+    if (depth < 0) {
+      return false;
+    }
+  }
+  return depth > 0;
+}
+
 /**
- * The file a link from a model's reply names by a relative path, such as
- * `src/a.ts` or `src/a.ts#L12`, or nothing when it names none. Whether the
- * file is in the workspace is looked at before it is opened, not here.
+ * The file a link from a model's reply names by its path, such as
+ * `src/a.ts`, `src/a.ts#L12` or `src/a.ts:12`, or nothing when it names
+ * none. Whether a file named by its whole path is in the workspace is looked
+ * at before it is opened, not here.
  */
 export function fileOfLink(value: string): FileLink | undefined {
   const [address = '', part = ''] = value.split('#', 2);
-  // The line stands in the part after the path, or after a colon behind the end of a file's name.
-  const [, named = address, after] = /^(.*\.[a-z]\w*):(\d{1,7})(?::\d+)?$/i.exec(address) ?? [];
-  const line = /^L(\d{1,7})\b/i.exec(part)?.[1] ?? after;
+  // After a colon a number is a line only behind the end of a file's name or
+  // a folder: behind a bare name it is the port of a server.
+  const [, named = address, after] =
+    /^(.*(?:\.[a-z]\w*|[\\/][^\\/:]+)):(\d{1,7})(?:[:-]\d+)?$/i.exec(address) ?? [];
+  const line = /^L?(\d{1,7})(?!\w*[a-z]{2})/i.exec(part)?.[1] ?? after;
   let path: string;
   try {
     path = decodeURIComponent(named);
   } catch {
     return undefined;
   }
-  // A colon belongs to a scheme or a drive, and a slash at the start to a server or the whole disk.
-  if (path.trim() === '' || path.length > 1024 || /^[\\/]|[:\p{Cc}]/u.test(path)) {
+  const whole = WHOLE.test(path);
+  // Past the letter of a drive, a colon belongs to a scheme or to a stream of a file.
+  const unclear = /[:\p{Cc}]/u.test(path.replace(/^[a-z]:(?=[\\/])/i, ''));
+  if (path.length > 1024 || unclear || (!whole && (/^[\\/]/.test(path) || !staysInside(path)))) {
     return undefined;
   }
   return { path, ...(line === undefined ? {} : { line: Number(line) }) };

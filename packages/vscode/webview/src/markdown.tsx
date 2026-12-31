@@ -1,5 +1,5 @@
 import { code } from '@streamdown/code';
-import { type ReactNode, isValidElement } from 'react';
+import { type ReactNode, createContext, isValidElement, use } from 'react';
 import {
   type Components,
   Streamdown,
@@ -22,7 +22,7 @@ import { fileOfLink, validateLink } from '../../src/links';
  *   The plain span is there because the hardener turns a blocked link into a
  *   span holding the link's text, and that text must stay readable.
  * - A link survives only when the shared link check accepts it, or when it
- *   names a file by a relative path. Any other is plain text with its address
+ *   names a file by its path. Any other is plain text with its address
  *   behind it, so that the person never has words to click that do nothing.
  *   A link that survives is drawn
  *   as a link-styled control without an address to follow, so neither the
@@ -94,6 +94,47 @@ const SHOWN_ADDRESS = 200;
 const wordsOf = (node: PageNode): string =>
   node.value ?? (node.children ?? []).map(wordsOf).join('');
 
+/** An address as it was written, without the signs that stand for others in a link. */
+function readable(href: string): string {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
+}
+
+/** Whether what is drawn stands inside a link: then a click on it is for the link alone. */
+const InLink = createContext(false);
+
+/** Code inside a sentence. The name of a file that was worked on opens it. */
+function InlineCode({
+  children,
+  files,
+  onOpenFile,
+}: {
+  children?: ReactNode;
+  files: string;
+  onOpenFile: ((path: string) => void) | undefined;
+}): ReactNode {
+  const inLink = use(InLink);
+  const file = onOpenFile === undefined || inLink ? undefined : fileNamed(textOf(children), files);
+  const words = <code className="icode-inline-code">{children}</code>;
+  return file === undefined ? (
+    words
+  ) : (
+    <button
+      type="button"
+      className="file-link"
+      title={file}
+      onClick={() => {
+        onOpenFile?.(file);
+      }}
+    >
+      {words}
+    </button>
+  );
+}
+
 /**
  * Keeps the links that can be opened. A link to a file begins with `./`
  * after this, the one form of a relative path the hardener keeps. One that
@@ -117,8 +158,10 @@ function judgeLinks(node: PageNode): void {
   }
   delete properties.href;
   // While a reply is written, a link that is not whole yet has a stand-in for its address.
-  if (!href.startsWith('streamdown:') && !wordsOf(node).includes(href)) {
-    const shown = href.length > SHOWN_ADDRESS ? `${href.slice(0, SHOWN_ADDRESS)}…` : href;
+  // A place in the reply itself, such as a footnote, leads nowhere and says nothing.
+  const address = readable(href);
+  if (!/^(?:streamdown:|#)/.test(href) && !wordsOf(node).includes(address)) {
+    const shown = address.length > SHOWN_ADDRESS ? `${address.slice(0, SHOWN_ADDRESS)}…` : address;
     children.push({ type: 'text', value: ` (${shown})` });
   }
 }
@@ -218,7 +261,11 @@ export function Markdown({
         <span
           role="link"
           tabIndex={0}
-          title={file?.path ?? url}
+          title={
+            file === undefined
+              ? url
+              : `${file.path}${file.line === undefined ? '' : `:${String(file.line)}`}`
+          }
           className="icode-link"
           onClick={open}
           onKeyDown={(event) => {
@@ -227,29 +274,17 @@ export function Markdown({
             }
           }}
         >
-          {children}
+          <InLink value>{children}</InLink>
         </span>
       );
     },
     // Code inside a sentence stays plain inline code. Streamdown sends it to the
     // block renderer below unless it has its own component.
-    inlineCode: ({ children }) => {
-      const file = onOpenFile === undefined ? undefined : fileNamed(textOf(children), files);
-      return file === undefined ? (
-        <code className="icode-inline-code">{children}</code>
-      ) : (
-        <button
-          type="button"
-          className="file-link"
-          title={file}
-          onClick={() => {
-            onOpenFile?.(file);
-          }}
-        >
-          <code className="icode-inline-code">{children}</code>
-        </button>
-      );
-    },
+    inlineCode: ({ children }) => (
+      <InlineCode files={files} onOpenFile={onOpenFile}>
+        {children}
+      </InlineCode>
+    ),
     // Streamdown's code block, with iCode's copy button on top of it.
     code: (props) => {
       return (

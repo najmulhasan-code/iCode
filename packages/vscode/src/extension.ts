@@ -300,7 +300,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       copy: async (text) => {
         await vscode.env.clipboard.writeText(text);
       },
-      // The controller passes only links that are full https or mailto addresses.
+      // The controller passes only links that are full web or mail addresses.
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
@@ -310,11 +310,25 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           .map((folder) => folder.uri.fsPath);
         const file = namedFile(name, folders);
         if (file === undefined) {
+          void vscode.window.showInformationMessage(
+            `iCode opens only files of this workspace. ${name} is not in it.`,
+          );
           return;
         }
+        const uri = vscode.Uri.file(file);
         const at = new vscode.Position(Math.max(0, line - 1), 0);
-        const options = line > 0 ? { selection: new vscode.Range(at, at) } : {};
-        void vscode.window.showTextDocument(vscode.Uri.file(file), options).then(undefined, () => {
+        const open = async (): Promise<void> => {
+          const { type } = await vscode.workspace.fs.stat(uri);
+          await ((type & vscode.FileType.Directory) !== 0
+            ? vscode.commands.executeCommand('revealInExplorer', uri)
+            : // The editor that fits the file, such as the one for pictures.
+              vscode.commands.executeCommand(
+                'vscode.open',
+                uri,
+                line > 0 ? { selection: new vscode.Range(at, at) } : {},
+              ));
+        };
+        void open().catch(() => {
           void vscode.window.showInformationMessage(`iCode could not open ${name}.`);
         });
       },
