@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ReactNode,
   type RefObject,
   memo,
@@ -309,9 +310,9 @@ const FOLDED_MS = 650;
 
 /**
  * One message of the person, the work it began, and what came of it. Once
- * the next one begins it folds: the message and the last words of the reply
- * stay as they were written, and the work between them is a stripe that opens
- * it again.
+ * the next one begins it folds: what the person wrote and the last words of
+ * the reply stay as they were written, and the work between them is a stripe
+ * that opens it again.
  */
 const TaskView = memo(
   function TaskView({
@@ -355,6 +356,28 @@ const TaskView = memo(
         clearTimeout(timer);
       };
     }, [shut]);
+    // Messages sent into the work move when it opens or folds, and the last
+    // words would move with them. The page moves along, so they stay in place.
+    const words = useRef<HTMLDivElement>(null);
+    const stood = useRef<number>(undefined);
+    // At the top of a short chat the page cannot move that far. What was left
+    // is taken off when it folds again, if the page is still where it was.
+    const rest = useRef({ at: 0, by: 0 });
+    useLayoutEffect(() => {
+      const scroller = words.current?.closest('[role="log"]');
+      if (words.current && scroller && stood.current !== undefined) {
+        const before = scroller.scrollTop;
+        const by =
+          words.current.getBoundingClientRect().top -
+          stood.current +
+          (rest.current.at === before ? rest.current.by : 0);
+        scroller.scrollTop = before + by;
+        const at = scroller.scrollTop;
+        // Parts of a pixel are the rounding of the page.
+        rest.current = { at, by: Math.abs(before + by - at) < 1 ? 0 : before + by - at };
+      }
+      stood.current = undefined;
+    }, [open]);
     const work = useId();
     const facts = told.map((one) => JSON.parse(one) as BackgroundFacts);
     const rows = rowsOfTask(entries, facts);
@@ -371,6 +394,7 @@ const TaskView = memo(
     const failed = past && entries.some((entry) => entry.kind === 'error');
     const toggle = (): void => {
       actions.hold();
+      stood.current = words.current?.getBoundingClientRect().top;
       setOpen(!open);
     };
     const draw = ({ entry: at, row, key, line }: Row): ReactNode => {
@@ -413,8 +437,19 @@ const TaskView = memo(
       <div className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
         {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
+        {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
+        {shut &&
+          rows.map(({ key, row }) =>
+            row?.kind === 'answered' && row.joined === true ? (
+              <Fragment key={key}>
+                <Bubble text={row.text} look="past" />
+                {row.note !== undefined && <p className="bubble-note">{row.note}</p>}
+              </Fragment>
+            ) : null,
+          )}
         {past && (
           <div
+            ref={words}
             className={`kept ${has ? 'opens' : ''}`}
             onClick={(event) => {
               const on = event.target as Element;
