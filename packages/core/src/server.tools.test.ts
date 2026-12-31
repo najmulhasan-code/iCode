@@ -11,13 +11,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool, ToolOutcome } from './agentLoop.js';
-import {
-  ANSWER_FIRST,
-  CHAT_DRAWS,
-  SAY_FIRST,
-  instructionsFor,
-  openBuiltinTools,
-} from './builtinTools.js';
+import { CHAT_DRAWS, REPLY, SAY_FIRST, instructionsFor, openBuiltinTools } from './builtinTools.js';
 import { Conversation } from './conversation.js';
 import { type ChatMessage, ModelError } from './model.js';
 import { RULES_MARK } from './projectRules.js';
@@ -579,7 +573,7 @@ End of the project rules.
       instructionsFor(['read_file', 'edit_file', 'create_file'], true),
       instructionsFor(['read_file', 'edit_file', 'create_file', 'run_command'], true),
     ]) {
-      expect(told.endsWith(`${ANSWER_FIRST} ${CHAT_DRAWS}`)).toBe(true);
+      expect(told.endsWith(`${REPLY} ${CHAT_DRAWS}`)).toBe(true);
     }
   });
 
