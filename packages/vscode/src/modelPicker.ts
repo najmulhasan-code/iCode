@@ -160,6 +160,9 @@ export function combinedNote(
       };
     }),
     ...(more ? { more: true as const } : {}),
+    ...(sources.some((source) => !lists.has(source.id) && !failures.has(source.id))
+      ? { asking: true as const }
+      : {}),
   };
 }
 
