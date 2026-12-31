@@ -27,7 +27,7 @@ import {
   partsOf,
   rowsOf,
 } from './replyRows';
-import { statusOf } from './status';
+import { type Status, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
 import { cutShort, formatElapsed } from './timing';
@@ -812,7 +812,7 @@ function Words({
   );
 }
 
-/** The text of a reply, drawn again only when it has changed: turning Markdown into a page is the dearest part of it. */
+/** The text of a reply, drawn again only when it has changed, since turning Markdown into a page is slow. */
 const ReplyText = memo(function ReplyText({
   text,
   streaming,
@@ -1076,7 +1076,7 @@ function Resting({ last }: { last: Shown | undefined }): ReactNode {
   );
 }
 
-function Dot({ color, rests }: { color: LineColor; rests: boolean }): ReactNode {
+function Dot({ color, rests }: { color: Status['color']; rests: boolean }): ReactNode {
   return (
     <div className="dot-place" aria-hidden="true">
       <div className={`dot ${rests ? 'rests' : `works status-${color}`}`} />

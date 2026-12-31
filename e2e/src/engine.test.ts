@@ -152,7 +152,7 @@ async function withSettings(
       ...(settings.model === undefined ? {} : { model: settings.model }),
     });
   }
-  // Every other setting is one of the person's own settings, as before.
+  // Every other setting is one of the person's own settings.
   const config = vscode.workspace.getConfiguration('icode');
   const target = vscode.ConfigurationTarget.Global;
   const others = Object.entries(settings).filter(

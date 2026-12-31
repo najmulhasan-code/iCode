@@ -386,9 +386,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         rename: (id, name) => {
           act(() => actions.rename(id, name));
         },
-        use: (id) => {
-          act(() => actions.use(id));
-        },
         remove: (id) => {
           act(() => actions.remove(id));
         },
@@ -438,9 +435,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     return isKnownModels(kept) ? kept : undefined;
   };
   const tried = new Set<string>();
-  // The panel is told which key is in use in this window, which model it
-  // is, and which keys are saved, at the start and whenever one of them
-  // changes. Only the latest look counts: one that answers late is not told.
   // Model servers on this computer, asked for again at most every few
   // seconds, so that a list shown again soon does not ask every port again.
   const ask: Ask = (url, init) => fetch(url, init);
@@ -455,6 +449,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }
     return asked.servers;
   };
+  // The panel is told which key is in use in this window, which model it
+  // is, and which keys are saved, at the start and whenever one of them
+  // changes. Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
       const now = await keys.inUse();

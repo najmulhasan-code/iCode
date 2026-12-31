@@ -837,9 +837,9 @@ function TextLine({
 }
 
 /**
- * The saved keys of the person. A click on one makes it the key in use in
- * this window. The page is told a name and a host of each, and never any
- * part of a key.
+ * The saved keys of the person. A tick takes the models of a key into the
+ * list of models; the model picked there decides which key is used. The page
+ * is told a name and a host of each, and never any part of a key.
  */
 function KeyList({
   keys,

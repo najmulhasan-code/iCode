@@ -6,10 +6,8 @@ import {
   dangerous,
   decideCommand,
   lookedAt,
-  onlyLooks,
   pathsLookedAt,
   programOf,
-  systemShell,
 } from './commandRules.js';
 
 const BOTH: readonly CommandShell[] = ['posix', 'cmd'];
@@ -133,7 +131,7 @@ describe('a command that only looks', () => {
     ['powershell', 'Measure-Object -Line'],
     ['powershell', 'pwd'],
   ])('in %s is %s', (shell, command) => {
-    expect(onlyLooks(command.split(' '), shell)).toBe(true);
+    expect(lookedAt(command.split(' '), shell)).toBeDefined();
   });
 
   it.each<[string, CommandShell, string]>([
@@ -185,7 +183,7 @@ describe('a command that only looks', () => {
     ['hides an option in a folder name for the Windows shell', 'cmd', 'dir sub/s'],
     ['names a folder in a filter', 'powershell', 'gci -Filter .git\\*'],
   ])('is not one that %s', (_, shell, command) => {
-    expect(onlyLooks(command === '' ? [] : command.split(' '), shell)).toBe(false);
+    expect(lookedAt(command === '' ? [] : command.split(' '), shell)).toBeUndefined();
   });
 
   it('reads every word as a file once a pattern was given by an option', () => {
@@ -802,13 +800,5 @@ describe('a command for PowerShell', () => {
     for (const command of ['iex foo', 'Set-Alias ls npm; ls', 'Start-Process npm', 'ipmo x']) {
       expect(decideCommand(command, 'powershell', allowed), command).toEqual(ASK);
     }
-  });
-});
-
-describe('the shell of the system', () => {
-  it('is the Windows shell on Windows, and a POSIX shell everywhere else', () => {
-    expect(systemShell('win32')).toBe('cmd');
-    expect(systemShell('darwin')).toBe('posix');
-    expect(systemShell('linux')).toBe('posix');
   });
 });

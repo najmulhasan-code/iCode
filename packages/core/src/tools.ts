@@ -2,12 +2,12 @@ import type { MessagePart } from './model.js';
 
 // Tools in the model interface: how a model is told which tools exist, how
 // its requests for them arrive, and how results go back. Nothing here runs a
-// tool. The loop that does comes after, and so do the tools themselves.
+// tool: the loop of a turn does.
 //
-// Three things are kept apart from the start. What happened is a record
-// that is never changed. What a provider is sent is built from that record
-// for each request. What a client is shown is a third thing, and never
-// holds a block that belongs to a provider.
+// Three things are kept apart. What happened is a record that is never
+// changed. What a provider is sent is built from that record for each
+// request. What a client is shown is a third thing, and never holds a block
+// that belongs to a provider.
 
 /** A tool a model may ask for. */
 export interface ToolDefinition {
@@ -184,66 +184,6 @@ export function toolRequestsProblem(requests: readonly ToolRequest[]): string | 
     return 'two tool requests of the reply have the same key';
   }
   return undefined;
-}
-
-/** A part of a message as a client may be given it. */
-export type ShownPart =
-  | { readonly kind: 'text'; readonly text: string }
-  | {
-      readonly kind: 'tool-request';
-      readonly key: string;
-      readonly name: string;
-      readonly state: ToolRequest['state'];
-      /** The input, when it is valid. */
-      readonly input?: Readonly<Record<string, unknown>>;
-      /** What is wrong, when it is not. */
-      readonly problem?: string;
-    }
-  | {
-      readonly kind: 'tool-result';
-      readonly requestKey: string;
-      readonly content: string;
-      readonly failed: boolean;
-    };
-
-/**
- * The parts of a message as a client may be given them. A block that
- * belongs to a provider is left out whole, and so is the block a text or a
- * tool request was read from, the provider's id of a request, and the raw
- * text of its input: none of that leaves the core.
- */
-export function shownParts(parts: readonly MessagePart[]): readonly ShownPart[] {
-  const shown: ShownPart[] = [];
-  for (const part of parts) {
-    if (part.kind === 'text') {
-      shown.push({ kind: 'text', text: part.text });
-    } else if (part.kind === 'tool-request') {
-      const { key, name } = part.request;
-      shown.push(
-        part.request.state === 'valid'
-          ? {
-              kind: 'tool-request',
-              key,
-              name,
-              state: 'valid',
-              // A copy of its own: what a client is given shares nothing
-              // with what the core keeps.
-              input: structuredClone(part.request.input),
-            }
-          : {
-              kind: 'tool-request',
-              key,
-              name,
-              state: part.request.state,
-              problem: part.request.problem,
-            },
-      );
-    } else if (part.kind === 'tool-result') {
-      const { requestKey, content, failed } = part.result;
-      shown.push({ kind: 'tool-result', requestKey, content, failed });
-    }
-  }
-  return shown;
 }
 
 /**

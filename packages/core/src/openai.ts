@@ -390,8 +390,8 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           for (const piece of pieces(choice.delta?.tool_calls)) {
             let call = calls.get(piece.index);
             if (call === undefined) {
-              // One more than are run at once is kept, so that the model is told
-              // are seen as too many. Any further one is not kept at all.
+              // One more than are run at once is kept, so that too many are
+              // seen as too many. Any further one is not kept at all.
               if (calls.size > MAX_TOOL_REQUESTS) {
                 continue;
               }
@@ -542,11 +542,11 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
 const ADAPTER = 'openai-compatible';
 
 /**
- * The most bytes of a reply's reasoning that are kept to send back. Real
- * replies stay far below it. Past it the reply fails before any tool runs:
- * a server that needs the reasoning back would refuse the next request.
+ * The most bytes of a reply's reasoning that are kept to send back. Past it
+ * the reply fails before any tool runs: a server that needs the reasoning
+ * back would refuse the next request.
  */
-export const MAX_REPLAY_BYTES = 1024 * 1024;
+const MAX_REPLAY_BYTES = 1024 * 1024;
 
 /**
  * Used when the client gives no secret that lasts. It is made new each time

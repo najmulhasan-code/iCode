@@ -202,8 +202,6 @@ export interface PanelActions {
     save(key: string, place?: KeyPlace, address?: string, name?: string): void;
     /** The person gave a saved key another name. It is checked by what keeps it. */
     rename(id: string, name: string): void;
-    /** The person chose the key to use in this window. */
-    use(id: string): void;
     /** The person asked to remove a saved key. */
     remove(id: string): void;
     /** The person said where a key of an earlier version belongs. */
@@ -265,7 +263,7 @@ export interface LastSeen {
 }
 
 /** Whether a value read back from storage is a {@link LastSeen}. */
-export function isLastSeen(value: unknown): value is LastSeen {
+function isLastSeen(value: unknown): value is LastSeen {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
@@ -407,6 +405,13 @@ interface ChatRecord {
   /**
    * What the person sent while a reply is written, until the model reads it
    * or it begins a reply of its own. Empty while no reply is written.
+   *
+   * It is kept here and not in the page: the reply goes on without a page,
+   * and so does what waits for it. It is given to the engine at once, for
+   * the model to read between two steps. When the reply ends, what was not
+   * read begins the next one, and after it each message the model kept for
+   * later. When it is stopped or fails, all that waits goes back to the
+   * composer.
    */
   sent: SentItem[];
   /** The highest number of a message that was sent so. */
@@ -579,31 +584,14 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * same chat again. A chat that is opened again is only shown: nothing in it
  * runs again.
  *
- * Switches run one after another, and each waits until the page confirms it.
- * The confirmation carries the final unsent text of the chat the page left.
- * Messages from one page arrive in the order it sent them, so nothing older
- * about that chat can arrive later. Each message the page sends names the
- * chat it was sent in, and one that names any other chat is refused. A page
- * that does not confirm in time is loaded again. Chats can also be switched
- * while no page is open, and the next page shows the current one.
- *
  * Typed text is never lost. A message that is not sent stays in the record
  * of its chat until the page reports the text back in its composer.
  *
- * What the person sends while a reply is written is kept here as well, and
- * not in the page: the reply goes on without a page, and so does what waits
- * for it. It is given to the engine at once, for the model to read between
- * two steps. When the reply ends, what was not read begins the next one, and
- * after it each message the model kept for later. When it is stopped or
- * fails, all that waits goes back to the composer.
- *
- * The page is not trusted. Only a well-formed request is acted on, and all a
- * page can ask for is to send a message, to stop the reply, to keep the
- * unsent text of the chat it shows, to open a chat from the list, to copy
- * text, to open a link that passes the link check, to answer a change that
- * waits in the reply being written, to switch the mode in which changes
- * are made, and to be asked for the key of the provider in the editor's own
- * box. The page is iCode's own, and the yes of the person is taken from it.
+ * The page is not trusted. Only a well-formed request is acted on, and one
+ * about a chat or a saved key only when this window knows it. A link is
+ * checked again before it is opened, and a file named in a chat opens only
+ * inside the folders of the workspace. The page is iCode's own, and the yes
+ * of the person is taken from it.
  *
  * Changes to files are decided here, one set of decisions for each request,
  * which ends with the request on every way it ends. Until changes are set
@@ -656,7 +644,16 @@ export class ChatPanelController {
   #nextSeq = 1;
   /** The number of the next reply begun here, or text given back. */
   #nextOwn = OWN_NUMBERS;
-  /** Switches run one after another. While one runs, no message is sent. */
+  /**
+   * Switches run one after another, and each waits until the page confirms
+   * it. While one runs, no message is sent. The confirmation carries the
+   * final unsent text of the chat the page left. Messages from one page
+   * arrive in the order it sent them, so nothing older about that chat can
+   * arrive later. Each message the page sends names the chat it was sent in,
+   * and one that names any other chat is refused. A page that does not
+   * confirm in time is loaded again. Chats can also be switched while no page
+   * is open, and the next page shows the current one.
+   */
   #switches: Promise<unknown> = Promise.resolve();
   #switching = 0;
   /** The chat list was asked for while no page was open. */
@@ -1031,8 +1028,7 @@ export class ChatPanelController {
         this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' ||
-        message.type === 'removeKey' ||
+      (message.type === 'removeKey' ||
         message.type === 'renameKey' ||
         message.type === 'showKey') &&
       typeof message.id === 'string' &&
@@ -1040,9 +1036,7 @@ export class ChatPanelController {
     ) {
       // Only a key the page was told of is named by a page.
       if (this.#keys?.items.some((item) => item.id === message.id) === true) {
-        if (message.type === 'useKey') {
-          this.#actions?.keys?.use(message.id);
-        } else if (message.type === 'removeKey') {
+        if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
         } else if (message.type === 'showKey') {
           if (typeof message.shown === 'boolean') {
@@ -1650,7 +1644,7 @@ export class ChatPanelController {
 
   /**
    * Posts the chat list, with the saved chats when the engine gives them in
-   * time. Without them it shows the chats of this window, as before.
+   * time. Without them it shows the chats of this window.
    */
   async #postHistory(page: PageState): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;

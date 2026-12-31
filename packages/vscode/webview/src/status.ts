@@ -14,7 +14,7 @@ export interface Status {
    */
   readonly about: string;
   readonly words: string;
-  readonly color: LineColor;
+  readonly color: Exclude<LineColor, 'command' | 'bad'>;
   /** Nothing moves: the person is asked, or the work is over. */
   readonly rests: boolean;
 }
