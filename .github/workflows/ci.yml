@@ -53,8 +53,8 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            # The package service does not always answer, and the installer
-            # then ends without a failure. Tried again a few times.
+            # The package service can fail to answer while the installer
+            # reports success, so it is tried a few times.
             ripgrep: >-
               for ($try = 1; $try -le 4; $try++) {
               choco install ripgrep --yes --no-progress;

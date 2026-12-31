@@ -182,7 +182,7 @@ describe('the words of the conversation', () => {
 });
 
 describe('the size of the text', () => {
-  it('grows with the font size of the editor, and never gets smaller than it usually is', async () => {
+  it('grows with the size of text in chats, never gets smaller than usual, and leaves the size of code alone', async () => {
     dress('vscode-dark', DARK);
     const store = await open();
     store.receive({ type: 'mode', mode: 'ask' });
@@ -190,15 +190,19 @@ describe('the size of the text', () => {
     const box = page.getByRole('textbox', { name: 'Message' }).element();
     await expect.element(page.getByRole('button', { name: 'Ask' })).toBeVisible();
     const mode = page.getByRole('button', { name: 'Ask' }).element();
-    const sizes = (editor: string): number[] => {
-      root.style.setProperty('--vscode-editor-font-size', editor);
+    const sizes = async (px: number): Promise<number[]> => {
+      store.receive({ type: 'textSize', px });
+      await expect
+        .poll(() => root.style.getPropertyValue('--chat-font-size'))
+        .toBe(`${String(px)}px`);
       return [size(box), size(mode)];
     };
-    const [talk = 0, small = 0] = sizes('14px');
+    root.style.setProperty('--vscode-editor-font-size', '30px');
+    const [talk = 0, small = 0] = await sizes(13);
     expect(talk).toBeCloseTo(15, 1);
     expect(small).toBeCloseTo(12.9, 1);
-    expect(sizes('10px')).toEqual([talk, small]);
-    const large = sizes('21px');
+    expect(await sizes(10)).toEqual([talk, small]);
+    const large = await sizes(19.5);
     expect(large[0]).toBeCloseTo(talk * 1.5, 1);
     expect(large[1]).toBeCloseTo(small * 1.5, 1);
   });
@@ -206,7 +210,7 @@ describe('the size of the text', () => {
 
 describe('a larger size of the text', () => {
   const enlarge = (): void => {
-    root.style.setProperty('--vscode-editor-font-size', '28px');
+    root.style.setProperty('--chat-font-size', '26px');
   };
   const place = (selector: string): DOMRect => {
     const element = document.querySelector(selector);

@@ -16,7 +16,7 @@ export interface Status {
    */
   readonly about: string;
   readonly words: string;
-  readonly color: LineColor;
+  readonly color: Exclude<LineColor, 'command' | 'bad'>;
   /** Nothing moves: the person is asked, or the work is over. */
   readonly rests: boolean;
 }
@@ -74,8 +74,8 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'shorten_chat',
 ]);
 
-/** What a request that waits for a yes would do. Its box shows the whole of it. */
-function deedOf(step: Step): string {
+/** What a request that waits for a yes would do, with the file by the name it is given. */
+export function deedOf(step: Step, nameOf: (path: string) => string = fileName): string {
   if (step.name === 'undo_changes') {
     return 'put these files back';
   }
@@ -83,7 +83,7 @@ function deedOf(step: Step): string {
     return 'run this command';
   }
   const verb = step.name === 'create_file' ? 'write' : 'edit';
-  return `${verb} ${fileName(step.change.change.path)}`;
+  return `${verb} ${nameOf(step.change.change.path)}`;
 }
 
 /** What goes on in a reply that is being written. */

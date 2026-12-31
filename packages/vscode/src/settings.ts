@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { allowedCommandsOf, withAllowedCommands } from './commandDecisions';
 import { CHANGE_MODES, type ChangeMode } from './panelProtocol';
 
-/** The model the user has chosen in the settings. The key is not a setting. */
+/** The model settings of an earlier version. The key was never one of them. */
 export interface ModelSettings {
   readonly provider: ModelProvider;
   readonly model?: string;

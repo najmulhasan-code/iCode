@@ -44,7 +44,7 @@ export type SavedChats =
     };
 
 /** The most folders a workspace is given with. */
-export const MAX_WORKSPACE_FOLDERS = 64;
+const MAX_WORKSPACE_FOLDERS = 64;
 
 /**
  * What the person has open, which the tools of the core work in. This is

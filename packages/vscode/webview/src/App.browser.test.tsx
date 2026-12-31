@@ -307,6 +307,22 @@ describe('what only looks', () => {
     await expect.poll(heads).toEqual(['Read b/c.ts']);
   });
 
+  it('opens a page on this computer and a file from the links of a reply', async () => {
+    const { store, posted } = await open();
+    const text = '[Open the shop](http://127.0.0.1:8000) or see [the total](src/a.ts#L12).';
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text, stopReason: 'end' },
+    ]);
+    const before = posted.length;
+    await page.getByRole('link', { name: 'Open the shop' }).click();
+    await page.getByRole('link', { name: 'the total' }).click();
+    expect(sent(posted, before)).toEqual([
+      { type: 'openLink', url: 'http://127.0.0.1:8000/' },
+      { type: 'openFile', path: 'src/a.ts', line: 12 },
+    ]);
+  });
+
   it('opens a file by its name, with the pointer and with the keyboard', async () => {
     const { store, posted } = await open();
     show(store, [
@@ -670,11 +686,38 @@ describe('a finished task', () => {
 
     // The next reply pushes it off the page: then it folds, and what is read stays where it is.
     const { id } = store.getState().pending ?? {};
-    store.receive({ type: 'text', id, text: `${lines}\n\nSecond end.` });
+    for (const line of [...lines.split('\n\n'), 'Second end.']) {
+      // A line comes in every frame, also in the one in which the task folds.
+      store.receive({ type: 'text', id, text: `${line}\n\n` });
+      await new Promise(requestAnimationFrame);
+    }
     await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
-    const log = page.getByRole('log').element();
-    expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
     await expect.element(page.getByText('Second end.', { exact: true })).toBeInViewport();
+    const log = page.getByRole('log').element();
+    await expect.poll(() => log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
+  });
+
+  it('does not fold while the person marks text in it or has the cursor there', async () => {
+    const { store, ask } = await open();
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
+    const id = await ask('second');
+    const words = page.getByText('It works now.', { exact: true }).element();
+    getSelection()?.selectAllChildren(words);
+
+    store.receive({ type: 'text', id, text: `${lines}\n\nThe end.` });
+    await expect.element(page.getByText('The end.', { exact: true })).toBeInViewport();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(getSelection()?.toString()).toBe('It works now.');
+
+    // It folds the next time it leaves.
+    getSelection()?.removeAllRanges();
+    const log = page.getByRole('log').element();
+    log.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    log.scrollTop = log.scrollHeight;
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
   });
 
   it('keeps in sight what the person sent into its work, each once, in order', async () => {
@@ -2459,7 +2502,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect
       .element(page.getByRole('checkbox', { name: /OpenAI, work.*api\.openai\.com/ }))
       .toBeChecked();
-    // A key is typed in a box of the editor, never in this page.
+    // The list holds no field: a key is typed in the form that opens from it.
     expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
     expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });
@@ -2950,7 +2993,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.question')).toBeNull();
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your answer: npm test');
+      .toHaveTextContent('Waiting for your OK to run this command: npm test');
   });
 
   it('is asked in words with the whole command under it, and has no buttons', async () => {

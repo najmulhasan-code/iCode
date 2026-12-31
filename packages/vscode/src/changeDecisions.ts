@@ -32,7 +32,7 @@ export type ChangeDecision = ApprovalAnswer | { readonly said: string };
  * which a change runs by itself. Judged here as well, so that this does not
  * rest on the engine's word alone.
  */
-export function alwaysAsked(question: ChangeQuestion): boolean {
+function alwaysAsked(question: ChangeQuestion): boolean {
   return question.mustAsk || !question.change.undoable || question.change.guarded;
 }
 

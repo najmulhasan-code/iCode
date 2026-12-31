@@ -102,7 +102,7 @@ describe('a snapshot of a folder', SLOW, () => {
     work.write('small.bin', Buffer.alloc(100, 1));
     const after = await work.store.take();
 
-    expect(after.tooLarge).toEqual(['large.bin']);
+    expect(after.leftOut).toEqual(['large.bin']);
     expect(await work.store.changed(before.id, after.id)).toEqual([
       { path: 'small.bin', kind: 'added' },
     ]);
