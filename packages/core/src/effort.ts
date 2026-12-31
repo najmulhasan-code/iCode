@@ -69,11 +69,8 @@ export interface Told {
 /**
  * Reads the levels of a model from its entry in the list of a service of the
  * OpenAI format. The format has no field for them, and services add their
- * own: `reasoning.supported_efforts`, where null stands for every level
- * (https://openrouter.ai/docs/use-cases/reasoning-tokens), or an entry of
- * `reasoning_options`
- * (https://vercel.com/docs/ai-gateway/models-and-providers/reasoning).
- * A service that says nothing gives none, and none is guessed: a server may
+ * own: `reasoning.supported_efforts`, where null stands for every level, or
+ * an entry of `reasoning_options`. A service that says nothing gives none, and none is guessed: a server may
  * ignore a level it does not know, and the person would never learn of it.
  */
 export function levelsTold(entry: unknown): Told | undefined {
