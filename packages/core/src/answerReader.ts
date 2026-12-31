@@ -172,6 +172,7 @@ async function ask(
     signal,
     // One word needs no long work. A model without this level is asked as it is.
     effort: 'medium',
+    effortIsOwn: true,
   })) {
     if (event.type === 'text') {
       reading += event.text;

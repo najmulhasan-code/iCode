@@ -448,12 +448,14 @@ describe('the OpenAI Responses adapter', () => {
     const choose = async (
       model: ReturnType<typeof modelFor>,
       effort: Effort,
+      more: { effortIsOwn?: true } = {},
     ): Promise<ModelEvent[]> => {
       const events: ModelEvent[] = [];
       for await (const event of model.stream({
         messages: [QUESTION],
         signal: new AbortController().signal,
         effort,
+        ...more,
       })) {
         events.push(event);
       }
@@ -484,6 +486,15 @@ describe('the OpenAI Responses adapter', () => {
         { summary: 'auto' },
       ]);
       expect(lines).toEqual(['the effort max was left out: the model is not known to take it']);
+    });
+
+    it('leaves out a level the person did not choose: it could turn thinking on', async () => {
+      const api = await standIn((response) => {
+        send(response, [words('ok'), completed]);
+      });
+      await choose(withLevels(api.url, 'gpt-5.1'), 'medium', { effortIsOwn: true });
+
+      expect(reasoningOf(api.requests[0]?.body ?? {})).toEqual({ summary: 'auto' });
     });
 
     it('is sent again once without a refused level, keeping the other fields and the other levels', async () => {

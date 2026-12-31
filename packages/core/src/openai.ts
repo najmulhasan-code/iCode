@@ -162,7 +162,11 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             },
             { signal: request.signal },
           );
-        let level = checkLevel(request.effort, levels());
+        let level = checkLevel(
+          // Thinking is off by default on some models, and nothing here tells which.
+          request.effortIsOwn === true ? undefined : request.effort,
+          levels(),
+        );
         let messages = history;
         let droppedLevel: Effort | undefined;
         let droppedReplay = false;

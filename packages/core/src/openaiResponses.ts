@@ -131,7 +131,11 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
       };
       try {
         // With none, the model's own default holds.
-        let effort = checkLevel(request.effort, levels());
+        let effort = checkLevel(
+          // Thinking is off by default on some models, and nothing here tells which.
+          request.effortIsOwn === true ? undefined : request.effort,
+          levels(),
+        );
         /** What the next request carries, by what the model has not refused. */
         const carries = () => ({
           summary: !refuses.summary,

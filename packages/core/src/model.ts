@@ -115,6 +115,12 @@ export interface ModelRequest {
    */
   readonly effort?: Effort;
   /**
+   * Set when iCode asks for the level itself, for a small request of its
+   * own, and the person chose none. Such a level never turns thinking on:
+   * an adapter that cannot be sure of that leaves it out.
+   */
+  readonly effortIsOwn?: true;
+  /**
    * Names the reply this request belongs to: every request of one reply,
    * from the first to the last after tool results, carries the same name,
    * and no other reply carries it. Left out, each request stands alone.
@@ -295,7 +301,7 @@ export interface Model {
   /**
    * The levels a person can choose for this model, the least first. Left
    * out by an adapter that offers none. Gives nothing when the provider
-   * cannot be asked just now.
+   * cannot be asked just now and a chosen level is sent all the same.
    */
   effortLevels?(): Promise<readonly Effort[] | undefined>;
 }
