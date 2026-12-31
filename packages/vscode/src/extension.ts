@@ -444,8 +444,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     async () => {
       const now = await keys.inUse();
       const all = await keys.list();
-      const old = await keys.oldKeys();
-      const found = await keys.found();
+      // What is only offered never keeps the saved keys from being shown.
+      const old = await keys.oldKeys().catch(() => []);
+      const found = await keys.found().catch(() => []);
       let model: string | undefined;
       let level: Level | undefined;
       if (now !== undefined) {
@@ -520,6 +521,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       panel.setDestination(told.keys.items.find((one) => one.inUse === true)?.place);
       panel.setAccess(told.access);
       panel.setKeys(told.keys);
+    },
+    () => {
+      log.info('the saved keys could not be read');
+      panel.setKeysFailed();
     },
   );
   // What the person asks of their keys is done one at a time, and the

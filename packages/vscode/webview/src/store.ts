@@ -105,6 +105,8 @@ export interface ChatState {
   readonly keys: KeysNote | null;
   /** Whether the list of saved keys is open above the message box. */
   readonly keysOpen: boolean;
+  /** The saved keys are not known, and could not be read. */
+  readonly keysFailed: boolean;
   /** Whether the form for a new key stands where the list of keys does. */
   readonly keyForm: boolean;
   /**
@@ -160,6 +162,7 @@ const INITIAL: ChatState = {
   models: null,
   keys: null,
   keysOpen: false,
+  keysFailed: false,
   keyForm: false,
   changedLines: {},
   focusComposer: 0,
@@ -526,19 +529,31 @@ export class ChatStore {
         return;
       case 'keys':
         if (isKeysNote(data.keys)) {
-          this.#set({ keys: data.keys });
-          if (data.open === true) {
-            this.openKeys();
-          }
+          this.#set({ keys: data.keys, keysFailed: false });
+        } else {
+          this.#set({ keysFailed: true });
+        }
+        // Asked for by the person, so it opens in any case, and says so when no key can be listed.
+        if (data.open === true) {
+          this.openKeys();
+        }
+        return;
+      case 'keysUnknown':
+        this.#set({ keysFailed: data.failed === true });
+        if (data.open === true) {
+          this.openKeys();
         }
         return;
       case 'models':
         // The note that the list is asked for opens it, also when a command
         // asked. What came of the asking counts only while the list is
         // open: a note that was on its way when the person left is dropped.
+        // A list that is shown stays until the new one is there.
         if (
           isModelsNote(data.models) &&
-          (data.models.state === 'loading' || this.#state.models !== null)
+          (data.models.state === 'loading'
+            ? this.#state.models?.state !== 'ready'
+            : this.#state.models !== null)
         ) {
           this.#set({ models: data.models, keysOpen: false, keyForm: false });
         }
@@ -654,9 +669,6 @@ export class ChatStore {
 
   /** The person asked for their saved keys. The list opens above the message box. */
   openKeys(): void {
-    if (this.#state.keys === null) {
-      return;
-    }
     this.closeModels();
     // The list is above the message box, which the chat list hides.
     this.closeHistory();
@@ -674,9 +686,6 @@ export class ChatStore {
 
   /** The person asked to add a key. The form stands where the list of keys does. */
   addKey(): void {
-    if (this.#state.keys === null) {
-      return;
-    }
     this.closeModels();
     this.closeHistory();
     this.#set({ keysOpen: true, keyForm: true });

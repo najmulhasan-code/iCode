@@ -2022,7 +2022,8 @@ describe('the saved keys', () => {
     await settle();
     expect(done).toHaveLength(1);
   });
-  const told = (port: ReturnType<typeof page>) => port.posted.filter((one) => one.type === 'keys');
+  const told = (port: ReturnType<typeof page>) =>
+    port.posted.filter((one) => one.type === 'keys' || one.type === 'keysUnknown');
 
   it('are told to a page that opens and whenever they change, without any part of a key', async () => {
     const { controller } = withKeys();
@@ -2043,12 +2044,19 @@ describe('the saved keys', () => {
     const first = page(controller);
     controller.attach(first);
     await settle();
-    // Not known yet: nothing to show.
-    expect(told(first)).toEqual([]);
+    // Not known yet, which the list says as it opens.
+    expect(told(first)).toEqual([{ type: 'keysUnknown', open: true }]);
+    controller.setKeysFailed();
+    controller.showKeys();
+    expect(told(first).slice(1)).toEqual([
+      { type: 'keysUnknown', failed: true },
+      { type: 'keysUnknown', failed: true, open: true },
+    ]);
 
     controller.setKeys(KEYS);
-    expect(told(first)).toEqual([{ type: 'keys', keys: KEYS, open: true }]);
-    controller.setKeys(KEYS);
+    expect(told(first).at(-1)).toEqual({ type: 'keys', keys: KEYS });
+    // Keys that are known stay when a later look fails.
+    controller.setKeysFailed();
     expect(told(first).at(-1)).toEqual({ type: 'keys', keys: KEYS });
 
     controller.showKeys();
