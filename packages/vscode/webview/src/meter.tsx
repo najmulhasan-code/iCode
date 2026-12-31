@@ -207,7 +207,7 @@ function Meter({ view }: { view: MeterView }): ReactNode {
       }}
     >
       {view.short !== undefined && (
-        <span aria-hidden="true" className="meter-short text-[11.5px] tabular-nums">
+        <span aria-hidden="true" className="meter-short text-[0.92em] tabular-nums">
           {view.short}
         </span>
       )}

@@ -111,6 +111,16 @@ describe('a closed-off frame', () => {
     });
   });
 
+  it('fetches no other script, not even with import()', async () => {
+    const { said } = await inFrame(`
+      addEventListener('securitypolicyviolation', ({ effectiveDirective }) =>
+        parent.postMessage(effectiveDirective, '*'));
+      import('https://example.invalid/a.js').catch(() =>
+        setTimeout(() => parent.postMessage('it was asked for', '*'), 500));`);
+
+    expect(said).toBe('script-src-elem');
+  });
+
   it('is not taken for the extension when it sends the page a message', async () => {
     const { event } = await inFrame(`parent.postMessage({ type: 'show' }, '*')`);
 
@@ -178,6 +188,42 @@ describe('a picture in a reply', () => {
         const name = decodeURIComponent((copy.getAttribute('href') ?? '').trim().slice(1));
         expect(drawing.querySelector(`[id="${name}"] use, use[id="${name}"]`)).toBeNull();
       }
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'cannot put masks into masks, which would hold up all that is painted with it',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>@layer { rect { mask: url(#one) !important } }</style>
+<svg viewBox="0 0 50 50"><text y="20">Masks</text>
+<mask id="one"><circle r="9" fill="#fff"/></mask>
+<g id="part"><rect id="copied" width="9" height="9" fill="#fff"/></g>
+<mask id="two"><rect id="inner" width="30" height="30" fill="#fff"/><use href="#part"/></mask>
+<rect id="outer" width="50" height="50" style="mask: url(#two) !important"/></svg>`,
+        ),
+      });
+      await pictureShown();
+      // The same page without its walls, so that its styles can be read.
+      const open = document.createElement('iframe');
+      open.srcdoc = frames()[0]?.srcdoc ?? '';
+      const loaded = new Promise((resolve) => {
+        open.addEventListener('load', resolve, { once: true });
+      });
+      document.body.append(open);
+      await loaded;
+      const maskOf = (id: string): string | undefined => {
+        const part = open.contentDocument?.getElementById(id);
+        return part ? open.contentWindow?.getComputedStyle(part).maskImage : undefined;
+      };
+
+      expect(maskOf('inner')).toBe('none');
+      expect(maskOf('copied')).toBe('none');
+      expect(maskOf('outer')).toContain('#');
+      open.remove();
     },
     FIRST_MS,
   );

@@ -26,6 +26,17 @@ export function baseStyles(font: string, ink: string, ground: string, dark: bool
 body{margin:0;color:${ink};font:14px/1.5 ${font}}`;
 }
 
+/**
+ * A mask, a pattern and the like give their form to other parts. What is inside
+ * one, or is copied into one, cannot have such a form itself: a few lines would
+ * ask for millions of layers, and all that is painted with them would wait. The
+ * first layer of styles wins over every later one with what is important in it,
+ * and one without a name cannot be added to.
+ */
+export const COPIED_INTO_FORM = 'data-in-form';
+export const FORMS = 'mask,pattern,clipPath,marker,filter';
+const NO_NESTING = `@layer{:is(${FORMS}) *,[${COPIED_INTO_FORM}],[${COPIED_INTO_FORM}] *{mask:none!important;filter:none!important;clip-path:none!important}}`;
+
 /** The document of a frame. */
 export function framePage(parts: {
   readonly css: string;
@@ -45,7 +56,7 @@ export function framePage(parts: {
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}';${scripts} base-uri 'none'; form-action 'none'">
-<style nonce="${nonce}">${insideStyle(css)}</style>
+<style nonce="${nonce}">${NO_NESTING}${insideStyle(css)}</style>
 </head>
 <body>${markup}${script === undefined ? '' : `<script nonce="${nonce}">${script}</script>`}</body>
 </html>`;

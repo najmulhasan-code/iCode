@@ -2628,6 +2628,21 @@ describe('a change to a file', () => {
     });
   };
 
+  it('tells every page the size of text in chats, also one that opens later', async () => {
+    const { controller, port } = await setup();
+    const told = (to: { posted: readonly PanelMessage[] }): number[] =>
+      to.posted.flatMap((message) => (message.type === 'textSize' ? [message.px] : []));
+    expect(told(port)).toEqual([]);
+
+    controller.setTextSize(13);
+    controller.setTextSize(20);
+    const later = page(controller);
+    controller.attach(later, {});
+
+    expect(told(port)).toEqual([13, 20]);
+    expect(told(later)).toEqual([20]);
+  });
+
   it('tells a page that opens how changes are made', async () => {
     expect((await setup('auto')).port.modes).toEqual(['auto']);
     expect((await setup()).port.modes).toEqual(['ask']);

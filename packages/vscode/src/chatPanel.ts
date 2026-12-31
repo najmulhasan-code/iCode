@@ -635,6 +635,8 @@ export class ChatPanelController {
   readonly #tabs = new Set<Place>();
   readonly #changes: ChangeSettings | undefined;
   #mode: ChangeMode;
+  /** The size of text in chats, in pixels, once it was told. */
+  #textSize: number | undefined;
   readonly #displayTimeout: number;
   #nextToken = 1;
   #access: ModelAccess | undefined;
@@ -794,6 +796,9 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
+    if (this.#textSize !== undefined) {
+      port.post({ type: 'textSize', px: this.#textSize });
+    }
     if (this.#levelsWanted) {
       this.refreshLevels();
     }
@@ -1331,6 +1336,12 @@ export class ChatPanelController {
     if (mode !== this.#mode) {
       this.#switchMode(mode, undefined);
     }
+  }
+
+  /** The size of text in chats, as VS Code has it now. */
+  setTextSize(px: number): void {
+    this.#textSize = px;
+    this.#broadcast({ type: 'textSize', px });
   }
 
   /**
