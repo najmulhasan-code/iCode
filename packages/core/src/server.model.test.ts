@@ -310,16 +310,16 @@ describe('model/set', () => {
 describe('model/effort', () => {
   const ask = (id: number) => ({ jsonrpc: '2.0', id, method: 'model/effort' });
 
-  it('tells the choices of the model in use, and none before a model is set or for one that has none', async () => {
-    const withChoices: Model = {
+  it('tells the levels of the model in use, none before a model is set or for one that has none, and nothing when they are not known', async () => {
+    const withLevels: Model = {
       ...createFixedModel(['ok']),
-      effortChoices: () => Promise.resolve('medium-high'),
+      effortLevels: () => Promise.resolve(['low', 'high']),
     };
     const failing: Model = {
       ...createFixedModel(['ok']),
-      effortChoices: () => Promise.reject(new Error('the provider could not be asked')),
+      effortLevels: () => Promise.reject(new Error('the provider could not be asked')),
     };
-    const made = [withChoices, createFixedModel(['ok']), failing];
+    const made = [withLevels, createFixedModel(['ok']), failing];
     const run = await exchange({ createModel: () => made.shift() ?? createFixedModel([]) }, [
       INITIALIZE,
       ask(2),
@@ -332,10 +332,10 @@ describe('model/effort', () => {
     ]);
 
     expect([2, 4, 6, 8].map((id) => run.response(id))).toEqual([
-      { jsonrpc: '2.0', id: 2, result: { choices: 'none' } },
-      { jsonrpc: '2.0', id: 4, result: { choices: 'medium-high' } },
-      { jsonrpc: '2.0', id: 6, result: { choices: 'none' } },
-      { jsonrpc: '2.0', id: 8, result: { choices: 'none' } },
+      { jsonrpc: '2.0', id: 2, result: { levels: [] } },
+      { jsonrpc: '2.0', id: 4, result: { levels: ['low', 'high'] } },
+      { jsonrpc: '2.0', id: 6, result: { levels: [] } },
+      { jsonrpc: '2.0', id: 8, result: {} },
     ]);
   });
 });

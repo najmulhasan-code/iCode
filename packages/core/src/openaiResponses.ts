@@ -6,8 +6,9 @@ import {
   apartFromEnvironment,
   requestAddress,
 } from './endpoint.js';
+import { RefusedLevels, levelCheck, openaiLevels } from './effort.js';
 import {
-  type EffortChoices,
+  type Effort,
   type MessagePart,
   type Model,
   ModelError,
@@ -45,6 +46,8 @@ export interface OpenAIResponsesModelOptions {
   readonly fetch?: typeof fetch;
   /** Writes a line to the core's log. Never given content from a reply. */
   readonly log?: (text: string) => void;
+  /** The levels refused so far, shared with the other models and the list of models. */
+  readonly refusedLevels?: RefusedLevels;
 }
 
 /** The name this adapter puts on the provider blocks it keeps. */
@@ -84,18 +87,22 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
   const log = options.log ?? (() => undefined);
   /**
    * The fields this model refused, each left out from then on: the readable
-   * summary of the thinking, the effort, and the encrypted item. An account
-   * may be refused the summary, a model may not take High, and a model that
-   * does not think refuses the summary and the item. Each is its own: a
-   * refusal of one keeps the others.
+   * summary of the thinking, and the encrypted item. An account may be
+   * refused the summary, and a model that does not think refuses both. Each
+   * is its own: a refusal of one keeps the others. Refused levels are kept
+   * apart, for every model of the address.
    */
-  const refuses = { summary: false, effort: false, include: false };
+  const refuses = { summary: false, include: false };
+  const refusedLevels = options.refusedLevels ?? new RefusedLevels();
+  const ownLevels = openaiLevels(options.model);
+  const levels = (): readonly Effort[] => refusedLevels.without(baseURL, options.model, ownLevels);
+  const checkLevel = levelCheck(log);
   /** Noted with a conversation whose kept thinking the API no longer takes. */
   const noReplay = `${ADAPTER}|${baseURL}|no-replay`;
 
   return {
-    effortChoices(): Promise<EffortChoices> {
-      return Promise.resolve(refuses.effort ? 'none' : 'default-high');
+    effortLevels(): Promise<readonly Effort[]> {
+      return Promise.resolve(levels());
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
@@ -123,11 +130,12 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         texts.set(place, (texts.get(place) ?? '') + text);
       };
       try {
+        // With none, the model's own default holds.
+        let effort = checkLevel(request.effort, levels());
         /** What the next request carries, by what the model has not refused. */
         const carries = () => ({
           summary: !refuses.summary,
-          // Only High is sent: what the model does with nothing is its own default.
-          effort: request.effort === 'high' && !refuses.effort,
+          effort,
           include: !refuses.include,
         });
         const send = (
@@ -162,11 +170,11 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
               stream: true,
               // The conversation lives here, and no copy of it at the provider.
               store: false,
-              ...(carried.summary || carried.effort
+              ...(carried.summary || carried.effort !== undefined
                 ? {
                     reasoning: {
                       ...(carried.summary ? { summary: 'auto' as const } : {}),
-                      ...(carried.effort ? { effort: 'high' as const } : {}),
+                      ...(carried.effort === undefined ? {} : { effort: carried.effort }),
                     },
                   }
                 : {}),
@@ -187,19 +195,26 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
             break;
           } catch (error) {
             const refusedField = refusedThinkingField(error);
-            if (refusedField === 'effort' && carried.effort) {
-              refuses.effort = true;
-              log('the API refused the effort High for this model; it is sent from now on without');
+            if (refusedField === 'effort' && carried.effort !== undefined) {
+              refusedLevels.add(baseURL, options.model, [carried.effort]);
+              effort = undefined;
+              log(
+                `the API refused the effort ${carried.effort} for this model; it is sent from now on without`,
+              );
             } else if (refusedField === 'summary' && carried.summary) {
               // Only the summary: the item is what the model goes on from.
               refuses.summary = true;
               log(
                 'the API refused the summary of the thinking; it is asked for from now on without',
               );
-            } else if (refusedField === 'reasoning' && (carried.summary || carried.effort)) {
+            } else if (
+              refusedField === 'reasoning' &&
+              (carried.summary || carried.effort !== undefined)
+            ) {
               // The whole of reasoning, or a part of it this code does not send.
               refuses.summary = true;
-              refuses.effort = true;
+              refusedLevels.add(baseURL, options.model, ownLevels);
+              effort = undefined;
               log('the API refused the reasoning field; it is sent from now on without');
             } else if (refusedField === 'include' && carried.include) {
               refuses.include = true;

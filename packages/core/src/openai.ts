@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
+import { ONLY_HIGH, RefusedLevels, levelCheck } from './effort.js';
 import {
-  type EffortChoices,
+  type Effort,
   type MessagePart,
   type Model,
   ModelError,
@@ -48,6 +49,8 @@ export interface OpenAICompatibleModelOptions {
   readonly reportUsage?: boolean;
   /** Writes a line to the core's log. Never given content from a reply. */
   readonly log?: (text: string) => void;
+  /** The levels refused so far, shared with the other models and the list of models. */
+  readonly refusedLevels?: RefusedLevels;
 }
 
 /**
@@ -73,19 +76,18 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       }),
   );
 
-  /**
-   * Whether the server refused the effort High for this model: a request
-   * that carried it was refused, and the same request without it was
-   * answered. It is not sent again from then on.
-   */
-  let refusesHigh = false;
+  const log = options.log ?? (() => undefined);
+  const refusedLevels = options.refusedLevels ?? new RefusedLevels();
+  /** Nothing tells what a server of this format takes: High is offered until it is refused. */
+  const levels = (): readonly Effort[] => refusedLevels.without(baseURL, options.model, ONLY_HIGH);
+  const checkLevel = levelCheck(log);
   /** Set once the server refused reasoning sent back, and answered without. */
   let refusesReplay = false;
   const account = accountOf(options.apiKey);
 
   return {
-    effortChoices(): Promise<EffortChoices> {
-      return Promise.resolve(refusesHigh ? 'none' : 'default-high');
+    effortLevels(): Promise<readonly Effort[]> {
+      return Promise.resolve(levels());
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const offered = request.tools ?? [];
@@ -126,7 +128,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       // Whether the request being sent carries reasoning back.
       let sendsReplay = history.some(carriesReplay);
       try {
-        const send = (high: boolean, messages: typeof history) =>
+        const send = (level: Effort | undefined, messages: typeof history) =>
           client.chat.completions.create(
             {
               model: options.model,
@@ -155,30 +157,33 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               stream: true,
               // Without this the token counts are left out of a streamed reply.
               ...(options.reportUsage === false ? {} : { stream_options: { include_usage: true } }),
-              // Only High is sent, in the standard field: what a model does
-              // with nothing is its own default.
-              ...(high ? { reasoning_effort: 'high' as const } : {}),
+              // In the standard field. With none, the model's own default holds.
+              ...(level === undefined ? {} : { reasoning_effort: level }),
             },
             { signal: request.signal },
           );
-        let high = request.effort === 'high' && !refusesHigh;
+        let level = checkLevel(request.effort, levels());
         let messages = history;
-        let droppedHigh = false;
+        let droppedLevel: Effort | undefined;
         let droppedReplay = false;
         let chunks: Awaited<ReturnType<typeof send>> | undefined;
         while (chunks === undefined) {
           try {
-            chunks = await send(high, messages);
+            chunks = await send(level, messages);
           } catch (error) {
             // Servers say in their own ways that they do not take a field, so
-            // a refused request is sent once more without High, then without
+            // a refused request is sent once more without the level, then without
             // the reasoning. Only when one is answered was that the cause.
-            if (!isRefusal(error) || request.signal.aborted || (!high && !sendsReplay)) {
+            if (
+              !isRefusal(error) ||
+              request.signal.aborted ||
+              (level === undefined && !sendsReplay)
+            ) {
               throw error;
             }
-            if (high) {
-              high = false;
-              droppedHigh = true;
+            if (level !== undefined) {
+              droppedLevel = level;
+              level = undefined;
             } else {
               messages = toChatMessages(request.messages, undefined);
               sendsReplay = false;
@@ -186,18 +191,16 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             }
           }
         }
-        // With both left out, High is not known to have been the cause.
-        if (droppedHigh && !droppedReplay) {
-          refusesHigh = true;
-          options.log?.(
-            'the server refused the effort High for this model; it is sent from now on without',
+        // With both left out, the level is not known to have been the cause.
+        if (droppedLevel !== undefined && !droppedReplay) {
+          refusedLevels.add(baseURL, options.model, [droppedLevel]);
+          log(
+            `the server refused the effort ${droppedLevel} for this model; it is sent from now on without`,
           );
         }
         if (droppedReplay) {
           refusesReplay = true;
-          options.log?.(
-            "the server refused the model's reasoning sent back; it is sent from now on without",
-          );
+          log("the server refused the model's reasoning sent back; it is sent from now on without");
         }
         for await (const chunk of chunks) {
           // Servers differ in what they leave out, so every field is read defensively.

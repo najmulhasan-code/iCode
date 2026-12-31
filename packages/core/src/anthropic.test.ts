@@ -5,6 +5,7 @@ import {
   anthropicEndpoint,
   createAnthropicModel,
   echoAfterFallback,
+  effortLevels,
   effortPlan,
 } from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
@@ -131,9 +132,14 @@ function sendReply(response: ServerResponse, pieces: readonly string[], stopReas
   response.end();
 }
 
-function sendError(response: ServerResponse, status: number, type: string): void {
+function sendError(
+  response: ServerResponse,
+  status: number,
+  type: string,
+  message = `stand-in ${type}`,
+): void {
   response.writeHead(status, { 'content-type': 'application/json', 'retry-after-ms': '1' });
-  response.end(JSON.stringify({ type: 'error', error: { type, message: `stand-in ${type}` } }));
+  response.end(JSON.stringify({ type: 'error', error: { type, message } }));
 }
 
 async function collect(
@@ -155,7 +161,12 @@ async function collect(
 
 function modelFor(
   url: string,
-  extra: { model?: string; maxTokens?: number; retries?: number } = {},
+  extra: {
+    model?: string;
+    maxTokens?: number;
+    retries?: number;
+    log?: (line: string) => void;
+  } = {},
 ) {
   return createAnthropicModel({
     apiKey: 'test-key',
@@ -163,6 +174,7 @@ function modelFor(
     maxRetries: extra.retries ?? 0,
     model: extra.model ?? 'claude-opus-5-5',
     ...(extra.maxTokens === undefined ? {} : { maxTokens: extra.maxTokens }),
+    ...(extra.log === undefined ? {} : { log: extra.log }),
   });
 }
 
@@ -481,7 +493,13 @@ describe('the effort the person chose', () => {
   };
   const levels = {
     capabilities: {
-      effort: { supported: true, medium: { supported: true }, high: { supported: true } },
+      effort: {
+        supported: true,
+        low: { supported: true },
+        high: { supported: true },
+        xhigh: null,
+        max: { supported: false },
+      },
       thinking: { supported: true, types: { adaptive: { supported: true } } },
     },
   };
@@ -496,19 +514,54 @@ describe('the effort the person chose', () => {
     },
   });
 
-  it('is sent as a level, and High asks for adaptive thinking, on a model with both levels whose thinking is off by default', async () => {
+  it('is sent as a level that asks for adaptive thinking, also where thinking is off by default, and left out where the model does not have it', async () => {
     const api = await standIn(reply, (response) => {
       answer(response, levels);
     });
-    const model = modelFor(api.url, { model: 'claude-opus-4-8' });
+    const lines: string[] = [];
+    const model = modelFor(api.url, {
+      model: 'claude-opus-4-8',
+      log: (line) => lines.push(line),
+    });
+    await send(model, 'low');
     await send(model, 'medium');
+
+    expect(api.requests[0]?.body.output_config).toEqual({ effort: 'low' });
+    expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(api.requests[1]?.body).not.toHaveProperty('output_config');
+    expect(api.requests[1]?.body).not.toHaveProperty('thinking');
+    expect(lines).toEqual(['the effort medium was left out: the model is not known to take it']);
+  });
+
+  it('is sent once more without a level the API refuses, which is not offered or sent again', async () => {
+    const api = await standIn(
+      (response, request) => {
+        if ('output_config' in request.body) {
+          sendError(
+            response,
+            400,
+            'invalid_request_error',
+            'This model does not take this effort.',
+          );
+        } else {
+          sendReply(response, ['ok'], 'end_turn');
+        }
+      },
+      (response) => {
+        answer(response, levels);
+      },
+    );
+    const model = modelFor(api.url, { model: 'model-a' });
+
+    await send(model, 'high');
     await send(model, 'high');
 
-    // Medium keeps the request's thinking as it was: off on this model.
-    expect(api.requests[0]?.body.output_config).toEqual({ effort: 'medium' });
-    expect(api.requests[0]?.body).not.toHaveProperty('thinking');
-    expect(api.requests[1]?.body.output_config).toEqual({ effort: 'high' });
-    expect(api.requests[1]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(api.requests.map((request) => 'output_config' in request.body)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(await model.effortLevels?.()).toEqual(['low']);
   });
 
   it('is a budget of thinking for High on a model that has no levels, with thinking between tool calls', async () => {
@@ -599,8 +652,8 @@ describe('the effort the person chose', () => {
     expect(memory.size).toBe(0);
   });
 
-  it('offers Medium and High where the model has levels, its default and High where it has a budget, and nothing otherwise', async () => {
-    const choicesFor = async (info: object | undefined): Promise<unknown> => {
+  it('offers the levels the provider names, High where the model has a budget, and nothing otherwise', async () => {
+    const levelsFor = async (info: object | undefined): Promise<unknown> => {
       const api = await standIn(reply, (response) => {
         if (info === undefined) {
           sendError(response, 404, 'not_found_error');
@@ -608,13 +661,21 @@ describe('the effort the person chose', () => {
           answer(response, info);
         }
       });
-      return modelFor(api.url, { model: 'model-a' }).effortChoices?.();
+      return modelFor(api.url, { model: 'model-a' }).effortLevels?.();
     };
 
-    expect(await choicesFor(levels)).toBe('medium-high');
-    expect(await choicesFor(budgetOnly(64_000))).toBe('default-high');
-    expect(await choicesFor({})).toBe('none');
-    expect(await choicesFor(undefined)).toBe('none');
+    expect(await levelsFor(levels)).toEqual(['low', 'high']);
+    expect(await levelsFor(budgetOnly(64_000))).toEqual(['high']);
+    expect(await levelsFor({})).toEqual([]);
+    expect(await levelsFor(undefined)).toEqual([]);
+  });
+
+  it('is not known while the provider fails in a way that can pass', async () => {
+    const api = await standIn(reply, (response) => {
+      sendError(response, 529, 'overloaded_error');
+    });
+
+    expect(await modelFor(api.url, { model: 'model-a' }).effortLevels?.()).toBeUndefined();
   });
 
   it('sends nothing on a model the provider says nothing about', async () => {
@@ -646,21 +707,36 @@ describe('the effort plan of a model', () => {
     expect(effortPlan(budgetOnly(ceiling), maxTokens)).toEqual(plan);
   });
 
-  it('needs both levels for levels, and prefers them to a budget', () => {
-    const both = { supported: true, medium: { supported: true }, high: { supported: true } };
-    const highOnly = { supported: true, medium: { supported: false }, high: { supported: true } };
-    const thinking = { types: { enabled: { supported: true } } };
-    expect(
-      effortPlan({ max_tokens: 64_000, capabilities: { effort: both, thinking } }, 64_000),
-    ).toEqual({
+  const yes = { supported: true };
+  it.each<[string, unknown, readonly string[]]>([
+    [
+      'all five, in their order',
+      { supported: true, max: yes, xhigh: yes, high: yes, medium: yes, low: yes },
+      ['low', 'medium', 'high', 'xhigh', 'max'],
+    ],
+    [
+      'only those that are said to be supported',
+      { supported: true, low: yes, high: { supported: false }, xhigh: null, max: { supported: 1 } },
+      ['low'],
+    ],
+    ['none of a name that is not known', { supported: true, highest: yes }, []],
+    ['none when effort is not supported', { supported: false, high: yes }, []],
+    ['none when that is not said', { high: yes }, []],
+    ['none of a text', 'high', []],
+    ['none of null', null, []],
+  ])('reads %s', (_name, effort, levels) => {
+    expect(effortLevels({ capabilities: { effort } })).toEqual(levels);
+  });
+
+  it('is none when nothing is said of what the model can do, and prefers levels to a budget', () => {
+    expect(effortLevels({ capabilities: null })).toEqual([]);
+    expect(effortLevels(null)).toEqual([]);
+    const thinking = { types: { enabled: yes } };
+    const effort = { supported: true, low: yes };
+    expect(effortPlan({ max_tokens: 64_000, capabilities: { effort, thinking } }, 64_000)).toEqual({
       kind: 'levels',
+      levels: ['low'],
     });
-    expect(effortPlan({ capabilities: { effort: highOnly } }, 64_000)).toEqual({ kind: 'none' });
-    expect(effortPlan({ capabilities: { effort: { ...both, supported: false } } }, 64_000)).toEqual(
-      {
-        kind: 'none',
-      },
-    );
   });
 });
 

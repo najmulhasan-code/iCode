@@ -9,14 +9,15 @@ import {
   isModelDay,
 } from '@icode/protocol';
 import OpenAI from 'openai';
-import { anthropicEndpoint } from './anthropic.js';
+import { anthropicEndpoint, effortLevels } from './anthropic.js';
+import { ONLY_HIGH, type RefusedLevels, openaiLevels } from './effort.js';
 import {
   OPENAI_ADDRESS,
   REQUEST_OPTIONS,
   apartFromEnvironment,
   requestAddress,
 } from './endpoint.js';
-import { ModelConfigError } from './model.js';
+import { type Effort, ModelConfigError } from './model.js';
 
 /** Why the models of a provider could not be listed, in words a client may show. Never holds the key. */
 export class ModelListError extends Error {}
@@ -28,6 +29,8 @@ export interface ListModelsOptions {
   readonly timeoutMs?: number;
   /** The most bytes of one answer that are read. */
   readonly maxBytes?: number;
+  /** The levels refused so far, which are not listed. */
+  readonly refusedLevels?: RefusedLevels;
   /** Ends the list when it is aborted. */
   readonly signal?: AbortSignal;
 }
@@ -111,6 +114,7 @@ function entry(value: unknown): Entry | undefined {
     typeof name === 'string' ? name.replace(UNSEEN_RUNS, ' ').replace(/ {2,}/g, ' ').trim() : '';
   return {
     id,
+    said,
     created: createdAt(said),
     ...(shown === '' || shown.length > MAX_MODEL_TEXT ? {} : { name: shown }),
     // OpenAI names the day a model is shut down. Anthropic says where a
@@ -129,6 +133,8 @@ function entry(value: unknown): Entry | undefined {
 /** One entry of a list, as far as it is used. */
 interface Entry {
   readonly id: string;
+  /** All the provider says of the model, unread. */
+  readonly said: unknown;
   readonly name?: string;
   /** When the model was made, in seconds since 1970. Zero when the provider does not say. */
   readonly created: number;
@@ -347,11 +353,23 @@ export async function listModels(
   // The newest first, whoever the provider is. Models without a date come
   // after, and those with the same date or none stay as the provider has them.
   valid.sort((a, b) => b.created - a.created);
+  // The one written form of the address, under which refused levels are kept.
+  const address =
+    params.provider === 'anthropic'
+      ? anthropicEndpoint(params.baseUrl)
+      : requestAddress(params.baseUrl, OPENAI_ADDRESS);
   // OpenAI's own list says less of a model than its naming does.
-  const ownOpenAI =
-    params.provider !== 'anthropic' &&
-    requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS;
+  const ownOpenAI = params.provider !== 'anthropic' && address === OPENAI_ADDRESS;
   const offered = valid.slice(0, MAX_LISTED_MODELS);
+  const levelsOf = (one: Entry): readonly Effort[] => {
+    const levels =
+      params.provider === 'anthropic'
+        ? effortLevels(one.said)
+        : ownOpenAI
+          ? openaiLevels(one.id)
+          : ONLY_HIGH;
+    return options.refusedLevels?.without(address, one.id, levels) ?? levels;
+  };
   // Only what is listed beside it makes a dated copy one that can be passed over.
   const listedIds = new Set(offered.map((one) => one.id));
   const models: ListedModel[] = offered.map((one) => {
@@ -361,12 +379,14 @@ export async function listModels(
         : one.retiring || (DATED.test(one.id) && listedIds.has(one.id.replace(DATED, '')))
           ? 'older'
           : undefined;
+    const levels = levelsOf(one);
     const name = one.name ?? (ownOpenAI && shelf !== 'other' ? openaiName(one.id) : undefined);
     return {
       id: one.id,
       ...(name === undefined ? {} : { name }),
       ...(shelf === undefined ? {} : { shelf }),
       ...(one.retires === undefined ? {} : { retires: one.retires }),
+      ...(levels.length === 0 ? {} : { levels }),
     };
   });
   return {

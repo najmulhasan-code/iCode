@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import type { ChatMessage, Model, ModelEvent } from './model.js';
+import type { ChatMessage, Effort, Model, ModelEvent } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 import { type Behaviour, describeModelContract } from './testing/modelContract.js';
 import { standIn } from './testing/standIn.js';
@@ -474,7 +474,7 @@ describe('OpenAI-compatible adapter', () => {
 });
 
 describe('the effort the person chose', () => {
-  const choose = async (model: Model, effort: 'medium' | 'high'): Promise<ModelEvent[]> => {
+  const choose = async (model: Model, effort: Effort): Promise<ModelEvent[]> => {
     const events: ModelEvent[] = [];
     for await (const event of model.stream({
       messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
@@ -486,7 +486,7 @@ describe('the effort the person chose', () => {
     return events;
   };
 
-  it('sends High in the standard field, and nothing for the default', async () => {
+  it('sends High in the standard field, and leaves out a level the server is not known to take', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'stop');
     });
@@ -510,13 +510,13 @@ describe('the effort the person chose', () => {
         }
       });
       const model = modelFor(api.url);
-      expect(await model.effortChoices?.()).toBe('default-high');
+      expect(await model.effortLevels?.()).toEqual(['high']);
 
       expect((await choose(model, 'high')).at(-1)).toMatchObject({ type: 'end' });
       await choose(model, 'high');
 
       // A model that refused High offers no choice.
-      expect(await model.effortChoices?.()).toBe('none');
+      expect(await model.effortLevels?.()).toEqual([]);
 
       expect(api.requests.map((request) => 'reasoning_effort' in request.body)).toEqual([
         true,

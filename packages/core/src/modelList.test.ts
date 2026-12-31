@@ -1,5 +1,6 @@
-import { MAX_LISTED_MODELS } from '@icode/protocol';
+import { type ListModelsParams, MAX_LISTED_MODELS } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
+import { RefusedLevels } from './effort.js';
 import { ModelListError, listModels } from './modelList.js';
 
 interface Answer {
@@ -89,6 +90,44 @@ describe('where a listed model stands', () => {
     ]);
   });
 
+  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and High elsewhere', async () => {
+    const levels = async (params: ListModelsParams, data: object[]) => {
+      const { fake } = network(() => ({ body: { data } }));
+      const refusedLevels = new RefusedLevels();
+      refusedLevels.add('https://models.example', 'model-a', ['low']);
+      const listed = await listModels(params, { fetch: fake, refusedLevels });
+      return listed.models.map((model) => model.levels);
+    };
+    const effort = {
+      supported: true,
+      low: { supported: true },
+      high: { supported: true },
+      xhigh: null,
+    };
+    // A level the model refused before is not listed.
+    expect(
+      await levels(ANTHROPIC, [
+        { id: 'model-a', capabilities: { effort } },
+        { id: 'model-b', capabilities: { effort } },
+        { id: 'model-c', capabilities: null },
+      ]),
+    ).toEqual([['high'], ['low', 'high'], undefined]);
+    expect(
+      await levels({ provider: 'openai-compatible', apiKey: 'k-3' }, [
+        made('gpt-5.5'),
+        made('gpt-5.5-2026-04-23'),
+        made('gpt-4.1'),
+        made('gpt-99'),
+      ]),
+    ).toEqual([
+      ['low', 'medium', 'high', 'xhigh'],
+      ['low', 'medium', 'high', 'xhigh'],
+      undefined,
+      undefined,
+    ]);
+    expect(await levels(COMPATIBLE, [made('gpt-5.5')])).toEqual([['high']]);
+  });
+
   it('goes by the naming of OpenAI for its own address only', async () => {
     const { fake } = network(() => ({
       body: { data: [made('gpt-9-astra', 2), made('acme/live-coder', 1)] },
@@ -96,7 +135,7 @@ describe('where a listed model stands', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed.models).toEqual([{ id: 'gpt-9-astra' }, { id: 'acme/live-coder' }]);
+    expect(listed.models).toMatchObject([{ id: 'gpt-9-astra' }, { id: 'acme/live-coder' }]);
   });
 
   it('puts apart what Anthropic says it retires, with the day', async () => {
@@ -229,7 +268,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'new' }, { id: 'old' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['new', 'old']);
     expect(asked).toEqual([{ url: 'https://models.example/v1/models', key: 'Bearer k-2' }]);
   });
 
@@ -280,7 +319,7 @@ describe('the models a key can use', () => {
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
     expect(listed.models).toHaveLength(MAX_LISTED_MODELS);
-    expect(listed.models[0]).toEqual({ id: `m${String(MAX_LISTED_MODELS + 4)}` });
+    expect(listed.models[0]?.id).toBe(`m${String(MAX_LISTED_MODELS + 4)}`);
     expect(listed.more).toBe(true);
   });
 
@@ -308,7 +347,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'good' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['good']);
   });
 
   it.each([[ANTHROPIC], [COMPATIBLE]])(
@@ -332,7 +371,7 @@ describe('the models a key can use', () => {
 
     const listed = await listModels(COMPATIBLE, { fetch: fake });
 
-    expect(listed).toEqual({ models: [{ id: 'real' }] });
+    expect(listed.models.map((model) => model.id)).toEqual(['real']);
   });
 
   it('have a name on one line without hidden characters, or none', async () => {
