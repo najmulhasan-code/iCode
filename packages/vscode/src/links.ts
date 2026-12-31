@@ -64,7 +64,8 @@ export function fileOfLink(value: string): FileLink | undefined {
   // a folder: behind a bare name it is the port of a server.
   const [, named = address, after] =
     /^(.*(?:\.[a-z]\w*|[\\/][^\\/:]+)):(\d{1,7})(?:[:-]\d+)?$/i.exec(address) ?? [];
-  const line = /^L?(\d{1,7})(?!\w*[a-z]{2})/i.exec(part)?.[1] ?? after;
+  // The name of a heading can begin with a number too, such as `12-setup`.
+  const line = /^L?(\d{1,7})(?![\w-]*[a-z]{2})/i.exec(part)?.[1] ?? after;
   let path: string;
   try {
     path = decodeURIComponent(named);

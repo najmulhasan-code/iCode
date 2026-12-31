@@ -310,9 +310,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           .map((folder) => folder.uri.fsPath);
         const file = namedFile(name, folders);
         if (file === undefined) {
-          void vscode.window.showInformationMessage(
-            `iCode opens only files of this workspace. ${name} is not in it.`,
-          );
+          // Without its name: a notification makes links of its text, and the name comes from a page.
+          void vscode.window.showInformationMessage('iCode opens only files of this workspace.');
           return;
         }
         const uri = vscode.Uri.file(file);
@@ -329,7 +328,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
               ));
         };
         void open().catch(() => {
-          void vscode.window.showInformationMessage(`iCode could not open ${name}.`);
+          void vscode.window.showInformationMessage('iCode could not open this file.');
         });
       },
       // A rules file the engine named, in a folder of the workspace.

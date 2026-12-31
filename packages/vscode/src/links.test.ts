@@ -50,6 +50,7 @@ describe('fileOfLink', () => {
     ['./src/a.ts', { path: './src/a.ts' }],
     ['my%20page.html', { path: 'my page.html' }],
     ['docs/readme.md#usage', { path: 'docs/readme.md' }],
+    ['docs/readme.md#12-setup', { path: 'docs/readme.md' }],
     ['src/a.ts#L12', { path: 'src/a.ts', line: 12 }],
     ['src/a.ts#L12-L20', { path: 'src/a.ts', line: 12 }],
     ['a.ts:7', { path: 'a.ts', line: 7 }],
