@@ -1,5 +1,5 @@
 import { code } from '@streamdown/code';
-import { type ReactNode, isValidElement } from 'react';
+import { type ComponentProps, type ReactNode, createContext, isValidElement, use } from 'react';
 import {
   type Components,
   Streamdown,
@@ -134,97 +134,116 @@ export function fileNamed(name: string, files: string): string | undefined {
 
 const DefaultCode = defaultComponents.code;
 
-export function Markdown({
-  text,
-  streaming,
-  onOpenLink,
-  onCopy,
-  files = '',
-  onOpenFile,
-}: MarkdownProps): ReactNode {
-  const components: Components = {
-    // Nothing the model wrote is spread onto the control: only the checked address.
-    a: ({ href, children }) => {
-      const url = typeof href === 'string' ? validateLink(href) : '';
-      if (url === '') {
-        return <span>{children}</span>;
-      }
-      const open = (event: { preventDefault(): void; stopPropagation(): void }): void => {
-        event.preventDefault();
-        event.stopPropagation();
-        onOpenLink(url);
-      };
-      return (
-        <span
-          role="link"
-          tabIndex={0}
-          title={url}
-          className="icode-link"
-          onClick={open}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              open(event);
-            }
-          }}
-        >
-          {children}
-        </span>
-      );
-    },
-    // Code inside a sentence stays plain inline code. Streamdown sends it to the
-    // block renderer below unless it has its own component.
-    inlineCode: ({ children }) => {
-      const file = onOpenFile === undefined ? undefined : fileNamed(textOf(children), files);
-      return file === undefined ? (
-        <code className="icode-inline-code">{children}</code>
-      ) : (
-        <button
-          type="button"
-          className="file-link"
-          title={file}
-          onClick={() => {
-            onOpenFile?.(file);
-          }}
-        >
-          <code className="icode-inline-code">{children}</code>
-        </button>
-      );
-    },
-    // Streamdown's code block, with iCode's copy button on top of it.
-    code: (props) => {
-      return (
-        <div className="icode-code">
-          <DefaultCode {...props} />
-          {!streaming && (
-            <CopyButton label="Copy code" onCopy={() => onCopy(textOf(props.children))} />
-          )}
-        </div>
-      );
-    },
+/** What the parts of a reply need to know of it. */
+type OfReply = Omit<MarkdownProps, 'text'>;
+const OfReply = createContext<OfReply>({
+  streaming: false,
+  onOpenLink: () => undefined,
+  onCopy: () => Promise.resolve(false),
+});
+
+/** Streamdown's code block, with iCode's copy button on top of it. */
+function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
+  const { streaming, onCopy } = use(OfReply);
+  return (
+    <div className="icode-code">
+      <DefaultCode {...props} />
+      {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(textOf(props.children))} />}
+    </div>
+  );
+}
+
+/** A link. Nothing the model wrote is spread onto the control: only the checked address. */
+function Link({ href, children }: { href: unknown; children: ReactNode }): ReactNode {
+  const { onOpenLink } = use(OfReply);
+  const url = typeof href === 'string' ? validateLink(href) : '';
+  if (url === '') {
+    return <span>{children}</span>;
+  }
+  const open = (event: { preventDefault(): void; stopPropagation(): void }): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    onOpenLink(url);
   };
   return (
-    <Streamdown
-      className="icode-markdown"
-      mode={streaming ? 'streaming' : 'static'}
-      isAnimating={streaming}
-      parseIncompleteMarkdown
-      rehypePlugins={REHYPE_PLUGINS}
-      allowedElements={ALLOWED_ELEMENTS}
-      unwrapDisallowed={false}
-      skipHtml={false}
-      urlTransform={transformUrl}
-      components={components}
-      controls={{ code: false, table: false, mermaid: false, image: false }}
-      linkSafety={{ enabled: false }}
-      plugins={{ code }}
-      shikiTheme={SHIKI_THEMES}
-      // Line numbers cost width a side panel does not have.
-      lineNumbers={false}
-      // Code and tables show in full: the panel scrolls, not boxes inside it.
-      codeBlockMaxHeight={0}
-      tableMaxHeight={0}
+    <span
+      role="link"
+      tabIndex={0}
+      title={url}
+      className="icode-link"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          open(event);
+        }
+      }}
     >
-      {text}
-    </Streamdown>
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Code inside a sentence stays plain inline code. Streamdown sends it to the
+ * block renderer unless it has a component of its own.
+ */
+function InlineCode({ children }: { children: ReactNode }): ReactNode {
+  const { files = '', onOpenFile } = use(OfReply);
+  const file = onOpenFile === undefined ? undefined : fileNamed(textOf(children), files);
+  return file === undefined ? (
+    <code className="icode-inline-code">{children}</code>
+  ) : (
+    <button
+      type="button"
+      className="file-link"
+      title={file}
+      onClick={() => {
+        onOpenFile?.(file);
+      }}
+    >
+      <code className="icode-inline-code">{children}</code>
+    </button>
+  );
+}
+
+/**
+ * One set for every reply. React takes a new component for a different one and
+ * makes its part of the page anew, which would happen with each piece of a
+ * reply that is being written.
+ */
+const COMPONENTS: Components = {
+  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  inlineCode: ({ children }) => <InlineCode>{children}</InlineCode>,
+  code: CodeBlock,
+};
+
+export function Markdown({ text, ...ofReply }: MarkdownProps): ReactNode {
+  const { streaming } = ofReply;
+  return (
+    <OfReply value={ofReply}>
+      <Streamdown
+        className="icode-markdown"
+        mode={streaming ? 'streaming' : 'static'}
+        isAnimating={streaming}
+        parseIncompleteMarkdown
+        rehypePlugins={REHYPE_PLUGINS}
+        allowedElements={ALLOWED_ELEMENTS}
+        unwrapDisallowed={false}
+        skipHtml={false}
+        urlTransform={transformUrl}
+        components={COMPONENTS}
+        controls={{ code: false, table: false, mermaid: false, image: false }}
+        linkSafety={{ enabled: false }}
+        plugins={{ code }}
+        shikiTheme={SHIKI_THEMES}
+        // Line numbers cost width a side panel does not have.
+        lineNumbers={false}
+        // Code and tables show in full: the panel scrolls, not boxes inside it.
+        codeBlockMaxHeight={0}
+        tableMaxHeight={0}
+      >
+        {text}
+      </Streamdown>
+    </OfReply>
   );
 }

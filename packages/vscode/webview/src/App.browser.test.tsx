@@ -3175,3 +3175,26 @@ describe('what a reply changed', () => {
     await expect.element(page.getByText('The copy is gone.')).toBeVisible();
   });
 });
+
+describe('a reply with code that is still being written', () => {
+  it('keeps what is on the page while more text comes', async () => {
+    const { store, ask } = await open();
+    const id = await ask('Show me.');
+    store.receive({
+      type: 'text',
+      id,
+      text: 'See [it](https://example.com/):\n\n```ts\nconst one = 1;\n```\n\nThen',
+    });
+    await expect.element(page.getByText('Then')).toBeVisible();
+    const parts = (): (Element | null)[] =>
+      ['.icode-code', '.icode-link'].map((part) => document.querySelector(part));
+    const before = parts();
+    expect(before).not.toContain(null);
+
+    store.receive({ type: 'text', id, text: ' more.' });
+
+    await expect.element(page.getByText('Then more.')).toBeVisible();
+    // The same elements: made anew, they would flicker and lose a selection in them.
+    expect(parts().map((part, at) => part === before[at])).toEqual([true, true]);
+  });
+});
