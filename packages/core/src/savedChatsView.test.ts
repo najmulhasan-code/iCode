@@ -14,7 +14,7 @@ describe('saved chats as a client shows them', () => {
           thinking: [{ summary: 'Where to start', elapsedMs: 50 }],
         },
         { kind: 'tool', turn: 0, key: 'k1', name: 'read_file', target: 'a.ts', state: 'succeeded' },
-        { kind: 'sent', turn: 0, text: 'and b.ts' },
+        { kind: 'sent', turn: 0, text: 'and b.ts', state: 'dropped' },
         { kind: 'tool', turn: 0, key: 'k2', name: 'edit_file', target: 'a.ts', state: 'succeeded' },
         {
           kind: 'reply',
@@ -36,7 +36,7 @@ describe('saved chats as a client shows them', () => {
         parts: [
           { kind: 'text', text: 'I will look.' },
           { kind: 'tool', call: 0, name: 'read_file', target: 'a.ts', state: 'succeeded' },
-          { kind: 'sent', text: 'and b.ts' },
+          { kind: 'sent', text: 'and b.ts', state: 'dropped' },
           { kind: 'tool', call: 1, name: 'edit_file', target: 'a.ts', state: 'succeeded' },
           { kind: 'text', text: 'Fixed.' },
         ],

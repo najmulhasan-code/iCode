@@ -78,6 +78,14 @@ export interface ToolResult {
   readonly agreed?: true;
 }
 
+/**
+ * The result given to a request whose tool was asked for and never
+ * answered in the file: the turn ended, or its writer stopped, while it may
+ * have run. Every reader gives the same words.
+ */
+export const NOT_KNOWN_RESULT =
+  'The turn ended while this tool may have been running. What it had done until then is not known.';
+
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
 
 /** Whether a name is one a tool may have. */

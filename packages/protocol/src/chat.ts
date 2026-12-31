@@ -29,8 +29,9 @@ export const CHAT_TAKE_METHOD = 'chat/take';
  * Notification from the core: what became of a message sent with
  * `chat/add`. Told before the end of the turn. A message of which nothing
  * was told when the turn ends was not read: the client has its words, and
- * starts the next turn with them. When the turn was stopped or failed, the
- * core keeps nothing as next either.
+ * starts the next turn with them. When the turn did not come to its own end
+ * (stop reason `end`), the core keeps nothing as next either: such a message
+ * is the person's again.
  */
 export const CHAT_ADDED_METHOD = 'chat/added';
 

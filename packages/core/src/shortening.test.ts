@@ -124,7 +124,7 @@ describe('what stands in place of a conversation', () => {
       { from: 'person', asked_about: 'read_file {"path":"old"}', agreed: true, text: 'yes' },
     ]);
     // What stands in place of the messages is not taken for words of the person.
-    expect(personsWords([...turn.whole, ...added]).map(({ text }) => text)).toEqual([
+    expect(personsWords([...turn.whole, ...added]).map(({ message }) => message.text)).toEqual([
       'Clean up.',
       'no, never delete anything in data/',
     ]);

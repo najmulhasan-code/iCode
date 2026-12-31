@@ -27,8 +27,9 @@ import {
   sourceOf,
   textMessage,
 } from './model.js';
+import { type KeptState, keptIn } from './keptMessages.js';
 import { SHORTEN_STEP } from './shortening.js';
-import { type ToolRequest, toolRequestsOf } from './tools.js';
+import { NOT_KNOWN_RESULT, type ToolRequest, toolRequestsOf } from './tools.js';
 
 // What the lines of a session's journal hold, in format 1, and how a session
 // is rebuilt from them. Two things are rebuilt, and they differ on purpose:
@@ -131,14 +132,6 @@ export interface Step extends Timed {
   /** On a step of results: what the person was shown of each request. */
   readonly tools?: readonly ToolFact[];
 }
-
-/**
- * The result given to a request whose tool was asked for and never
- * answered in the file: the turn ended, or its writer stopped, while it may
- * have run. Every reader gives the same words.
- */
-export const NOT_KNOWN_RESULT =
-  'The turn ended while this tool may have been running. What it had done until then is not known.';
 
 /** What the core measured for a turn, each part known or left out. */
 interface Measured {
@@ -525,8 +518,12 @@ function readPart(value: unknown): MessagePart | string {
     }
     if (value.sent !== undefined) {
       // What the person sent while the model worked: never from a provider.
-      return isCount(value.sent) && source === undefined
-        ? { kind: 'text', text: value.text, sent: value.sent }
+      const { sent, before } = value;
+      if (before !== undefined && typeof before !== 'string') {
+        return 'a message sent during a turn does not say which answer it came before';
+      }
+      return isCount(sent) && source === undefined
+        ? { kind: 'text', text: value.text, sent, ...(before === undefined ? {} : { before }) }
         : 'a message sent during a turn is not a plain text with its number';
     }
     return source === undefined
@@ -654,6 +651,14 @@ export function readStep(body: Readonly<Record<string, unknown>>): Step | string
       parts.slice(0, results.length).some((part) => part.kind !== 'tool-result'))
   ) {
     return 'a step of results holds more than results, notes of iCode and messages sent meanwhile';
+  }
+  const answers = new Set(results.map(({ result }) => result.requestKey));
+  if (
+    parts.some(
+      (part) => part.kind === 'text' && part.before !== undefined && !answers.has(part.before),
+    )
+  ) {
+    return 'a message sent during a turn came before an answer the step does not hold';
   }
   const measured = readMeasured(body);
   if (typeof measured === 'string') {
@@ -943,7 +948,13 @@ export type DisplayEntry =
       readonly why: SavingStopped;
     }
   /** What the person sent while the model worked, where the model read it. */
-  | { readonly kind: 'sent'; readonly turn: number; readonly text: string }
+  | {
+      readonly kind: 'sent';
+      readonly turn: number;
+      readonly text: string;
+      /** What became of it, when the model kept it as a job of its own. */
+      readonly state?: KeptState;
+    }
   /** A tool the model asked for in a step, as the person was shown it. */
   | ({ readonly kind: 'tool'; readonly turn: number } & ToolFact);
 
@@ -1013,6 +1024,8 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   const pending: string[] = [];
   const memory = new Map<string, string>();
   const display: DisplayEntry[] = [];
+  /** Where each message sent during a turn stands among what is shown. */
+  const sentAt = new Map<MessagePart, number>();
   const turns: { start: TurnStart; steps: Step[]; end?: TurnEnd }[] = [];
   let file: string | undefined;
   let textOnlyThrough: number | undefined;
@@ -1296,6 +1309,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       }
       for (const part of step.message.parts) {
         if (part.kind === 'text' && part.sent !== undefined) {
+          sentAt.set(part, display.length);
           display.push({ kind: 'sent', turn: step.turn, text: part.text });
         }
       }
@@ -1370,6 +1384,19 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   }
   if (file === undefined) {
     return damage ?? 'there is no header';
+  }
+  // What became of the messages that were kept, also in what came after them.
+  const whole = turns.flatMap(({ start, steps }) => [
+    userMessage(undefined, start.notes ?? [], start.user),
+    ...steps.map((step) => step.message),
+  ]);
+  const waiting = userMessage(undefined, pending, '');
+  for (const [part, state] of keptIn([...whole, waiting])) {
+    const at = sentAt.get(part);
+    const shown = at === undefined ? undefined : display[at];
+    if (at !== undefined && shown?.kind === 'sent') {
+      display[at] = { ...shown, state };
+    }
   }
   const unended = open;
   const ending = end;

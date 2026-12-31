@@ -112,7 +112,11 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
         call += 1;
         break;
       case 'sent':
-        replyOf().parts.push({ kind: 'sent', text: entry.text });
+        replyOf().parts.push({
+          kind: 'sent',
+          text: entry.text,
+          ...(entry.state === undefined ? {} : { state: entry.state }),
+        });
         break;
       case 'error':
         reply = undefined;

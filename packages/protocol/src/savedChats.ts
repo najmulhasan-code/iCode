@@ -70,11 +70,25 @@ export interface ChatsOpenParams {
   readonly chatId: string;
 }
 
+/**
+ * What became of a message that was kept for after the reply: `next` when
+ * the chat does not hold that it began, `started` when a later message of
+ * the person is it, `dropped` when it was not needed any more, and `taken`
+ * when the person took it back.
+ */
+export const PAST_SENT_STATES = ['next', 'started', 'dropped', 'taken'] as const;
+export type PastSentState = (typeof PAST_SENT_STATES)[number];
+
 /** A part of a past reply, in the order it came. */
 export type PastPart =
   | { readonly kind: 'text'; readonly text: string }
   /** What the person sent while the reply was written, where the model read it. */
-  | { readonly kind: 'sent'; readonly text: string }
+  | {
+      readonly kind: 'sent';
+      readonly text: string;
+      /** What became of it, when the model kept it as a job of its own. */
+      readonly state?: PastSentState;
+    }
   | {
       readonly kind: 'tool';
       /** Numbered from 0 within the turn, in the order the tools were asked for. */
@@ -188,8 +202,14 @@ function isPastPart(value: unknown): value is PastPart {
   if (!isRecord(value)) {
     return false;
   }
-  if (value.kind === 'text' || value.kind === 'sent') {
+  if (value.kind === 'text') {
     return typeof value.text === 'string';
+  }
+  if (value.kind === 'sent') {
+    return (
+      typeof value.text === 'string' &&
+      (value.state === undefined || PAST_SENT_STATES.includes(value.state as PastSentState))
+    );
   }
   return (
     value.kind === 'tool' &&

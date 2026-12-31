@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Conversation, personsWords } from './conversation.js';
 import { type ChatMessage, messageText } from './model.js';
 
+const wordsOf = (messages: readonly ChatMessage[]) =>
+  personsWords(messages).map(({ message }) => message);
+
 describe('the words of the person in a conversation', () => {
   it('are what they wrote, without the notes, the results of tools and the replies', () => {
     const conversation = new Conversation();
@@ -35,7 +38,7 @@ describe('the words of the person in a conversation', () => {
     );
 
     // The next message joins the results, which were the last of a stopped turn.
-    expect(personsWords(conversation.begin('Go on.').messages)).toEqual([
+    expect(wordsOf(conversation.begin('Go on.').messages)).toEqual([
       { text: 'Delete it.' },
       { text: 'Go on.' },
     ]);
@@ -48,7 +51,7 @@ describe('the words of the person in a conversation', () => {
     });
 
     expect(
-      personsWords([
+      wordsOf([
         { role: 'user', parts: [{ kind: 'text', text: 'Finish it.' }] },
         { role: 'user', parts: [result('Not run.', { said: 'never push' })] },
         { role: 'user', parts: [result('Exit code 1.', { said: 'fine', agreed: true })] },
@@ -70,10 +73,10 @@ describe('the words of the person in a conversation', () => {
       ],
     };
 
-    expect(personsWords([results])).toEqual([{ text: 'not for students' }]);
+    expect(wordsOf([results])).toEqual([{ text: 'not for students', meanwhile: true }]);
     expect(
-      personsWords([{ ...results, parts: [...results.parts, { kind: 'text', text: 'Go on.' }] }]),
-    ).toEqual([{ text: 'not for students' }, { text: 'Go on.' }]);
+      wordsOf([{ ...results, parts: [...results.parts, { kind: 'text', text: 'Go on.' }] }]),
+    ).toEqual([{ text: 'not for students', meanwhile: true }, { text: 'Go on.' }]);
     // The model is told that it is a message, and which.
     expect(messageText(results)).toBe(
       'Rules.\n\nMessage 1 from the person, sent while you worked:\nnot for students\n\n',
