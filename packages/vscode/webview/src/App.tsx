@@ -1573,7 +1573,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // When Stop was pressed: Send comes to its place once a message that waited is back in the box.
   const stopped = useRef(-Infinity);
   const placeholder = asking
-    ? 'Answer iCode'
+    ? 'Yes, no, or something else'
     : state.entries.length === 0
       ? 'What should iCode do?'
       : 'Reply to iCode';

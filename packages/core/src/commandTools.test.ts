@@ -97,6 +97,8 @@ describe('the tool that runs a command', () => {
 
   it('carries what the model says to the person, on one line of a bounded length', async () => {
     const { made } = tool();
+    // Which commands are asked about is not known to the model, so it always gives its words.
+    expect(made.definition.inputSchema.required).toContain('question');
     const ask = async (question: string) =>
       (await proposal(made, { command: 'npm ci', question })).ask as { question?: string };
 
