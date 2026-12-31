@@ -1,4 +1,13 @@
+import type { Drawing, DrawingKind, DrawingProblem } from '@icode/protocol';
 import { randomUUID } from 'node:crypto';
+import {
+  type CodeBlock,
+  type NotDrawn,
+  codeBlocks,
+  correctNote,
+  notDrawnNote,
+  withoutBlocks,
+} from './drawings.js';
 import {
   type ChatMessage,
   type Effort,
@@ -216,6 +225,17 @@ export type LoopEvent =
       readonly summary?: string;
       /** What a command wrote, for the person. */
       readonly output?: string;
+    }
+  | {
+      /** The reply of this step corrects a drawing. Told before that reply is added. */
+      readonly type: 'redrawn';
+      readonly step: number;
+      readonly was: Drawing;
+      readonly now: Drawing;
+      /** The place of the failed one among the code blocks of all replies of the turn, from zero. */
+      readonly from: number;
+      /** The place of the new one among the code blocks of this reply, from zero. */
+      readonly to: number;
     };
 
 /** The bounds of a turn. Every one is a whole number above zero. */
@@ -242,6 +262,11 @@ export interface LoopBounds {
   readonly maxStepResultBytes: number;
   /** Tokens kept free for the model's reply when the context is checked. */
   readonly replyReserveTokens: number;
+  /**
+   * How often in one turn the model is asked to correct drawings. More than
+   * once, because what reads a drawing often names its first mistake only.
+   */
+  readonly maxCorrections: number;
 }
 
 export const DEFAULT_BOUNDS: LoopBounds = {
@@ -253,6 +278,7 @@ export const DEFAULT_BOUNDS: LoopBounds = {
   maxResultBytes: 64 * 1024,
   maxStepResultBytes: 256 * 1024,
   replyReserveTokens: 8_000,
+  maxCorrections: 2,
 };
 
 /**
@@ -317,6 +343,8 @@ export interface TurnOutcome {
   readonly usage?: ModelUsage;
   /** About how many tokens the conversation takes now, when the model has counted it. */
   readonly size?: number;
+  /** What the model is to be told with the next message: its drawings that failed and stayed so. */
+  readonly note?: string;
 }
 
 export interface TurnOptions {
@@ -399,6 +427,18 @@ export interface TurnOptions {
     read(): readonly SentMessage[];
     /** Told once the model has begun to answer a request that held these. */
     given(messages: readonly SentMessage[]): void;
+  };
+  /**
+   * Where the replies are drawn. When the model has finished, the drawings
+   * of the turn are checked, and it is asked to correct those that failed. Its
+   * correction is told as `redrawn`, not as text: only words beside the
+   * drawings are. Whatever comes in between, such as a stop, the reply that
+   * was there stays the reply of the turn.
+   */
+  readonly drawings?: {
+    readonly kinds: readonly DrawingKind[];
+    /** Has the client draw, and gives what is wrong with those that failed. */
+    check(drawings: readonly Drawing[], signal: AbortSignal): Promise<readonly DrawingProblem[]>;
   };
 }
 
@@ -506,7 +546,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   /** What the model is sent, before the messages of this turn from `from` on. */
   let before = options.messages;
   let from = 0;
-  const sent = (): readonly ChatMessage[] => [...before, ...added.slice(from)];
+  const sent = (): readonly ChatMessage[] => [
+    ...before,
+    ...added.slice(from),
+    ...(asksToCorrect === undefined ? [] : [asksToCorrect]),
+  ];
   /** Whether making the conversation shorter failed. It is then left as it is in this turn. */
   let staysLong = options.shorten === undefined;
   /** One message alone holds nothing that could go. */
@@ -516,6 +560,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   const lastSent = new Map<string, number>();
   /** Whether the person answered a question with neither yes nor no in this step. */
   let talked = false;
+  /** How many code blocks of the turn's replies were looked at for drawings. */
+  let checked = 0;
+  let corrections = 0;
+  /** The drawings the model was asked to correct and has not written again, each with its place. */
+  let toCorrect: readonly (NotDrawn & { readonly from: number })[] = [];
+  /** That request, until a reply to it is there. */
+  let asksToCorrect: ChatMessage | undefined;
+  /** The drawings that failed and that no message of the turn tells the model of. */
+  let untold: readonly NotDrawn[] = [];
   const outcome = (end: TurnEnd): TurnOutcome => {
     // Whatever happened, what is given back can be sent to a model again.
     while (added.length > 0 && unpairedTools([...options.messages, ...added]) !== undefined) {
@@ -529,6 +582,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       invocations,
       ...(usage === undefined ? {} : { usage }),
       ...(now === undefined ? {} : { size: now }),
+      ...(untold.length === 0 ? {} : { note: notDrawnNote(untold) }),
     };
   };
   const failure = (words: string): TurnOutcome =>
@@ -595,6 +649,117 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     return wrote !== 'stopped' && !staysLong;
   }
 
+  /** Adds a reply of the model, after what it was asked to correct when it answers that. */
+  async function addReply(message: ChatMessage): Promise<void> {
+    if (asksToCorrect !== undefined) {
+      const asked = asksToCorrect;
+      asksToCorrect = undefined;
+      untold = [];
+      await add(asked);
+    }
+    await add(message);
+  }
+
+  /**
+   * Has the drawings of the turn checked that were not yet. When some
+   * failed, says whether the model is asked to correct them now. It is not
+   * when it was asked often enough, when the person wrote something it has to
+   * read first, or when there is no room for it.
+   */
+  async function hasToCorrect(step: number): Promise<boolean> {
+    // One it was asked to correct and left out is not asked for again.
+    toCorrect = [];
+    const checker = options.drawings;
+    if (checker === undefined) {
+      return false;
+    }
+    const blocks = added.flatMap((message) =>
+      message.role === 'assistant' ? codeBlocks(messageText(message)) : [],
+    );
+    const drawings = blocks.flatMap(({ word, text }, from) => {
+      const kind = checker.kinds.find((one) => one === word);
+      return kind === undefined || from < checked ? [] : [{ from, drawing: { kind, text } }];
+    });
+    checked = blocks.length;
+    if (drawings.length === 0) {
+      return false;
+    }
+    let problems: readonly DrawingProblem[] | 'aborted';
+    try {
+      problems = await orStopped(
+        checker.check(
+          drawings.map(({ drawing }) => drawing),
+          signal,
+        ),
+        signal,
+      );
+    } catch {
+      return false;
+    }
+    if (problems === 'aborted' || isStopped()) {
+      return false;
+    }
+    const wrong = new Map(problems.map((problem) => [problem.drawing, problem]));
+    const failed = drawings.flatMap(({ from, drawing }, place) => {
+      const problem = wrong.get(place);
+      return problem === undefined ? [] : [{ ...problem, from, drawing }];
+    });
+    untold = failed;
+    if (
+      failed.length === 0 ||
+      corrections >= bounds.maxCorrections ||
+      step + 1 >= bounds.maxSteps ||
+      options.sent?.waiting === true
+    ) {
+      return false;
+    }
+    const text = correctNote(failed);
+    const size = used();
+    if (
+      options.contextTokens !== undefined &&
+      size !== undefined &&
+      size + Math.ceil(Buffer.byteLength(text) / BYTES_PER_TOKEN) + bounds.replyReserveTokens >
+        options.contextTokens
+    ) {
+      return false;
+    }
+    corrections += 1;
+    toCorrect = failed;
+    asksToCorrect = { role: 'user', parts: [{ kind: 'text', text, note: true }] };
+    return true;
+  }
+
+  /**
+   * Tells what a reply to that request holds. Its drawings take the places of
+   * the failed ones in their order, and any other words are told as text.
+   */
+  async function tellCorrected(step: number, text: string): Promise<void> {
+    const kinds = options.drawings?.kinds ?? [];
+    const blocks = codeBlocks(text);
+    const left = [...toCorrect];
+    const placed: CodeBlock[] = [];
+    for (const [to, block] of blocks.entries()) {
+      const kind = kinds.find((one) => one === block.word);
+      const failed = kind === undefined ? undefined : left.shift();
+      if (kind !== undefined && failed !== undefined) {
+        placed.push(block);
+        await tell({
+          type: 'redrawn',
+          step,
+          was: failed.drawing,
+          now: { kind, text: block.text },
+          from: failed.from,
+          to,
+        });
+      }
+    }
+    toCorrect = left;
+    const words = withoutBlocks(text, placed);
+    if (words !== '') {
+      await tell({ type: 'model', step, event: { type: 'text', text: `\n\n${words}` } });
+    }
+  }
+
   async function steps(): Promise<TurnOutcome> {
     /** The step whose request the provider refused as too long. */
     let refusedAt: number | undefined;
@@ -611,6 +776,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // with the results added since.
       const carried = used();
       if (
+        asksToCorrect === undefined &&
         canShorten() &&
         carried !== undefined &&
         isTimeToShorten(carried, options.contextTokens, step === 0)
@@ -623,6 +789,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       // When that leaves no room for a reply, the turn ends here.
       const asks = used();
       if (
+        asksToCorrect === undefined &&
         options.contextTokens !== undefined &&
         counted !== undefined &&
         asks !== undefined &&
@@ -631,7 +798,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return outcome({ kind: 'bound', bound: 'context' });
       }
 
-      // One reply of the model.
+      // One reply of the model. One that corrects drawings is told once it is
+      // whole, and one that is cut off or fails counts as not written.
+      const corrects = toCorrect.length > 0;
       let written = '';
       /** Gives what goes back with the text written so far, should the reply be stopped. */
       let beside: (() => MessagePart) | undefined;
@@ -654,6 +823,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             }
             if (event.type === 'text') {
               written += event.text;
+              if (corrects) {
+                return;
+              }
             }
             return tell({ type: 'model', step, event });
           },
@@ -666,6 +838,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           since = 0;
         }
       } catch (error) {
+        if (corrects && !isStopped()) {
+          return outcome({ kind: 'reply', reason: 'end' });
+        }
         // Refused as too long: asked once more when it can be made shorter.
         const tooLong = error instanceof ModelError && error.kind === 'context_overflow';
         if (tooLong && written === '' && canShorten() && refusedAt !== step) {
@@ -683,7 +858,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         // What had been written is kept as text, with what the provider
         // needs back beside it. A request that was being written is not:
         // nothing of it was sent on.
-        if (written.trim() !== '') {
+        if (written.trim() !== '' && !corrects) {
           const text = { kind: 'text' as const, text: written };
           await add({
             role: 'assistant',
@@ -694,6 +869,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
       const reply = parts ?? (written === '' ? [] : [{ kind: 'text' as const, text: written }]);
       const requests = toolRequestsOf(reply);
+      if (corrects) {
+        if (reason !== 'end' && reason !== 'tool_use') {
+          return outcome({ kind: 'reply', reason: 'end' });
+        }
+        await tellCorrected(step, messageText({ role: 'assistant', parts: reply }));
+      }
 
       // A reply never holds the answer to a tool, and a model that was
       // offered no tools never asks for one. Either is a failure of the
@@ -709,7 +890,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       const keepAsSaid = async (): Promise<void> => {
         const kept = keptParts(reply, false);
         if (kept.some((part) => part.kind === 'text')) {
-          await add({ role: 'assistant', parts: kept });
+          await addReply({ role: 'assistant', parts: kept });
         }
       };
       // Only a reply that ended by waiting for tools has its requests acted on.
@@ -718,11 +899,17 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         if (reason !== 'refusal') {
           await keepAsSaid();
         }
+        if (reason === 'end' && (await hasToCorrect(step))) {
+          continue;
+        }
         return outcome({ kind: 'reply', reason });
       }
       if (requests.length === 0) {
         // It said it waits for tools and asked for none: an end like any other.
         await keepAsSaid();
+        if (await hasToCorrect(step)) {
+          continue;
+        }
         return outcome({ kind: 'reply', reason: 'end' });
       }
       // A request that was cut off is never answered, so a reply that holds
@@ -740,7 +927,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
 
       // The reply is added before its first tool runs: what a tool changes
       // is then always preceded by the request that asked for it.
-      await add({ role: 'assistant', parts: keptParts(reply, true) });
+      await addReply({ role: 'assistant', parts: keptParts(reply, true) });
       let results: readonly ToolResult[];
       try {
         results = await runRequests(requests, step);

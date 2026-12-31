@@ -30,10 +30,10 @@ export type MessagePart =
       readonly text: string;
       readonly source?: ProviderBlock | undefined;
       /**
-       * Set on iCode's own note after the results of tools, such as the
-       * project rules of a folder a tool worked in. Only in a message of the
-       * user, after its results. Kept as it is, so a chat sent again is sent
-       * as it was.
+       * Set on iCode's own note during a turn: after the results of tools,
+       * such as the project rules of a folder a tool worked in, or alone in a
+       * message of the user, when it asks the model to correct a drawing.
+       * Kept as it is, so a chat sent again is sent as it was.
        */
       readonly note?: true;
       /**
