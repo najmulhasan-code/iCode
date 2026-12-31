@@ -26,14 +26,15 @@
 /*
  * Three sizes. What is read is the largest: the talk, and the message box. The
  * panel around it is a little smaller, and what stands beside something else
- * smaller still. They follow the text of VS Code itself, its menus and lists,
- * so that the panel fits the window it is in. The font size of the editor is
- * for code alone and changes nothing here. No size gets smaller than it
- * usually is: light text on a dark ground is the first to become hard to read
- * when it is small. The zoom of the window makes all of it larger.
+ * smaller still. They follow the size VS Code has for text in chats
+ * (chat.fontSize), so that the panel fits the window it is in. The font size
+ * of the editor is for code alone and changes nothing here. No size gets
+ * smaller than it usually is: light text on a dark ground is the first to
+ * become hard to read when it is small. The zoom of the window makes all of it
+ * larger.
  */
 :root {
-  --size-panel: clamp(14px, calc(var(--vscode-font-size, 13px) * 14 / 13), 28px);
+  --size-panel: clamp(14px, calc(var(--chat-font-size, 13px) * 14 / 13), 28px);
   --size-talk: calc(var(--size-panel) * 15 / 14);
   --size-small: calc(var(--size-panel) * 0.92);
   /* The height of a line, in whole pixels, so that no gap shows between marked lines of code. */

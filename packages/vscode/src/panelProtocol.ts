@@ -1044,6 +1044,8 @@ export type PanelMessage =
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
+  /** The size of text in chats that is set in VS Code, in pixels. Sent when a page opens and when it changes. */
+  | { readonly type: 'textSize'; readonly px: number }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */
