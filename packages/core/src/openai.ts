@@ -203,6 +203,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       /** What the reply carries to send back, and its size so far. */
       let reasoningContent = '';
       let reasoningText = '';
+      const listed = new ListedContent();
       const details: unknown[] = [];
       const extras = new Map<number, unknown>();
       let replayBytes = 0;
@@ -321,10 +322,17 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           if (!choice) {
             continue;
           }
-          const text = choice.delta?.content;
-          if (typeof text === 'string' && text !== '') {
-            written += text;
-            yield { type: 'text', text };
+          // Some servers write a list while the model thinks, and a string after.
+          const content = choice.delta?.content;
+          for (const item of Array.isArray(content) ? (content as unknown[]) : [content]) {
+            const text = textOf(item);
+            if (text === undefined) {
+              count(listed.add(item));
+            } else if (text !== '') {
+              written += text;
+              listed.addText(text);
+              yield { type: 'text', text };
+            }
           }
           // Kept as it came, to go back to this server with this key.
           const said = choice.delta;
@@ -408,6 +416,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
             refused = true;
             // Kept with the text, in the order it came.
             written += refusal;
+            listed.addText(refusal);
             yield { type: 'text', text: refusal };
           }
           if (typeof choice.finish_reason === 'string') {
@@ -436,7 +445,9 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           return extra === undefined ? [] : [[call.key, extra]];
         }),
       );
+      const content = listed.beyondText();
       const replay: Replay | undefined =
+        content === undefined &&
         reasoningContent === '' &&
         reasoningText === '' &&
         details.length === 0 &&
@@ -444,6 +455,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
           ? undefined
           : {
               account,
+              ...(content === undefined ? {} : { content }),
               ...(reasoningContent === '' ? {} : { reasoning_content: reasoningContent }),
               ...(reasoningText === '' ? {} : { reasoning: reasoningText }),
               ...(details.length === 0 ? {} : { reasoning_details: details }),
@@ -532,6 +544,7 @@ function accountOf(apiKey: string): string {
 /** Whether a message sent carries a model's earlier reasoning back. */
 function carriesReplay(message: OpenAI.Chat.Completions.ChatCompletionMessageParam): boolean {
   return (
+    (message.role === 'assistant' && Array.isArray(message.content)) ||
     'reasoning_content' in message ||
     'reasoning' in message ||
     'reasoning_details' in message ||
@@ -545,11 +558,90 @@ function carriesReplay(message: OpenAI.Chat.Completions.ChatCompletionMessagePar
  */
 interface Replay {
   readonly account: string;
+  /** The whole content, when it was a list that held more than the answer. */
+  readonly content?: readonly unknown[];
   readonly reasoning_content?: string;
   readonly reasoning?: string;
   readonly reasoning_details?: readonly unknown[];
   /** The `extra_content` of each tool call, by the call's key. */
   readonly callExtras?: Readonly<Record<string, unknown>>;
+}
+
+/** The answer in one item of a content, or in a content that is a plain string. */
+function textOf(item: unknown): string | undefined {
+  if (typeof item === 'string') {
+    return item;
+  }
+  const { type, text } = (item ?? {}) as { type?: unknown; text?: unknown };
+  return type === 'text' && typeof text === 'string' ? text : undefined;
+}
+
+/** One stretch of thinking in a content that is a list. */
+interface ThinkingItem {
+  readonly type: 'thinking';
+  readonly thinking: unknown[];
+  closed?: boolean;
+  signature?: string;
+}
+
+/**
+ * The content of a reply as the list it would be in one piece. It streams in
+ * small pieces, and those of one text or one stretch of thinking are joined.
+ */
+class ListedContent {
+  readonly #items: ({ type: 'text'; text: string } | ThinkingItem)[] = [];
+
+  addText(text: string): void {
+    const last = this.#items.at(-1);
+    if (last?.type === 'text') {
+      last.text += text;
+    } else {
+      this.#items.push({ type: 'text', text });
+    }
+  }
+
+  /** Adds a piece of thinking, and says how many bytes it holds. Any other item is passed over. */
+  add(item: unknown): number {
+    const { type, thinking, closed, signature } = (item ?? {}) as Record<string, unknown>;
+    if (type !== 'thinking' || !Array.isArray(thinking)) {
+      return 0;
+    }
+    let last = this.#items.at(-1);
+    // A signature is of the thinking before it, so what follows stands apart.
+    if (last?.type !== 'thinking' || last.signature !== undefined) {
+      last = { type: 'thinking', thinking: [] };
+      this.#items.push(last);
+    }
+    let bytes = 0;
+    for (const piece of thinking as unknown[]) {
+      const text = textOf(piece);
+      const before = last.thinking.at(-1) as { type?: unknown; text: string } | undefined;
+      if (text === undefined) {
+        last.thinking.push(piece);
+        bytes += Buffer.byteLength(JSON.stringify(piece));
+        continue;
+      }
+      if (before?.type === 'text') {
+        before.text += text;
+      } else {
+        last.thinking.push({ type: 'text', text });
+      }
+      bytes += Buffer.byteLength(text);
+    }
+    if (typeof closed === 'boolean') {
+      last.closed = closed;
+    }
+    if (typeof signature === 'string') {
+      last.signature = signature;
+      bytes += Buffer.byteLength(signature);
+    }
+    return bytes;
+  }
+
+  /** The list, when it holds more than the answer, which is kept as text already. */
+  beyondText(): readonly unknown[] | undefined {
+    return this.#items.some(({ type }) => type !== 'text') ? this.#items : undefined;
+  }
 }
 
 /** A reply's own data that is too large, or does not fit together. */
@@ -797,16 +889,20 @@ function toChatMessages(
           ? { reasoning_details: replay.reasoning_details }
           : {}),
       };
+      // A list holds the text too, in its place among the thinking.
+      const listed = Array.isArray(replay?.content)
+        ? (replay.content as OpenAI.Chat.Completions.ChatCompletionContentPartText[])
+        : undefined;
       const extraOf = (key: string): unknown => {
         const extras = replay?.callExtras;
         return typeof extras === 'object' && Object.hasOwn(extras, key) ? extras[key] : undefined;
       };
       sent.push(
         requests.length === 0
-          ? { role: 'assistant', content: text, ...reasoning }
+          ? { role: 'assistant', content: listed ?? text, ...reasoning }
           : {
               role: 'assistant',
-              content: text === '' ? null : text,
+              content: listed ?? (text === '' ? null : text),
               ...reasoning,
               tool_calls: requests.map((request) => {
                 const extra = extraOf(request.key);
