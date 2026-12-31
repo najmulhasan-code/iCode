@@ -1968,7 +1968,6 @@ describe('the saved keys', () => {
               `save ${key} ${String(place)} ${String(address)}${name === undefined ? '' : ` as ${name}`}`,
             ),
           rename: (id, name) => done.push(`rename ${id} ${name}`),
-          use: (id) => done.push(`use ${id}`),
           remove: (id) => done.push(`remove ${id}`),
           keepOld: (provider, place, address) =>
             done.push(`keep ${provider} ${place}${address === undefined ? '' : ` ${address}`}`),
@@ -2090,7 +2089,6 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey', key: 'k'.repeat(3000) });
     controller.handle(port, { type: 'saveKey', key: 'k-4', address: { href: 'x' } });
     controller.handle(port, { type: 'saveKey' });
-    controller.handle(port, { type: 'useKey', id: 'id-b' });
     controller.handle(port, { type: 'removeKey', id: 'id-a' });
     controller.handle(port, { type: 'renameKey', id: 'id-a', name: 'Work' });
     // A name is text, and only a key the page was told of is named.
@@ -2100,9 +2098,9 @@ describe('the saved keys', () => {
     controller.handle(port, { type: 'saveKey', key: 'k-5', name: 'Work' });
     controller.handle(port, { type: 'saveKey', key: 'k-6', name: 5 });
     // Not keys the page was told of.
-    controller.handle(port, { type: 'useKey', id: 'id-of-another' });
+    controller.handle(port, { type: 'removeKey', id: 'id-of-another' });
     controller.handle(port, { type: 'removeKey', id: 5 });
-    controller.handle(port, { type: 'useKey' });
+    controller.handle(port, { type: 'removeKey' });
     // Whether the models of a key are listed is a yes or a no, of a key the page was told of.
     controller.handle(port, { type: 'showKey', id: 'id-a', shown: false });
     controller.handle(port, { type: 'showKey', id: 'id-a', shown: 'no' });
@@ -2112,7 +2110,6 @@ describe('the saved keys', () => {
       'save k-1 undefined undefined',
       'save k-2 openai-server https://models.example/v1',
       'save k-3 undefined undefined',
-      'use id-b',
       'remove id-a',
       'rename id-a Work',
       'save k-5 undefined undefined as Work',

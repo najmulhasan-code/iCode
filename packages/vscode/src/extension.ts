@@ -371,9 +371,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         rename: (id, name) => {
           act(() => actions.rename(id, name));
         },
-        use: (id) => {
-          act(() => actions.use(id));
-        },
         remove: (id) => {
           act(() => actions.remove(id));
         },

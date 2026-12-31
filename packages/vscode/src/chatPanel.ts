@@ -202,8 +202,6 @@ export interface PanelActions {
     save(key: string, place?: KeyPlace, address?: string, name?: string): void;
     /** The person gave a saved key another name. It is checked by what keeps it. */
     rename(id: string, name: string): void;
-    /** The person chose the key to use in this window. */
-    use(id: string): void;
     /** The person asked to remove a saved key. */
     remove(id: string): void;
     /** The person said where a key of an earlier version belongs. */
@@ -1025,8 +1023,7 @@ export class ChatPanelController {
         this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' ||
-        message.type === 'removeKey' ||
+      (message.type === 'removeKey' ||
         message.type === 'renameKey' ||
         message.type === 'showKey') &&
       typeof message.id === 'string' &&
@@ -1034,9 +1031,7 @@ export class ChatPanelController {
     ) {
       // Only a key the page was told of is named by a page.
       if (this.#keys?.items.some((item) => item.id === message.id) === true) {
-        if (message.type === 'useKey') {
-          this.#actions?.keys?.use(message.id);
-        } else if (message.type === 'removeKey') {
+        if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
         } else if (message.type === 'showKey') {
           if (typeof message.shown === 'boolean') {

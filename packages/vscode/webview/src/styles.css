@@ -1128,13 +1128,8 @@ body {
   color: var(--line-memory);
 }
 
-.status-tool,
-.status-command {
+.status-tool {
   color: var(--line-tool);
-}
-
-.status-bad {
-  color: var(--line-bad);
 }
 
 .clock {
