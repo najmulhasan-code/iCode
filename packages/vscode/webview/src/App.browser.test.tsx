@@ -1659,6 +1659,73 @@ describe('the levels of a model, in the list of models', () => {
     await expect.element(list()).not.toBeInTheDocument();
   });
 
+  it('are not picked by the second click of a double click, on the model or where a level came up', async () => {
+    const { posted, show, tell } = await opened();
+    const picks = () => posted.filter((message) => message.type === 'pickModel');
+
+    await row(/Model C/).dblClick();
+    tell('model-c');
+    show('model-c');
+    await expect.element(level('Low')).toBeVisible();
+    level('Low')
+      .element()
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+
+    expect(picks()).toEqual([{ type: 'pickModel', id: 'model-c', stay: true }]);
+    await expect.element(list()).toBeVisible();
+  });
+
+  it('come into view when the model comes in use at the end of a long list', async () => {
+    const { store, tell } = await opened();
+    const many = (inUse: string) => {
+      store.receive({
+        type: 'models',
+        models: {
+          state: 'ready',
+          items: Array.from({ length: 40 }, (_one, place) => ({
+            id: `model-${String(place)}`,
+            levels: FIVE,
+            ...(inUse === `model-${String(place)}` ? { inUse: true as const } : {}),
+          })),
+        },
+      });
+    };
+    tell('model-0');
+    many('model-0');
+    await row(/model-39/).click();
+    tell('model-39', { levels: FIVE });
+    many('model-39');
+
+    await expect
+      .poll(() => {
+        const words = line().element().getBoundingClientRect();
+        const room = list().element().getBoundingClientRect();
+        return words.top >= room.top && words.bottom <= room.bottom;
+      })
+      .toBe(true);
+  });
+
+  it('close with the list when another page shows it, without a word back', async () => {
+    const { posted, store } = await opened();
+    const before = posted.length;
+
+    store.receive({ type: 'modelsClosed' });
+
+    await expect.element(list()).not.toBeInTheDocument();
+    expect(posted.slice(before)).toEqual([]);
+  });
+
+  it('do not come up again from an Enter that is still held down after a pick', async () => {
+    const { posted } = await opened();
+    const before = posted.length;
+
+    await userEvent.keyboard('{Enter>4/}');
+
+    await expect.element(button()).toHaveFocus();
+    await expect.element(list()).not.toBeInTheDocument();
+    expect(posted.slice(before)).toEqual([{ type: 'pickModel', id: 'model-b' }]);
+  });
+
   it('close with the click on a model that has none', async () => {
     const { posted } = await opened();
 
@@ -1697,7 +1764,7 @@ describe('the levels of a model, in the list of models', () => {
   });
 
   it('are there for a model in use that the provider does not list', async () => {
-    const { store } = await opened({ levels: ['high'] });
+    const { posted, store } = await opened({ levels: ['high'] });
     store.receive({
       type: 'models',
       models: { state: 'failed', words: 'This server does not list its models.' },
@@ -1705,9 +1772,11 @@ describe('the levels of a model, in the list of models', () => {
 
     await expect.element(row(/model-b.*in use/)).toBeVisible();
     expect(line().getByRole('button').elements()).toHaveLength(2);
-    // Another name that is typed can still be used.
+    // Another name that is typed can still be used, and Enter takes it.
     await userEvent.keyboard('model');
-    await expect.element(row(/Use the name "model"/)).toBeVisible();
+    await expect.element(row(/Use the name "model"/)).toHaveAttribute('aria-selected', 'true');
+    await userEvent.keyboard('{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model' });
   });
 
   it('stay on one line without touching in the narrowest panel that shows them all', async () => {

@@ -1121,8 +1121,11 @@ function LevelLine({
             title={word === full ? LEVELS_HINT : `${full}. ${LEVELS_HINT}`}
             data-word={word}
             className="level"
-            onClick={() => {
-              onPick(level);
+            onClick={(event) => {
+              // The second click of a double click on a model lands here, once its levels came up.
+              if (event.detail <= 1) {
+                onPick(level);
+              }
             }}
           >
             {word}
@@ -1250,9 +1253,11 @@ function ModelList({
           {group.words !== undefined && `: ${group.words}`}
         </li>
       ));
-  // Until the person moves it, the highlight is on the model in use, or on the first line.
+  // Until the person moves it, the highlight is on the name they typed when
+  // it can be used, else on the model in use, or on the first line.
   const start = Math.max(
     0,
+    rows.findIndex((row) => row.line === undefined),
     rows.findIndex((row) => row.line?.inUse === true),
   );
   const kept = moved === null ? -1 : rows.findIndex((row) => row.mark === moved);
@@ -1267,11 +1272,16 @@ function ModelList({
       ...(stay ? { stay } : {}),
     });
   };
+  // The levels come up under a model once it is in use, so they are brought
+  // into view then too. The model itself comes last: it matters more.
+  const levelsShown = active?.line?.inUse === true && activeLevels.length > 0;
   useEffect(() => {
-    document
-      .getElementById(`model-row-${String(highlighted)}`)
-      ?.scrollIntoView({ block: 'nearest' });
-  }, [highlighted, rows.length]);
+    const row = document.getElementById(`model-row-${String(highlighted)}`);
+    if (levelsShown) {
+      row?.nextElementSibling?.scrollIntoView({ block: 'nearest' });
+    }
+    row?.scrollIntoView({ block: 'nearest' });
+  }, [highlighted, rows.length, levelsShown]);
   return (
     <>
       <input
@@ -1364,7 +1374,11 @@ function ModelList({
               role="option"
               aria-selected={index === highlighted}
               className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
-              onClick={() => {
+              onClick={(event) => {
+                // The second click of a double click picks nothing: the rows have moved.
+                if (event.detail > 1) {
+                  return;
+                }
                 // Another model with levels shows them now, for a level to be picked too.
                 const stay = row.line?.inUse !== true && levelsOf(row.line).length > 0;
                 pick(row, stay);
@@ -1413,7 +1427,7 @@ function ModelList({
                   {row.line.inUse !== true &&
                     levelsOf(row.line).length > 0 &&
                     (index === highlighted || levelOf(row.line, row.mark) !== 'default') && (
-                      <span aria-hidden="true" className="soft-word shrink-0 text-[0.92em]">
+                      <span aria-hidden="true" className="soft-word shrink-0">
                         {LEVEL_WORDS[levelOf(row.line, row.mark)].word}
                       </span>
                     )}
@@ -1645,6 +1659,12 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   ? state.access.model
                   : `Model: ${state.access.model}.${level === undefined ? '' : ` How much it thinks: ${LEVEL_WORDS[level].full}.`} Choose another.`
               }
+              onKeyDown={(event) => {
+                // Enter still held down from a pick in the list does not open it again.
+                if (event.key === 'Enter' && event.repeat) {
+                  event.preventDefault();
+                }
+              }}
               onClick={() => {
                 if (state.models === null) {
                   setSheet(null);

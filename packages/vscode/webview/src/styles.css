@@ -303,24 +303,17 @@ body {
     column-gap: 0;
   }
 
-  .composer-choice .soft-word {
-    font-size: 0.9em;
-  }
-
   .context-meter .meter-short {
     display: none;
   }
 }
 
-/* A word that stands back beside another one, and can still be read on any ground of the panel. */
-.soft-word,
-.level {
-  color: color-mix(in srgb, currentColor 80%, transparent);
-}
-
-/* The ground of a button is lighter while it is open, and takes more of the colour. */
-.composer-choice .soft-word {
-  color: color-mix(in srgb, currentColor 90%, transparent);
+/*
+ * A word that stands back beside another one, by its size alone: some themes
+ * leave no room to fade a text that can still be read.
+ */
+.soft-word {
+  font-size: 0.9em;
 }
 
 /*
@@ -357,11 +350,10 @@ body {
 }
 
 .level:hover {
-  color: inherit;
+  text-decoration: underline;
 }
 
 .level[aria-pressed='true'] {
-  color: inherit;
   background: color-mix(in srgb, currentColor 12%, transparent);
   font-weight: 600;
 }
