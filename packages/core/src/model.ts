@@ -257,6 +257,12 @@ export type ModelEvent =
       readonly step: 'text';
       readonly text: string;
     }
+  /**
+   * The reply holds something the provider needs back. It is told once, and
+   * `part` gives all that came so far whenever it is called. It is for a
+   * reply that is stopped: the `end` event of any other holds all of it.
+   */
+  | { readonly type: 'kept'; readonly part: () => Extract<MessagePart, { kind: 'provider' }> }
   | {
       readonly type: 'end';
       readonly reason: ModelStopReason;
@@ -320,6 +326,8 @@ export type ModelErrorKind =
   | 'invalid_request'
   /** The conversation is longer than the model accepts. */
   | 'context_overflow'
+  /** The provider wants the thinking behind earlier replies, and some of it is not there to send. */
+  | 'missing_reasoning'
   | 'rate_limit'
   | 'overloaded'
   | 'connection'
