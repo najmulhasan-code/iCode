@@ -34,7 +34,7 @@ import {
 // whether it can be taken back is only ever read from the disk.
 
 /** The limits of what is kept for undo. */
-export const UNDO_LIMITS = {
+const UNDO_LIMITS = {
   /** The most bytes of content from before the turns that are kept. */
   maxBytes: 32 * 1024 * 1024,
 } as const;

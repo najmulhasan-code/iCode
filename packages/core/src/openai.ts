@@ -546,7 +546,7 @@ const ADAPTER = 'openai-compatible';
  * the reply fails before any tool runs: a server that needs the reasoning
  * back would refuse the next request.
  */
-export const MAX_REPLAY_BYTES = 1024 * 1024;
+const MAX_REPLAY_BYTES = 1024 * 1024;
 
 /**
  * Used when the client gives no secret that lasts. It is made new each time

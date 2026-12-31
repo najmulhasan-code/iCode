@@ -635,7 +635,7 @@ const CODE_AS_TEXT: Readonly<Record<string, RegExp>> = {
 };
 
 /** Whether a plain command fetches packages: what they bring runs code that was never looked at. */
-export function installs(words: CommandWords): boolean {
+function installs(words: CommandWords): boolean {
   const whole = programName(words[0] ?? '');
   if (SYSTEM_INSTALLERS.has(whole)) {
     return true;
@@ -667,7 +667,7 @@ export function installs(words: CommandWords): boolean {
 }
 
 /** Whether a plain command is given its code as text, which cannot be read here. */
-export function codeAsText(words: CommandWords): boolean {
+function codeAsText(words: CommandWords): boolean {
   const name = programName(words[0] ?? '').replace(/[0-9.]+$/, '');
   const option = Object.hasOwn(CODE_AS_TEXT, name) ? CODE_AS_TEXT[name] : undefined;
   return option !== undefined && words.slice(1).some((word) => option.test(word));

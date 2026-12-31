@@ -62,13 +62,7 @@ export interface ThinkingNote {
 }
 
 /** How much a model can be asked to think, the least first. Each model has some of these or none. */
-export const LEVELS = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const satisfies readonly EffortLevel[];
+const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[];
 export type Level = EffortLevel;
 
 export function isLevel(value: unknown): value is Level {

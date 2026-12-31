@@ -72,7 +72,7 @@ export function isEffortLevel(value: unknown): value is EffortLevel {
 }
 
 /** Whether a value is the levels of a model: known ones, each once and in their order. */
-export function isEffortLevels(value: unknown): value is readonly EffortLevel[] {
+function isEffortLevels(value: unknown): value is readonly EffortLevel[] {
   return (
     Array.isArray(value) &&
     value.length <= EFFORT_LEVELS.length &&

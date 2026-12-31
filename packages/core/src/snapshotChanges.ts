@@ -94,7 +94,7 @@ export interface SnapshotFolder {
 }
 
 /** How many turns of a conversation are kept. */
-export const MAX_KEPT_TURNS = 100;
+const MAX_KEPT_TURNS = 100;
 
 export const SNAPSHOT_WAITS = {
   /**

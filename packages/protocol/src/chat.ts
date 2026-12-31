@@ -167,7 +167,7 @@ export interface ChatTakeResult {
  * - `next`: the model keeps it as a job of its own, for after this turn.
  * - `dropped`: it is no longer kept as next.
  */
-export const ADDED_STATES = ['read', 'next', 'dropped'] as const;
+const ADDED_STATES = ['read', 'next', 'dropped'] as const;
 export type AddedState = (typeof ADDED_STATES)[number];
 
 export interface ChatAddedParams {
@@ -526,7 +526,7 @@ export type ChatToolParams =
 export const MAX_CHANGE_CHARS = 1024 * 1024;
 
 /** The most lines around a change that are shown with it, on each side. */
-export const MAX_CONTEXT_LINES = 3;
+const MAX_CONTEXT_LINES = 3;
 
 /**
  * One change to one file, as the person is shown it. `removed` and `added`
@@ -908,7 +908,7 @@ export function wholeChange(value: unknown): ProposedChange | undefined {
 }
 
 /** Whether a text can name a change that waits: 32 hexadecimal digits. */
-export function isApprovalId(value: unknown): value is string {
+function isApprovalId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
@@ -1085,7 +1085,7 @@ export const MAX_REVIEW_FILES = 200;
 export const MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024;
 
 /** The most characters of a reason a side of a file is not shown. */
-export const MAX_REVIEW_WHY = 1024;
+const MAX_REVIEW_WHY = 1024;
 
 /** The most lines, and the most characters of them, one answer of `chat/turnLines` gives. */
 export const MAX_SHOWN_LINES = 2000;
@@ -1109,7 +1109,7 @@ export type ReviewNow =
   ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
 
 /** What a turn did to a file. */
-export const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
+const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
 export type FileChange = (typeof FILE_CHANGES)[number];
 
 /** How many lines a turn put into a file and took out of it. */
@@ -1271,7 +1271,7 @@ function isDuration(value: unknown): value is number {
 }
 
 /** The longest wait a client is believed to report before its request. */
-export const MAX_WAITED_MS = 600_000;
+const MAX_WAITED_MS = 600_000;
 
 /**
  * The time a client says the person waited before a request. A longer wait

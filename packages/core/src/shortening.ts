@@ -34,7 +34,7 @@ export const SHORTEN_STEP = 'shorten_chat';
  * the note itself needs is left. That is 24,000 tokens, or a quarter of a
  * small window.
  */
-export const SHORTEN_AT = {
+const SHORTEN_AT = {
   share: 0.75,
   tokens: 200_000,
   noteTokens: 24_000,

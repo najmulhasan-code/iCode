@@ -406,8 +406,8 @@ function NotDone({
 // --------------------------------------------------------------------- files
 
 /** How many lines of a file are in sight while it is written, and once it is done. */
-export const LINES_LIVE = 11;
-export const LINES_DONE = 5;
+const LINES_LIVE = 11;
+const LINES_DONE = 5;
 /** The most lines of a file that open in place. */
 const LINES_OPEN = 20;
 /** How many lines are drawn at once, however long a file is. */
@@ -681,7 +681,7 @@ function AskedChange({
 // ------------------------------------------------------------------ commands
 
 /** The most lines of what a command wrote that are in sight. */
-export const OUTPUT_LINES = 8;
+const OUTPUT_LINES = 8;
 
 /** What the person should know of a command that does not end with the reply. */
 export const BACKGROUND_HINT =

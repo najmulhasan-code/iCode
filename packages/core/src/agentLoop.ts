@@ -243,7 +243,7 @@ export interface LoopBounds {
   readonly replyReserveTokens: number;
 }
 
-export const DEFAULT_BOUNDS: LoopBounds = {
+const DEFAULT_BOUNDS: LoopBounds = {
   maxSteps: 60,
   maxParallel: 4,
   maxFailedSteps: 5,

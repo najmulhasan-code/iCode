@@ -263,7 +263,7 @@ export interface LastSeen {
 }
 
 /** Whether a value read back from storage is a {@link LastSeen}. */
-export function isLastSeen(value: unknown): value is LastSeen {
+function isLastSeen(value: unknown): value is LastSeen {
   if (typeof value !== 'object' || value === null) {
     return false;
   }

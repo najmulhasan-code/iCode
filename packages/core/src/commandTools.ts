@@ -186,7 +186,7 @@ async function foundAt(name: string, search: string): Promise<string | undefined
  * so that a program of the project never stands in for the system's own.
  * Without a way to look a path up, no path counts as readable.
  */
-export async function lookingLimits(
+async function lookingLimits(
   command: string,
   shell: CommandShell,
   workspace: LookingPlace,
