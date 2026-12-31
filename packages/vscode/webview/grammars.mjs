@@ -58,6 +58,7 @@ export const LEFT_OUT = {
   surrealql: 'not confirmed',
   talonscript: 'not confirmed',
   'actionscript-3': 'notice with an address',
+  haml: 'notice with an address',
   mdx: 'notice with an address',
   viml: 'notice with an address',
 };

@@ -1,5 +1,5 @@
 import type { CodeHighlighterPlugin } from '@streamdown/code';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,6 +10,12 @@ beforeAll(async () => {
   page = await import('../webview/grammars.mjs');
 });
 
+const MODULES = join(__dirname, '..', '..', '..', 'node_modules');
+const notices = readFileSync(join(__dirname, '..', 'THIRD_PARTY_GRAMMARS.md'), 'utf8').replaceAll(
+  '\r\n',
+  '\n',
+);
+
 const grammar = (name: string): string => `/n/node_modules/@shikijs/langs/dist/${name}.mjs`;
 const theme = (name: string): string => `/n/node_modules/@shikijs/themes/dist/${name}.mjs`;
 
@@ -19,6 +25,63 @@ describe('the grammars of the chat page', () => {
     expect(named.size).toBeGreaterThan(200);
     expect(page.grammarProblems([...named.keys()].map(grammar))).toEqual([]);
     expect(Object.keys(page.LEFT_OUT).filter((name) => named.has(name))).toEqual([]);
+  });
+
+  it('are each credited to where they were made, also those the editor only holds', () => {
+    const held = [...page.grammarsNamed()]
+      .filter(([, { source }]) => source.startsWith('https://github.com/microsoft/vscode/'))
+      .map(([name]) => name);
+    expect(held.length).toBeGreaterThan(50);
+    const made = new Map(
+      [...notices.matchAll(/^- `([^`]+)` from <(https:[^>]+)>$/gm)].map(([, name, from]) => [
+        name,
+        from,
+      ]),
+    );
+    for (const name of held) {
+      expect(made.get(name), name).toMatch(/^https:\/\/github\.com\/(?!microsoft\/vscode\/)/);
+    }
+  });
+
+  it('have no notice with the mail address of a person', () => {
+    // As an address is written, and as it is spelled out: name at place dot com.
+    const written = /[^\s<(`]+@[\w-]+(\.[\w-]+)+/;
+    const spelled = /\w\W+at\W+[\w-]+(\W+dot\W+\w+)+/i;
+    expect('someone@example.com').toMatch(written);
+    expect('<someone at example dot com>').toMatch(spelled);
+    expect('someone [at] example [dot] com').toMatch(spelled);
+    const found = notices
+      .split(/^(?=## )/m)
+      .filter((part) => written.test(part) || spelled.test(part))
+      .map((part) => part.slice(0, part.indexOf('\n')));
+    expect(found).toEqual([]);
+  });
+
+  it('are those whose licenses were read: a new version means to read them again', () => {
+    const { version } = JSON.parse(
+      readFileSync(join(MODULES, '@shikijs', 'langs', 'package.json'), 'utf8'),
+    ) as { version: string };
+    const read = [...notices.matchAll(/version\s+(\d+\.\d+\.\d+)\s+of\s+`@shikijs\/langs`/g)];
+    // The parts on the grammars that name where their changed form can be had.
+    const changed = [...notices.matchAll(/`@shikijs\/langs`,\s+version\s+(\d+\.\d+\.\d+)/g)];
+    expect(read.map(([, one]) => one)).toEqual([version]);
+    expect(changed.map(([, one]) => one)).toEqual([version, version]);
+  });
+
+  it('are kept to by the build of the page', async () => {
+    const { loadConfigFromFile } = await import('vite');
+    const loaded = await loadConfigFromFile(
+      { command: 'build', mode: 'production' },
+      join(__dirname, '..', 'vite.webview.config.mjs'),
+      undefined,
+      undefined,
+      undefined,
+      'native',
+    );
+    const names = (loaded?.config.plugins ?? [])
+      .flat()
+      .map((plugin) => (plugin && 'name' in plugin ? plugin.name : undefined));
+    expect(names).toContain(page.grammars().name);
   });
 
   it('stop the build when one comes back, has no notice or is under another license', () => {
