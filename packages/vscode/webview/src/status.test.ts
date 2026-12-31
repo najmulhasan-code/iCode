@@ -68,7 +68,7 @@ describe('the status of a reply', () => {
   });
 });
 
-describe('how a conversation ended', () => {
+describe('how a task ended', () => {
   const user = { kind: 'user', text: 'Build it' } as const;
   const work: readonly ReplyPart[] = [tool('create_file', { state: 'succeeded' })];
   const reply = (stopReason: StopReason | undefined, more: object = {}) =>
@@ -112,7 +112,6 @@ describe('how a conversation ended', () => {
       'Failed after 5s',
     );
     expect(said(error)).toBe('Not sent');
-    expect(said(user, reply('end'), error)).toBe('Not sent');
   });
 
   it('says nothing where a saved chat does not know how the reply ended', () => {

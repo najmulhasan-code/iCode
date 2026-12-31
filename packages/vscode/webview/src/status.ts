@@ -129,7 +129,7 @@ export function statusOf(
 const isBegun = (step: Step): boolean =>
   step.draft === 'writing' && step.target === undefined && step.lines === undefined;
 
-/** How the last task ended, at the end of the line. */
+/** How a task ended, at the end of its line. */
 export interface Ending {
   readonly words: 'Done' | 'Stopped' | 'Failed' | 'Not sent';
   /** How long all of it took, where that is known and worth saying. */
@@ -137,8 +137,8 @@ export interface Ending {
 }
 
 /**
- * How the conversation ended, while nothing goes on in it. Nothing is said
- * where that is not known, as of a saved reply that broke off: the line
+ * How a task ended, from its entries. Nothing is said while it goes on, and
+ * where its end is not known, as of a saved reply that broke off: the line
  * about it in the chat tells all there is to tell.
  */
 export function endingOf(shown: readonly Shown[]): Ending | undefined {
@@ -156,15 +156,13 @@ export function endingOf(shown: readonly Shown[]): Ending | undefined {
   if (last?.kind !== 'error') {
     return undefined;
   }
-  // What was written before a failure is a reply without an end. A failure
-  // that follows neither that nor a message is of one that was never sent.
-  const written = before?.kind === 'reply' && before.stopReason === undefined;
-  return written || before?.kind === 'user'
-    ? {
+  // One that stands alone is of a message that was never sent.
+  return before === undefined
+    ? { words: 'Not sent' }
+    : {
         words: 'Failed',
-        ...tookOf('after', last.elapsedMs, written ? before.parts : undefined),
-      }
-    : { words: 'Not sent' };
+        ...tookOf('after', last.elapsedMs, before.kind === 'reply' ? before.parts : undefined),
+      };
 }
 
 /** The time of a task. A few words that came in a moment were no work, and need none. */

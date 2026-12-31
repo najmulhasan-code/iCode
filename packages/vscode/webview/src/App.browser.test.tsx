@@ -211,7 +211,7 @@ const textsOf = (selector: string): string[] =>
 const heads = (): string[] => textsOf('.box-head');
 
 /** What the status says. It is for the eye: a screen reader is told by a part of its own. */
-const status = (): string => textsOf('.status-words')[0] ?? '';
+const status = (): string => textsOf('.status-words').at(-1) ?? '';
 
 /** The lines of code in sight, without their signs. */
 const codeLines = (): string[] => {
@@ -665,6 +665,8 @@ describe('a finished task', () => {
     expect(place().height).toBe(start.height);
     expect(document.querySelector('.task.past')).toBeNull();
     expect(task?.clientHeight ?? 0).toBeGreaterThanOrEqual(height);
+    // That it is done stays with it, and the status of the next stands under that.
+    expect(textsOf('.status-words')).toEqual(['Done', 'Reading your message']);
 
     // The next reply pushes it off the page: then it folds, and what is read stays where it is.
     const { id } = store.getState().pending ?? {};
@@ -859,6 +861,25 @@ describe('the end of the conversation', () => {
     await expect.poll(end).toMatch(/src\/b\.tsDone$/);
   });
 
+  it('makes room for what was changed in small steps where all of a chat is in sight', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    store.receive({ type: 'text', id, text: 'It is made.' });
+    const words = page.getByText('It is made.');
+    await expect.element(words).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const top = () => words.element().getBoundingClientRect().top;
+    const tops = [top()];
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps.slice(1), changes });
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      tops.push(top());
+    }
+    expect(tops.every((at, frame) => at >= (tops[frame - 1] ?? at) - 0.5)).toBe(true);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect((tops.at(-1) ?? 0) - (tops[0] ?? 0)).toBeGreaterThan(40);
+  });
+
   it('is told to a screen reader once, with the conversation', async () => {
     const { exchange } = await open();
     await exchange('hello');
@@ -890,7 +911,8 @@ describe('the end of the conversation', () => {
       await expect.element(page.getByText(line('Last', 39))).toBeInTheDocument();
       const log = page.getByRole('log').element();
       const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-      await frame();
+      // The page has come to rest after the message.
+      await expect.poll(() => log.getAnimations({ subtree: true }).length).toBe(1);
       if (up > 0) {
         log.scrollTop -= up;
         await frame();
@@ -912,6 +934,8 @@ describe('the end of the conversation', () => {
       let most = 0;
       for (const from = performance.now(); performance.now() - from < 700;) {
         await frame();
+        // Once the frame is painted: within it the page is still put right.
+        await new Promise((resolve) => setTimeout(resolve));
         most = Math.max(most, Math.abs(place() - before));
       }
       await expect.element(page.getByText('Changed')).toBeInTheDocument();

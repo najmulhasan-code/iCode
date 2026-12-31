@@ -139,11 +139,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
             register={register}
           />
         ))}
-        {pending === null ? (
-          <Resting shown={shown} />
-        ) : (
-          <StatusLine key={pending.id} pending={pending} />
-        )}
+        {pending !== null && <StatusLine key={pending.id} pending={pending} />}
         {state.waiting.length > 0 && <Waiting items={state.waiting} store={store} />}
         {state.notSent !== null && <p className="waits-not">{state.notSent}</p>}
       </div>
@@ -488,10 +484,7 @@ const TaskView = memo(
       );
     };
     return (
-      <div
-        ref={task}
-        className={`task ${past ? 'past' : over ? 'over' : ''} ${rises ? 'rises' : ''}`}
-      >
+      <div ref={task} className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
         {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
         {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
@@ -611,6 +604,7 @@ const TaskView = memo(
             )}
           </div>
         </div>
+        {!past && <Resting shown={entries} />}
       </div>
     );
   },
@@ -1024,8 +1018,9 @@ function Clock({ startedAt }: { startedAt: number }): ReactNode {
 }
 
 /**
- * The end of the line while nothing goes on: that it is over, and how it
- * went. A screen reader hears it here, after the reply it is about.
+ * The end of the line of a task that is over, and how it went. It takes the
+ * place of the status and stays with the task when the next one begins. A
+ * screen reader hears it here, after the reply it is about.
  */
 function Resting({ shown }: { shown: readonly Shown[] }): ReactNode {
   const ending = endingOf(shown);
