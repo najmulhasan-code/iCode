@@ -7,7 +7,7 @@ import { createOpenAICompatibleModel } from './openai.js';
 import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { serve } from './server.js';
 import { listModels } from './modelList.js';
-import { RefusedLevels } from './effort.js';
+import { RefusedLevels, ToldLevels } from './effort.js';
 import { ChatStore } from './chatStore.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
@@ -31,6 +31,7 @@ function writeLog(text: string): void {
 
 /** Shared by every model and the list of models, for as long as the core runs. */
 const refusedLevels = new RefusedLevels();
+const toldLevels = new ToldLevels();
 
 /** Builds the adapter for the provider the client chose. */
 function createModel(params: SetModelParams): Model {
@@ -53,7 +54,7 @@ function createModel(params: SetModelParams): Model {
   if (requestAddress(params.baseUrl, OPENAI_ADDRESS) === OPENAI_ADDRESS) {
     return createOpenAIResponsesModel(shared);
   }
-  return createOpenAICompatibleModel(shared);
+  return createOpenAICompatibleModel({ ...shared, toldLevels });
 }
 
 /**
@@ -72,7 +73,7 @@ async function main(): Promise<void> {
     input: process.stdin as AsyncIterable<string>,
     write: writeToStdout,
     createModel,
-    listModels: (params, signal) => listModels(params, { signal, refusedLevels }),
+    listModels: (params, signal) => listModels(params, { signal, refusedLevels, toldLevels }),
     openChats: (root) => ChatStore.open({ root }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },

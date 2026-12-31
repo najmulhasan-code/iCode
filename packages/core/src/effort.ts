@@ -1,7 +1,7 @@
 import { EFFORT_LEVELS } from '@icode/protocol';
 import type { Effort } from './model.js';
 
-/** What a server of the OpenAI format is offered when nothing is known of its models. */
+/** What an older model that takes a budget for its thinking is offered. */
 export const ONLY_HIGH: readonly Effort[] = ['high'];
 
 const LOW_TO_MAX = EFFORT_LEVELS;
@@ -57,6 +57,69 @@ export function openaiLevels(model: string): readonly Effort[] {
   const [, version] = /^gpt-(\d+)/.exec(model) ?? [];
   const reasons = Number(version) >= COMMON_FROM || /^o\d/.test(model);
   return known ?? (reasons ? COMMON : []);
+}
+
+/** What a service says of the levels of one of its models. */
+export interface Told {
+  readonly levels: readonly Effort[];
+  /** Whether it takes a level as `reasoning.effort`, and not as `reasoning_effort`. */
+  readonly nested: boolean;
+}
+
+/**
+ * Reads the levels of a model from its entry in the list of a service of the
+ * OpenAI format. The format has no field for them, and services add their
+ * own: `reasoning.supported_efforts`, where null stands for every level
+ * (https://openrouter.ai/docs/use-cases/reasoning-tokens), or an entry of
+ * `reasoning_options`
+ * (https://vercel.com/docs/ai-gateway/models-and-providers/reasoning).
+ * A service that says nothing gives none, and none is guessed: a server may
+ * ignore a level it does not know, and the person would never learn of it.
+ */
+export function levelsTold(entry: unknown): Told | undefined {
+  const { reasoning, reasoning_options: options } = fieldsOf(entry);
+  const { supported_efforts: efforts } = fieldsOf(reasoning);
+  if (efforts === null) {
+    return { levels: EFFORT_LEVELS, nested: true };
+  }
+  if (Array.isArray(efforts)) {
+    return { levels: EFFORT_LEVELS.filter((level) => efforts.includes(level)), nested: true };
+  }
+  const { values } = fieldsOf(
+    Array.isArray(options)
+      ? options.find((option: unknown) => fieldsOf(option).type === 'effort')
+      : undefined,
+  );
+  return Array.isArray(values)
+    ? { levels: EFFORT_LEVELS.filter((level) => values.includes(level)), nested: false }
+    : undefined;
+}
+
+function fieldsOf(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/**
+ * What services said of the levels of their models, by the address. It is
+ * read from each list of models and held for as long as the core runs, so
+ * that the model in use need not ask for a list the person has just seen.
+ */
+export class ToldLevels {
+  readonly #lists = new Map<string, ReadonlyMap<string, Told>>();
+
+  /** Keeps what the newest list of an address says, in place of an older one. */
+  keep(address: string, told: ReadonlyMap<string, Told>): void {
+    this.#lists.set(address, told);
+  }
+
+  /** Whether a list of this address was read. */
+  knows(address: string): boolean {
+    return this.#lists.has(address);
+  }
+
+  of(address: string, model: string): Told | undefined {
+    return this.#lists.get(address)?.get(model);
+  }
 }
 
 /**

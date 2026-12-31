@@ -92,7 +92,7 @@ describe('where a listed model stands', () => {
     ]);
   });
 
-  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and High elsewhere', async () => {
+  it('comes with its levels: by what Anthropic says, by the known models of OpenAI, and by what any other service says', async () => {
     const levels = async (params: ListModelsParams, data: object[]) => {
       const { fake } = network(() => ({ body: { data } }));
       const refusedLevels = new RefusedLevels();
@@ -129,7 +129,31 @@ describe('where a listed model stands', () => {
       ['medium', 'high'],
       ['medium', 'high'],
     ]);
-    expect(await levels(COMPATIBLE, [made('gpt-5.5')])).toEqual([['high']]);
+    // Each model of a service by its own entry, and none where the service says nothing.
+    const efforts = (supported_efforts: unknown) => ({ reasoning: { supported_efforts } });
+    const options = (...reasoning_options: unknown[]) => ({ reasoning_options });
+    expect(
+      await levels(COMPATIBLE, [
+        { ...made('a'), ...efforts(['high', 'low', 'minimal', 'none']) },
+        { ...made('b'), ...efforts(null) },
+        { ...made('c'), reasoning: { mandatory: true } },
+        {
+          ...made('d'),
+          ...options({ type: 'toggle' }, { type: 'effort', values: ['max', 'low'] }),
+        },
+        { ...made('e'), ...options({ type: 'budget_tokens', max: 100 }) },
+        { ...made('f'), ...efforts('high'), reasoning_options: [null, { type: 'effort' }] },
+        made('gpt-5.5'),
+      ]),
+    ).toEqual([
+      ['low', 'high'],
+      ['low', 'medium', 'high', 'xhigh', 'max'],
+      undefined,
+      ['low', 'max'],
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it('goes by the naming of OpenAI for its own address only', async () => {
