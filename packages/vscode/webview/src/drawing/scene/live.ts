@@ -59,9 +59,9 @@ script.textContent=allow(data);
 document.head.append(script)},{once:true})}`;
 
 /**
- * Only the scene itself is painted. Other elements could ask for more painting
- * than the graphics of the whole window can bear. Nothing that the code of a
- * scene adds is stronger than the first layer.
+ * Only the scene itself is painted. Other elements could ask for so much
+ * painting that every frame of the page waits for it. Nothing that the code of
+ * a scene adds is stronger than the first layer.
  */
 const ONLY_THE_SCENE = '@layer guard{html>:not(body),body>:not(canvas){display:none!important}}';
 
