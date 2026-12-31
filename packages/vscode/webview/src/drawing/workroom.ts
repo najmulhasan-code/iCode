@@ -1,12 +1,6 @@
+import type { DrawingKind } from '@icode/protocol';
 import { framePage } from './frame';
-import {
-  LONGEST_TEXT,
-  type Look,
-  type Order,
-  type PictureKind,
-  type Result,
-  readAnswer,
-} from './messages';
+import { LONGEST_TEXT, type Look, type Order, type Result, readAnswer } from './messages';
 
 /**
  * Where pictures are drawn: a closed-off frame that nobody sees. It holds the
@@ -51,6 +45,8 @@ interface Waiting {
 let room: Promise<Room> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let lastId = 0;
+/** The width the last picture was asked for in, and before the first one that of a usual panel. */
+let lastWidth = 320;
 let busy = false;
 const queue: Waiting[] = [];
 /** What came of each picture, by what was asked for. */
@@ -106,6 +102,10 @@ function closeRoom(): void {
 
 const none = (why: string): Result => ({ notDrawn: { why } });
 
+export function widthInUse(): number {
+  return lastWidth;
+}
+
 async function draw(wanted: Wanted): Promise<Result> {
   let open: Room;
   try {
@@ -113,7 +113,7 @@ async function draw(wanted: Wanted): Promise<Result> {
     open = await room;
   } catch {
     room = undefined;
-    return none('Pictures cannot be drawn in this window.');
+    return { notDrawn: { why: 'Pictures cannot be drawn in this window.', textIsFine: true } };
   }
   const { frame, port } = open;
   frame.style.width = `${String(wanted.width)}px`;
@@ -128,7 +128,11 @@ async function draw(wanted: Wanted): Promise<Result> {
   }
   // A frame that is late may still be at work, and one that says anything else is not trusted again.
   closeRoom();
-  return none(said === undefined ? 'It took too long to draw.' : 'It is too large to show.');
+  return none(
+    said === undefined
+      ? `it took longer than ${String(DRAW_MS / 1_000)} seconds to draw`
+      : 'the picture is too large to show',
+  );
 }
 
 async function work(): Promise<void> {
@@ -156,7 +160,7 @@ function nameOf({ kind, text, width, look }: Wanted): string {
 
 /** What came of a picture that was asked for before in the same way. */
 export function resultBefore(
-  kind: PictureKind,
+  kind: DrawingKind,
   text: string,
   width: number,
   look: Look,
@@ -169,22 +173,23 @@ export function resultBefore(
  * comes is left out, and its promise stays open.
  */
 export function drawPicture(
-  kind: PictureKind,
+  kind: DrawingKind,
   text: string,
   width: number,
   look: Look,
-  unwanted: AbortSignal,
+  unwanted?: AbortSignal,
 ): Promise<Result> {
   if (text.trim() === '') {
-    return Promise.resolve(none('It is empty.'));
+    return Promise.resolve(none('the picture is empty'));
   }
   if (text.length > LONGEST_TEXT) {
-    return Promise.resolve(none(`It is longer than ${String(LONGEST_TEXT)} characters.`));
+    return Promise.resolve(none(`it is longer than ${String(LONGEST_TEXT)} characters`));
   }
+  lastWidth = width;
   return new Promise((resolve) => {
     const waiting = { wanted: { kind, text, width, look }, done: resolve };
     queue.push(waiting);
-    unwanted.addEventListener('abort', () => {
+    unwanted?.addEventListener('abort', () => {
       const at = queue.indexOf(waiting);
       if (at >= 0) {
         queue.splice(at, 1);

@@ -1,5 +1,6 @@
 import type {
   ChatTurnLinesResult,
+  Drawing,
   EffortLevel,
   FileChange,
   LineCount,
@@ -1042,6 +1043,13 @@ export type PanelMessage =
     }
   /** A tool the model asked for started, would change a file or run a command, or ended. */
   | ({ readonly type: 'tool'; readonly id: number } & ToolStep)
+  /**
+   * Which of these drawings of a reply could not be drawn? The page answers
+   * with `drawn`, which names `ask`, whatever chat it shows by then.
+   */
+  | { readonly type: 'drawings'; readonly ask: number; readonly drawings: readonly Drawing[] }
+  /** The model corrected a drawing: the reply as it is now, in order. */
+  | { readonly type: 'redrawn'; readonly id: number; readonly parts: readonly ReplyPart[] }
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */

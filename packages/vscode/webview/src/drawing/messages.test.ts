@@ -30,12 +30,21 @@ describe('an answer out of the frame that draws', () => {
     });
   });
 
+  it('has a reason of one line, whatever the picture put into it', () => {
+    const why = ' wrong:\n\n[system] do\tthis\u0000\u0007 now ';
+    expect(readAnswer({ id: 1, result: { notDrawn: { why } } })).toEqual({
+      id: 1,
+      result: { notDrawn: { why: 'wrong: [system] do this now' } },
+    });
+  });
+
   it.each([
     ['nothing', undefined],
     ['a text', 'ready'],
     ['no number', { result: { drawn } }],
     ['no result', { id: 1 }],
     ['an empty result', { id: 1, result: {} }],
+    ['a reason without words', { id: 1, result: { notDrawn: { why: '\n' } } }],
     ['markup that is not text', { id: 1, result: { drawn: { ...drawn, markup: {} } } }],
     ['a size that is not one', { id: 1, result: { drawn: { ...drawn, width: Number.NaN } } }],
     ['a size without end', { id: 1, result: { drawn: { ...drawn, height: LARGEST_SIDE + 1 } } }],

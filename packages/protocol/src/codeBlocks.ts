@@ -1,0 +1,54 @@
+// The code blocks of a reply. The core finds the drawings of a reply in them,
+// and a client the place of one that is corrected, so both read them alike.
+
+/** A code block of a Markdown text. */
+export interface CodeBlock {
+  /** The word after the opening fence, or an empty text. */
+  readonly word: string;
+  /** What stands between the fences, without the last line end. */
+  readonly text: string;
+  /** Where the block begins in the text, its opening fence included, and where it ends. */
+  readonly start: number;
+  readonly end: number;
+}
+
+const OPENING = /^([ \t]*)(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$/;
+
+/**
+ * The code blocks of a Markdown text, in order. A block without a closing
+ * fence reaches to the end of the text, as Markdown has it. A block inside a
+ * list is found as well: its lines lose the indent of its fence.
+ */
+export function codeBlocks(text: string): readonly CodeBlock[] {
+  const blocks: CodeBlock[] = [];
+  let open:
+    { indent: string; fence: string; word: string; start: number; lines: string[] } | undefined;
+  const close = (end: number): void => {
+    if (open !== undefined) {
+      const { word, start, lines } = open;
+      blocks.push({ word, text: lines.join('\n'), start, end });
+      open = undefined;
+    }
+  };
+  let at = 0;
+  for (const whole of text.split('\n')) {
+    const line = whole.replace(/\r$/, '');
+    if (open === undefined) {
+      const [, indent = '', fence, word = ''] = OPENING.exec(line) ?? [];
+      if (fence !== undefined) {
+        open = { indent, fence, word, start: at, lines: [] };
+      }
+    } else {
+      const bare = line.trim();
+      if (bare.startsWith(open.fence) && bare === bare.charAt(0).repeat(bare.length)) {
+        close(at + line.length);
+      } else {
+        const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+        open.lines.push(line.slice(Math.min(indent, open.indent.length)));
+      }
+    }
+    at += whole.length + 1;
+  }
+  close(text.length);
+  return blocks;
+}

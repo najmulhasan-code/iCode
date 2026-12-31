@@ -6,7 +6,7 @@ import { Markdown } from '../markdown';
 import '../styles.css';
 import { framePage } from './frame';
 import { readColour } from './inside/colour';
-import type { Result } from './messages';
+import { problemsOf } from './check';
 
 // Real frames, the real library and real layout: what these tests check exists only in a browser.
 
@@ -30,25 +30,23 @@ interface Reply {
   readonly text: string;
   readonly width?: number;
   readonly streaming?: boolean;
+  readonly live?: boolean;
 }
 
 async function reply(first: Reply) {
-  const results: Result[] = [];
-  const element = ({ text, width = 420, streaming = false }: Reply) => (
+  const element = ({ text, width = 420, streaming = false, live = false }: Reply) => (
     <div style={{ width }}>
       <Markdown
         text={text}
         streaming={streaming}
+        live={live}
         onOpenLink={() => undefined}
         onCopy={() => Promise.resolve(true)}
-        onPicture={(result) => {
-          results.push(result);
-        }}
       />
     </div>
   );
   const view = await render(element(first));
-  return { results, change: (next: Reply) => view.rerender(element(next)) };
+  return { change: (next: Reply) => view.rerender(element(next)) };
 }
 
 const frames = (): HTMLIFrameElement[] => [
@@ -117,7 +115,11 @@ describe('a closed-off frame', () => {
     const { event } = await inFrame(`parent.postMessage({ type: 'show' }, '*')`);
 
     expect(fromVsCode(event)).toBe(false);
-    expect(fromVsCode({ source: window.parent })).toBe(true);
+    const own = new Promise<MessageEvent>((resolve) => {
+      addEventListener('message', resolve, { once: true });
+    });
+    window.postMessage({ type: 'show' }, window.origin);
+    expect(fromVsCode(await own)).toBe(true);
   });
 });
 
@@ -125,7 +127,7 @@ describe('a picture in a reply', () => {
   it(
     'is drawn with the colours the model gave it, where no script can run',
     async () => {
-      const { results } = await reply({ text: block('mermaid', STEPS) });
+      await reply({ text: block('mermaid', STEPS) });
       const drawing = await pictureShown();
 
       expect(frames()[0]?.getAttribute('sandbox')).toBe('');
@@ -133,8 +135,6 @@ describe('a picture in a reply', () => {
       // The style of a part is a rule of the one stylesheet, never an attribute.
       expect(drawing.querySelector('[style]')).toBeNull();
       expect(drawing.querySelector('style')?.textContent).toContain('fill: rgb(0, 114, 178)');
-      expect(results).toHaveLength(1);
-      expect(results[0]).toHaveProperty('drawn');
     },
     FIRST_MS,
   );
@@ -238,33 +238,40 @@ describe('a picture in a reply', () => {
   it(
     'stays code when it cannot be drawn, and says why and where',
     async () => {
-      const { results } = await reply({
-        text: block('mermaid', 'flowchart TB\n A --> B\n B --> [C'),
-      });
+      const text = 'flowchart TB\n A --> B\n B --> [C';
+      await reply({ text: block('mermaid', text) });
 
       await expect.element(page.getByText('B --> [C')).toBeVisible();
       await expect.element(page.getByRole('button', { name: 'Copy code' })).toBeInTheDocument();
       expect(frames()).toHaveLength(0);
-      expect(results).toEqual([
-        { notDrawn: { why: expect.stringContaining('Parse error') as string, line: 3 } },
+      expect(await problemsOf([{ kind: 'mermaid', text }])).toEqual([
+        { drawing: 0, problem: 'unexpected "["', line: 3 },
       ]);
     },
     FIRST_MS,
   );
 
   it.each([
-    ['empty', 'mermaid', '', 'It is empty.'],
-    ['too long', 'mermaid', `flowchart TB\n${' A --> B\n'.repeat(6_000)}`, 'longer than'],
-    ['words only', 'picture', 'just words', 'nothing in it'],
-  ])(
-    'stays code when it is %s',
-    async (_name, kind, text, why) => {
-      const { results } = await reply({ text: block(kind, text) });
+    ['nothing', 'mermaid', '', 'the picture is empty'],
+    ['a diagram without parts', 'mermaid', 'flowchart TB', 'the picture is empty'],
+    ['words without markup', 'picture', 'just words', 'the picture is empty'],
+    ['SVG without shapes', 'picture', '<svg viewBox="0 0 9 9"></svg>', 'the picture is empty'],
+    ['HTML without content', 'picture', '<div></div>', 'the picture is empty'],
+    [
+      'too much',
+      'mermaid',
+      `flowchart TB\n${' A --> B\n'.repeat(6_000)}`,
+      'it is longer than 50000 characters',
+    ],
+  ] as const)(
+    'stays code when it holds %s',
+    async (_name, kind, text, problem) => {
+      await reply({ text: block(kind, text) });
+      await expect
+        .poll(() => document.querySelector('.picture .icode-code'), { timeout: FIRST_MS })
+        .not.toBeNull();
 
-      await expect.poll(() => results, { timeout: FIRST_MS }).toHaveLength(1);
-      expect(results[0]).toMatchObject({
-        notDrawn: { why: expect.stringContaining(why) as string },
-      });
+      expect(await problemsOf([{ kind, text }])).toEqual([{ drawing: 0, problem }]);
       expect(frames()).toHaveLength(0);
     },
     FIRST_MS,
@@ -276,7 +283,7 @@ describe('a picture in a reply that is being written', () => {
     'has a quiet place until its text is whole, and stays when the reply ends',
     async () => {
       const start = `Look:\n\n${block('mermaid', STEPS).slice(0, -12)}`;
-      const { results, change } = await reply({ text: start, streaming: true });
+      const { change } = await reply({ text: start, streaming: true });
       await expect.element(page.getByText('Drawing')).toBeVisible();
       const place = document.querySelector('.picture');
 
@@ -292,7 +299,27 @@ describe('a picture in a reply that is being written', () => {
       await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd more.`, streaming: false });
       expect(page.getByText('Drawing').query()).toBeNull();
       expect(frames()).toHaveLength(1);
-      expect(results.every((result) => 'drawn' in result)).toBe(true);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'keeps its place when it fails, for a corrected one, and is code when the reply ends without',
+    async () => {
+      const wrong = block('mermaid', 'flowchart TB\n A --> [B');
+      const { change } = await reply({ text: wrong, live: true });
+      await problemsOf([{ kind: 'mermaid', text: 'flowchart TB\n A --> [B' }]);
+      const code = (): Element | null => document.querySelector('.picture .icode-code');
+      await expect.element(page.getByText('Drawing')).toBeVisible();
+      expect(code()).toBeNull();
+
+      await change({ text: wrong, live: false });
+      await expect.poll(code).not.toBeNull();
+      await change({ text: wrong, live: true });
+      expect(code()).toBeNull();
+
+      await change({ text: block('mermaid', STEPS), live: true });
+      expect((await pictureShown()).body.textContent).toContain('Start');
     },
     FIRST_MS,
   );
@@ -349,7 +376,7 @@ describe('the size of a picture', () => {
     'never makes text smaller than 12 pixels: what is wider moves sideways',
     async () => {
       const wide = `<svg viewBox="0 0 900 100"><text x="10" y="50" font-size="14">Small</text></svg>`;
-      const { results } = await reply({ text: block('picture', wide), width: 280 });
+      await reply({ text: block('picture', wide), width: 280 });
       await pictureShown();
 
       const frame = frames()[0];
@@ -357,7 +384,6 @@ describe('the size of a picture', () => {
       expect(shownAs * 14).toBeGreaterThanOrEqual(11.9);
       expect(frame?.parentElement?.scrollWidth).toBeGreaterThan(280);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
-      expect(results).toHaveLength(1);
     },
     FIRST_MS,
   );
@@ -367,7 +393,7 @@ describe('a picture when the theme changes', () => {
   it(
     'is drawn again in the new colours, and the old one stays until then',
     async () => {
-      const { results } = await reply({ text: block('mermaid', STEPS) });
+      await reply({ text: block('mermaid', STEPS) });
       const dark = await pictureShown();
       expect(dark.querySelector('style')?.textContent).toContain('background:rgb(23, 24, 28)');
 
@@ -375,7 +401,6 @@ describe('a picture when the theme changes', () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       expect(frames()).toHaveLength(1);
 
-      await expect.poll(() => results.length).toBe(2);
       await expect
         .poll(() => frames()[0]?.srcdoc)
         .toContain('color-scheme:light;background:rgb(255, 255, 255)');
@@ -388,7 +413,7 @@ describe('a theme that changes while a picture is drawn', () => {
   it(
     'has the picture in the new colours in the end',
     async () => {
-      const { results } = await reply({
+      await reply({
         text: block('mermaid', 'flowchart TB\n A[Early] --> B[Late]'),
       });
       document.body.className = 'vscode-light';
@@ -396,7 +421,6 @@ describe('a theme that changes while a picture is drawn', () => {
       await expect
         .poll(() => frames()[0]?.srcdoc, { timeout: FIRST_MS })
         .toContain('color-scheme:light');
-      expect(results.every((result) => 'drawn' in result)).toBe(true);
     },
     FIRST_MS,
   );

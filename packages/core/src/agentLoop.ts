@@ -1,13 +1,12 @@
-import type { Drawing, DrawingKind, DrawingProblem } from '@icode/protocol';
-import { randomUUID } from 'node:crypto';
 import {
   type CodeBlock,
-  type NotDrawn,
   codeBlocks,
-  correctNote,
-  notDrawnNote,
-  withoutBlocks,
-} from './drawings.js';
+  type Drawing,
+  type DrawingKind,
+  type DrawingProblem,
+} from '@icode/protocol';
+import { randomUUID } from 'node:crypto';
+import { type NotDrawn, correctNote, notDrawnNote, withoutBlocks } from './drawings.js';
 import {
   type ChatMessage,
   type Effort,

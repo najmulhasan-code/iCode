@@ -269,10 +269,13 @@ function shapes({ look }: Order, { text, small }: Sizes, colours: readonly Colou
     string,
     string,
   ];
-  const curves = colours
+  const parts = colours
     .map((one, at) => {
-      const own = `fill: ${asHex(one)}; stroke: ${asHex(one)};`;
-      return `  .radarCurve-${String(at)}, .radarLegendBox-${String(at)} { ${own} }`;
+      const strong = asHex(one);
+      // The branches of a mind map have the soft fill of its boxes, which in
+      // high contrast is the ground itself.
+      const branch = look.high ? `\n  .section-edge-${String(at - 1)} { stroke: ${strong}; }` : '';
+      return `  .radarCurve-${String(at)}, .radarLegendBox-${String(at)} { fill: ${strong}; stroke: ${strong}; }${branch}`;
     })
     .join('\n');
   return `
@@ -290,7 +293,7 @@ function shapes({ look }: Order, { text, small }: Sizes, colours: readonly Colou
   .treemapSectionValue { font-size: ${String(small)}px !important; }
   .treemapLeaf[fill='transparent'] { fill: ${box}; stroke: ${edge}; }
   .links .link { mix-blend-mode: normal !important; stroke-opacity: 0.35; }
-${curves}`;
+${parts}`;
 }
 
 /** The types of the library leave out one kind that has settings too. */

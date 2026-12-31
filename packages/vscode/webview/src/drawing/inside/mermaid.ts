@@ -4,7 +4,7 @@ import { baseStyles } from '../frame';
 import { clean } from './clean';
 import { turned } from './direction';
 import { type OwnLook, mermaidConfig, themeGround } from './mermaidLook';
-import { finishSvg } from './size';
+import { EMPTY, finishSvg } from './size';
 import { show } from './styles';
 
 /** Whether the text sets this in its own configuration, at the top or in a directive. */
@@ -67,7 +67,7 @@ async function drawOnce(order: Order, text: string, fit: Fit = {}): Promise<Draw
   show(clean(svg));
   const drawing = document.body.querySelector('svg');
   if (drawing === null) {
-    throw new Error('Nothing was drawn.');
+    throw new Error(EMPTY);
   }
   tidySchedule(drawing);
   return finishSvg(drawing, order, true, themeGround(theme) ?? order.look.ground);

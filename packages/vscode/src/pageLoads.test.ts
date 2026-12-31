@@ -25,6 +25,7 @@ function setup(options: { confirmTimeout?: number; tab?: { chat: number } } = {}
     controller,
     (message) => posted.push(message),
     (load) => rendered.push(load),
+    () => true,
     options.tab,
   );
   loads.load();
@@ -142,6 +143,7 @@ describe('PageLoads', () => {
       controller,
       (message) => posted.push(message),
       (load) => rendered.push(load),
+      () => true,
       { chat: 999 },
     );
     loads.load();
