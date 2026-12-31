@@ -1052,6 +1052,8 @@ export type PanelMessage =
    * `open`, the person asked for the list outside the page, and it is shown.
    */
   | { readonly type: 'keys'; readonly keys: KeysNote; readonly open?: true }
+  /** The saved keys are not known yet, or could not be read. With `open`, the person asked for them. */
+  | { readonly type: 'keysUnknown'; readonly failed?: true; readonly open?: true }
   | {
       readonly type: 'end';
       readonly id: number;

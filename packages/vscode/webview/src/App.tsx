@@ -346,10 +346,13 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
 function Sheet({
   opener,
   onClose,
+  waits = false,
   children,
 }: {
   opener: RefObject<HTMLElement | null>;
   onClose: () => void;
+  /** What it shows is still asked for. */
+  waits?: boolean;
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
@@ -394,7 +397,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className="sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]"
+      className={`${waits ? 'waits' : ''} sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -825,7 +828,16 @@ function TextLine({
  * this window. The page is told a name and a host of each, and never any
  * part of a key.
  */
-function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNode {
+function KeyList({
+  keys,
+  says,
+  store,
+}: {
+  keys: KeysNote;
+  /** Why the keys are not listed, when they are not. */
+  says?: string | undefined;
+  store: ChatStore;
+}): ReactNode {
   // The key that is being named, and the earlier key an address is being typed for.
   const [naming, setNaming] = useState<string | null>(null);
   // When a name was saved or left, the cursor goes back to the line of that key.
@@ -845,7 +857,13 @@ function KeyList({ keys, store }: { keys: KeysNote; store: ChatStore }): ReactNo
   const local = keys.local ?? [];
   return (
     <div className="flex flex-col p-1">
-      {keys.items.length === 0 &&
+      {says !== undefined && (
+        <p role="status" className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
+          {says}
+        </p>
+      )}
+      {says === undefined &&
+        keys.items.length === 0 &&
         keys.old.length === 0 &&
         found.every((line) => line.problem !== undefined) &&
         local.every((line) => line.needsKey === true) && (
@@ -1169,6 +1187,9 @@ function LevelLine({
   );
 }
 
+/** Tells a model of the list apart: by its id and the key it is of. */
+const markOf = (line: ModelLine): string => `${line.key ?? ''} ${line.id}`;
+
 /**
  * The models of the provider with a line to search them. A name that is
  * typed and is not the id of a listed model can be used as it is: a server
@@ -1237,6 +1258,13 @@ function ModelList({
   // The models usually chosen stay on top, then the older ones, then the rest.
   const rank = (line: ModelLine): number =>
     line.shelf === undefined ? 0 : line.shelf === 'older' ? 1 : 2;
+  // The model in use is on top when the list opens. It keeps that place while
+  // the list is open: another pick must not move the rows under the pointer.
+  const [first, setFirst] = useState<string | null>(null);
+  const inUse = items.find((item) => item.inUse === true);
+  if (first === null && inUse !== undefined) {
+    setFirst(markOf(inUse));
+  }
   const places = new Map(groups.map((group, place) => [group.id, place]));
   const groupOf = (line: ModelLine): number => places.get(line.key ?? '') ?? -1;
   const found = matchingModels(items, query)
@@ -1245,13 +1273,14 @@ function ModelList({
     .sort(
       (one, other) =>
         groupOf(one.line) - groupOf(other.line) ||
+        Number(markOf(other.line) === first) - Number(markOf(one.line) === first) ||
         rank(one.line) - rank(other.line) ||
         one.place - other.place,
     )
     .map(({ line }) => line);
   // A model is told apart by its id and the key it is of.
   const rows: readonly { id: string; mark: string; line?: ModelLine }[] = [
-    ...found.map((line) => ({ id: line.id, mark: `${line.key ?? ''} ${line.id}`, line })),
+    ...found.map((line) => ({ id: line.id, mark: markOf(line), line })),
     // Only when nothing listed matches, and what is typed can be an id.
     ...(typed !== '' &&
     found.every((line) => line === unlisted && line.id !== typed) &&
@@ -1397,7 +1426,8 @@ function ModelList({
         id="model-rows"
         role="listbox"
         aria-label="Models"
-        className="min-h-0 overflow-y-auto pb-1"
+        // The place its words for screen readers are held in, so they do not stretch the sheet.
+        className="relative min-h-0 overflow-y-auto pb-1"
       >
         {rows.map((row, index) => (
           <Fragment key={row.mark}>
@@ -1504,6 +1534,8 @@ function ModelList({
   );
 }
 
+const NO_KEYS: KeysNote = { items: [], old: [] };
+
 function Composer({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const input = useRef<HTMLTextAreaElement>(null);
   const working = state.pending !== null;
@@ -1584,7 +1616,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           />
         </Sheet>
       )}
-      {state.keysOpen && state.keys !== null && (
+      {state.keysOpen && (
         <Sheet
           opener={noOpener}
           onClose={() => {
@@ -1593,7 +1625,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
         >
           {state.keyForm ? (
             <KeyForm
-              taken={state.keys.items.map((item) => item.place)}
+              taken={(state.keys ?? NO_KEYS).items.map((item) => item.place)}
               onSave={(key, place, address, name) => {
                 store.saveKey(key, place, address, name);
               }}
@@ -1602,13 +1634,24 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               }}
             />
           ) : (
-            <KeyList keys={state.keys} store={store} />
+            <KeyList
+              keys={state.keys ?? NO_KEYS}
+              says={
+                state.keys !== null
+                  ? undefined
+                  : state.keysFailed
+                    ? 'Your saved keys could not be read.'
+                    : 'Reading your saved keys'
+              }
+              store={store}
+            />
           )}
         </Sheet>
       )}
       {state.models !== null && (
         <Sheet
           opener={modelButton}
+          waits={state.models.state === 'loading'}
           onClose={() => {
             firstChoice.current = false;
             store.closeModels();
@@ -1727,16 +1770,24 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
           )}
           {/* Keyed by the chat, so open details never carry over to another chat. */}
           <ContextMeter key={state.chatKey ?? -1} context={state.context} />
-          {working && (
-            // The two buttons are separate elements. Otherwise the Stop button
-            // that has the focus would become the Send button and keep it,
-            // and the next key press would send what is typed.
+          {/*
+            One button: Stop while a reply is written, and Send as soon as
+            there is something to send. Escape stops the reply either way.
+            The two are separate elements. Otherwise the Stop button that has
+            the focus would become the Send button and keep it, and the next
+            key press would send what is typed.
+          */}
+          {working && !canSend ? (
             <button
               key="stop"
               type="button"
               aria-label="Stop"
-              title="Stop"
-              onClick={() => {
+              title="Stop (Esc)"
+              onClick={(event) => {
+                // The second click of a double click on Send, which was here a moment ago.
+                if (event.detail > 1) {
+                  return;
+                }
                 store.stop();
                 // The button goes away, so the cursor returns to the text.
                 input.current?.focus();
@@ -1745,34 +1796,34 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
             >
               <Icon name="primitive-square" />
             </button>
-          )}
-          {/* Beside Stop while a reply is written: a message can always be sent. */}
-          <button
-            key="send"
-            type="submit"
-            aria-label="Send"
-            title="Send"
-            disabled={!canSend}
-            className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
-          >
-            {/* The ">" of the iCode mark turned to point up, in the same weight. */}
-            <svg
-              className="send-chevron"
-              width="14"
-              height="14"
-              viewBox="128 128 256 256"
-              aria-hidden="true"
+          ) : (
+            <button
+              key="send"
+              type="submit"
+              aria-label="Send"
+              title="Send"
+              disabled={!canSend}
+              className="send-button flex h-[26px] shrink-0 w-[26px] items-center justify-center rounded-[7px]"
             >
-              <polyline
-                points="176,296 256,216 336,296"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="48"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
+              {/* The ">" of the iCode mark turned to point up, in the same weight. */}
+              <svg
+                className="send-chevron"
+                width="14"
+                height="14"
+                viewBox="128 128 256 256"
+                aria-hidden="true"
+              >
+                <polyline
+                  points="176,296 256,216 336,296"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="48"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
     </form>

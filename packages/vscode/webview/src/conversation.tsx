@@ -309,9 +309,9 @@ const FOLDED_MS = 650;
 
 /**
  * One message of the person, the work it began, and what came of it. Once
- * the next one begins it folds: the message and the last words of the reply
- * stay as they were written, and the work between them is a stripe that opens
- * it again.
+ * the next one begins it folds: what the person wrote and the last words of
+ * the reply stay as they were written, and the work between them is a stripe
+ * that opens it again.
  */
 const TaskView = memo(
   function TaskView({
@@ -355,6 +355,17 @@ const TaskView = memo(
         clearTimeout(timer);
       };
     }, [shut]);
+    // Messages sent into the work move when it opens or folds, and the last
+    // words would move with them. The page moves along, so they stay in place.
+    const words = useRef<HTMLDivElement>(null);
+    const stood = useRef<number>(undefined);
+    useLayoutEffect(() => {
+      const scroller = words.current?.closest('[role="log"]');
+      if (words.current && scroller && stood.current !== undefined) {
+        scroller.scrollTop += words.current.getBoundingClientRect().top - stood.current;
+      }
+      stood.current = undefined;
+    }, [open]);
     const work = useId();
     const facts = told.map((one) => JSON.parse(one) as BackgroundFacts);
     const rows = rowsOfTask(entries, facts);
@@ -371,6 +382,7 @@ const TaskView = memo(
     const failed = past && entries.some((entry) => entry.kind === 'error');
     const toggle = (): void => {
       actions.hold();
+      stood.current = words.current?.getBoundingClientRect().top;
       setOpen(!open);
     };
     const draw = ({ entry: at, row, key, line }: Row): ReactNode => {
@@ -413,8 +425,16 @@ const TaskView = memo(
       <div className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
         {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
+        {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
+        {shut &&
+          rows.map(({ key, row }) =>
+            row?.kind === 'answered' && row.joined === true ? (
+              <Bubble key={key} text={row.text} look="past" />
+            ) : null,
+          )}
         {past && (
           <div
+            ref={words}
             className={`kept ${has ? 'opens' : ''}`}
             onClick={(event) => {
               const on = event.target as Element;

@@ -635,11 +635,48 @@ describe('a finished task', () => {
     await expect.poll(() => document.querySelector('.task .box')).toBeNull();
   });
 
+  it('keeps in sight what the person sent into its work, each once, in order', async () => {
+    const { store, ask } = await open();
+    const sent = (key: number, text: string, more: object = {}) => ({
+      kind: 'sent',
+      key,
+      text,
+      ...more,
+    });
+    show(store, [
+      { kind: 'user', text: 'first' },
+      reply('It works now.', [
+        ...work,
+        sent(2, 'an empty list gives 0'),
+        sent(3, 'and the README', { state: 'taken' }),
+        sent(4, 'round it down'),
+      ]),
+    ]);
+    await ask('second');
+    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => document.querySelector('.task .work .box')).toBeNull();
+    expect(textsOf('.task.past .bubble-words')).toEqual([
+      'first',
+      'an empty list gives 0',
+      'round it down',
+    ]);
+    await expect.element(page.getByText('an empty list gives 0')).toBeVisible();
+
+    // Opened, each stands only where it was read.
+    await stripe().click();
+    await expect.element(page.getByText('I look first.')).toBeVisible();
+    expect(page.getByText('an empty list gives 0').elements()).toHaveLength(1);
+  });
+
   it('opens on a click on its reply and with the keyboard, and what the person reads stays in place', async () => {
     const { store } = await open();
     const many = Array.from({ length: 12 }, (_, at) => [
       { kind: 'user', text: `message ${String(at)}` },
-      reply(`Answer ${String(at)}.`, work),
+      // One was sent into the work, so it moves to its place there when it opens.
+      reply(`Answer ${String(at)}.`, [
+        ...work,
+        { kind: 'sent', key: 2, text: `more ${String(at)}` },
+      ]),
     ]).flat();
     show(store, many);
     const answer = page.getByText('Answer 5.', { exact: true });
@@ -659,6 +696,17 @@ describe('a finished task', () => {
     await userEvent.keyboard('{Enter}');
     await expect.element(shut).toHaveAttribute('aria-expanded', 'false');
     expect(Math.abs(top() - before)).toBeLessThan(2);
+
+    // The same where the messages above it are out of sight.
+    answer.element().scrollIntoView({ block: 'start' });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const higher = top();
+    for (const now of ['true', 'false']) {
+      (answer.element() as HTMLElement).click();
+      await expect.element(shut).toHaveAttribute('aria-expanded', now);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(Math.abs(top() - higher)).toBeLessThan(2);
+    }
   });
 
   it('still says why it was cut short or failed, quietly, and never as the model', async () => {
@@ -874,7 +922,6 @@ describe('the Stop button', () => {
   it('pressed with a held Enter stops once, sends nothing, and gives the cursor to the text box while the reply is still ending', async () => {
     const { ask, box, store, sends, cancels } = await open();
     const id = await ask('hello');
-    await box.fill('a follow-up, not ready yet');
     const stop = page.getByRole('button', { name: 'Stop' });
     await focus(stop);
     await userEvent.keyboard('{Enter>8/}');
@@ -888,7 +935,6 @@ describe('the Stop button', () => {
     store.receive({ type: 'end', id, stopReason: 'cancelled' });
     await expect.poll(status).toBe('Stopped');
     await expect.element(box).toHaveFocus();
-    await expect.element(box).toHaveValue('a follow-up, not ready yet');
   });
 
   it('pressed with a held Enter sends nothing when the reply ends while the key is down', async () => {
@@ -901,7 +947,6 @@ describe('the Stop button', () => {
       }
     });
     running = await ask('hello');
-    await box.fill('a follow-up, not ready yet');
     await focus(page.getByRole('button', { name: 'Stop' }));
     await userEvent.keyboard('{Enter>8/}');
 
@@ -909,7 +954,35 @@ describe('the Stop button', () => {
     expect(cancels()).toHaveLength(1);
     expect(sends()).toHaveLength(1);
     await expect.element(box).toHaveFocus();
-    await expect.element(box).toHaveValue('a follow-up, not ready yet');
+  });
+
+  it('is one button with Send: Stop while nothing is typed, and Send once something is', async () => {
+    const { box, store, cancels, sends } = await open();
+    const stop = page.getByRole('button', { name: 'Stop' });
+    const send = page.getByRole('button', { name: 'Send' });
+    await expect.element(stop).not.toBeInTheDocument();
+    await box.fill('hello');
+    // The second click of a double click lands on Stop, and stops nothing.
+    await send.dblClick();
+    await expect.element(stop).toBeVisible();
+    await expect.element(send).not.toBeInTheDocument();
+    expect(sends()).toHaveLength(1);
+    expect(cancels()).toEqual([]);
+
+    await box.fill('and the tax');
+    await expect.element(send).toBeVisible();
+    await expect.element(stop).not.toBeInTheDocument();
+    // Escape stops the reply all the same, and what is typed stays.
+    await userEvent.keyboard('{Escape}');
+    expect(cancels()).toHaveLength(1);
+    await expect.element(box).toHaveValue('and the tax');
+    await box.fill(' ');
+    await expect.element(stop).toBeVisible();
+
+    const { id } = sends()[0] as unknown as { id: number };
+    store.receive({ type: 'end', id, stopReason: 'cancelled' });
+    await expect.element(stop).not.toBeInTheDocument();
+    await expect.element(send).toBeDisabled();
   });
 
   it('pressed with the pointer stops once and gives the cursor to the text box', async () => {
@@ -957,7 +1030,7 @@ describe('a message sent while a reply is written', () => {
   const asked = (posted: readonly PageMessage[]) =>
     posted.filter((one) => one.type === 'takeBack').map((one) => ({ ...one }));
 
-  it('goes with one Enter, or with Send beside Stop, and shows at once that it is not read yet', async () => {
+  it('goes with one Enter, or with Send, and shows at once that it is not read yet', async () => {
     const { box, sends, tell } = await working();
     await box.fill('not for students');
     await userEvent.keyboard('{Enter}');
@@ -1257,6 +1330,24 @@ describe('deleting a saved chat from the list', () => {
   });
 });
 
+describe('the key button above the panel', () => {
+  it('always opens something: that the keys are read, that they could not be, or the keys', async () => {
+    const { store } = await open();
+    store.receive({ type: 'keysUnknown', open: true });
+    await expect.element(page.getByText('Reading your saved keys')).toBeVisible();
+    store.receive({ type: 'keysUnknown', failed: true });
+    await expect.element(page.getByText('Your saved keys could not be read.')).toBeVisible();
+    // A key can be added all the same.
+    await expect.element(page.getByRole('button', { name: 'Add a key' })).toBeVisible();
+    store.receive({
+      type: 'keys',
+      keys: { items: [{ id: 'a', label: 'Work', place: 'api.anthropic.com' }], old: [] },
+    });
+    await expect.element(page.getByText('Work')).toBeVisible();
+    await expect.element(page.getByText(/could not be read/)).not.toBeInTheDocument();
+  });
+});
+
 describe('a chat tab', () => {
   it('shows its own buttons for a new chat, the chat list and the keys, which the side view does not', async () => {
     const { store, posted } = await open();
@@ -1395,7 +1486,11 @@ describe('the controls in the message box', () => {
       throw new Error('the model has no name and level');
     }
     const cut = (part: Element) => part.scrollWidth > part.clientWidth;
-    const send = () => page.getByRole('button', { name: 'Send' }).element().getBoundingClientRect();
+    const send = () =>
+      page
+        .getByRole('button', { name: /^(Send|Stop)$/ })
+        .element()
+        .getBoundingClientRect();
     // Every control of the row stays within the box, on both sides, and Send keeps its size.
     const inside = () => {
       const box = document.querySelector('.composer')?.getBoundingClientRect();
@@ -1430,17 +1525,13 @@ describe('the controls in the message box', () => {
     await expect.poll(() => cut(name)).toBe(false);
     expect(inside()).toBe(true);
 
-    // Stop stands beside Send while a reply is written. Then nothing runs over
-    // the button of the model either, and some of its name can be read.
+    // The same while a reply is written, with Stop in the place of Send.
     await userEvent.fill(page.getByRole('textbox', { name: 'Message' }), 'second');
     await userEvent.keyboard('{Enter}');
     await expect.element(page.getByRole('button', { name: 'Stop' })).toBeVisible();
     for (const width of ['170px', '200px', '280px']) {
       frame.style.width = width;
       await expect.poll(inside).toBe(true);
-      await expect
-        .poll(() => name.getBoundingClientRect().width > 10 || width === '280px')
-        .toBe(true);
       expect(level.getBoundingClientRect().right).toBeLessThanOrEqual(
         model().element().getBoundingClientRect().right,
       );
@@ -1561,6 +1652,73 @@ describe('the model, chosen above the message box', () => {
     return opened;
   }
 
+  it('opens once: a list that is known is the first thing seen, and one still asked for has its room', async () => {
+    const { store } = await withKey();
+    const sheet = () => document.querySelector<HTMLElement>('.sheet');
+    const seen = () => getComputedStyle(sheet() ?? document.body).opacity;
+    await model().click();
+    // Nothing yet, but what is typed is already taken.
+    expect(seen()).toBe('0');
+    await expect.element(search()).toHaveFocus();
+    store.receive(READY);
+    await expect.element(row(/Model B/)).toBeVisible();
+    expect(seen()).toBe('1');
+
+    await userEvent.keyboard('{Escape}');
+    await model().click();
+    await expect.poll(seen).toBe('1');
+    const items = Array.from({ length: 40 }, (_, at) => ({ id: `model-${String(at)}` }));
+    const before = sheet()?.offsetHeight ?? 0;
+    expect(before).toBeGreaterThan(200);
+    store.receive({ type: 'models', models: { state: 'ready', items } });
+    await expect.element(row(/model-1$/)).toBeInTheDocument();
+    expect(sheet()?.offsetHeight).toBe(before);
+  });
+
+  it('has the model in use on top, and keeps the order while it is open', async () => {
+    const { store } = await withKey();
+    const inUse = (id: string) => ({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: ['model-c', 'model-b', 'model-a'].map((one) => ({
+          id: one,
+          ...(one === id ? { inUse: true } : {}),
+        })),
+      },
+    });
+    await model().click();
+    store.receive(inUse('model-a'));
+    await expect.element(row(/model-a.*in use/)).toBeVisible();
+    const ids = () =>
+      [...document.querySelectorAll('#model-rows [role=option]')].map(
+        (one) => /model-[abc]/.exec(one.textContent)?.[0],
+      );
+    expect(ids()).toEqual(['model-a', 'model-c', 'model-b']);
+    // Another one is picked while the list stays: no row moves under the pointer.
+    store.receive(inUse('model-b'));
+    await expect.element(row(/model-b.*in use/)).toBeVisible();
+    expect(ids()).toEqual(['model-a', 'model-c', 'model-b']);
+  });
+
+  it('scrolls a long list in one place, and not the sheet around it as well', async () => {
+    const { store } = await withKey();
+    await model().click();
+    const items = Array.from({ length: 40 }, (_, at) => ({
+      id: `model-${String(at)}`,
+      levels: ['low', 'high'],
+      ...(at === 1 ? { inUse: true } : {}),
+    }));
+    store.receive({ type: 'models', models: { state: 'ready', items } });
+    await expect.element(row(/model-1 .*in use/)).toBeInTheDocument();
+
+    const taller = (selector: string): boolean => {
+      const one = document.querySelector(selector);
+      return one !== null && one.scrollHeight > one.clientHeight;
+    };
+    expect([taller('#model-rows'), taller('.sheet')]).toEqual([true, false]);
+  });
+
   it('opens where the model is named, says that it asks, and highlights the model in use', async () => {
     const { store, posted } = await withKey();
 
@@ -1599,8 +1757,9 @@ describe('the model, chosen above the message box', () => {
     await more.click();
     await expect.element(row(/Model Old.*retires 2027-01-14/)).toBeVisible();
     await expect.element(row(/model-pictures.*not for chat/)).toBeVisible();
-    // The models usually chosen stay on top, then the older ones, then the rest.
-    await expect.element(row(/Model C/)).toHaveAttribute('id', 'model-row-0');
+    // The one in use, the others usually chosen, then the older ones, then the rest.
+    await expect.element(row(/Model B/)).toHaveAttribute('id', 'model-row-0');
+    await expect.element(row(/Model C/)).toHaveAttribute('id', 'model-row-1');
     await expect.element(row(/Model Old/)).toHaveAttribute('id', 'model-row-2');
     await expect.element(row(/model-pictures/)).toHaveAttribute('id', 'model-row-3');
     await expect.element(search()).toHaveFocus();
@@ -1618,14 +1777,14 @@ describe('the model, chosen above the message box', () => {
     store.receive(READY);
     await expect.element(row(/Model B/)).toBeVisible();
     await userEvent.keyboard('{ArrowDown}');
-    await expect.element(row(/model-a/)).toHaveAttribute('aria-selected', 'true');
+    await expect.element(row(/Model C/)).toHaveAttribute('aria-selected', 'true');
 
     store.receive({
       type: 'models',
       models: { state: 'ready', items: [{ id: 'model-new' }, ...READY.models.items] },
     });
     await expect.element(row(/model-new/)).toBeVisible();
-    await expect.element(row(/model-a/)).toHaveAttribute('aria-selected', 'true');
+    await expect.element(row(/Model C/)).toHaveAttribute('aria-selected', 'true');
 
     store.receive({
       type: 'models',
@@ -1689,7 +1848,7 @@ describe('the model, chosen above the message box', () => {
 
     await userEvent.keyboard('{ArrowDown}{Enter}');
 
-    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-a' });
+    expect(posted.at(-1)).toEqual({ type: 'pickModel', id: 'model-c' });
     expect(sends()).toEqual([]);
     await expect.element(page.getByRole('listbox', { name: 'Models' })).not.toBeInTheDocument();
     await expect.element(model()).toHaveFocus();
@@ -2705,7 +2864,7 @@ describe('a question about a command', () => {
     expect(whole.element().scrollHeight).toBeLessThanOrEqual(whole.element().clientHeight);
   });
 
-  it('is answered with the Send button as well, which stands beside Stop while it waits', async () => {
+  it('is answered with the Send button as well, which takes the place of Stop once something is typed', async () => {
     const { ask, store, posted, box } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
