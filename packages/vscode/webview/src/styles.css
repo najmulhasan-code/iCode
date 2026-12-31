@@ -22,6 +22,23 @@
   --font-mono: var(--vscode-editor-font-family);
 }
 
+/*
+ * Three sizes. What is read is the largest: the talk, and the message box. The
+ * panel around it has the size of the code in the editor
+ * (editor.fontSize), and what stands beside something else is a little
+ * smaller. They grow with that setting, and never get smaller than they are
+ * at its usual value: light text on a dark ground is the first to become hard
+ * to read when it is small. The zoom of the window makes all of it larger.
+ */
+:root {
+  --size-panel: clamp(14px, var(--vscode-editor-font-size, 14px), 28px);
+  --size-talk: calc(var(--size-panel) * 15 / 14);
+  --size-small: calc(var(--size-panel) * 0.92);
+  /* The height of a line, in whole pixels, so that no gap shows between marked lines of code. */
+  --row-talk: round(calc(var(--size-talk) * 1.55), 1px);
+  --row-small: round(calc(var(--size-small) * 1.55), 1px);
+}
+
 html,
 body,
 #root {
@@ -43,7 +60,7 @@ body {
   /* The same ground as the conversation, so no edge shows around the message box. */
   background: var(--talk-ground);
   font-family: var(--vscode-font-family);
-  font-size: var(--vscode-font-size);
+  font-size: var(--size-panel);
   line-height: 1.55;
 }
 
@@ -63,7 +80,7 @@ body {
   color: inherit;
   background: var(--talk-box);
   font-family: var(--vscode-editor-font-family);
-  font-size: 13px;
+  font-size: 0.92em;
 }
 
 /* A heading is bold text of the same size: a reply reads as talk, not as a page. */
@@ -95,7 +112,7 @@ body {
 }
 
 .icode-markdown :is(ol, ul) {
-  padding-left: 24px;
+  padding-left: 1.6em;
   list-style: talk-number outside;
 }
 
@@ -108,15 +125,24 @@ body {
 }
 
 .icode-markdown li::marker {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 /* A code block looks like the code of a file in a box. */
 .icode-markdown pre,
 .icode-markdown pre code {
   font-family: var(--vscode-editor-font-family);
-  font-size: 11.5px;
-  line-height: 18px;
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+}
+
+/* The colours of code are chosen for the ground of an editor. These lines hold them to the ground here. */
+.icode-markdown pre [style*='--sdm-c'] {
+  color: oklch(from var(--sdm-c) min(l, 0.42) c h);
+}
+
+.vscode-dark .icode-markdown pre [style*='--sdm-c'] {
+  color: oklch(from var(--shiki-dark, var(--sdm-c)) max(l, 0.74) c h);
 }
 
 .icode-markdown [data-streamdown='code-block'] {
@@ -167,8 +193,8 @@ body {
 .icode-markdown [data-streamdown='table-header-cell'],
 .icode-markdown [data-streamdown='table-cell'] {
   padding: 5px 10px;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--size-small);
+  line-height: var(--row-small);
   /* Cells break between words only, never inside one; a table too wide for
      the panel scrolls sideways instead. */
   overflow-wrap: normal;
@@ -176,7 +202,7 @@ body {
 }
 
 .icode-markdown [data-streamdown='table-header-cell'] {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
   font-weight: 400;
 }
 
@@ -248,7 +274,7 @@ body {
 
 .composer-choice:hover,
 .composer-choice[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+  background: color-mix(in srgb, var(--vscode-foreground) 13%, transparent);
 }
 
 /* High contrast themes mark a control with a border, not a fill. */
@@ -284,6 +310,11 @@ body {
   .composer-choice:has(.choice-word) {
     padding: 1px 5px;
   }
+
+  /* A little smaller, so that more of the name of the model is there. */
+  .composer-choice {
+    font-size: 0.86em;
+  }
 }
 
 /* In the narrowest side bar the meter keeps only its disc and the controls draw closer. */
@@ -317,7 +348,7 @@ body {
  * leave no room to fade a text that can still be read.
  */
 .soft-word {
-  font-size: 0.9em;
+  font-size: 0.92em;
 }
 
 /*
@@ -376,7 +407,7 @@ body {
 
   .level {
     padding: 1px 4px;
-    font-size: 0.9em;
+    font-size: 0.92em;
   }
 }
 
@@ -449,7 +480,7 @@ body {
   border-radius: 5px;
   color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
   background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
-  font-size: 12px;
+  font-size: var(--size-small);
   line-height: 1.45;
   white-space: normal;
   box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
@@ -470,6 +501,13 @@ body {
 
 .composer:focus-within {
   border-color: var(--vscode-focusBorder);
+}
+
+/* A message is written in the size it will be read in. */
+.composer textarea {
+  font-size: var(--size-talk);
+  /* As high as its text or its hint, also when their size or the width changes. */
+  field-sizing: content;
 }
 
 .send-button {
@@ -543,7 +581,6 @@ body {
 
 .history-item[aria-selected='true'] .history-description {
   color: inherit;
-  opacity: 0.85;
 }
 
 /* ------------------------------------------------- the conversation */
@@ -552,16 +589,14 @@ body {
  * The colours of the conversation, in one place, for dark themes and for
  * light ones. The line down the left has a colour for each kind of work, so
  * these are fixed, and a part of the line means the same in every theme.
+ * There is one colour for what is read and one grey for the rest, and every
+ * colour of a word has a contrast of at least 7 to 1 on each ground it is on.
  */
 :root {
   --talk-ground: #17181c;
   --talk-ink: #eceef2;
-  --talk-ink-2: #c9cdd6;
-  --talk-ink-3: #a5abb7;
-  /* Code without a tint, and the message of a folded task. */
-  --talk-soft: #dfe2e8;
-  /* What a command writes. */
-  --talk-output: #b9bec9;
+  /* All that stands beside the talk: names, counts, notes, what a command writes. */
+  --talk-quiet: #b9bec9;
   --talk-hover: #ffffff;
   --talk-box: #20232a;
   --talk-box-hover: #2a2e37;
@@ -583,6 +618,8 @@ body {
   --word-file: #9dc4fa;
   --word-memory: #cbb8f5;
   --word-value: #ffcf5a;
+  --word-command: #7ee0a1;
+  --word-bad: #ffa49c;
   --added-ground: #173324;
   --added-ink: #b4f0c7;
   --removed-ground: #3a1f20;
@@ -593,10 +630,7 @@ body {
 .vscode-high-contrast-light {
   --talk-ground: #ffffff;
   --talk-ink: #1d1f24;
-  --talk-ink-2: #3b404a;
-  --talk-ink-3: #5f6673;
-  --talk-soft: #2c3038;
-  --talk-output: #4d5461;
+  --talk-quiet: #434a56;
   --talk-hover: #000000;
   --talk-box: #eff1f4;
   --talk-box-hover: #e2e6ec;
@@ -613,14 +647,16 @@ body {
   --line-tool: #555c69;
   --line-bad: #b3261e;
   --line-memory: #7a52cc;
-  --word-look: #a34116;
-  --word-file: #1d5bb5;
-  --word-memory: #6a43b8;
-  --word-value: #8a5f00;
+  --word-look: #8a360f;
+  --word-file: #184b96;
+  --word-memory: #5b38a3;
+  --word-value: #6b4a00;
+  --word-command: #0a5329;
+  --word-bad: #941c15;
   --added-ground: #d9f3e2;
-  --added-ink: #0e6336;
+  --added-ink: #0a5229;
   --removed-ground: #fbe0de;
-  --removed-ink: #a32a22;
+  --removed-ink: #8a1e17;
 }
 
 /* A theme of high contrast keeps its own ground, and has a border around every box. */
@@ -643,8 +679,8 @@ body {
   container-type: inline-size;
   color: var(--talk-ink);
   background: var(--talk-ground);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--size-talk);
+  line-height: var(--row-talk);
   /* The narrow bar of the editor, with room kept for it so that nothing moves when it comes. */
   scrollbar-color: auto;
   scrollbar-gutter: stable;
@@ -696,15 +732,16 @@ body {
 
 /* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
 .task.past {
-  padding-bottom: 26px;
+  /* The word that copies the reply stands in this room, and in that under a line. */
+  padding-bottom: calc(var(--row-small) + 6px);
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }
 
 .day {
   padding: 0 0 12px 26px;
-  color: var(--talk-ink-3);
-  font-size: 12px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
 }
 
 .line-row {
@@ -735,7 +772,7 @@ body {
 .line-body {
   flex: 1;
   min-width: 0;
-  padding-bottom: 18px;
+  padding-bottom: var(--row-small);
 }
 
 .rises .line-body,
@@ -824,7 +861,7 @@ body {
   flex: 0 0 12px;
   flex-direction: column;
   align-items: center;
-  min-height: 23px;
+  min-height: var(--row-talk);
 }
 
 .stripe > span {
@@ -857,7 +894,8 @@ body {
 }
 
 .past .work {
-  padding-top: 14px;
+  /* The word that copies the reply reaches into it, over the empty top of the first line. */
+  padding-top: calc(var(--row-small) - 6px);
 }
 
 /* ------------------------------------------------------------- the words */
@@ -872,7 +910,7 @@ body {
 }
 
 .bubble {
-  max-width: min(320px, 100%);
+  max-width: min(21.5em, 100%);
   padding: 9px 15px;
   border-radius: 18px 18px 4px;
   color: var(--talk-ground);
@@ -883,11 +921,11 @@ body {
 .past > .bubble {
   padding: 7px 13px;
   border-radius: 16px 16px 4px;
-  color: var(--talk-soft);
+  color: var(--talk-ink);
   background: var(--talk-past);
-  font-size: 13px;
+  font-size: var(--size-panel);
   font-weight: 400;
-  line-height: 20px;
+  line-height: 1.5;
 }
 
 .bubble-words {
@@ -908,8 +946,6 @@ body {
 }
 
 .words {
-  font-size: 15px;
-  line-height: 23px;
   overflow-wrap: anywhere;
 }
 
@@ -931,9 +967,9 @@ body {
 }
 
 .notice {
-  color: var(--talk-ink-3);
-  font-size: 13px;
-  line-height: 20px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
 }
 
 .reply-rows {
@@ -944,12 +980,12 @@ body {
   position: absolute;
   right: 0;
   bottom: 0;
-  height: 18px;
-  line-height: 18px;
+  height: var(--row-small);
+  line-height: var(--row-small);
 }
 
 .kept > .copy-reply {
-  bottom: -20px;
+  bottom: calc(-1 * var(--row-small));
 }
 
 .copy-button::after {
@@ -958,8 +994,8 @@ body {
 
 .conversation .copy-button {
   padding: 0 4px;
-  color: var(--talk-ink-3);
-  font-size: 12px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
   opacity: 0;
 }
 
@@ -986,9 +1022,9 @@ body {
 .waits-word,
 .waits-foot,
 .bubble-note {
-  color: var(--talk-ink-3);
-  font-size: 12px;
-  line-height: 18px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
   text-align: right;
 }
 
@@ -1006,7 +1042,7 @@ body {
   flex-wrap: wrap-reverse;
   gap: 0 10px;
   justify-content: flex-end;
-  min-height: 21px;
+  min-height: calc(var(--row-small) + 3px);
 }
 
 .waits > .bubble {
@@ -1022,7 +1058,7 @@ body {
 }
 
 .waits-press .bubble:hover {
-  border-color: var(--talk-ink-3);
+  border-color: var(--talk-quiet);
 }
 
 .waits-words {
@@ -1057,9 +1093,9 @@ body {
 /* Why one more was not sent. It is still in the message box. */
 .waits-not {
   padding: 10px 6px 0 26px;
-  color: var(--talk-ink-2);
-  font-size: 12px;
-  line-height: 18px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
   text-align: right;
   text-wrap: balance;
 }
@@ -1102,7 +1138,7 @@ body {
 
 .status-words {
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--size-small);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -1112,24 +1148,21 @@ body {
   color: var(--talk-ink);
 }
 
-.status-talk {
-  color: var(--talk-output);
+.status-talk,
+.status-tool {
+  color: var(--talk-quiet);
 }
 
 .status-look {
-  color: var(--line-look);
+  color: var(--word-look);
 }
 
 .status-file {
-  color: var(--line-file);
+  color: var(--word-file);
 }
 
 .status-memory {
-  color: var(--line-memory);
-}
-
-.status-tool {
-  color: var(--line-tool);
+  color: var(--word-memory);
 }
 
 .clock {
@@ -1142,8 +1175,8 @@ body {
   padding: 9px 14px 11px;
   border-radius: 10px;
   background: var(--talk-box);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--size-small);
+  line-height: var(--row-small);
 }
 
 /* A look that is over: one line, with the names it was about. */
@@ -1181,19 +1214,18 @@ body {
 
 .box-count {
   flex-shrink: 0;
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .box-row,
 .box > .more,
 .box .roll .more {
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
 }
 
 .box-row.out {
   overflow: hidden;
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 12px;
   text-overflow: ellipsis;
   white-space: pre;
 }
@@ -1211,22 +1243,19 @@ body {
   font-weight: 400;
 }
 
-.verb.tool {
-  color: var(--line-tool);
-}
-
+.verb.tool,
 .verb.quiet {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .verb.bad,
 .why.bad,
 .in-out .bad {
-  color: var(--line-bad);
+  color: var(--word-bad);
 }
 
 .why {
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
   overflow-wrap: anywhere;
 }
 
@@ -1267,7 +1296,6 @@ body {
 
 .box.file > .box-head {
   padding: 9px 14px;
-  line-height: 18px;
 }
 
 .box.file > .why {
@@ -1280,11 +1308,11 @@ body {
 
 .code {
   padding: 9px 0;
-  color: var(--talk-soft);
+  color: var(--talk-ink);
   background: var(--talk-code);
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 11.5px;
-  line-height: 18px;
+  font-size: var(--size-small);
+  line-height: var(--row-small);
   unicode-bidi: isolate;
 }
 
@@ -1308,7 +1336,7 @@ body {
 }
 
 .code-line {
-  min-height: 18px;
+  min-height: var(--row-small);
   padding: 0 14px;
   tab-size: 2;
   white-space: pre;
@@ -1334,8 +1362,8 @@ body {
 
 .caret {
   display: inline-block;
-  width: 7px;
-  height: 14px;
+  width: 0.55em;
+  height: 1.1em;
   background: var(--line-file);
   vertical-align: -2px;
 }
@@ -1372,7 +1400,7 @@ body {
   justify-content: space-between;
   width: 100%;
   padding: 4px 14px;
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
   text-align: left;
 }
 
@@ -1396,11 +1424,11 @@ button.changed-row:hover {
 
 .changed-why {
   padding: 4px 14px;
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .conversation .changed-why .more {
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -1416,8 +1444,6 @@ button.changed-row:hover {
   padding: 12px 14px;
   background: var(--talk-terminal);
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 12px;
-  line-height: 19px;
   overflow-wrap: anywhere;
 }
 
@@ -1430,14 +1456,14 @@ button.changed-row:hover {
 }
 
 .command-head > .more {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
   flex-shrink: 0;
   align-self: flex-start;
   font-weight: 400;
 }
 
 .prompt {
-  color: var(--line-command);
+  color: var(--word-command);
 }
 
 .command {
@@ -1452,7 +1478,7 @@ button.changed-row:hover {
 /* Where a line goes on in the next, it is set in: a new line of the command is not. */
 .command-line {
   display: block;
-  min-height: 19px;
+  min-height: var(--row-small);
   white-space: pre-wrap;
 }
 
@@ -1462,33 +1488,32 @@ button.changed-row:hover {
 }
 
 .output {
-  color: var(--talk-output);
+  color: var(--talk-quiet);
   white-space: pre-wrap;
 }
 
 .output > .more {
   display: block;
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .stand {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .stand.bad {
-  color: var(--line-bad);
+  color: var(--word-bad);
 }
 
 .in-out {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: 2.7em minmax(0, 1fr);
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .in-out > dt {
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
 }
 
 .in-out > dd {
@@ -1505,7 +1530,6 @@ button.changed-row:hover {
   padding: 0 2px;
   border: 1px solid currentcolor;
   border-radius: 3px;
-  font-size: 0.85em;
 }
 
 /* Whoever asks for less motion gets none: things are where they end up. */
@@ -1553,7 +1577,27 @@ button.changed-row:hover {
 /* The sheet above the message box, and a line of it. */
 
 .sheet {
+  /*
+   * It lies in the room above the form around the message box, so a full height
+   * is that room. It takes up to 60% of the panel, or more for a larger text,
+   * which would else show one line of a list at a time.
+   */
+  --sheet-most: min(
+    calc(100% - 8px),
+    calc(var(--size-panel) * 360 / 14),
+    max(60vh, calc((var(--size-panel) - 14px) * 50))
+  );
+
+  position: fixed;
+  position-anchor: --message-form;
+  position-area: top;
+  justify-self: stretch;
+  max-height: var(--sheet-most);
   box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
+}
+
+:has(> .sheet) {
+  anchor-name: --message-form;
 }
 
 /*
@@ -1562,7 +1606,7 @@ button.changed-row:hover {
  * so that it opens once and does not grow, also while other keys are asked.
  */
 .sheet.roomy {
-  height: min(60vh, 360px);
+  height: var(--sheet-most);
 }
 
 .sheet.waits {
