@@ -123,7 +123,7 @@ throw new Error('open: ' + open.join());`;
     expect(document.querySelector('.scene-to-come')).toBeNull();
   });
 
-  it('rests for those who want no movement, until the space bar is pressed', async () => {
+  it('rests for those who want no movement, until it is clicked', async () => {
     document.body.className = 'vscode-reduce-motion';
     const code = `${BALL}
 let steps = 0;
@@ -132,8 +132,7 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     const frame = await drawn();
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(words()).toBeUndefined();
-    frame.focus();
-    await userEvent.keyboard(' ');
+    await userEvent.click(frame);
     await expect.poll(words, WAIT).toContain('it moves');
   });
 
@@ -173,10 +172,22 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     expect([clientX - left, clientY - top].map(Math.round)).toEqual([40, 30]);
   });
 
+  it('that never comes to an end is ended, and the others go on', async () => {
+    const stuck = `${BALL}\nsetTimeout(() => { for (;;); }, 300);`;
+    await render(
+      <>
+        {scene(BALL)}
+        {scene(stuck)}
+      </>,
+    );
+    await expect.poll(words, { timeout: 40_000 }).toContain('took too long');
+    await expect.poll(() => frames().length, WAIT).toBe(1);
+  }, 60_000);
+
   it('gives the focus back with Escape', async () => {
     await render(scene(BALL));
     const frame = await drawn();
-    frame.focus();
+    await userEvent.click(frame);
     expect(document.activeElement).toBe(frame);
     await userEvent.keyboard('{Escape}');
     await expect.poll(() => document.activeElement?.className, WAIT).toBe('scene-place');
