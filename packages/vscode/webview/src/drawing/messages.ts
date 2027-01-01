@@ -41,6 +41,11 @@ export interface Order {
   readonly look: Look;
 }
 
+/** The size of words that read well in a side panel, in pixels. */
+export const GOOD_TEXT = 12;
+/** The size of the smallest words that can still be read, in pixels. */
+export const LEAST_TEXT = 8;
+
 /** A picture that is drawn: it needs no script and no style written into its markup. */
 export interface Drawn {
   readonly markup: string;
@@ -48,8 +53,8 @@ export interface Drawn {
   /** Its size at the scale of 1, in pixels. */
   readonly width: number;
   readonly height: number;
-  /** How far it can shrink with its smallest text still readable. Above 1, it has to grow. */
-  readonly leastScale: number;
+  /** The scale at which its smallest words read well. Above 1, it has to grow for that. */
+  readonly goodScale: number;
   readonly ground: string;
   /** What the picture calls itself, for those who do not see it. */
   readonly name?: string;
@@ -110,13 +115,13 @@ function readDrawn(value: unknown): Drawn | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { markup, css, width, height, leastScale, ground, name } = value as Record<string, unknown>;
+  const { markup, css, width, height, goodScale, ground, name } = value as Record<string, unknown>;
   const called = plainLine(name, LONGEST_NAME);
   return typeof markup === 'string' &&
     typeof css === 'string' &&
     isSize(width, LARGEST_SIDE) &&
     isSize(height, LARGEST_SIDE) &&
-    isSize(leastScale, 10) &&
+    isSize(goodScale, 10) &&
     typeof ground === 'string' &&
     COLOUR.test(ground)
     ? {
@@ -124,7 +129,7 @@ function readDrawn(value: unknown): Drawn | undefined {
         css,
         width,
         height,
-        leastScale,
+        goodScale,
         ground,
         ...(called === undefined ? {} : { name: called }),
       }

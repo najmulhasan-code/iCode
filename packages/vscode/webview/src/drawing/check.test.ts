@@ -4,7 +4,7 @@ import type { Result } from './messages';
 
 // What came of each picture is given here in the place of a frame that draws.
 const results: Record<string, Result> = {
-  fine: { drawn: { markup: '', css: '', width: 9, height: 9, leastScale: 1, ground: 'red' } },
+  fine: { drawn: { markup: '', css: '', width: 9, height: 9, goodScale: 1, ground: 'red' } },
   wrong: { notDrawn: { why: 'unexpected "("', line: 2 } },
   empty: { notDrawn: { why: 'the picture is empty' } },
   here: { notDrawn: { why: 'no pictures in this window', textIsFine: true } },

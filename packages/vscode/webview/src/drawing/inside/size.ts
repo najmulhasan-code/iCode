@@ -1,11 +1,9 @@
-import { type Drawn, LARGEST_SIDE, type Order } from '../messages';
+import { type Drawn, GOOD_TEXT, LARGEST_SIDE, LEAST_TEXT, type Order } from '../messages';
 import { readColour, asText } from './colour';
 import { freeLabels } from './labels';
 import { makeReadable, textsOf } from './readable';
 import { takeStyles } from './styles';
 
-/** The smallest text that reads well in a side panel, in pixels. */
-export const LEAST_TEXT = 12;
 /** Room around a picture for the lines at its edge, and more on a ground of its own. */
 const EDGE = 4;
 const OWN_EDGE = 12;
@@ -26,6 +24,12 @@ function smallestText(root: Element): number {
     return size * (matrix === null ? 1 : Math.hypot(matrix.b, matrix.d));
   });
   return Math.min(...sizes.filter((size) => size > 0));
+}
+
+/** The scale at which the smallest text, as it is shown now, reads well. */
+function goodScaleOf(root: Element): number {
+  const growth = GOOD_TEXT / smallestText(root);
+  return Math.min(Math.max(growth, 1 / MOST_GROWTH), MOST_GROWTH);
 }
 
 interface Box {
@@ -179,7 +183,7 @@ export function finishSvg(
   if (laidOut) {
     freeLabels(svg, read);
   }
-  const growth = LEAST_TEXT / smallestText(svg);
+  const goodScale = goodScaleOf(svg);
   const shown = svg.getBoundingClientRect();
   const width = Math.min(Math.ceil(shown.width), LARGEST_SIDE);
   const height = Math.min(Math.ceil(shown.height), LARGEST_SIDE);
@@ -195,7 +199,7 @@ export function finishSvg(
       css,
       width,
       height,
-      leastScale: Math.min(Math.max(growth, 1 / MOST_GROWTH), MOST_GROWTH),
+      goodScale,
       ground: asText(readColour(ground)),
     },
     spills: read.filter(({ spills }) => spills).length,
@@ -212,9 +216,9 @@ export function finishPage(order: Order): Drawn {
   for (const text of textsOf(body)) {
     if (
       !(text instanceof SVGElement) &&
-      Number.parseFloat(getComputedStyle(text).fontSize) < LEAST_TEXT
+      Number.parseFloat(getComputedStyle(text).fontSize) < GOOD_TEXT
     ) {
-      text.style.setProperty('font-size', `${String(LEAST_TEXT)}px`, 'important');
+      text.style.setProperty('font-size', `${String(GOOD_TEXT)}px`, 'important');
     }
   }
   for (const svg of body.querySelectorAll('svg')) {
@@ -230,13 +234,14 @@ export function finishPage(order: Order): Drawn {
   if (height <= 0) {
     throw new Error(EMPTY);
   }
+  const goodScale = goodScaleOf(body);
   const css = takeStyles();
   return {
     markup: body.innerHTML,
     css,
     width,
     height,
-    leastScale: 1,
+    goodScale,
     ground: asText(readColour(order.look.ground)),
   };
 }
