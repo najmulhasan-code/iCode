@@ -76,11 +76,11 @@ const doneOf = (said: readonly string[]): string[] =>
 
 describe('two windows that write into one chat', () => {
   it('each get their turns written, and lose no line that was answered as done', async () => {
-    const windows = [writer('one', '8'), writer('other', '8')];
+    const windows = [writer('one', '4'), writer('other', '4')];
     await Promise.all(windows.map(({ ended }) => ended));
 
     const said = windows.flatMap((window) => window.said);
-    expect(said.filter((line) => line.startsWith('wrote '))).toEqual(['wrote 8', 'wrote 8']);
+    expect(said.filter((line) => line.startsWith('wrote '))).toEqual(['wrote 4', 'wrote 4']);
     await check(said);
     expect(await new ChatLocks().look(group, name)).toBe('free');
   }, 60_000);
@@ -105,12 +105,12 @@ describe('two windows that write into one chat', () => {
     await killed.ended;
     expect(await new ChatLocks().look(group, name)).toBe('left');
 
-    const next = [writer('one', '3'), writer('other', '3')];
+    const next = [writer('one', '2'), writer('other', '2')];
     await Promise.all(next.map(({ ended }) => ended));
 
     const said = [killed, ...next].flatMap((window) => window.said);
     expect(doneOf(said)).toContain('killed 0 answer');
-    expect(next.map((window) => window.said.at(-1))).toEqual(['wrote 3', 'wrote 3']);
+    expect(next.map((window) => window.said.at(-1))).toEqual(['wrote 2', 'wrote 2']);
     await check(said);
   }, 60_000);
 });

@@ -369,6 +369,38 @@ describe('adding to a chat', () => {
     expect((await read.append([end(0)])).outcome).toBe('done');
   });
 
+  it('passes over a part of several lines that came second, when the next are written', async () => {
+    const chat = await begun();
+    const other = await reopened(chat);
+    hooks.opened = (_path, handle) => {
+      hooks.opened = undefined;
+      const write = handle.write.bind(handle) as (...given: unknown[]) => Promise<unknown>;
+      handle.write = (async (bytes: Uint8Array) => {
+        done(await other.append([end(0)]));
+        // All but the end of the third line.
+        return write(bytes, 0, bytes.length - 30, null);
+      }) as unknown as Handle['write'];
+    };
+    expect(await chat.append([step(0), end(0), start(1)])).toEqual({ outcome: 'conflict' });
+
+    done(await (await reopened(chat)).append([start(1)]));
+    const read = await reopened(chat);
+    expect(read.damage).toBeUndefined();
+    expect(kinds(read)).toBe('header turn-start turn-end turn-start');
+    done(await read.append([end(1)]));
+  });
+
+  it('tells only one of two windows that the same words were saved', async () => {
+    const chat = await begun();
+    done(await chat.append([end(0)]));
+    const [one, other] = [await reopened(chat), await reopened(chat)];
+    during('write', async () => {
+      done(await other.append([start(1, 'go on')]));
+    });
+
+    expect(await one.append([start(1, 'go on')])).toEqual({ outcome: 'conflict' });
+  });
+
   it('is done when another window wrote after it, and the next write finds that', async () => {
     const chat = await begun();
     during('datasync', async () => {
@@ -458,20 +490,21 @@ describe('a write that fails', () => {
     expect((await readFile(fileOf(chat), 'utf8')).startsWith(before)).toBe(true);
   });
 
-  it('is not answered as done when it arrived all the same, and the chat goes on after it', async () => {
+  it('is the last write when its lines could not be forced to the disk', async () => {
     const chat = await begun();
     failing(undefined, 'sync');
 
     expect(await chat.append([step(0)])).toEqual({ outcome: 'failed' });
-    expect(kinds(chat)).toBe('header turn-start step');
-    done(await chat.append([end(0)]));
-    expect((await reopened(chat)).records).toEqual(chat.records);
+    const left = await readFile(fileOf(chat));
+    expect(await chat.append([end(0)])).toEqual({ outcome: 'failed' });
+    expect(await readFile(fileOf(chat))).toEqual(left);
   });
 
   it('keeps the first of several lines when only that one arrived', async () => {
     const chat = await begun();
     const [first] = [step(0)];
-    const size = encodeLine({ seq: 2, t: first[0], body: first[1] }, '').bytes.length;
+    const body = { ...first[1], by: '0'.repeat(8) };
+    const size = encodeLine({ seq: 2, t: first[0], body }, '').bytes.length;
     failing(size + 10, 'short');
 
     expect(await chat.append([first, NOTE])).toEqual({ outcome: 'full' });
@@ -705,11 +738,26 @@ describe('the size of a chat', () => {
 
   it('is looked at before a chat is read', async () => {
     const chat = await begun();
-    await truncate(fileOf(chat), 5000);
+    await truncate(fileOf(chat), 9000);
 
     expect(await ChatFile.open(group, chat.name, { maxChatBytes: 4000 })).toEqual({
       outcome: 'too-large',
     });
+  });
+
+  it('can be more than one window may write, when two wrote at the same moment', async () => {
+    const sizes = { maxChatBytes: 8000, endBytes: 1000 };
+    const chat = await begun(sizes);
+    const other = done(await ChatFile.open(group, chat.name, sizes));
+    during('write', async () => {
+      done(await other.append([step(0, 'x'.repeat(5000))]));
+    });
+    expect(await chat.append([step(0, 'y'.repeat(5000))])).toEqual({ outcome: 'conflict' });
+    expect((await stat(fileOf(chat))).size).toBeGreaterThan(sizes.maxChatBytes);
+
+    const read = done(await ChatFile.open(group, chat.name, sizes));
+    expect(read.records).toEqual(other.records);
+    expect(await read.append([end(0)])).toEqual({ outcome: 'too-large' });
   });
 
   it('has no line that is longer than a line may be', async () => {

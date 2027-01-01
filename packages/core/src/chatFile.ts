@@ -1,4 +1,4 @@
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { constants } from 'node:fs';
 import { type FileHandle, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import {
@@ -35,6 +35,10 @@ import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
 // when lines follow it: these are numbered further than the next one, so one
 // is missing. The chat is for reading only then.
 //
+// The first line of every write holds a code of its writer. So two windows
+// that write the same words in the same moment write different lines, and only
+// one of them is told that its line was saved.
+//
 // Lines that belong together go to the disk in one write, and are forced to
 // it before the write is answered. When only some of them arrived, those are
 // a chat as well: each may be the last line.
@@ -47,7 +51,7 @@ export const NO_FOLDER = 'no-folder';
 export const CHAT_FILE_END = '.jsonl';
 
 export const CHAT_FILE_LIMITS = {
-  /** A chat larger than this is not read. */
+  /** No write makes the file of a chat larger than this. */
   maxChatBytes: 64 * 1024 * 1024,
   /**
    * Room kept at the end of a chat for ending its turn and saying that
@@ -317,8 +321,9 @@ async function readFrom(handle: FileHandle, from: number, size: number): Promise
 }
 
 /**
- * What follows the last line of a chat and is no line of it: one of which a
- * part never arrived, or one that arrived and is damaged.
+ * What follows the last line of a chat and is no line of it. An unfinished
+ * line is one of which a part never arrived, or a saved one whose end is
+ * damaged: the two look the same. A damaged line arrived whole.
  */
 export type ChatTail = 'unfinished' | 'damaged';
 
@@ -361,8 +366,8 @@ function findLines(
   let { state } = before;
   let tail: ChatTail | undefined;
   let why: string | undefined;
-  /** The check value of the line directly before, when that came second. */
-  let second: string | undefined;
+  /** The check value and the number of the line directly before, when that came second. */
+  let second: { readonly sum: string; readonly number: number } | undefined;
   const found = (damage?: string, newer = false): Found => ({
     records,
     sums: sums.slice(before.sums.length),
@@ -403,15 +408,18 @@ function findLines(
     const number = numberIn(line) ?? 0;
     // It came second when it fits an earlier line, or the one directly before
     // that came second too: they were written together.
-    const came = [number < state.next ? sums[number - 1] : undefined, second]
+    const came = [number < state.next ? sums[number - 1] : undefined, second?.sum]
       .filter((sum) => sum !== undefined)
       .map((sum) => decodeLine(line, sum))
       .find((other) => typeof other !== 'string');
-    second = came?.sum;
     if (came !== undefined) {
+      second = { sum: came.sum, number };
       continue;
     }
-    if (number > state.next) {
+    // The last that arrived of such a write can be a part of a line.
+    const ofSecond = second?.number === number - 1 && tailOf(line) === 'unfinished';
+    second = undefined;
+    if (number > state.next && !ofSecond) {
       return found(why ?? 'a line is missing');
     }
     why ??= typeof after === 'string' ? after : undefined;
@@ -431,11 +439,13 @@ async function writeAtOnce(handle: FileHandle, bytes: Uint8Array): Promise<void>
 /**
  * Works out what a chat is with some lines more, and the bytes to write for
  * them. Lines the chat may not have next, or that would make it unreadable,
- * are refused here, before anything is written.
+ * are refused here, before anything is written. The first line gets the code
+ * of the writer, when there is one.
  */
 function withLines(
   before: Omit<Content, 'reading'>,
   given: readonly JournalLine[],
+  by?: string,
 ): { readonly content: Content; readonly added: Uint8Array } | 'invalid' | 'too-large' {
   const records = [...before.records];
   const sums = [...before.sums];
@@ -450,7 +460,10 @@ function withLines(
     const record: JournalRecord = {
       seq: state.next,
       t,
-      body: kept.value as Readonly<Record<string, unknown>>,
+      body: Object.freeze({
+        ...(kept.value as Readonly<Record<string, unknown>>),
+        ...(by === undefined || lines.length > 0 ? {} : { by }),
+      }),
     };
     const after = advance(state, record);
     if (typeof after === 'string') {
@@ -512,6 +525,8 @@ export class ChatFile {
   #tail: ChatTail | undefined;
   readonly #path: string;
   readonly #sizes: Required<ChatFileSizes>;
+  /** Tells the lines of this writer from the same words of another. */
+  readonly #code = randomBytes(4).toString('hex');
   #content: Content;
   /** Set when nothing more is written from here: what every later write is answered. */
   #over: ChatFileRefusal | undefined;
@@ -550,8 +565,8 @@ export class ChatFile {
 
   /**
    * What follows the last line and is passed over. An unfinished line was
-   * never answered as saved, and may be one another window is writing now. A
-   * damaged one may have been saved. The chat goes on either way.
+   * hardly ever answered as saved, and may be one that another window is
+   * writing now. A damaged one probably was. The chat goes on either way.
    */
   get tail(): ChatTail | undefined {
     return this.#tail;
@@ -646,7 +661,9 @@ export class ChatFile {
       const handle = await openChat(group, pathOf(group, name), TO_READ);
       try {
         const { size } = await handle.stat();
-        if (size > sizes.maxChatBytes) {
+        // Two windows can each have looked at the size before the other wrote.
+        // What both then left is more than one may write, and is still read.
+        if (size > 2 * sizes.maxChatBytes) {
           return { outcome: 'too-large' };
         }
         bytes = await readFrom(handle, 0, size);
@@ -678,7 +695,8 @@ export class ChatFile {
   /**
    * Adds lines that belong together, in one write. They are on the disk, and
    * the next lines of the chat for every reader, when this is done. When the
-   * disk failed some of the first may have arrived: `records` tells.
+   * disk is full some of the first may have arrived: `records` tells. When it
+   * failed in another way, nothing more is written from here.
    */
   append(lines: readonly JournalLine[]): Promise<ChatFileOutcome<ChatFile>> {
     const run = this.#last.then(() => this.#append(lines));
@@ -693,7 +711,7 @@ export class ChatFile {
     if (this.damage !== undefined) {
       return { outcome: 'damaged' };
     }
-    const next = withLines(this.#content, lines);
+    const next = withLines(this.#content, lines, this.#code);
     if (typeof next === 'string') {
       return { outcome: next };
     }
@@ -718,14 +736,21 @@ export class ChatFile {
         return { outcome: 'too-large' };
       }
       begun = true;
-      let why: ChatFileRefusal | undefined;
+      let full = false;
       try {
         await writeAtOnce(handle, added);
-        await handle.datasync();
       } catch (error) {
-        why = refusalOf(error) === 'full' ? 'full' : 'failed';
+        full = refusalOf(error) === 'full';
+        if (!full) {
+          throw error;
+        }
       }
-      return this.#settle(await this.#since(handle), next.content, lines, why);
+      if (!full) {
+        // When this fails the writer ends. Asked again, a system can say that
+        // all is on the disk although these lines never got there.
+        await handle.datasync();
+      }
+      return this.#settle(await this.#since(handle), next.content, lines, full);
     } catch (error) {
       return begun ? this.#end('failed') : { outcome: refusalOf(error) };
     } finally {
@@ -749,26 +774,26 @@ export class ChatFile {
 
   /**
    * Answers a write by what is in the file after it. Lines that arrived are
-   * lines of the chat, also when the system said that the write failed.
+   * lines of the chat, also when the disk was full before the last of them.
    */
   #settle(
     found: Found | undefined,
     whole: Content,
     lines: readonly JournalLine[],
-    why: ChatFileRefusal | undefined,
+    full: boolean,
   ): ChatFileOutcome<ChatFile> {
     const first = this.#content.sums.length;
     const sums = found?.sums ?? [];
     const own = lines.findIndex((_line, at) => sums[at] !== whole.sums[first + at]);
     const arrived = own === -1 ? lines.length : own;
-    if (found === undefined || (arrived < lines.length && (sums.length > arrived || !why))) {
+    if (found === undefined || (arrived < lines.length && (sums.length > arrived || !full))) {
       return this.#end('conflict');
     }
     if (arrived > 0) {
       const part =
         arrived === lines.length
           ? { content: whole }
-          : withLines(this.#content, lines.slice(0, arrived));
+          : withLines(this.#content, lines.slice(0, arrived), this.#code);
       if (typeof part === 'string') {
         return this.#end('failed');
       }
@@ -776,7 +801,7 @@ export class ChatFile {
       this.#content = { ...part.content, bytes: found.ends[arrived - 1] ?? part.content.bytes };
       this.#tail = undefined;
     }
-    return why === undefined ? { outcome: 'done', value: this } : { outcome: why };
+    return full ? { outcome: 'full' } : { outcome: 'done', value: this };
   }
 
   /** Nothing is written from here again. */

@@ -47,6 +47,9 @@ export type TakeOutcome =
   | { readonly outcome: 'failed' };
 
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
+/** Whether a file is there and may not be read, for now or for good. */
+const isShut = (error: unknown): boolean =>
+  ['EACCES', 'EPERM', 'EBUSY'].includes(String(codeOf(error)));
 
 /** What the file holds, or nothing when it is not there. */
 function textIn(path: string): string | undefined {
@@ -98,18 +101,21 @@ export class ChatLock {
   readonly #path: string;
   readonly #code = randomBytes(16).toString('hex');
   readonly #timer: NodeJS.Timeout;
+  readonly #released: Set<string>;
   #count = 0;
 
   /**
-   * Made by `ChatLocks`.
+   * Made by `ChatLocks`, where no other lock is.
    *
+   * @param released Gets the code of this lock once it is let go.
    * @throws Error when it cannot be written.
    */
-  constructor(path: string, isFree: boolean) {
+  constructor(path: string, released: Set<string>) {
     this.#path = path;
+    this.#released = released;
     // Of windows that find a chat free, only one can make the file.
     try {
-      this.#write(isFree ? 'wx' : 'w');
+      this.#write('wx');
     } catch (error) {
       if (codeOf(error) !== 'EEXIST') {
         // On a full disk an empty file stays, which would look like a window.
@@ -141,9 +147,12 @@ export class ChatLock {
   /** Lets go of the chat. When another window has it now, that keeps it. */
   letGo(): void {
     clearInterval(this.#timer);
+    this.#released.add(this.#code);
     try {
       if (this.mine()) {
-        rmSync(this.#path, { force: true });
+        // On Windows another program can hold the file for a moment. It is
+        // tried again only together with `recursive`.
+        rmSync(this.#path, { force: true, recursive: true, maxRetries: 3, retryDelay: 20 });
       }
     } catch {
       // It then counts as left once this window is gone, or after some looks.
@@ -162,7 +171,7 @@ export class ChatLock {
     }
   }
 
-  #write(flag: 'w' | 'wx' | 'r+'): void {
+  #write(flag: 'wx' | 'r+'): void {
     const text = `${this.#code} ${String(this.#count)} ${String(process.pid)} ${thisPlace()}\n`;
     writeFileSync(this.#path, text, { flag, mode: 0o600 });
   }
@@ -172,6 +181,8 @@ export class ChatLock {
 export class ChatLocks {
   /** What was last seen of chats that are held, in how many looks, and when the last of them was. */
   readonly #seen = new Map<string, { text: string; looks: number; at: number }>();
+  /** The codes of the locks this window let go. One of them can stay when its file could not be removed. */
+  readonly #released = new Set<string>();
 
   /**
    * What a chat is now. To find out that a window hangs, it is asked again
@@ -185,12 +196,21 @@ export class ChatLocks {
     }
     await checkFolders(group);
     const path = this.#pathOf(group, name);
-    const text = textIn(path);
+    let text: string | undefined;
+    try {
+      text = textIn(path);
+    } catch (error) {
+      if (isShut(error)) {
+        // Nothing tells whether its window still counts up.
+        return 'held';
+      }
+      throw error;
+    }
     if (text === undefined) {
       this.#seen.delete(path);
       return 'free';
     }
-    if (isGone(text)) {
+    if (isGone(text) || this.#released.has(text.split(' ')[0] ?? '')) {
       return 'left';
     }
     const now = performance.now();
@@ -224,7 +244,11 @@ export class ChatLocks {
       if (use === 'held' && !evenHeld) {
         return { outcome: 'held' };
       }
-      return { outcome: 'done', value: new ChatLock(this.#pathOf(group, name), use === 'free') };
+      const path = this.#pathOf(group, name);
+      if (use !== 'free') {
+        rmSync(path, { force: true });
+      }
+      return { outcome: 'done', value: new ChatLock(path, this.#released) };
     } catch (error) {
       return { outcome: codeOf(error) === 'EEXIST' ? 'held' : 'failed' };
     }

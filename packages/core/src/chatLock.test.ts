@@ -22,12 +22,28 @@ import { CHAT_LOCK, type ChatLock, ChatLocks } from './chatLock.js';
 const hooks = vi.hoisted(() => ({
   /** The code of the error every write of a lock ends with, once its file was made. */
   fails: undefined as string | undefined,
+  /** What cannot be done with a lock, as while another program holds it. */
+  shut: undefined as 'read' | 'remove' | undefined,
 }));
+const shut = (): Error => Object.assign(new Error('held'), { code: 'EBUSY' });
 
 vi.mock('node:fs', async (original) => {
   const real = await original<typeof import('node:fs')>();
   return {
     ...real,
+    readFileSync: (path: string, how: 'utf8') => {
+      if (hooks.shut === 'read' && path.endsWith('.lock')) {
+        throw shut();
+      }
+      return real.readFileSync(path, how);
+    },
+    rmSync: (path: string, how: { force: boolean }) => {
+      if (hooks.shut === 'remove') {
+        throw shut();
+      }
+      hooks.shut = undefined;
+      real.rmSync(path, how);
+    },
     writeFileSync: (path: string, text: string, how: { flag: string }) => {
       real.writeFileSync(path, hooks.fails === undefined ? text : '', how);
       if (hooks.fails !== undefined) {
@@ -174,6 +190,28 @@ describe('a chat', () => {
     vi.advanceTimersByTime(CHAT_LOCK.beatMs);
     before.letGo();
     expect(lock.mine()).toBe(true);
+  });
+
+  it('is held when its lock may not be read, and is taken when the person says so', async () => {
+    await take(new ChatLocks());
+    const window = new ChatLocks();
+    hooks.shut = 'read';
+    // It is not known whether that window counts up: no number of looks says that it is gone.
+    expect(new Set(await looks(window, 10, CHAT_LOCK.beatMs))).toEqual(new Set(['held']));
+    expect(await window.take(group, CHAT)).toEqual({ outcome: 'held' });
+
+    expect((await take(window, true)).mine()).toBe(true);
+  });
+
+  it('is free for the window that let it go, when the file could not be removed', async () => {
+    const window = new ChatLocks();
+    const lock = await take(window);
+    hooks.shut = 'remove';
+    lock.letGo();
+    hooks.shut = undefined;
+
+    expect(await readdir(folder())).toHaveLength(1);
+    expect((await take(window)).mine()).toBe(true);
   });
 
   it.each(['ENOSPC', 'EPERM'])(
