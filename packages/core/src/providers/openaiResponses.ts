@@ -21,16 +21,15 @@ import {
   partText,
 } from './model.js';
 import { redact } from './modelErrors.js';
+import { KIND_BY_ERROR_CODE, toModelError } from './openaiErrors.js';
 import {
-  KIND_BY_ERROR_CODE,
   MAX_ID_LENGTH,
   MAX_NAME_LENGTH,
   TOOL_FAILURE_MARK,
   type WrittenCall,
-  toModelError,
   toolCallIds,
   writtenRequest,
-} from './openai.js';
+} from './openaiToolCalls.js';
 import { InputWatch } from './toolInputProgress.js';
 import { MAX_TOOL_INPUT_BYTES, MAX_TOOL_REQUESTS, unpairedTools } from '../tools/tools.js';
 
