@@ -3608,6 +3608,58 @@ describe('a question about a change', () => {
     },
   };
 
+  it('is the last thing in sight when more files wait, and stays so while the person answers', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Write them');
+    const log = page.getByRole('log').element();
+    const text = Array.from({ length: 12 }, (_, at) => `line ${String(at)}`).join('\n');
+    const file = (call: number) =>
+      ({ type: 'tool', id, call, name: 'create_file', target: `${String(call)}.ts` }) as const;
+    const asks = (call: number, more: object = {}): void => {
+      store.receive({ ...file(call), step: 'start' });
+      store.receive({ type: 'tool', id, ...change, ...more, call, name: 'create_file' });
+    };
+    const inSight = (): boolean => {
+      const place = document.querySelector('.status .question')?.getBoundingClientRect();
+      const sight = log.getBoundingClientRect();
+      return place !== undefined && place.top >= sight.top && place.bottom <= sight.bottom + 1;
+    };
+    store.receive({ type: 'text', id, text: 'One line.\n\n'.repeat(60) });
+    for (const call of [0, 1, 2, 3]) {
+      store.receive({ ...file(call), step: 'writing', lines: 12, tail: text });
+      store.receive({ ...file(call), step: 'writing', written: true });
+    }
+    await expect.poll(() => heads().length).toBe(4);
+
+    asks(0);
+    await expect.poll(heads).toEqual(['Wants to write a.tsline 1']);
+    await expect.element(page.getByText('Then 3 more steps')).toBeVisible();
+    await expect.poll(inSight).toBe(true);
+
+    // Further up the page stays where it is, until the person begins to answer.
+    log.scrollTop = 0;
+    log.dispatchEvent(new Event('scroll'));
+    store.receive({ type: 'tool', id, ...change, name: 'create_file' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(log.scrollTop).toBe(0);
+    await page.getByPlaceholder('Yes, no, or something else').fill('yes');
+    await expect.poll(inSight).toBe(true);
+
+    log.scrollTop = 0;
+    log.dispatchEvent(new Event('scroll'));
+    await userEvent.keyboard('{Enter}');
+    const answered = { ...change, name: 'create_file', waiting: false, said: 'yes', reading: true };
+    store.receive({ type: 'tool', id, ...answered });
+    store.receive({ ...file(0), step: 'end', state: 'succeeded' });
+    // The others still wait behind, and the next one comes with its own question.
+    await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
+    expect(heads()).toHaveLength(1);
+    asks(1);
+    await expect.poll(() => heads().length).toBe(2);
+    await expect.element(page.getByText('Then 2 more steps')).toBeVisible();
+    await expect.poll(inSight).toBe(true);
+  });
+
   it('has no buttons: it is answered with a message, which stays in the chat', async () => {
     const { ask, store, posted } = await open();
     const id = await ask('Edit');

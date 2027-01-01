@@ -18,7 +18,7 @@ export function useFollow(
   scroller: RefObject<HTMLDivElement | null>,
   content: RefObject<HTMLDivElement | null>,
   request: number | undefined,
-  /** How many messages the person sent while a reply was written. */
+  /** Grows with each message and answer of the person while a reply is written. */
   sends: number,
   chat: number | null,
 ): {

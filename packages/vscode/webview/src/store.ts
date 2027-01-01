@@ -97,7 +97,11 @@ export interface ChatState {
   readonly waiting: readonly SentNote[];
   /** Why the message in the composer was not sent while a reply is written, in words. */
   readonly notSent: string | null;
-  /** Grows each time the person sends such a message, or could not, so that the page goes to it. */
+  /**
+   * Grows each time the person sends such a message, or could not, and each
+   * time they begin to answer a question and answer it, so that the page goes
+   * to the end: there stand the message, the question and what comes of it.
+   */
   readonly sends: number;
   readonly draft: string;
   /** How full the chat's context is. Null until a reply has ended. */
@@ -617,9 +621,16 @@ export class ChatStore {
     // What is written while a question waits is written as its answer.
     const { pending } = this.#state;
     const call = pending === null ? undefined : askedAbout(pending.parts);
+    const was = this.#writtenFor;
     this.#writtenFor =
       pending === null || call === undefined ? undefined : `${String(pending.id)}:${String(call)}`;
-    this.#set({ draft: text, notSent: null });
+    // Nobody answers what they do not see: with the first letter the page goes to the question.
+    const begins = this.#writtenFor !== undefined && this.#writtenFor !== was;
+    this.#set({
+      draft: text,
+      notSent: null,
+      ...(begins ? { sends: this.#state.sends + 1 } : {}),
+    });
     this.#reportDraft();
   }
 
@@ -655,7 +666,7 @@ export class ChatStore {
       return false;
     }
     this.#writtenFor = undefined;
-    this.#set({ draft: '' });
+    this.#set({ draft: '', sends: this.#state.sends + 1 });
     this.#post({ type: 'answer', id: pending.id, chat: chatKey, call, text });
     this.#reportDraft();
     return true;
