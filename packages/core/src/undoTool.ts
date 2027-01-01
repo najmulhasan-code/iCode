@@ -234,7 +234,7 @@ export function undoTool(
           },
           question: {
             type: 'string',
-            description: `Only for files that were left because the person's own work may be in them. What you ask the person, in your own words and their language: one short sentence, at most ${String(MAX_COMMAND_QUESTION)} characters, that says what would be lost and to which yes means put them back. They see the files right under it.`,
+            description: `Only for files that were left because the person's own work may be in them. What you ask the person, in your own words and their language: one short sentence, at most ${String(MAX_COMMAND_QUESTION)} characters, that says what would be lost and to which yes means put them back. They see the files right above it.`,
           },
         },
         additionalProperties: false,

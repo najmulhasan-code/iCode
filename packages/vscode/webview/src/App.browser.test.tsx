@@ -2987,7 +2987,7 @@ describe('a question about a command', () => {
     parts: ['npm ci', 'npm test'],
   });
 
-  it('shows the command alone when the model gave no words, and makes up none', async () => {
+  it('is asked in plain words when the model gave none', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...command({ command: 'npm test', always: false }) });
@@ -2995,20 +2995,19 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm test');
-    expect(document.querySelector('.question')).toBeNull();
+    expect(textsOf('.question')).toEqual(['Can I run this command?']);
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your OK to run this command: npm test');
+      .toHaveTextContent('Can I run this command? npm test');
   });
 
-  it('is asked in words with the whole command under it, and has no buttons', async () => {
+  it('is asked in words with the whole command over it, and has no buttons', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
-    expect(status()).toBe('Waiting for your OK to run this command');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -3065,7 +3064,7 @@ describe('a question about a command', () => {
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
   });
 
-  it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
+  it('shows the words of the model as plain text, and the real command in a box of the page over them', async () => {
     const { ask, store } = await open();
     const id = await ask('Call the API');
     // The words try to pass for a box with another command, and hide a character.
@@ -3079,12 +3078,12 @@ describe('a question about a command', () => {
     const line = document.querySelector('.question');
     expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
     expect(line?.querySelector('pre, code')).toBeNull();
-    // The words come first, and the box of the page under them, once. A block
+    // The box of the page comes first, once, and the words under it. A block
     // of code in the reply is no such box and has no such name.
     expect(document.querySelectorAll('.box')).toHaveLength(1);
     const [box] = document.querySelectorAll('.box');
-    const under = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
-    expect(under & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const over = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
+    expect(over & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0);
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
   });
 
@@ -3106,7 +3105,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.box')).toBe(box);
   });
 
-  it('has one box, in its place between the question and the answer, from the question to its end', async () => {
+  it('has one box, with the question and the answer under it, from the question to its end', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
@@ -3121,15 +3120,19 @@ describe('a question about a command', () => {
     const all = (...more: string[]) => [
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm test',
+      'Shall I run the tests?',
       ...more,
     ];
 
     store.receive(asks);
     await expect.poll(order).toEqual(all());
+    const place = () => document.querySelector('.question strong')?.getBoundingClientRect().top;
+    const asked = place();
     store.receive({ ...asks, waiting: false, said: 'go', reading: true });
     await expect.poll(order).toEqual(all('go'));
+    // It stays where it was read.
+    expect(place()).toEqual(asked);
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
     await expect.poll(status).toBe('Running npm ci && npm test');
@@ -3141,8 +3144,8 @@ describe('a question about a command', () => {
     expect(order()).toEqual([
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm testpassed',
+      'Shall I run the tests?',
       'go',
     ]);
   });

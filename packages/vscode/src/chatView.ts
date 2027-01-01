@@ -55,7 +55,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             tooltip:
               waiting === 0
                 ? `${chats(working)} working`
-                : `${chats(working)} working, ${String(waiting)} waiting for you`,
+                : `${chats(working)} working, ${String(waiting)} with a question for you`,
           };
   }
 
