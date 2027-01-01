@@ -19,7 +19,13 @@ import {
   messageText,
   sourceOf,
 } from '../providers/model.js';
-import type { ToolRequest } from '../tools/tools.js';
+import {
+  type ChangedFile,
+  type ChangedFiles,
+  FILE_CHANGES,
+  type FileChange,
+  type ToolRequest,
+} from '../tools/tools.js';
 
 // What the lines of a session's journal hold, in format 1: how the body of
 // each line is written, and how it is checked when it is read.
@@ -544,6 +550,10 @@ function readPart(value: unknown): MessagePart | string {
     ) {
       return 'what the person said about a tool request is no text';
     }
+    const changed = readChangedFiles(result.changed);
+    if (typeof changed === 'string') {
+      return changed;
+    }
     return {
       kind: 'tool-result',
       result: {
@@ -552,10 +562,31 @@ function readPart(value: unknown): MessagePart | string {
         failed: result.failed,
         ...(said === undefined ? {} : { said }),
         ...(agreed === undefined ? {} : { agreed }),
+        ...(changed === undefined ? {} : { changed }),
       },
     };
   }
   return 'a part of a reply is of no known kind';
+}
+
+/** Chats saved before this was kept have none. */
+function readChangedFiles(value: unknown): ChangedFiles | undefined | string {
+  if (value === undefined) {
+    return undefined;
+  }
+  const isFile = (file: unknown): file is ChangedFile =>
+    isObject(file) &&
+    typeof file.path === 'string' &&
+    FILE_CHANGES.includes(file.how as FileChange);
+  return isObject(value) &&
+    Array.isArray(value.files) &&
+    value.files.every(isFile) &&
+    (value.more === undefined || isCount(value.more))
+    ? {
+        files: value.files.map(({ path, how }) => ({ path, how })),
+        ...(value.more === undefined ? {} : { more: value.more }),
+      }
+    : 'the files a tool changed are not a list of files';
 }
 
 function isToolWords(value: unknown): value is string | undefined {

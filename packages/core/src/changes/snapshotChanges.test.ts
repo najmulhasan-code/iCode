@@ -158,7 +158,16 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     const work = await project({ 'a.txt': 'one\n', 'gone.txt': 'old\n', 'same.txt': 'same\n' });
 
     work.changes.begin('t1');
-    expect((await work.run('node change.js')).failed).toBe(false);
+    expect(await work.run('node change.js')).toMatchObject({
+      failed: false,
+      changed: {
+        files: [
+          { path: 'a.txt', how: 'edited' },
+          { path: 'gone.txt', how: 'deleted' },
+          { path: 'made.txt', how: 'made' },
+        ],
+      },
+    });
     work.changes.end('t1');
 
     expect(await work.kept('t1')).toEqual(['a.txt', 'gone.txt', 'made.txt']);

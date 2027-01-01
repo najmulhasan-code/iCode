@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone, hashOf } from '../tools/editTools.js';
 import type { ReadLedger } from '../tools/fileTools.js';
 import {
+  type ChangedPath,
   NOT_SEEN_BEFORE,
   type RestoreHooks,
   type RestoredPath,
@@ -460,8 +461,13 @@ export class SnapshotChanges implements ChangeRecorder {
    * taken: what it changed is then not taken back.
    *
    * @param notKept Told when that is so, before this gives what the command gave.
+   * @param changed Told what changed while it ran and was not written by another conversation.
    */
-  async aroundCommand<T>(run: () => Promise<T>, notKept: () => void = () => undefined): Promise<T> {
+  async aroundCommand<T>(
+    run: () => Promise<T>,
+    notKept: () => void = () => undefined,
+    changed: (files: readonly (FileName & Pick<ChangedPath, 'kind'>)[]) => void = () => undefined,
+  ): Promise<T> {
     const running = this.#running;
     if (running === undefined) {
       return run();
@@ -470,10 +476,16 @@ export class SnapshotChanges implements ChangeRecorder {
     // anything while it is open, and this one learns what they wrote.
     const window = this.#writes?.window(this);
     try {
-      return await this.#around(running, run, window, () => {
-        this.#short(running, 'command');
-        notKept();
-      });
+      return await this.#around(
+        running,
+        run,
+        window,
+        () => {
+          this.#short(running, 'command');
+          notKept();
+        },
+        changed,
+      );
     } finally {
       window?.end();
     }
@@ -484,6 +496,7 @@ export class SnapshotChanges implements ChangeRecorder {
     run: () => Promise<T>,
     window: ReturnType<WriteRecord['window']> | undefined,
     notKept: () => void,
+    tellChanged: (files: readonly (FileName & Pick<ChangedPath, 'kind'>)[]) => void,
   ): Promise<T> {
     const first = running.before === undefined;
     // Not waited for longer than for a change: the command is not held up
@@ -509,12 +522,20 @@ export class SnapshotChanges implements ChangeRecorder {
       } else {
         // What another conversation wrote while the command ran is theirs.
         const others = window?.others();
-        for (const [at, { root, store }] of this.#folders.entries()) {
+        for (const [at, { root, folder, store }] of this.#folders.entries()) {
           const changed = await store.changed(start[at]?.id ?? '', end[at]?.id ?? '').catch(() => {
             this.#log('what a command changed is not known');
             notKept();
             return [];
           });
+          tellChanged(
+            changed
+              .filter(
+                ({ path }) =>
+                  this.#owns(at, path) && others?.paths.has(writeKey(join(root, path))) !== true,
+              )
+              .map(({ path, kind }) => ({ folder, path, kind })),
+          );
           // What a path held when the command started must be what the turn
           // last knew of it: what the last tool left, what the snapshot
           // after the command before holds, or what the one from before
