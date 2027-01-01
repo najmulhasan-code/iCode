@@ -3294,6 +3294,9 @@ describe('an empty chat', () => {
         );
       };
       expect(hit()).toBe(true);
+      // The ring of the keyboard around it is two pixels wide, and nothing of it is cut off.
+      const room = document.querySelector('.welcome')?.getBoundingClientRect().bottom ?? 0;
+      expect(room - button.element().getBoundingClientRect().bottom).toBeGreaterThanOrEqual(2);
       // With a long message it may have to be scrolled to.
       await box.fill('a line\n'.repeat(12));
       button.element().scrollIntoView({ block: 'center' });
