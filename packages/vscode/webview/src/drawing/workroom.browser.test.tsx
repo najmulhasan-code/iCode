@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Look } from './messages';
 import { DRAW_MS, drawPicture } from './workroom';
 
@@ -17,6 +17,9 @@ const draw = (text: string) => drawPicture('picture', text, 200, look);
 const rooms = (): number => document.querySelectorAll('.workroom').length;
 
 describe('the frame that draws', () => {
+  // The times here are those of a picture. Other tests can hold up the loading beside them for longer.
+  beforeAll(() => import('./inside/pictures?frame-script').then(() => undefined), 60_000);
+
   beforeEach(() => {
     expect(rooms()).toBeLessThanOrEqual(1);
   });

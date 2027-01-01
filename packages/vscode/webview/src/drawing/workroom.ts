@@ -1,6 +1,15 @@
 import type { DrawingKind } from '@icode/protocol';
 import { framePage } from './frame';
-import { LONGEST_TEXT, type Look, type Order, type Result, readAnswer } from './messages';
+import {
+  type FileOrder,
+  LONGEST_TEXT,
+  type Look,
+  type MadeFile,
+  type Order,
+  type Result,
+  readAnswer,
+  readFileAnswer,
+} from './messages';
 
 /**
  * Where pictures are drawn: a closed-off frame that nobody sees. It holds the
@@ -15,6 +24,7 @@ import { LONGEST_TEXT, type Look, type Order, type Result, readAnswer } from './
 /** The longest time for the libraries to load, and for one picture to be drawn. */
 const LOAD_MS = 30_000;
 export const DRAW_MS = 8_000;
+const FILE_MS = 20_000;
 /** How long a frame without orders stays. */
 const IDLE_MS = 60_000;
 /** How many pictures are remembered. */
@@ -37,10 +47,8 @@ interface Room {
 
 type Wanted = Omit<Order, 'id'>;
 
-interface Waiting {
-  readonly wanted: Wanted;
-  readonly done: (result: Result) => void;
-}
+/** One piece of work for the frame, which does one after the other. */
+type Work = () => Promise<void>;
 
 let room: Promise<Room> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
@@ -48,7 +56,7 @@ let lastId = 0;
 /** The width the last picture was asked for in, and before the first one that of a usual panel. */
 let lastWidth = 320;
 let busy = false;
-const queue: Waiting[] = [];
+const queue: Work[] = [];
 /** What came of each picture, by what was asked for. */
 const finished = new Map<string, Result>();
 
@@ -135,6 +143,43 @@ async function draw(wanted: Wanted): Promise<Result> {
   );
 }
 
+async function make(order: Omit<FileOrder, 'id'>): Promise<MadeFile> {
+  let open: Room;
+  try {
+    room ??= openRoom();
+    open = await room;
+  } catch {
+    room = undefined;
+    return { notMade: 'this window cannot make files of pictures' };
+  }
+  const { frame, port } = open;
+  // It is laid out in a room of its own size, as on the page.
+  frame.style.width = `${String(order.drawn.width)}px`;
+  frame.style.height = `${String(order.drawn.height)}px`;
+  lastId += 1;
+  const id = lastId;
+  const answer = nextMessage(port, FILE_MS);
+  port.postMessage({ ...order, id } satisfies FileOrder);
+  const said = await answer;
+  frame.style.height = '';
+  const read = readFileAnswer(said, id, order.format);
+  if (read === undefined) {
+    closeRoom();
+    return { notMade: said === undefined ? 'it takes too long' : 'it is too large' };
+  }
+  return read;
+}
+
+/** Makes a file of a picture that is drawn. The person waits for it, so it goes before pictures to draw. */
+export function fileOf(order: Omit<FileOrder, 'id'>): Promise<MadeFile> {
+  return new Promise((resolve) => {
+    queue.unshift(async () => {
+      resolve(await make(order));
+    });
+    void work();
+  });
+}
+
 async function work(): Promise<void> {
   if (busy) {
     return;
@@ -142,13 +187,7 @@ async function work(): Promise<void> {
   busy = true;
   clearTimeout(idle);
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    const name = nameOf(next.wanted);
-    const result = finished.get(name) ?? (await draw(next.wanted));
-    finished.set(name, result);
-    for (const old of [...finished.keys()].slice(0, -REMEMBERED)) {
-      finished.delete(old);
-    }
-    next.done(result);
+    await next();
   }
   busy = false;
   idle = setTimeout(closeRoom, IDLE_MS);
@@ -187,7 +226,16 @@ export function drawPicture(
   }
   lastWidth = width;
   return new Promise((resolve) => {
-    const waiting = { wanted: { kind, text, width, look }, done: resolve };
+    const wanted = { kind, text, width, look };
+    const waiting = async (): Promise<void> => {
+      const name = nameOf(wanted);
+      const result = finished.get(name) ?? (await draw(wanted));
+      finished.set(name, result);
+      for (const old of [...finished.keys()].slice(0, -REMEMBERED)) {
+        finished.delete(old);
+      }
+      resolve(result);
+    };
     queue.push(waiting);
     unwanted?.addEventListener('abort', () => {
       const at = queue.indexOf(waiting);
