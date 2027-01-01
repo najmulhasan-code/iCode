@@ -9,6 +9,9 @@ import { fileName } from './toolWords';
 /** The most changed lines that open in the chat. A longer change opens in the editor. */
 const LINES_IN_PLACE = 20;
 
+/** With more files than these the list takes longer to open, so that it does not rush by. */
+const MANY = 12;
+
 /**
  * The files that changed while a reply was written, at its end: each with the
  * lines put in and taken away. A click shows the lines. The person may have
@@ -62,9 +65,13 @@ export function ChangedFiles({
             </div>
           ))
         : rows.slice(0, named.length)}
-      {/* They are known a moment after the box is there, and take the place of how many more there are. */}
+      {/* They are known a moment after the box is there. The row that said how many more there are can stay. */}
       {rows.length > named.length && (
-        <div className="comes-in from-row">{rows.slice(named.length)}</div>
+        <div
+          className={`comes-in ${more > 0 ? '' : 'from-row'} ${rows.length > MANY ? 'many' : ''}`}
+        >
+          {rows.slice(named.length)}
+        </div>
       )}
       {more > 0 &&
         (list === undefined ? (

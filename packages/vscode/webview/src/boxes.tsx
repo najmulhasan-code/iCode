@@ -756,6 +756,7 @@ function CommandBox({
   const stand = standOf(note, state, fact);
   const ended = note.state !== undefined;
   const hidden = ended && lines.length > (passed ? 1 : OUTPUT_LINES);
+  const count = whole ? `${String(lines.length)} lines` : 'more';
   const typed = command.split('\n');
   const toggle = (): void => {
     actions.hold();
@@ -781,11 +782,13 @@ function CommandBox({
           <button
             type="button"
             className="more"
+            aria-label={open ? 'less' : count}
             aria-expanded={open}
             aria-controls={id}
+            data-other={open ? count : 'less'}
             onClick={toggle}
           >
-            {open ? 'less' : whole ? `${String(lines.length)} lines` : 'more'}
+            {open ? 'less' : count}
           </button>
         )}
       </div>

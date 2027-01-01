@@ -308,8 +308,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       (state.keys.local ?? []).filter((one) => one.needsKey !== true).length >
       0;
   return (
-    // At a height of its own, so that it stays where it is while the message below it grows.
-    <div className="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-hidden pt-[38vh] text-[var(--vscode-descriptionForeground)]">
+    <div className={`welcome ${needsKey ? 'asks' : ''}`}>
       <Wordmark className="h-8 w-auto" />
       {needsKey ? (
         <>
@@ -1754,15 +1753,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 store.closeKeys();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
-              className="text-button composer-choice mr-auto flex shrink-0 items-center gap-1"
+              className="text-button composer-choice flex shrink-0 items-center gap-1"
             >
               <Icon name={MODES[state.mode].icon} />
               <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
           {/*
-            Its room is there before it is, and what it says grows into the
-            free part of the row: the name of the model never moves for it.
+            Its room is all of the row that is free, and is there before it is:
+            the name of the model does not move for it.
           */}
           <span className="meter-room">
             {/* Keyed by the chat, so open details never carry over to another chat. */}
