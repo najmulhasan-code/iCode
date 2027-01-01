@@ -28,6 +28,7 @@ import {
   ConversationLostError,
   SavedChatInUseError,
   type ConversationRef,
+  type DrawingPlace,
   type ReplyEnd,
   type ThinkingStep,
 } from './chatSession';
@@ -69,6 +70,8 @@ function fakeChat() {
     saved: (chatId: string) => void;
     /** Tells what became of a message sent meanwhile, by its number. */
     added: (message: number, state: AddedState) => void;
+    /** What is done with the drawings of the reply. */
+    drawings: DrawingPlace | undefined;
     /** The number of the message this one was kept as. */
     kept: number | undefined;
     end: (
@@ -89,6 +92,8 @@ function fakeChat() {
     lost: Set<string>;
     /** Conversations whose chat went on in another window. */
     wentOn: Set<string>;
+    /** Set when commands they left running end with them. */
+    commandsEnd?: boolean;
     /** While set, a message waits for it before it leaves. */
     late?: Promise<void> | undefined;
     /** Set when the engine refuses to let go of a conversation. */
@@ -118,13 +123,13 @@ function fakeChat() {
   const sendIn = (
     line: { conversation: ConversationRef | undefined; sending: boolean },
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept]: SendRest,
+    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept, drawings]: SendRest,
   ): Promise<ReplyEnd> => {
     if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
       return Promise.reject(new ConversationLostError());
     }
     if (line.conversation !== undefined && state.wentOn.has(line.conversation.id)) {
-      return Promise.reject(new ChatWentOnError());
+      return Promise.reject(new ChatWentOnError(state.commandsEnd));
     }
     if (line.conversation === undefined) {
       created += 1;
@@ -148,6 +153,7 @@ function fakeChat() {
         saved: (chatId) => onSaved?.(chatId),
         added: (message, state) => onAdded?.(message, state),
         kept,
+        drawings,
         end: (stopReason, context, timing, changes) => {
           const chatId = saved.chatOf.get(conversation);
           const notSaved = saved.notSaved.get(conversation);
@@ -479,6 +485,69 @@ async function exchange(context: Context, id: number, text: string, reply = 'ok'
   context.sends.at(-1)?.end('end');
   await settle();
 }
+
+describe('the drawings of a reply', () => {
+  const was = { kind: 'mermaid', text: 'flowchart TB\n A[x(' } as const;
+  const now = { kind: 'mermaid', text: 'flowchart TB\n A' } as const;
+
+  it('are checked by the page that shows the chat', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    const asked = sends[0]?.drawings?.check([was]);
+    const question = port.posted.at(-1);
+    expect(question).toMatchObject({ type: 'drawings', drawings: [was] });
+
+    const problems = [{ drawing: 0, problem: 'unexpected "("', line: 2 }];
+    const ask = question?.type === 'drawings' ? question.ask : -1;
+    controller.handle(port, { type: 'drawn', ask, problems });
+    await expect(asked).resolves.toEqual(problems);
+  });
+
+  it('are not called wrong by an answer of another shape', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    const asked = sends[0]?.drawings?.check([was]);
+    const question = port.posted.at(-1);
+    const ask = question?.type === 'drawings' ? question.ask : -1;
+    controller.handle(port, { type: 'drawn', ask, problems: [{ drawing: 'all' }] });
+
+    await expect(asked).resolves.toEqual([]);
+  });
+
+  it('are not waited for without a page that is seen, or once it is gone', async () => {
+    const { controller, port, sends } = await setup();
+    port.send(1, 'hello');
+    let seen = false;
+    Object.assign(port, { visible: () => seen });
+    await expect(sends[0]?.drawings?.check([was])).resolves.toEqual([]);
+
+    seen = true;
+    const asked = sends[0]?.drawings?.check([was]);
+    controller.detach();
+    await expect(asked).resolves.toEqual([]);
+    await expect(sends[0]?.drawings?.check([was])).resolves.toEqual([]);
+  });
+
+  it('are kept with the chat as they were corrected', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.piece(`Look:\n\n\`\`\`mermaid\n${was.text}\n\`\`\``);
+    sends[0]?.drawings?.redrawn(was, now);
+    const text = `Look:\n\n\`\`\`mermaid\n${now.text}\n\`\`\``;
+    expect(port.posted.at(-1)).toEqual({
+      type: 'redrawn',
+      id: 1,
+      parts: [{ kind: 'text', text }],
+    });
+
+    sends[0]?.end('end');
+    await settle();
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({ kind: 'reply', text });
+  });
+});
 
 describe('the thinking of the model', () => {
   it('goes to the page step by step, with the time the core measured', async () => {
@@ -3797,10 +3866,15 @@ describe('a chat another window is in', () => {
     port.send(1, 'go on');
     await settle();
     expect(sends).toHaveLength(0);
-    expect(port.posted.at(-1)).toMatchObject({ type: 'error', id: 1, withdraw: true });
+    expect(port.shows.at(-1)?.entries.at(-1)).toMatchObject({
+      kind: 'notice',
+      text: expect.stringContaining('Send it again to stop that reply') as unknown,
+    });
     expect(port.draft).toBe('go on');
     port.send(2, 'go on');
+    await settle();
     expect(sends).toHaveLength(1);
+    expect(port.draft).toBe('');
   });
 
   /** A chat with one turn here, which then goes on in another window. */
@@ -3843,6 +3917,46 @@ describe('a chat another window is in', () => {
     expect(again.draft).toBe('and now?');
     again.send(3, 'and now?');
     expect(sends.at(-1)).toMatchObject({ conversation: 'c2', text: 'and now?' });
+  });
+
+  it('says what ended here with it, and only when something did', async () => {
+    const notice = async (commandsEnd: boolean, changed: boolean) => {
+      const context = await wentOn();
+      const { port, sends, state } = context;
+      state.wentOn.clear();
+      state.commandsEnd = commandsEnd;
+      port.send(2, 'fix it');
+      sends.at(-1)?.end('end', undefined, undefined, changed ? { files: 1 } : undefined);
+      await settle();
+      state.wentOn.add('c1');
+      port.send(3, 'and now?');
+      await settle();
+      return (port.shows.at(-1)?.entries.at(-1)?.text ?? '').split('message box.')[1];
+    };
+
+    expect(await notice(false, false)).toBe('');
+    expect(await notice(true, false)).toBe(' Commands still running from here were stopped.');
+    expect(await notice(false, true)).toBe(' Changes made from here can no longer be undone.');
+    expect(await notice(true, true)).toBe(
+      ' Commands still running from here were stopped, and changes made from here can no longer be undone.',
+    );
+  });
+
+  it('keeps an unsent message when the chat was deleted while the other window wrote', async () => {
+    const { controller, port, saved, sends } = await setup();
+    const chatId = 'b'.repeat(32);
+    saved.list = [{ chatId, title: 'theirs', lastAt: 1, open: true }];
+    saved.elsewhere.add(chatId);
+    saved.entries.set(chatId, [{ kind: 'user', text: 'theirs' }]);
+    await controller.refreshSaved();
+    await controller.open(controller.chats()[0]?.key ?? -1);
+    saved.refused.set(chatId, new ChatError('This chat is no longer saved.'));
+    port.send(1, 'go on');
+    await settle();
+
+    expect(sends).toHaveLength(0);
+    expect(port.draft).toBe('go on');
+    expect(port.shows.at(-1)?.entries.map(({ kind }) => kind)).toEqual(['user', 'error']);
   });
 
   it('is said to be gone when it was deleted there, and the message goes to a new chat', async () => {

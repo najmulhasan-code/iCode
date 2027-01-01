@@ -23,6 +23,9 @@ import {
   isChatTurnFileParams,
   isChatTurnParams,
   CHAT_DELTA_METHOD,
+  CHAT_DRAWINGS_METHOD,
+  CHAT_DRAWN_METHOD,
+  CHAT_REDRAWN_METHOD,
   CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
@@ -72,6 +75,12 @@ import {
   LIST_MODELS_METHOD,
   EFFORT_LEVELS_METHOD,
   type EffortLevelsResult,
+  type ChatDrawingsParams,
+  type ChatRedrawnParams,
+  type Drawing,
+  type DrawingKind,
+  type DrawingProblem,
+  isChatDrawnParams,
   type ListModelsParams,
   type ListModelsResult,
   isListModelsParams,
@@ -124,6 +133,7 @@ import { takenBackNote } from './keptMessages.js';
 import { SentMessages, doNextTool } from './sentMessages.js';
 import {
   INTERNAL_FAILURE,
+  type Redrawn,
   type RequestDescription,
   type ToolFact,
   messagesForRequest,
@@ -208,6 +218,8 @@ export interface ToolOffer {
    * path, when the client gave a storage that can be used.
    */
   readonly snapshots?: string;
+  /** The kinds of drawings the client draws in a reply. */
+  readonly drawings?: readonly DrawingKind[];
   /**
    * The folder where iCode keeps its own files, as the client gave it: no
    * tool reaches it. Also when the saved chats in it could not be opened.
@@ -215,11 +227,21 @@ export interface ToolOffer {
   readonly storage?: string;
 }
 
+/**
+ * How long a turn waits to learn whether its drawings came out. A client that
+ * draws while the reply is written knows it at once: this is for one that has
+ * the libraries to load first, or no longer answers.
+ */
+export const DRAWINGS_WAIT_MS = 30_000;
+
 /** The tools of one conversation, and what they keep of its turns. */
 export interface ConversationTools {
   readonly tools: readonly Tool[];
-  /** Ends what the tools of the conversation still run, when it ends: commands that keep running. */
-  end?(): Promise<void>;
+  /**
+   * Ends what the tools of the conversation still run, when it ends: commands
+   * that keep running. Gives whether any did.
+   */
+  end?(): Promise<boolean>;
   /**
    * What the tools keep of the changes a turn makes to files, when they
    * change files: told when a turn begins and ends.
@@ -276,6 +298,8 @@ export interface ServerOptions {
   readonly bounds?: Partial<LoopBounds>;
   /** How long an answer waits to learn what its turn changed. By default `CHANGES_WAIT_MS`. */
   readonly changesWaitMs?: number;
+  /** How long a turn waits to learn whether its drawings came out. By default `DRAWINGS_WAIT_MS`. */
+  readonly drawingsWaitMs?: number;
   /** Names a new conversation. By default a random id. */
   readonly createConversationId?: () => string;
   readonly info: PeerInfo;
@@ -442,6 +466,10 @@ export async function serve(options: ServerOptions): Promise<void> {
   let approvals = false;
   /** Whether the client sends messages while a reply is written, and starts what is kept as next. */
   let adds = false;
+  /** The kinds of drawings the client draws. */
+  let drawingKinds: readonly DrawingKind[] = [];
+  /** The questions about drawings that wait for the client, each by its name. */
+  const drawingChecks = new Map<string, (problems: readonly DrawingProblem[]) => void>();
   /** What the person sent into each conversation while it worked. */
   const sentIn = new WeakMap<Conversation, SentMessages>();
   const sentOf = (conversation: Conversation): SentMessages => {
@@ -456,12 +484,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     sentIn.set(conversation, sent);
     return sent;
   };
+  /** Has the model told something with the next message, also when the chat is opened again. */
+  const tellNext = (conversation: Conversation, note: string): void => {
+    conversation.note(note);
+    void savers.get(conversation)?.saver.between(note);
+  };
   /** Has the model told with the next message what the person took back since it was told last. */
   const noteTakenBack = (conversation: Conversation): void => {
     for (const number of sentOf(conversation).takenBack()) {
-      const note = takenBackNote(number);
-      conversation.note(note);
-      void savers.get(conversation)?.saver.between(note);
+      tellNext(conversation, takenBackNote(number));
     }
   };
   /**
@@ -560,6 +591,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     initializing = true;
     const savedChats = await openSavedChats(request.params.storage);
+    drawingKinds = [...(request.params.drawings ?? [])];
     const workspace = request.params.workspace;
     if (workspace !== undefined && openTools !== undefined) {
       try {
@@ -574,6 +606,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           {
             changes: request.params.approvals === true,
             commands: request.params.approvals === true && request.params.commands === true,
+            ...(drawingKinds.length === 0 ? {} : { drawings: drawingKinds }),
             ...(typeof request.params.storage?.root === 'string'
               ? { storage: request.params.storage.root }
               : {}),
@@ -1087,6 +1120,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       calls.set(key, calls.size);
       return calls.size - 1;
     };
+    /** The drawings that the reply under way corrects, for its step. */
+    let redrawn: Redrawn[] = [];
     /** The name each request was told by while the model wrote it. */
     const writing = new Map<string, string>();
     /** Passes on what the model writes and thinks, and the steps of its tools. */
@@ -1100,6 +1135,16 @@ export async function serve(options: ServerOptions): Promise<void> {
           output: told.output.slice(-MAX_LIVE_OUTPUT_CHARS),
         };
         await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
+        return;
+      }
+      if (told.type === 'redrawn') {
+        const { was, now, from, to } = told;
+        redrawn.push({ from, to });
+        const params: ChatRedrawnParams = { requestId: request.id, was, now };
+        await Promise.race([
+          send({ jsonrpc: '2.0', method: CHAT_REDRAWN_METHOD, params }),
+          cancelled,
+        ]);
         return;
       }
       if (told.type !== 'model') {
@@ -1443,6 +1488,34 @@ export async function serve(options: ServerOptions): Promise<void> {
       startsNow(asked);
       return { accept: true, said, ...when };
     };
+    /**
+     * Asks the client which of these drawings it could not draw. One that
+     * does not answer in time says nothing, and the turn ends as it is.
+     */
+    const checkDrawings = (
+      drawings: readonly Drawing[],
+      signal: AbortSignal,
+    ): Promise<readonly DrawingProblem[]> =>
+      new Promise((resolve) => {
+        const check = randomUUID();
+        const done = (problems: readonly DrawingProblem[]): void => {
+          drawingChecks.delete(check);
+          clearTimeout(timer);
+          signal.removeEventListener('abort', none);
+          resolve(problems);
+        };
+        const none = (): void => {
+          done([]);
+        };
+        const timer = setTimeout(() => {
+          log('the client did not say in time whether the drawings of a reply came out');
+          none();
+        }, options.drawingsWaitMs ?? DRAWINGS_WAIT_MS);
+        signal.addEventListener('abort', none, { once: true });
+        drawingChecks.set(check, done);
+        const params: ChatDrawingsParams = { requestId: request.id, check, drawings };
+        void send({ jsonrpc: '2.0', method: CHAT_DRAWINGS_METHOD, params });
+      });
     askLimits(model);
     let changes: ConversationTools['changes'];
     /**
@@ -1537,8 +1610,16 @@ export async function serve(options: ServerOptions): Promise<void> {
             conversations.delete(id);
           }
         }
-        await own.end?.();
-        await fail(request.id, CoreErrorCode.ChatWentOn, 'the chat went on in another window');
+        const stopped = (await own.end?.()) === true;
+        await send({
+          jsonrpc: '2.0',
+          id: request.id,
+          error: {
+            code: CoreErrorCode.ChatWentOn,
+            message: 'the chat went on in another window',
+            ...(stopped ? { data: { stopped } } : {}),
+          },
+        });
         return;
       }
       // The client knows the chat from here on, while the reply is written.
@@ -1593,8 +1674,15 @@ export async function serve(options: ServerOptions): Promise<void> {
         },
         // Without a client that asks the person, nothing that needs them is done.
         ...(approvals ? { approve } : {}),
+        ...(drawingKinds.length === 0
+          ? {}
+          : { drawings: { kinds: drawingKinds, check: checkDrawings } }),
         onMessage: (message: ChatMessage) => {
           steps.push(message);
+          const corrected = message.role === 'assistant' ? redrawn : [];
+          if (message.role === 'assistant') {
+            redrawn = [];
+          }
           if (saver === undefined) {
             return undefined;
           }
@@ -1620,6 +1708,7 @@ export async function serve(options: ServerOptions): Promise<void> {
             {
               ...(tools.length === 0 ? {} : { tools }),
               ...(thought.length === 0 ? {} : { thinking: thought }),
+              ...(corrected.length === 0 ? {} : { redrawn: corrected }),
             },
             conversation.memory,
           );
@@ -1684,6 +1773,9 @@ export async function serve(options: ServerOptions): Promise<void> {
                 ...(context === undefined || stoppedHere ? {} : { context }),
               };
         await saver.finish(last);
+      }
+      if (kept && outcome.note !== undefined) {
+        tellNext(conversation, outcome.note);
       }
       // A reply another model took over was, at its end, written by that model.
       const wrote = stoodIn === undefined ? who : { key: stoodIn, name: stoodIn };
@@ -1973,6 +2065,16 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, {});
   };
 
+  /** Takes what the client says of the drawings of a reply. An answer that comes late changes nothing. */
+  const takeDrawn = (request: RequestMessage): void => {
+    if (!isChatDrawnParams(request.params)) {
+      void fail(request.id, ErrorCode.InvalidParams, 'chat/drawn needs a check and its problems');
+      return;
+    }
+    drawingChecks.get(request.params.check)?.(request.params.problems);
+    void reply(request.id, {});
+  };
+
   /** Takes a message into a conversation that is working. */
   const addMessage = (request: RequestMessage): void => {
     if (!isChatAddParams(request.params)) {
@@ -2078,6 +2180,10 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
     if (request.method === CHAT_APPROVE_METHOD) {
       answerApproval(request);
+      return;
+    }
+    if (request.method === CHAT_DRAWN_METHOD) {
+      takeDrawn(request);
       return;
     }
     if (request.method === CHAT_ADD_METHOD) {

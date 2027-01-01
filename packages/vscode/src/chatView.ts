@@ -78,6 +78,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       (load) => {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
+      () => view.visible,
     );
     webview.onDidReceiveMessage((message: unknown) => {
       loads.receive(message);
@@ -108,7 +109,9 @@ export function renderChatHtml(
     "style-src-attr 'none'",
     `font-src ${cspSource}`,
     "connect-src 'none'",
-    "img-src 'none'",
+    // Such an image holds its own content: nothing is asked for, and an SVG in one runs no script.
+    // It is here for the frame that draws, which has this policy as well as its own.
+    'img-src data:',
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');

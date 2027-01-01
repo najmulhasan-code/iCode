@@ -500,6 +500,57 @@ describe('ChatSession.cancel', () => {
     expect(steps).toEqual([start, end]);
   });
 
+  it('has the drawings of its reply checked, and passes a corrected one on', async () => {
+    const context = setup();
+    const corrected: unknown[] = [];
+    const drawings = [{ kind: 'mermaid', text: 'flowchart TB\n A[x(' }] as const;
+    const problems = [{ drawing: 0, problem: 'unexpected "("', line: 2 }];
+    const none = undefined;
+    const reply = context.chat.send('hello', () => none, none, none, none, none, none, none, none, {
+      check: (asked) => {
+        expect(asked).toEqual(drawings);
+        return Promise.resolve(problems);
+      },
+      redrawn: (was, now) => corrected.push([was, now]),
+    });
+    const id = await prepare(context);
+    const now = { kind: 'mermaid', text: 'flowchart TB\n A' };
+    context.fromCore({
+      method: 'chat/drawings',
+      params: { requestId: id, check: 'one', drawings },
+    });
+    await settle();
+    expect(context.sent.at(-1)).toMatchObject({
+      method: 'chat/drawn',
+      params: { check: 'one', problems },
+    });
+
+    context.fromCore({
+      method: 'chat/redrawn',
+      params: { requestId: id, was: drawings[0], now },
+    });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+    expect(corrected).toEqual([[drawings[0], now]]);
+  });
+
+  it('says that no drawing is wrong where nothing draws them', async () => {
+    const context = setup();
+    const reply = context.chat.send('hello', () => undefined);
+    const id = await prepare(context);
+    context.fromCore({
+      method: 'chat/drawings',
+      params: { requestId: id, check: 'one', drawings: [{ kind: 'picture', text: '<svg/>' }] },
+    });
+    await settle();
+    expect(context.sent.at(-1)).toMatchObject({
+      method: 'chat/drawn',
+      params: { check: 'one', problems: [] },
+    });
+    context.fromCore({ id, result: { stopReason: 'end' } });
+    await reply;
+  });
+
   describe('a change the core asks about', () => {
     const CHANGE = {
       kind: 'edit',
@@ -1103,9 +1154,13 @@ describe('ChatSession saved chats that cannot be had', () => {
     }
     await settle();
     expect(sent.at(-1)).toMatchObject({ method: 'chat/send' });
-    fromCore({ id: lastId(sent), error: { code: -32017, message: 'went on' } });
+    fromCore({
+      id: lastId(sent),
+      error: { code: -32017, message: 'went on', data: { stopped: true } },
+    });
 
     await expect(sending).rejects.toBeInstanceOf(ChatWentOnError);
+    await expect(sending).rejects.toMatchObject({ stopped: true });
   });
 });
 

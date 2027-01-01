@@ -5,6 +5,7 @@ import { URL, fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { frameScript } from './vite.frameScript.mjs';
 import { grammars } from './webview/grammars.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -12,7 +13,7 @@ const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
   root: here('./webview'),
   base: './',
-  plugins: [grammars(), react(), tailwindcss()],
+  plugins: [grammars(), react(), tailwindcss(), frameScript()],
   build: {
     outDir: here('./dist/webview'),
     emptyOutDir: true,

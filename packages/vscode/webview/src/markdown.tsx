@@ -1,13 +1,22 @@
 import { code } from '@streamdown/code';
-import { type ReactNode, createContext, isValidElement, use } from 'react';
+import {
+  type ComponentProps,
+  type ReactNode,
+  createContext,
+  isValidElement,
+  use,
+  useState,
+} from 'react';
 import {
   type Components,
   Streamdown,
   type StreamdownProps,
   defaultComponents,
   defaultRehypePlugins,
+  useIsCodeFenceIncomplete,
 } from 'streamdown';
 import { CopyButton } from './copy';
+import { Picture } from './drawing/picture';
 import { fileOfLink, validateLink } from '../../src/links';
 
 /**
@@ -19,6 +28,8 @@ import { fileOfLink, validateLink } from '../../src/links';
  * - Links are judged first. Then the sanitizer runs, then the hardener, with
  *   images removed.
  * - Only these elements survive. Images, forms, media, SVG and maths do not.
+ *   A picture that a model writes in a block of its own is drawn apart from
+ *   the page, in a closed-off frame.
  *   The plain span is there because the hardener turns a blocked link into a
  *   span holding the link's text, and that text must stay readable.
  * - A link survives only when the shared link check accepts it, or when it
@@ -106,35 +117,6 @@ function readable(href: string): string {
 /** Whether what is drawn stands inside a link: then a click on it is for the link alone. */
 const InLink = createContext(false);
 
-/** Code inside a sentence. The name of a file that was worked on opens it. */
-function InlineCode({
-  children,
-  files,
-  onOpenFile,
-}: {
-  children?: ReactNode;
-  files: string;
-  onOpenFile: ((path: string) => void) | undefined;
-}): ReactNode {
-  const inLink = use(InLink);
-  const file = onOpenFile === undefined || inLink ? undefined : fileNamed(textOf(children), files);
-  const words = <code className="icode-inline-code">{children}</code>;
-  return file === undefined ? (
-    words
-  ) : (
-    <button
-      type="button"
-      className="file-link"
-      title={file}
-      onClick={() => {
-        onOpenFile?.(file);
-      }}
-    >
-      {words}
-    </button>
-  );
-}
-
 /**
  * Keeps the links that can be opened. A link to a file begins with `./`
  * after this, the one form of a relative path the hardener keeps. One that
@@ -200,6 +182,8 @@ const SHIKI_THEMES: ['light-plus', 'dark-plus'] = ['light-plus', 'dark-plus'];
 export interface MarkdownProps {
   readonly text: string;
   readonly streaming: boolean;
+  /** Whether the reply this is of is still at work, also when this text is finished. */
+  readonly live?: boolean;
   readonly onOpenLink: (url: string) => void;
   /** The files that a name in the text can stand for, a line for each. */
   readonly files?: string;
@@ -232,94 +216,153 @@ export function fileNamed(name: string, files: string): string | undefined {
 
 const DefaultCode = defaultComponents.code;
 
-export function Markdown({
-  text,
-  streaming,
-  onOpenLink,
-  onCopy,
-  files = '',
-  onOpenFile,
-}: MarkdownProps): ReactNode {
-  const components: Components = {
-    // Nothing the model wrote is spread onto the control: only the checked address.
-    a: ({ href, children }) => {
-      const file = typeof href === 'string' ? fileKept(href) : undefined;
-      const url = typeof href === 'string' ? validateLink(href) : '';
-      if (url === '' && (file === undefined || onOpenFile === undefined)) {
-        return <span>{children}</span>;
-      }
-      const open = (event: { preventDefault(): void; stopPropagation(): void }): void => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (file === undefined) {
-          onOpenLink(url);
-        } else {
-          onOpenFile?.(file.path, file.line);
-        }
-      };
-      return (
-        <span
-          role="link"
-          tabIndex={0}
-          title={
-            file === undefined
-              ? url
-              : `${file.path}${file.line === undefined ? '' : `:${String(file.line)}`}`
-          }
-          className="icode-link"
-          onClick={open}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              open(event);
-            }
-          }}
-        >
-          <InLink value>{children}</InLink>
-        </span>
-      );
-    },
-    // Code inside a sentence stays plain inline code. Streamdown sends it to the
-    // block renderer below unless it has its own component.
-    inlineCode: ({ children }) => (
-      <InlineCode files={files} onOpenFile={onOpenFile}>
-        {children}
-      </InlineCode>
-    ),
-    // Streamdown's code block, with iCode's copy button on top of it.
-    code: (props) => {
-      return (
-        <div className="icode-code">
-          <DefaultCode {...props} />
-          {!streaming && (
-            <CopyButton label="Copy code" onCopy={() => onCopy(textOf(props.children))} />
-          )}
-        </div>
-      );
-    },
+/** What the parts of a reply need to know of it. */
+type OfReply = Omit<MarkdownProps, 'text'>;
+const OfReply = createContext<OfReply>({
+  streaming: false,
+  onOpenLink: () => undefined,
+  onCopy: () => Promise.resolve(false),
+});
+
+/**
+ * Streamdown's code block, with iCode's copy button on top of it. A block
+ * whose language stands for a picture is drawn, and stays code when it cannot be.
+ */
+function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
+  const { streaming, live = false, onCopy } = use(OfReply);
+  const source = textOf(props.children);
+  const open = useIsCodeFenceIncomplete();
+  const kind = /(?:^|\s)language-(mermaid|picture)(?:\s|$)/.exec(props.className ?? '')?.[1];
+  const block = (
+    <div className="icode-code">
+      <DefaultCode {...props} />
+      {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(source)} />}
+    </div>
+  );
+  return kind === 'mermaid' || kind === 'picture' ? (
+    <Picture
+      kind={kind}
+      // Its last line end belongs to the block around it.
+      text={source.replace(/\n$/, '')}
+      whole={!open}
+      live={live}
+      otherwise={block}
+    />
+  ) : (
+    block
+  );
+}
+
+/** A link. Nothing the model wrote is spread onto the control: only the checked address. */
+function Link({ href, children }: { href: unknown; children: ReactNode }): ReactNode {
+  const { onOpenLink, onOpenFile } = use(OfReply);
+  const file = typeof href === 'string' ? fileKept(href) : undefined;
+  const url = typeof href === 'string' ? validateLink(href) : '';
+  if (url === '' && (file === undefined || onOpenFile === undefined)) {
+    return <span>{children}</span>;
+  }
+  const open = (event: { preventDefault(): void; stopPropagation(): void }): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (file === undefined) {
+      onOpenLink(url);
+    } else {
+      onOpenFile?.(file.path, file.line);
+    }
   };
   return (
-    <Streamdown
-      className="icode-markdown"
-      mode={streaming ? 'streaming' : 'static'}
-      isAnimating={streaming}
-      parseIncompleteMarkdown
-      rehypePlugins={REHYPE_PLUGINS}
-      allowedElements={ALLOWED_ELEMENTS}
-      unwrapDisallowed={false}
-      skipHtml={false}
-      urlTransform={transformUrl}
-      components={components}
-      controls={{ code: false, table: false, mermaid: false, image: false }}
-      linkSafety={{ enabled: false }}
-      plugins={{ code }}
-      shikiTheme={SHIKI_THEMES}
-      // Line numbers cost width a side panel does not have.
-      lineNumbers={false}
-      // Code and tables show in full: the panel scrolls, not boxes inside it.
-      codeBlockMaxHeight={0}
-      tableMaxHeight={0}
+    <span
+      role="link"
+      tabIndex={0}
+      title={
+        file === undefined
+          ? url
+          : `${file.path}${file.line === undefined ? '' : `:${String(file.line)}`}`
+      }
+      className="icode-link"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          open(event);
+        }
+      }}
     >
-      {text}
-    </Streamdown>
+      <InLink value>{children}</InLink>
+    </span>
+  );
+}
+
+/**
+ * Code inside a sentence stays plain inline code. Streamdown sends it to the
+ * block renderer unless it has a component of its own. The name of a file
+ * that was worked on opens it.
+ */
+function InlineCode({ children }: { children: ReactNode }): ReactNode {
+  const { files = '', onOpenFile } = use(OfReply);
+  const inLink = use(InLink);
+  const file = onOpenFile === undefined || inLink ? undefined : fileNamed(textOf(children), files);
+  const words = <code className="icode-inline-code">{children}</code>;
+  return file === undefined ? (
+    words
+  ) : (
+    <button
+      type="button"
+      className="file-link"
+      title={file}
+      onClick={() => {
+        onOpenFile?.(file);
+      }}
+    >
+      {words}
+    </button>
+  );
+}
+
+/**
+ * One set for every reply. React takes a new component for a different one and
+ * makes its part of the page anew, which would happen with each piece of a
+ * reply that is being written.
+ */
+const COMPONENTS: Components = {
+  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  inlineCode: ({ children }) => <InlineCode>{children}</InlineCode>,
+  code: CodeBlock,
+};
+
+/** The address behind a name that is used elsewhere in the text. Only a text read as a whole finds it. */
+const DEFINITION = /^ {0,3}\[[^\]]+\]:/m;
+
+export function Markdown({ text, ...ofReply }: MarkdownProps): ReactNode {
+  const { streaming } = ofReply;
+  // A text that was seen while it was written stays in the same parts when it
+  // ends, so that a picture or a code block in it is not made anew.
+  const [inParts] = useState(streaming);
+  const asWhole = !inParts || (!streaming && DEFINITION.test(text));
+  return (
+    <OfReply value={ofReply}>
+      <Streamdown
+        className="icode-markdown"
+        mode={asWhole ? 'static' : 'streaming'}
+        isAnimating={streaming}
+        parseIncompleteMarkdown={streaming}
+        rehypePlugins={REHYPE_PLUGINS}
+        allowedElements={ALLOWED_ELEMENTS}
+        unwrapDisallowed={false}
+        skipHtml={false}
+        urlTransform={transformUrl}
+        components={COMPONENTS}
+        controls={{ code: false, table: false, mermaid: false, image: false }}
+        linkSafety={{ enabled: false }}
+        plugins={{ code }}
+        shikiTheme={SHIKI_THEMES}
+        // Line numbers cost width a side panel does not have.
+        lineNumbers={false}
+        // Code and tables show in full: the panel scrolls, not boxes inside it.
+        codeBlockMaxHeight={0}
+        tableMaxHeight={0}
+      >
+        {text}
+      </Streamdown>
+    </OfReply>
   );
 }

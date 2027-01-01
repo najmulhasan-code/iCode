@@ -120,6 +120,10 @@ iCode to work on files.
   hold your own work, so it is put back only after you say yes, in both modes.
   When one of the files is open with unsaved changes, nothing is undone until you
   save it or give the changes up.
+- A chat can be open in two windows, and one of them writes in it at a time.
+  After the other window went on with it, your next message here stops the
+  commands left running from here, and changes made from here can no longer be
+  undone.
 - Of what a command changed, undo leaves out files that Git ignores, new files
   over 2 MB, and anything a command left running writes.
 - The chat has no answer yet that allows a command for good. The setting

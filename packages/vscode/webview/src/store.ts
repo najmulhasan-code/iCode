@@ -39,6 +39,7 @@ import {
   wordsOf,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
+import { problemsOf } from './drawing/check';
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -570,6 +571,12 @@ export class ChatStore {
         // The list is in another page now, which nothing is said back about.
         this.#set({ models: null });
         return;
+      case 'drawings':
+        void this.#checkDrawings(data);
+        return;
+      case 'redrawn':
+        this.#redraw(data);
+        return;
       case 'text':
       case 'end':
       case 'error':
@@ -1077,6 +1084,20 @@ export class ChatStore {
       return;
     }
     this.#set({ pending: { ...pending, parts: withTool(pending.parts, data) } });
+  }
+
+  /** Says which drawings of a reply could not be drawn. */
+  async #checkDrawings({ ask, drawings }: Extract<PanelMessage, { type: 'drawings' }>) {
+    const problems = await problemsOf(drawings).catch(() => []);
+    this.#post({ type: 'drawn', ask, problems });
+  }
+
+  /** The model corrected a drawing: the reply is shown with it in its place. */
+  #redraw({ id, parts }: Extract<PanelMessage, { type: 'redrawn' }>): void {
+    const { pending } = this.#state;
+    if (pending?.id === id) {
+      this.#set({ pending: { ...pending, parts, reply: textOf(parts) } });
+    }
   }
 
   #answer(data: Extract<PanelMessage, { type: 'text' | 'end' | 'error' }>): void {

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import {
   ClientConnection,
+  DRAWING_KINDS,
   INITIALIZE_METHOD,
   type InitializeParams,
   type NotificationMessage,
@@ -201,6 +202,8 @@ export class CoreProcess {
       commands: true,
       // Messages are sent while a reply is written, and those kept for later are started.
       adds: true,
+      // The chat page draws these in a reply, and says which it could not draw.
+      drawings: DRAWING_KINDS,
       ...(workspace === undefined ? {} : { workspace }),
       ...(storage === undefined ? {} : { storage }),
     };

@@ -248,6 +248,109 @@ body {
   background: var(--talk-code);
 }
 
+/* ------------------------------------------------------------ pictures */
+
+.picture {
+  position: relative;
+}
+
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* A picture too wide to be read at the width of the panel moves sideways here. */
+.picture-view {
+  overflow: auto hidden;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-start) calc(100% - var(--fade-end)),
+    transparent
+  );
+}
+
+/*
+ * It fades out on each side where there is more of it. This follows its own
+ * place and not time, so it holds for a person who asked for less motion too.
+ * A picture that fits has nothing to follow, and no fade.
+ */
+.conversation .picture-view {
+  animation: more-beside linear both !important;
+  animation-timeline: scroll(self inline) !important;
+}
+
+@keyframes more-beside {
+  from {
+    --fade-start: 0px;
+    --fade-end: 32px;
+  }
+
+  10%,
+  90% {
+    --fade-start: 32px;
+    --fade-end: 32px;
+  }
+
+  to {
+    --fade-start: 32px;
+    --fade-end: 0px;
+  }
+}
+
+.picture-view:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+/* Nothing in a picture can be pressed, so the wheel and the pointer belong to the chat. */
+.picture-view > iframe {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.picture-to-come {
+  display: grid;
+  place-items: center;
+  height: 120px;
+  border-radius: 10px;
+  color: var(--talk-quiet);
+  background: var(--talk-code);
+  font-size: var(--size-small);
+}
+
+.picture-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+}
+
+/* The frame that draws. It has to be laid out to measure text, but is never seen nor painted. */
+.workroom {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  height: 600px;
+  max-width: none;
+  border: 0;
+  visibility: hidden;
+}
+
 /* ------------------------------------------------------------ controls */
 
 /* The square that stops something is filled: as a thin outline it is hard to see. */
