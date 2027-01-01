@@ -1184,6 +1184,8 @@ describe('a picture that comes into a reply', () => {
 
     await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
     await expect.poll(() => log.scrollHeight).toBeGreaterThan(before.height + 50);
+    // The browser keeps the words in place just before it draws, so they are read after that.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     expect(Math.abs(below() - before.below)).toBeLessThanOrEqual(1);
 
     id = await ask('second');
