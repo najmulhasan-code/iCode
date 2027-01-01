@@ -263,3 +263,21 @@ export function putBackCount(note: ToolNote): number {
 export function endedWell(ended: string): boolean {
   return /\bexit code 0$/.test(ended);
 }
+
+/**
+ * The question of a request that needs a yes: the model's own words, or a
+ * plain one where it gave none, with the file by the name it is given.
+ */
+export function questionOf(step: ToolNote, nameOf: (path: string) => string = fileName): string {
+  if (step.command?.question !== undefined) {
+    return step.command.question;
+  }
+  if (step.name === 'undo_changes') {
+    return 'Can I put these files back?';
+  }
+  if (step.change === undefined) {
+    return 'Can I run this command?';
+  }
+  const verb = step.name === 'create_file' ? 'write' : 'edit';
+  return `Can I ${verb} ${nameOf(step.change.change.path)}?`;
+}

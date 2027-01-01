@@ -1,7 +1,7 @@
 import type { ReplyPart } from '../../src/panelProtocol';
-import { type LineColor, type Step, isGoing, isKeeping } from './replyRows';
+import { type LineColor, type Step, isGoing, isKeeping, stepsAfter } from './replyRows';
 import { askedAbout } from './store';
-import { aboutOf, fileName, isFileStep, isLook, stateOf, verbOf } from './toolWords';
+import { aboutOf, fileName, isFileStep, isLook, questionOf, stateOf, verbOf } from './toolWords';
 
 /**
  * What goes on now, in a few words, at the end of the line. It is the only
@@ -17,6 +17,8 @@ export interface Status {
   readonly color: Exclude<LineColor, 'command' | 'bad'>;
   /** Nothing moves: the person is asked, or the work is over. */
   readonly rests: boolean;
+  /** The words are the question itself. */
+  readonly asks?: true;
 }
 
 /** The longest thing a status names. What is longer is cut, since its box has it whole. */
@@ -72,18 +74,6 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'shorten_chat',
 ]);
 
-/** What a request that waits for a yes would do, with the file by the name it is given. */
-export function deedOf(step: Step, nameOf: (path: string) => string = fileName): string {
-  if (step.name === 'undo_changes') {
-    return 'put these files back';
-  }
-  if (step.change === undefined) {
-    return 'run this command';
-  }
-  const verb = step.name === 'create_file' ? 'write' : 'edit';
-  return `${verb} ${nameOf(step.change.change.path)}`;
-}
-
 /** What goes on in a reply that is being written. */
 export function statusOf(
   parts: readonly ReplyPart[],
@@ -95,8 +85,14 @@ export function statusOf(
   const call = askedAbout(parts);
   if (call !== undefined) {
     const asked = steps.find((one) => one.call === call);
-    const words = `Waiting for your OK${asked === undefined ? '' : ` to ${deedOf(asked)}`}`;
-    return { about: 'asked', words, color: 'answer', rests: true };
+    const after = stepsAfter(parts, call);
+    if (after !== undefined) {
+      // The question stands under its own box, over what follows.
+      const words = after === 0 ? '' : `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
+      return { about: 'asked', words, color: 'talk', rests: true };
+    }
+    const words = asked === undefined ? 'Can I go on?' : questionOf(asked);
+    return { about: 'asked', words, color: 'answer', rests: true, asks: true };
   }
   const step =
     steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
