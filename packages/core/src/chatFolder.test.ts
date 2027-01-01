@@ -118,6 +118,22 @@ describe('deleting a chat', () => {
     expect(await readdir(folder())).toContain(`${name}.jsonl`);
   });
 
+  it('works on a full disk, which has no room for a lock, and still not while another window writes', async () => {
+    class NoRoom extends ChatLocks {
+      override take(): ReturnType<ChatLocks['take']> {
+        return Promise.resolve({ outcome: 'failed' });
+      }
+    }
+    const name = await chat('One');
+    const other = await chat('Two');
+    await new ChatLocks().take(group, other);
+
+    expect(await deleteChat(group, new NoRoom(), name)).toBe('done');
+    expect(await deleteChat(group, new NoRoom(), other)).toBe('held');
+    expect(await readdir(folder())).not.toContain(`${name}.jsonl`);
+    expect(await readdir(folder())).toContain(`${other}.jsonl`);
+  });
+
   it('removes nothing by a name that is none of a chat, and no folder in the place of one', async () => {
     await chat('One');
     await writeFile(join(base, 'home', 'keep.jsonl'), 'x');

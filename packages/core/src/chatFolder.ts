@@ -141,8 +141,13 @@ export async function deleteChat(
       return 'failed';
     }
     const taken = await locks.take(group, name);
-    if (taken.outcome !== 'done') {
-      return taken.outcome;
+    // A full disk has no room for the lock. The chat can be deleted all the
+    // same, to make room, when no other window writes in it.
+    if (
+      taken.outcome === 'held' ||
+      (taken.outcome === 'failed' && (await locks.look(group, name)) === 'held')
+    ) {
+      return 'held';
     }
     try {
       // On Windows another program can hold the file for a moment. It is
@@ -150,7 +155,9 @@ export async function deleteChat(
       await rm(path, { recursive: true, maxRetries: 5, retryDelay: 50 });
       await forceFolder(folderOf(group));
     } finally {
-      taken.value.letGo();
+      if (taken.outcome === 'done') {
+        taken.value.letGo();
+      }
     }
     return 'done';
   } catch (error) {
