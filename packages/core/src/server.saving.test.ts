@@ -24,7 +24,8 @@ import {
 import { type JournalKind, encodeLine } from './chats/journal.js';
 import { turnEndBody, turnStartBody } from './chats/sessionRecords.js';
 import { Workspace } from './tools/workspace.js';
-import { type ToolSet, serve } from './server.js';
+import { serve } from './server.js';
+import type { ToolSet } from './tools/toolSet.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 describe('a conversation saved by the engine as it goes', () => {

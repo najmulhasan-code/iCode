@@ -11,7 +11,7 @@ import { commandOutputTool, stopCommandTool } from './backgroundTools.js';
 import { ReadLedger, readFileTool } from './fileTools.js';
 import { SavedOutputs } from '../commands/savedOutput.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
-import type { ConversationTools, ToolOffer, ToolSet } from '../server.js';
+import type { ConversationTools, ToolOffer, ToolSet } from './toolSet.js';
 import {
   SNAPSHOT_WAITS,
   SnapshotChanges,
