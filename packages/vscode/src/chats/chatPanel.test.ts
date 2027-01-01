@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { ChatPanelController, type PanelMessage } from './chatPanel';
 import { reviewOwner } from '../changes/replyChanges';
 import type { ChatBackend, PanelActions, ShownChanges, WorkingCount } from './panelInterfaces';
+import type { Level } from '../providers/pickList';
 import type { PanelPort } from '../views/openPages';
 import {
   ChatError,
@@ -30,7 +31,6 @@ import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
 import {
   type ChangeMode,
-  type Level,
   MAX_MESSAGE_CHARS,
   MAX_WAITING,
   OWN_NUMBERS,

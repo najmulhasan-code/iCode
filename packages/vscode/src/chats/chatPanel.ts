@@ -13,8 +13,6 @@ import type { KeysNote } from '../keys/shownKeys';
 import {
   CHANGE_MODES,
   type ChangeMode,
-  type ModelAccess,
-  type ModelsNote,
   type ChatActivity,
   type PanelMessage,
   type PictureAsked,
@@ -44,6 +42,7 @@ import { rulesLine } from './rulesLine';
 import { ReplyThinking } from './replyThinking';
 import { replyQuestions } from '../approval/replyQuestions';
 import { ReplyChanges, reviewOwner } from '../changes/replyChanges';
+import type { ModelAccess, ModelsNote } from '../providers/pickList';
 import { type LastSeenStore, ProviderChoice } from '../providers/providerChoice';
 import { KeyList } from '../keys/keyList';
 import { DisplayReports } from '../views/displayReports';

@@ -1,14 +1,14 @@
 // The list a model is picked from, with its search.
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
+import { Icon } from '../controls/controls';
+import { LEVEL_WORDS, LevelLine } from './levels';
 import type {
   Level,
   ModelAccess,
   ModelLine,
   ModelsNote,
   PickedModel,
-} from '../../../src/panelProtocol';
-import { Icon } from '../controls/controls';
-import { LEVEL_WORDS, LevelLine } from './levels';
+} from '../../../src/providers/pickList';
 
 /** What a search finds: the letters typed, anywhere in a name or an id, in any case. */
 function matchingModels(items: readonly ModelLine[], query: string): readonly ModelLine[] {

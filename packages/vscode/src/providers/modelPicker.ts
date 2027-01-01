@@ -15,7 +15,7 @@ import {
   type ModelLine,
   type ModelsNote,
   type PickedModel,
-} from '../panelProtocol';
+} from './pickList';
 
 /** The longest name of a model that is kept. */
 const MAX_NAME = 200;

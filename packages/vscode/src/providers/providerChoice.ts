@@ -1,7 +1,7 @@
 import type { ChatBackend, PanelActions } from '../chats/panelInterfaces';
 import type { KeyList } from '../keys/keyList';
-import { type ModelAccess, type ModelsNote, isLevel, isLevels } from '../panelProtocol';
 import type { OpenPages, PageState } from '../views/openPages';
+import { type ModelAccess, type ModelsNote, isLevel, isLevels } from './pickList';
 
 /**
  * What the controls under the message box last showed: the model in use, the

@@ -17,13 +17,7 @@ import {
   type ChatEntry,
   type ChatListItem,
   type ContextState,
-  type ModelAccess,
-  type ModelsNote,
   OWN_NUMBERS,
-  type PickedModel,
-  isLevel,
-  isLevels,
-  isModelsNote,
   isSentPart,
   isWaitingNote,
   type PanelMessage,
@@ -44,6 +38,14 @@ import {
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keys/keyRules';
 import type { SaveEnd } from '../../src/drawing/pictureFile';
+import {
+  type ModelAccess,
+  type ModelsNote,
+  type PickedModel,
+  isLevel,
+  isLevels,
+  isModelsNote,
+} from '../../src/providers/pickList';
 import { problemsOf } from './drawing/check';
 import { type PictureWays, chosenInMenu } from './drawing/ways';
 
