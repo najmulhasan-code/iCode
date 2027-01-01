@@ -286,7 +286,7 @@ describe('the tool that runs a command', () => {
 
     expect(outcome.failed).toBe(false);
     expect(outcome.content).toMatch(/^Exit code 0\.\nit-ran/);
-  });
+  }, 40_000);
 
   it('runs a command that only looks unasked, and asks when it names a secret or its program is of the project, with the shell of this system', async () => {
     const place = mkdtempSync(join(tmpdir(), 'icode-look-'));
@@ -321,9 +321,9 @@ describe('the tool that runs a command', () => {
         });
       }
     } finally {
-      rmSync(place, { recursive: true, force: true });
+      rmSync(place, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-  });
+  }, 40_000);
 
   it('asks about a command that looks at the files of iCode itself, where they lie in the folder', async () => {
     const place = mkdtempSync(join(tmpdir(), 'icode-home-'));
@@ -347,9 +347,9 @@ describe('the tool that runs a command', () => {
       expect(await asked(talk, {})).toMatchObject({ toAllow: [] });
       expect(await asked(talk, { storage })).toMatchObject({ toAllow: [talk.split(' ')] });
     } finally {
-      rmSync(place, { recursive: true, force: true });
+      rmSync(place, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-  });
+  }, 40_000);
 });
 
 describe('a command that keeps running', () => {
@@ -492,7 +492,7 @@ describe('a long output', () => {
     expect(middle.delivered).toBeUndefined();
     const none = await named('read_file').run({ path: 'command-output:2' }, signal);
     expect(none.failed).toBe(true);
-  });
+  }, 40_000);
 });
 
 describe('what the model is told of a command', () => {

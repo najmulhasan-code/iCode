@@ -12,7 +12,8 @@ import { Workspace } from './workspace.js';
 const folders: string[] = [];
 afterEach(async () => {
   for (const folder of folders.splice(0)) {
-    await rm(folder, { recursive: true, force: true });
+    // A file may be held for a moment on Windows.
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 async function project(files: Readonly<Record<string, string | Uint8Array>>) {

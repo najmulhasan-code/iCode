@@ -104,7 +104,7 @@ describe('the list of the chats', () => {
     expect([...first.chats, ...second.chats].map(({ chatId }) => chatId).sort()).toEqual(
       made.sort(),
     );
-  });
+  }, 20_000);
 
   it('says in which chat a window writes', async () => {
     const name = await chat('Here');

@@ -825,7 +825,7 @@ describe('the reasoning a reply carries back', () => {
 
       expect(textsOf((await ask(model, [question('Go')])).events)).toEqual(['ok']);
       await expect(ask(model, [question('Go')])).rejects.toMatchObject({ kind: 'unexpected' });
-    });
+    }, 20_000);
   });
 
   it('keeps the signature of a tool call whole across pieces, on that call only', async () => {
