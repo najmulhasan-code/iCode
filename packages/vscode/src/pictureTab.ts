@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { renderChatHtml } from './chatView';
 import type { SaveEnd } from './pictureFile';
 import { pictureName } from './pictureName';
+import { ownType } from './tabType';
 
 /** A picture of a chat, to be shown large. */
 export interface LargePicture {
@@ -38,6 +39,7 @@ interface PictureTab {
  * told one picture, and can only ask for that to be saved.
  */
 export class PictureTabs {
+  /** How the type of every picture tab ends. */
   static readonly viewType = 'icode.picture';
 
   readonly #pageUri: vscode.Uri;
@@ -63,7 +65,10 @@ export class PictureTabs {
     }
     const title = pictureName(picture.kind, picture.text);
     const panel = vscode.window.createWebviewPanel(
-      PictureTabs.viewType,
+      ownType(
+        PictureTabs.viewType,
+        [...this.#tabs.values()].map((tab) => tab.panel.viewType),
+      ),
       title.charAt(0).toUpperCase() + title.slice(1),
       vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [this.#pageUri] },

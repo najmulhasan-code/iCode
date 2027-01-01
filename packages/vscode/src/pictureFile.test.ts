@@ -118,6 +118,22 @@ describe('saving a picture', () => {
       },
     ],
     [
+      'an address with zeros before its numbers',
+      {
+        format: 'svg',
+        data: '<svg x="1"><rect style="fill:&#0000117;rl(//a.example)"/></svg>',
+        name: 'a',
+      },
+    ],
+    [
+      'a ground from outside',
+      {
+        format: 'svg',
+        data: '<svg x="1"><table background="https://a.example/b"></table></svg>',
+        name: 'a',
+      },
+    ],
+    [
       'a fill from outside',
       { format: 'svg', data: '<svg x="1"><rect fill="url(https://a.example/)"/></svg>', name: 'a' },
     ],

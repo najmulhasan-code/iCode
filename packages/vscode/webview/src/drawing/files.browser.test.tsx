@@ -105,7 +105,9 @@ describe('the file of a picture', () => {
   );
 
   it('as svg stands alone, and is one that the extension takes', async () => {
-    const words = '<p onclick="f()" style="background:url(https://a.example/b.png)">a &lt; b</p>';
+    const words =
+      '<p onclick="f()" style="background:url(https://a.example/b.png)">a &lt; b</p>' +
+      '<table background="https://a.example/c.png"><tr><td background="https://a.example/d.png">1</td></tr></table>';
     for (const text of [DRAWING, PAGE + words]) {
       const { file } = await seen(text, 'svg');
       expect(typeof file === 'string' && isPlainSvg(file)).toBe(true);

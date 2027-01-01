@@ -399,8 +399,12 @@ body {
   opacity: 0;
 }
 
-/* A scene keeps the focus after it was turned. That alone is no wish for its icons. */
-.picture-tools-around:focus-within:not(:has(> .scene-place:focus-within)) > .picture-tools,
+/*
+ * With the keyboard the icons show while the focus is in the picture, and not
+ * after a click. A scene keeps the focus after it was turned: that alone is no
+ * wish for its icons.
+ */
+.picture-tools-around:has(:focus-visible):not(:has(> .scene-place:focus-within)) > .picture-tools,
 .picture-tools-around:hover > .picture-tools,
 .picture-tools-around:has(> [data-over]) > .picture-tools,
 .picture-tools:has(.said),

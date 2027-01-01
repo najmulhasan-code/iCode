@@ -1,5 +1,7 @@
 /** The longest name of a picture, in characters. */
 const LONGEST = 60;
+/** How much of a text is looked through for its title, in characters. */
+const LOOKED_AT = 20_000;
 
 /** What each kind of diagram is called, by the first word of its text. */
 const KINDS: Record<string, string> = {
@@ -40,15 +42,18 @@ export function remarkOf(code: string): string {
 }
 
 /** What a picture is called: the title it has, or else the kind of picture it is. */
-export function pictureName(kind: string, text: string): string {
+export function pictureName(kind: string, whole: string): string {
+  const text = whole.slice(0, LOOKED_AT);
   if (kind === 'scene') {
     return plain(remarkOf(text)) || '3D scene';
   }
   if (kind === 'mermaid') {
     const title =
-      /^\s*accTitle\s*:\s*(.+)$/m.exec(text)?.[1] ??
-      /^\s*(?:pie\s+)?title\s*:?\s+(.+)$/m.exec(text)?.[1];
-    const first = /^\s*([a-z]+)/im.exec(text.replace(/^\s*---\n[\s\S]*?\n---|%%.*$/gm, ''))?.[1];
+      /^[ \t]*accTitle[ \t]*:[ \t]*(.+)$/m.exec(text)?.[1] ??
+      /^[ \t]*(?:pie[ \t]+)?title[ \t]*:?[ \t]+(.+)$/m.exec(text)?.[1];
+    const first = /^[ \t]*([a-z]+)/im.exec(
+      text.replace(/^[ \t]*---\n[\s\S]*?\n---|%%.*$/gm, ''),
+    )?.[1];
     return plain(title) || (KINDS[first ?? ''] ?? 'diagram');
   }
   const title =

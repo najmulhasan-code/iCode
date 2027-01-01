@@ -126,11 +126,18 @@ function lookOf(part: SVGElement, outer: Element | null): () => void {
   };
 }
 
-/** Takes away what only the page needs, and what `spent` names. */
+/** What can name a file elsewhere and is no link of SVG: a browser would load it from the saved file. */
+const LEADS_OUT = /^(background|srcset|srcdoc|poster|formaction|ping|cite|longdesc|lowsrc)$/i;
+
+/** Takes away what only the page needs, what leads out of the file, and what `spent` names. */
 function tidy(root: Element, ...spent: string[]): void {
   for (const part of [root, ...root.querySelectorAll('*')]) {
     for (const { name } of [...part.attributes]) {
-      if (/^(on|data-|aria-|class$|role$|tabindex$)/i.test(name) || spent.includes(name)) {
+      if (
+        /^(on|data-|aria-|class$|role$|tabindex$)/i.test(name) ||
+        LEADS_OUT.test(name) ||
+        spent.includes(name)
+      ) {
         part.removeAttribute(name);
       }
     }

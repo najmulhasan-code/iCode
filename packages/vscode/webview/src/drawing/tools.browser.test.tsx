@@ -59,6 +59,12 @@ describe('what can be done with a picture', () => {
     await userEvent.keyboard('{Tab}');
     await expect.element(icon('Copy picture')).toHaveFocus();
     expect(document.querySelector('.picture-tools')?.textContent).toBe('');
+
+    // A click leaves the focus there, and the icons go with the pointer.
+    await icon('Open large').click();
+    expect(seen()).toBe('1');
+    await userEvent.unhover(icon('Open large'));
+    await expect.poll(seen).toBe('0');
   }, 40_000);
 
   it('stands above the picture as far as the words there allow', async () => {

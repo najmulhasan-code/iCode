@@ -73,12 +73,15 @@ export function isPlainSvg(text: string): boolean {
     )) {
       const inside = value
         .slice(1, -1)
-        .replace(/&#(x?)([\da-f]{1,6});/gi, (_, hex: string, code: string) => {
+        .replace(/&#(x?)([\da-f]+);/gi, (_, hex: string, code: string) => {
           const number = Number.parseInt(code, hex === '' ? 10 : 16);
           return number > 0x10ffff ? '\\' : String.fromCodePoint(number);
         })
         .trim();
-      const leads = /(^|:)(href|src|action|data)$/i.test(attribute) && !inside.startsWith('#');
+      const leads =
+        /(^|:)(href|src|srcset|srcdoc|action|formaction|data|background|poster|ping|cite|longdesc|lowsrc)$/i.test(
+          attribute,
+        ) && !inside.startsWith('#');
       const calls = /url\(|@import|image-set\(|\\/i.test(
         inside.replace(/url\((?:&quot;|["'])?#[^)"'&]*(?:&quot;|["'])?\)/gi, ''),
       );
