@@ -770,7 +770,6 @@ body {
   border-radius: 3px 3px 0 0;
 }
 
-.past .work > div:last-child > .line-row:last-child > .line > span,
 .past .work > div:last-child > div:last-child > div > .comes-in:last-child .line > span,
 .past .work > div:last-child > div:last-child > div > .line-row:last-child > .line > span {
   border-radius: 0 0 3px 3px;
