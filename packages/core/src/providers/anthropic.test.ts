@@ -1,13 +1,7 @@
 import { type IncomingHttpHeaders, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  anthropicEndpoint,
-  createAnthropicModel,
-  echoAfterFallback,
-  effortLevels,
-  effortPlan,
-} from './anthropic.js';
+import { anthropicEndpoint, createAnthropicModel, effortLevels, effortPlan } from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
 import {
   type ChatMessage,
@@ -1822,44 +1816,6 @@ describe('the thinking of a model', () => {
 
     expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(api.requests[1]?.body).not.toHaveProperty('thinking');
-  });
-});
-
-describe('echoAfterFallback', () => {
-  it('leaves everything as it is when no other model took over', () => {
-    const blocks = [
-      { type: 'thinking' as const, thinking: '', signature: 's' },
-      { type: 'text' as const, text: 'x' },
-    ];
-    expect(echoAfterFallback(blocks)).toEqual(blocks);
-  });
-
-  it('keeps text, paired server tool calls and the marker before the last fallback, and all after it', () => {
-    const marker = { type: 'fallback', from: { model: 'a' }, to: { model: 'b' } };
-    const blocks = [
-      { type: 'thinking', thinking: '', signature: 's1' },
-      { type: 'redacted_thinking', data: 'r' },
-      { type: 'text', text: 'before' },
-      { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: {} },
-      { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [] },
-      { type: 'server_tool_use', id: 'srv_2', name: 'web_search', input: {} },
-      { type: 'tool_use', id: 'tu_1', name: 'x', input: {} },
-      { type: 'connector_text', text: 'hidden' },
-      { type: 'web_search_tool_result', tool_use_id: 'srv_gone', content: [] },
-      { type: 'unknown_tool_result', tool_use_id: 'srv_1', content: [] },
-      marker,
-      { type: 'thinking', thinking: '', signature: 's2' },
-      { type: 'text', text: 'after' },
-    ] as unknown as Parameters<typeof echoAfterFallback>[0];
-
-    expect(echoAfterFallback(blocks).map((block) => block.type)).toEqual([
-      'text',
-      'server_tool_use',
-      'web_search_tool_result',
-      'fallback',
-      'thinking',
-      'text',
-    ]);
   });
 });
 
