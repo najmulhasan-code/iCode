@@ -20,7 +20,6 @@ import { SECRET_GLOBS, type Workspace } from './workspace.js';
 // repository ignores. This is intended: a model may ask for a build folder
 // by name.
 
-/** The limits of the two tools. */
 export const SEARCH_LIMITS = {
   /** The most matching lines `search_text` gives. */
   maxMatches: 100,
@@ -138,7 +137,6 @@ function problemOf(ran: Ran): string | undefined {
 /** Said after an answer of a run in which some files could not be read. */
 const SOME_UNREAD = '\n[Some files could not be read and were left out.]';
 
-/** The most rules files below a root that are looked for. */
 const MAX_RULES_FILES = 1000;
 
 /**

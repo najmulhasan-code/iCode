@@ -7,7 +7,6 @@ import type { Workspace } from './workspace.js';
 // The tools that read the files of the workspace. Each result has a size
 // limit, says when it was cut, and says how to get the rest.
 
-/** The limits of `read_file`. */
 export const READ_LIMITS = {
   /** The most lines one call gives. */
   maxLines: 400,
@@ -110,7 +109,6 @@ function wholeStart(text: string, length: number): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? length - 1 : length);
 }
 
-/** Whether a value is a whole number from 1. */
 function isLineNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
@@ -235,9 +233,9 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: S
       let text: string;
       try {
         // Strict: a file in another encoding would be shown wrongly, and an
-        // edit made from what was shown would spoil it. The decoder leaves
+        // edit made from what was shown would spoil it. What a command wrote is
+        // shown as well as it can be: it is never edited. The decoder leaves
         // out a byte order mark at the start by itself.
-        // What a command wrote is shown as well as it can be: it is never edited.
         text = new TextDecoder('utf-8', { fatal: output === undefined }).decode(bytes);
         if (output !== undefined) {
           text = text.replaceAll('\0', '');
