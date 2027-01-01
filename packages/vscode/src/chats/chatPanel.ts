@@ -27,10 +27,8 @@ import {
   type ChangeMode,
   type ChangedLines,
   type ChangesNote,
-  KEY_PROVIDERS,
   type KeysNote,
   type ModelAccess,
-  OLD_KEY_PLACES,
   type ModelsNote,
   OWN_NUMBERS,
   type ReturnedText,
@@ -57,10 +55,6 @@ import {
   withoutDrafts,
   wordsOf,
 } from '../panelProtocol';
-import { KEY_PLACES, MAX_ADDRESS } from '../keys/keyRules';
-
-/** The longest key or address a page may pass on. What is longer is no key and no address. */
-const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
   ChatWentOnError,
@@ -74,6 +68,7 @@ import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { folderNames, planReview } from '../changes/reviewPlan';
 import { rulesLine } from './rulesLine';
+import { KeyList } from '../keys/keyList';
 import { DisplayReports } from '../views/displayReports';
 import type { ChangeSettings, ChatBackend, PanelActions } from './panelInterfaces';
 import {
@@ -248,12 +243,7 @@ export class ChatPanelController {
   /** The levels were to be asked while no page was open: they are asked when one opens. */
   #levelsWanted = false;
   #destination: string | undefined;
-  /** The saved keys as the page lists them, once they are known. */
-  #keys: KeysNote | undefined;
-  /** Set when the list of keys was asked for while no page was open. */
-  #keysWanted = false;
-  /** The saved keys could not be read, and none is known from before. */
-  #keysFailed = false;
+  readonly #keyList: KeyList;
   /** The list of models that is open, as it was shown last. */
   #models: ModelsNote | undefined;
   /** The page the list of models is shown in. */
@@ -307,6 +297,7 @@ export class ChatPanelController {
     this.#reports = new DisplayReports(options.displayTimeout);
     this.#actions = options.actions;
     this.#changes = options.changes;
+    this.#keyList = new KeyList(this.#pages, options.actions);
     this.#mode = options.changes?.mode() ?? 'ask';
     this.#lastSeen = options.lastSeen;
     // Shown at once to the first page; what is true now follows when it is known.
@@ -412,15 +403,7 @@ export class ChatPanelController {
     if (this.#access !== undefined) {
       port.post({ type: 'access', access: this.#access });
     }
-    if (this.#keys !== undefined) {
-      const open = place.side && this.#keysWanted;
-      port.post({ type: 'keys', keys: this.#keys, ...(open ? { open: true as const } : {}) });
-      if (open) {
-        this.#keysWanted = false;
-      }
-    } else if (place.side && this.#keysWanted) {
-      this.#sayUnknown(page);
-    }
+    this.#keyList.showTo(page);
     if (this.#models !== undefined && place.side && this.#modelsPage === undefined) {
       // A page opens the list on the note that it is asked for, and takes
       // what came of it only while the list is open.
@@ -635,67 +618,6 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode, page.key === undefined ? undefined : this.#records.get(page.key));
       }
-    } else if (message.type === 'saveKey') {
-      const { key, address, name } = message;
-      const place = KEY_PLACES.find((one) => one === message.place);
-      const typed = (one: unknown): one is string | undefined =>
-        one === undefined || (typeof one === 'string' && one.length <= LONGEST_TYPED);
-      if (typeof key === 'string' && key.length <= LONGEST_TYPED && typed(address) && typed(name)) {
-        this.#actions?.keys?.save(key, place, address, name);
-      }
-    } else if (
-      (message.type === 'removeKey' ||
-        message.type === 'renameKey' ||
-        message.type === 'showKey') &&
-      typeof message.id === 'string' &&
-      message.id.length <= 64
-    ) {
-      // Only a key the page was told of is named by a page.
-      if (this.#keys?.items.some((item) => item.id === message.id) === true) {
-        if (message.type === 'removeKey') {
-          this.#actions?.keys?.remove(message.id);
-        } else if (message.type === 'showKey') {
-          if (typeof message.shown === 'boolean') {
-            this.#actions?.keys?.show?.(message.id, message.shown);
-          }
-        } else if (typeof message.name === 'string' && message.name.length <= LONGEST_TYPED) {
-          this.#actions?.keys?.rename(message.id, message.name);
-        }
-      }
-    } else if (message.type === 'keysOpened') {
-      this.#actions?.keys?.opened?.();
-    } else if (message.type === 'useLocal' && typeof message.port === 'number') {
-      const { port } = message;
-      // Only a server the page was told of, that needs no key.
-      const line = this.#keys?.local?.find((one) => one.port === port);
-      if (line !== undefined && line.needsKey !== true) {
-        this.#actions?.keys?.useLocal?.(port);
-      }
-    } else if (message.type === 'useFoundKey' && typeof message.variable === 'string') {
-      const { variable } = message;
-      // Only a variable the page was told of, with a key that can be used.
-      const line = this.#keys?.found?.find((one) => one.variable === variable);
-      if (line?.place !== undefined && line.problem === undefined) {
-        // With the host the page showed: a key is linked only for that host.
-        this.#actions?.keys?.useFound?.(variable, line.place);
-      }
-    } else if (message.type === 'keepOldKey' || message.type === 'removeOldKey') {
-      const provider = KEY_PROVIDERS.find((one) => one === message.provider);
-      const place = OLD_KEY_PLACES.find((one) => one === message.place);
-      const old = this.#keys?.old.find((one) => one.provider === provider);
-      if (provider !== undefined && old !== undefined) {
-        if (message.type === 'removeOldKey') {
-          this.#actions?.keys?.removeOld(provider);
-        } else if (place === 'other') {
-          // An address the person typed. It is checked, and asked about, by what saves the key.
-          const { address } = message;
-          if (typeof address === 'string' && address.length <= LONGEST_TYPED) {
-            this.#actions?.keys?.keepOld(provider, place, address);
-          }
-        } else if (place !== undefined && (place !== 'suggested' || old.suggested !== undefined)) {
-          this.#actions?.keys?.keepOld(provider, place);
-        }
-      }
     } else if (message.type === 'models') {
       this.#showModelsIn(page);
       this.#actions?.models?.open();
@@ -706,8 +628,7 @@ export class ChatPanelController {
       // The list stays open to show the levels of the model that was picked.
       const stay = message.stay === true;
       // Only a key the page was told of is named by a page.
-      const known =
-        typeof key === 'string' && this.#keys?.items.some((item) => item.id === key) === true;
+      const known = typeof key === 'string' && this.#keyList.has(key);
       this.#showModelsIn(page);
       if (!stay) {
         this.#models = undefined;
@@ -811,6 +732,9 @@ export class ChatPanelController {
       this.#reports.settle(page, message.token, {
         error: 'The chat panel did not accept the message.',
       });
+    } else {
+      // The rest is about the saved keys.
+      this.#keyList.handle(message);
     }
   }
 
@@ -821,49 +745,17 @@ export class ChatPanelController {
 
   /** The saved keys have changed, or are known for the first time. */
   setKeys(keys: KeysNote): void {
-    this.#keys = keys;
-    this.#keysFailed = false;
-    for (const page of this.#pages.values()) {
-      const open = page.place.side && this.#keysWanted;
-      page.port.post({ type: 'keys', keys, ...(open ? { open: true as const } : {}) });
-    }
-    if (this.#side.page !== undefined) {
-      this.#keysWanted = false;
-    }
+    this.#keyList.setKeys(keys);
   }
 
   /** The saved keys could not be read. Those known from before stay as they are. */
   setKeysFailed(): void {
-    if (this.#keys === undefined) {
-      this.#keysFailed = true;
-      this.#pages.broadcast({ type: 'keysUnknown', failed: true });
-    }
+    this.#keyList.setKeysFailed();
   }
 
-  /** The list opens, and says that the keys are being read, or could not be. */
-  #sayUnknown(page: PageState): void {
-    this.#keysWanted = false;
-    page.port.post({
-      type: 'keysUnknown',
-      ...(this.#keysFailed ? { failed: true as const } : {}),
-      open: true,
-    });
-  }
-
-  /**
-   * Shows the list of saved keys above the message box of the side view. A
-   * page that is not open yet is shown it once it is. It opens too when the
-   * keys are not known: a press of the button is never without an answer.
-   */
+  /** Shows the list of saved keys above the message box of the side view. */
   showKeys(): void {
-    const page = this.#side.page;
-    if (page === undefined) {
-      this.#keysWanted = true;
-    } else if (this.#keys === undefined) {
-      this.#sayUnknown(page);
-    } else {
-      page.port.post({ type: 'keys', keys: this.#keys, open: true });
-    }
+    this.#keyList.showKeys();
   }
 
   /**

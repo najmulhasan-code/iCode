@@ -69,6 +69,11 @@ export interface PendingShow {
 
 /** The pages that are open, by the way to them. */
 export class OpenPages extends Map<PanelPort, PageState> {
+  /** The page of the side view, while it is open. */
+  get side(): PageState | undefined {
+    return [...this.values()].find((page) => page.place.side);
+  }
+
   /** Posts a message to every open page. */
   broadcast(message: PanelMessage): void {
     for (const page of this.values()) {
