@@ -110,6 +110,46 @@ function stopCostlyMoves(): void {
   }
 }
 
+/** The most shapes that all markers in a picture can add together. */
+const MOST_MARKED = 20_000;
+
+/**
+ * Each point of a line can get a marker, and each marker can hold many shapes.
+ * What is out of sight takes no time on trial and can come into sight later,
+ * so these are counted, wherever they are.
+ */
+function boundMarkers(): void {
+  const all = [...document.body.querySelectorAll('*')];
+  const partsOf = (copy: Element): Element[] => {
+    const name = copy.getAttribute('href') ?? copy.getAttribute('xlink:href') ?? '';
+    const original = document.getElementById(name.slice(1));
+    return original === null ? [] : [original, ...original.querySelectorAll('*')];
+  };
+  const sizes = [...document.body.querySelectorAll('marker')].map((marker) =>
+    [...marker.querySelectorAll('*')].reduce(
+      (size, part) => size + (part.matches('use') ? partsOf(part).length : 1),
+      1,
+    ),
+  );
+  const markers = new Map(
+    all.map((part) => {
+      const styles = getComputedStyle(part);
+      const [start = 0, mid = 0, end = 0] = MARKERS.map((name) =>
+        /^(?:none)?$/.test(styles.getPropertyValue(name)) ? 0 : 1,
+      );
+      // Every point has a letter or a number of its own.
+      const line = styles.getPropertyValue('d') + (part.getAttribute('points') ?? '');
+      const points = mid === 0 ? 0 : (line.match(/[a-z]|\d+\.?\d*|\.\d+/gi)?.length ?? 0);
+      return [part, start + points + end];
+    }),
+  );
+  const shown = all.flatMap((part) => (part.matches('use') ? [part, ...partsOf(part)] : [part]));
+  const count = shown.reduce((sum, part) => sum + (markers.get(part) ?? 0), 0);
+  if (count * Math.max(0, ...sizes) > MOST_MARKED) {
+    throw new Error('its markers hold too many shapes: use fewer points or simpler markers');
+  }
+}
+
 /**
  * Rules that keep what is costly as it is now, without any animation. What is
  * painted on trial is then what is shown: an animation can move and colour a
@@ -121,6 +161,7 @@ function keepCostly(): string {
   still.textContent = '*{animation:none!important}';
   document.head.append(still);
   stopCostlyMoves();
+  boundMarkers();
   // Without such an element, a clip is a simple shape, and can change.
   const names = document.querySelector('clipPath') === null ? COSTLY : [...COSTLY, 'clip-path'];
   const rule = (value: (name: string) => string): string =>

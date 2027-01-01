@@ -332,6 +332,12 @@ describe('a picture in a reply', () => {
 <path d="M0 0${'h1v1h-1v-1'.repeat(700)}" marker-mid="url(#m)"/></svg>`,
     ],
     [
+      'markers on thousands of points that come into sight later',
+      `<style>#line{transform:scale(0);animation:come 1s infinite alternate}@keyframes come{to{transform:scale(1)}}</style>
+<svg viewBox="0 0 50 50"><rect width="9" height="9"/><marker id="m">${'<path d="M0 0h9v9" stroke="red"/>'.repeat(300)}</marker>
+<path id="line" d="M0 0${'h1v1h-1v-1'.repeat(700)}" marker-mid="url(#m)"/></svg>`,
+    ],
+    [
       'blurs over large areas',
       `<style>b{position:absolute;left:0;top:0;width:3000px;height:3000px;filter:blur(80px);background:red}</style>
 <p>Blurs</p>${'<b></b>'.repeat(20)}`,
@@ -341,7 +347,9 @@ describe('a picture in a reply', () => {
     async (_name, text) => {
       const [problem] = await problemsOf([{ kind: 'picture', text }]);
 
-      expect(problem?.problem).toMatch(/^it (?:takes too long to paint|took longer than)/);
+      expect(problem?.problem).toMatch(
+        /^it(?:s markers hold too many| takes too long to paint| took longer than)/,
+      );
     },
     FIRST_MS,
   );
