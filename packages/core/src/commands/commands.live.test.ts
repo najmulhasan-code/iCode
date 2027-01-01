@@ -8,14 +8,14 @@ import { openBuiltinTools } from '../tools/builtinTools.js';
 import { runCommand } from './commandRunner.js';
 import { commandEnv } from '../tools/commandTools.js';
 
-// This test calls the real Anthropic API and costs a small amount of money.
+// This test calls the real Anthropic API.
 // It gives the model a small project whose check fails, with the tools of
 // iCode, and asks it to correct the project and prove it by running the
 // check. A change to a file is accepted here, and so is a command that
 // runs one script of the project with Node; any other command is refused.
-// It is skipped unless both variables are set:
+// It runs only when both variables are set:
 //
-//   ICODE_LIVE_TESTS=1 ANTHROPIC_API_KEY=<key> npx vitest run packages/core/src/commands.live.test.ts
+//   ICODE_LIVE_TESTS=1 ANTHROPIC_API_KEY=<key> npx vitest run packages/core/src/commands/commands.live.test.ts
 const apiKey = process.env.ANTHROPIC_API_KEY ?? '';
 const enabled = process.env.ICODE_LIVE_TESTS === '1' && apiKey !== '';
 

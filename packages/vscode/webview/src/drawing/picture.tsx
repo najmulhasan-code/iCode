@@ -113,7 +113,7 @@ function Shown({
   const click = ({ clientX, clientY }: MouseEvent): void => {
     const from = pressed.current;
     const still = from !== undefined && Math.hypot(clientX - from.x, clientY - from.y) <= CLICK;
-    // The end of marking a text is no wish to see the picture larger.
+    // Marking a text ends with a click as well, which does not open the picture.
     if (still && window.getSelection()?.isCollapsed !== false) {
       open?.();
     }

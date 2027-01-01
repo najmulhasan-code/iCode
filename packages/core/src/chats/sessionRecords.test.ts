@@ -1565,8 +1565,8 @@ describe('a journal that names no file', () => {
 });
 
 describe('lines as format 1 wrote them', () => {
-  // Fixed text, not made by the writers of today. A change that makes any of
-  // these unreadable makes files that exist unreadable.
+  // Fixed text, which the writers in this code do not make. A change that
+  // makes any of these unreadable makes existing files unreadable.
   const lines = [
     '{"format":1,"file":"file-1"}',
     '{"turn":0,"user":"Hello","request":{"adapter":"anthropic","builder":1,"endpoint":"https://api.example","model":"model-a"},"at":1700000000000}',
@@ -1661,7 +1661,7 @@ describe('lines as format 1 wrote them', () => {
     });
   });
 
-  it('are written again as the same text by the writers of today', () => {
+  it('are written again as the same text', () => {
     lines.forEach((line, index) => {
       const body = JSON.parse(line) as Body;
       if (kinds[index] === 'turn-start') {
@@ -1673,7 +1673,7 @@ describe('lines as format 1 wrote them', () => {
   });
 });
 
-// The strongest check of a rebuild: the provider is sent the same request.
+// A rebuilt conversation gives the provider the same request as the live one.
 
 const servers: (() => Promise<void>)[] = [];
 afterEach(async () => {

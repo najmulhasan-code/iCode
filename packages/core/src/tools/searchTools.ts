@@ -17,8 +17,8 @@ import { SECRET_GLOBS, type Workspace } from './workspace.js';
 // on: it can name paths, and the answer is in words of this file.
 //
 // A pattern of files a model gives can bring back a file that the
-// repository ignores. That is meant: ignoring is about tidiness, and a
-// model may ask for a build folder by name.
+// repository ignores. This is intended: a model may ask for a build folder
+// by name.
 
 /** The limits of the two tools. */
 export const SEARCH_LIMITS = {

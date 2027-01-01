@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { ModelEvent } from './model.js';
 import { createOpenAICompatibleModel } from './openai.js';
 
-// This test calls a real OpenAI-compatible API and costs a small amount of
-// money. It is skipped unless all three variables are set. OPENAI_BASE_URL is
-// optional and points the test at another provider or a local server.
+// This test calls a real OpenAI-compatible API. It runs only when the three
+// variables below are set. OPENAI_BASE_URL is optional and points the test at
+// another provider or a local server.
 //
-//   ICODE_LIVE_TESTS=1 OPENAI_API_KEY=<key> OPENAI_MODEL=<model> npx vitest run packages/core/src/openai.live.test.ts
+//   ICODE_LIVE_TESTS=1 OPENAI_API_KEY=<key> OPENAI_MODEL=<model> npx vitest run packages/core/src/providers/openai.live.test.ts
 const apiKey = process.env.OPENAI_API_KEY ?? '';
 const modelName = process.env.OPENAI_MODEL ?? '';
 const baseURL = process.env.OPENAI_BASE_URL ?? '';

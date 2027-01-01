@@ -645,7 +645,7 @@ describe('what the core measures about a request', () => {
     const client = connectModel(model, () => clock.at);
     await client.request('conversation/create');
     const id = client.start('c1', 'hi');
-    // Until the piece of the summary has been passed on, whatever the machine's speed.
+    // Waits until the piece of the summary has been passed on.
     const summarised = () =>
       client.received.some(
         (message) =>

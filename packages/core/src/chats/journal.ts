@@ -134,8 +134,7 @@ function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
  * would write itself to JSON in its own way; and anything nested deeper
  * than the limit, which a value that holds itself always is.
  *
- * So this is a narrow kind of data, and narrower than what JavaScript calls
- * an object or a list. Whoever has more picks out what is to be kept.
+ * A caller that has any other value picks out what is to be kept.
  *
  * Nothing of the value is run. A proxy is refused before anything is asked
  * of it, since asking runs its handler, which could do anything, also to

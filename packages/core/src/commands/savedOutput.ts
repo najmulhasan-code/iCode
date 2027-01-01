@@ -243,7 +243,7 @@ export async function sweepLeft(
         await rm(path, { recursive: true, force: true });
       }
     } catch {
-      // Gone meanwhile, or not ours to remove.
+      // Gone meanwhile, or this user may not remove it.
     }
   }
 }

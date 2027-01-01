@@ -18,7 +18,7 @@ function text(value: unknown): string | undefined {
  * Reads the model settings of earlier versions, from the user's own
  * settings only.
  *
- * They no longer decide where a key is sent: every saved key holds its own
+ * They do not decide where a key is sent: every saved key holds its own
  * address. They are read to suggest where a key of an earlier version
  * belongs, which the person confirms. A workspace is content that may come
  * from someone else, for example a cloned repository, so a value set by a

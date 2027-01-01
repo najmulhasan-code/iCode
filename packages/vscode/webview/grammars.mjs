@@ -34,8 +34,8 @@ const SOURCE_FILE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[0-9a-f]{40}\/.
 /**
  * The grammars that are not included. Code in these languages is shown
  * without colours. Some have a license that asks to share the work they are in.
- * Some have none at their source. The last ones have a notice with the mail
- * address of a person in it, which this repository keeps out.
+ * Some have none at their source. The notices of the last ones hold the mail
+ * address of a person.
  */
 export const LEFT_OUT = {
   ada: 'GPL-3.0',

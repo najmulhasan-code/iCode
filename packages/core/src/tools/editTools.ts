@@ -619,7 +619,8 @@ async function takenBack(
     // On Windows an open file and its name report different numbers for
     // the volume, so the volume is compared elsewhere only. The number of
     // the file tells files of one volume apart where the file system gives
-    // every file its own; a file without a number is not known to be ours.
+    // every file its own; a file without a number is not known to be the
+    // one made here.
     const sameVolume = process.platform === 'win32' || named.dev === made.dev;
     if (!named.isFile() || !sameVolume || made.ino === 0n || named.ino !== made.ino) {
       return false;

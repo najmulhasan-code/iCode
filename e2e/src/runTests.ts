@@ -44,8 +44,8 @@ async function install(file: string, extensions: string): Promise<string> {
  * other extensions, and runs the tests inside it.
  */
 async function main(): Promise<void> {
-  // A run started from a VS Code terminal inherits that editor's environment,
-  // which makes the test instance misbehave. Start from a clean one.
+  // A run started from a VS Code terminal inherits the variables of that
+  // editor, which would also apply to the editor under test.
   for (const name of Object.keys(process.env)) {
     if (name.startsWith('VSCODE_') || name === 'ELECTRON_RUN_AS_NODE') {
       Reflect.deleteProperty(process.env, name);
