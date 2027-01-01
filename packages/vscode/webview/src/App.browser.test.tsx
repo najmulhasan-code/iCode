@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { App, SAY_STEP_AFTER_MS } from './App';
+import { App } from './App';
+import { SAY_STEP_AFTER_MS } from './chat/screenReader';
 import { QUIET_AFTER_MS } from './tools/boxes';
 import { TEXT_PAUSE_MS } from './chat/conversation';
 import { STAYS } from './chat/replyRows';

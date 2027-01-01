@@ -19,9 +19,7 @@ import {
   type ModelLine,
   type ModelsNote,
   type PickedModel,
-  type ReplyPart,
   type RulesLine,
-  type SentNote,
   usedTools,
 } from '../../src/panelProtocol';
 import {
@@ -38,18 +36,14 @@ import {
   nameProblem,
   writtenAddress,
 } from '../../src/keys/keyRules';
-import { BACKGROUND_HINT } from './tools/boxes';
 import { Icon, IconButton } from './controls/controls';
 import { Thread } from './chat/conversation';
-import { linePieces } from './tools/diffLines';
 import { PictureWays } from './drawing/ways';
 import { ContextMeter } from './controls/meter';
-import { STAYS } from './chat/replyRows';
-import { statusOf } from './chat/status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
 import { composerTakesFocus, enterKey, stopsReply } from './chat/timing';
-import { questionOf } from './tools/toolWords';
 import { Welcome } from './chat/welcome';
+import { Settled, waitingWords, questionWords, goingWords } from './chat/screenReader';
 
 export function App({ store }: { store: ChatStore }): ReactNode {
   const state = useSyncExternalStore(store.subscribe, store.getState);
@@ -152,26 +146,6 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
   );
 }
 
-/** How long a step goes on before a screen reader is told of it. */
-export const SAY_STEP_AFTER_MS = 1500;
-
-/**
- * The words of the step at work, once it has gone on for a moment: the many
- * short steps would otherwise be read out one over the other.
- */
-function Settled({ words }: { words: string }): ReactNode {
-  const [said, setSaid] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSaid(words);
-    }, SAY_STEP_AFTER_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [words]);
-  return said === words ? said : '';
-}
-
 /**
  * The quiet line that names the project rules (AGENTS.md) the model follows
  * in this chat. Each folder name opens its file.
@@ -203,59 +177,6 @@ function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): Re
       {rules.note !== undefined && (rules.folders.length > 0 ? ' ' : '') + rules.note}
     </p>
   );
-}
-
-/**
- * Where the messages the person sent while a reply is written stand, for a
- * screen reader. They are counted, so that each one more, and each one that
- * was read, changes the words and is said.
- */
-function waitingWords({ waiting, pending, notSent }: ChatState): string {
-  const last = waiting.reduce<SentNote | undefined>(
-    (latest, note) => (latest === undefined || note.key > latest.key ? note : latest),
-    undefined,
-  );
-  const sent = pending?.parts.filter((part) => part.kind === 'sent') ?? [];
-  if (notSent !== null) {
-    return notSent;
-  }
-  if ((last ?? sent.at(-1))?.late === true) {
-    return STAYS;
-  }
-  const count = (many: number, one: string, more: string): readonly string[] =>
-    many === 0 ? [] : [many === 1 ? `Your message ${one}` : `${String(many)} messages ${more}`];
-  const next = waiting.filter(({ state }) => state === 'next').length;
-  return [
-    ...count(sent.filter(({ state }) => state === undefined).length, 'was read', 'were read'),
-    ...count(next, 'is next', 'are next'),
-    ...count(waiting.length - next, 'is not read yet', 'are not read yet'),
-  ].join('. ');
-}
-
-/** What a screen reader says while a request needs a yes, if one does. */
-function questionWords(parts: readonly ReplyPart[]): string | undefined {
-  const call = askedAbout(parts);
-  const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
-  if (asked?.command !== undefined) {
-    // The question as it stands in the chat, with the command it is about.
-    const { command, background } = asked.command;
-    const words = [questionOf(asked), ...command.split(/\r?\n/)].map((line) =>
-      linePieces(line)
-        .map((piece) => piece.text)
-        .join(''),
-    );
-    return [...words, ...(background === true ? [BACKGROUND_HINT] : [])].join(' ');
-  }
-  if (asked?.change === undefined) {
-    return undefined;
-  }
-  return questionOf(asked, (path) => path);
-}
-
-/** The words of the step that goes on now, for a screen reader, or nothing between steps. */
-function goingWords(parts: readonly ReplyPart[]): string {
-  const { about, words } = statusOf(parts, []);
-  return about.startsWith('call') ? words : '';
 }
 
 /** The two ways changes are made, as the person reads them. */
