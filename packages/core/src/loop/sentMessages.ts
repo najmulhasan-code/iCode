@@ -1,6 +1,5 @@
 import type { Tool } from './agentLoop.js';
 
-/** A message the person sent while a reply was being written. */
 export interface SentMessage {
   /** Counted from one in its conversation. The model and the client know it by this. */
   readonly number: number;
@@ -32,7 +31,6 @@ export class SentMessages {
     this.#count = last;
   }
 
-  /** The number of the message sent last. */
   get last(): number {
     return this.#count;
   }
@@ -54,7 +52,7 @@ export class SentMessages {
     }
   }
 
-  /** A turn begins: messages are taken from here on. */
+  /** Messages are taken from here on. */
   begin(): void {
     this.#open = true;
   }
@@ -75,7 +73,7 @@ export class SentMessages {
     }
   }
 
-  /** Takes a message, and gives its number, or nothing when no turn is running. */
+  /** Gives its number, or nothing when no turn is running. */
   add(text: string): number | undefined {
     if (!this.#open) {
       return undefined;
@@ -85,7 +83,6 @@ export class SentMessages {
     return this.#count;
   }
 
-  /** Whether a turn is running. */
   get open(): boolean {
     return this.#open;
   }
@@ -152,7 +149,6 @@ export class SentMessages {
 export const STOPPED_DURING =
   'Stopped by the person while it ran. What it had done until then is not known.';
 
-/** The name of the tool that keeps a message for later. */
 export const DO_NEXT = 'do_next';
 
 /**

@@ -56,7 +56,7 @@ export function drawingChecks(
       void send({ jsonrpc: '2.0', method: CHAT_DRAWINGS_METHOD, params });
     });
 
-  /** Takes what the client says of the drawings of a reply. An answer that comes late changes nothing. */
+  /** An answer that comes late changes nothing. */
   const takeDrawn = (request: RequestMessage): void => {
     if (!isChatDrawnParams(request.params)) {
       void fail(request.id, ErrorCode.InvalidParams, 'chat/drawn needs a check and its problems');

@@ -44,7 +44,6 @@ import {
 // itself, with its reason. And the turn always comes to an answer: whatever
 // a tool, a listener or a model does, what was done before is given back.
 
-/** What a tool gives back. */
 export interface ToolOutcome {
   /** What the model is told. Bounded by the tool; cut by the loop if it is not. */
   readonly content: string;
@@ -95,7 +94,6 @@ export interface Proposal {
   ): Promise<ToolOutcome>;
 }
 
-/** What the person decided about a change. */
 export type ApprovalDecision =
   /** `said` is what the person agreed with, when they wrote it. The model is told it with the result. */
   | {
@@ -115,15 +113,14 @@ export type ApprovalDecision =
       /** The number of the last message the person had sent when they answered, where they did. */
       readonly after?: number;
       /**
-       * Set when `said` was read as an answer: whether it was read as a clear no, or as something else, such as a question, or
-       * could not be read.
+       * Set when `said` was read as an answer: whether it was read as a clear
+       * no, or as something else, such as a question, or could not be read.
        */
       readonly meant?: 'no' | 'other' | 'unread';
       /** Set when nobody decided: a message of the person came first, for the model to read. */
       readonly held?: true;
     };
 
-/** One change that waits for the person. */
 export interface ApprovalRequest {
   readonly key: string;
   readonly name: string;
@@ -136,7 +133,6 @@ export interface ApprovalRequest {
   heard?(said: string, after?: number): void;
 }
 
-/** A tool the loop can run. */
 export interface Tool {
   readonly definition: ToolDefinition;
   /**
@@ -171,7 +167,6 @@ export interface Tool {
   ): Promise<Proposal | ToolOutcome>;
 }
 
-/** How one tool request ended. */
 export type InvocationState =
   /** The tool ran and gave a result. */
   | 'succeeded'
@@ -184,7 +179,6 @@ export type InvocationState =
   /** Stopped or timed out while it ran. What it did until then is not known. */
   | 'interrupted';
 
-/** The record of one tool request: what was asked, and how it ended. */
 export interface Invocation {
   readonly key: string;
   readonly name: string;
@@ -193,7 +187,6 @@ export interface Invocation {
   readonly state: InvocationState;
 }
 
-/** What the loop tells while it works. */
 export type LoopEvent =
   | {
       readonly type: 'model';
@@ -313,7 +306,6 @@ function checkedBounds(given: Partial<LoopBounds> | undefined): LoopBounds {
   return bounds as unknown as LoopBounds;
 }
 
-/** Why a turn ended. */
 export type TurnEnd =
   /** The model finished: it ended, reached its output limit, or declined. */
   | { readonly kind: 'reply'; readonly reason: 'end' | 'max_tokens' | 'refusal' }
@@ -597,7 +589,6 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     return outcome({ kind: 'failed', error });
   }
 
-  /** What every request of the turn holds beside the messages. */
   function common() {
     return {
       ...(options.system === undefined ? {} : { system: options.system }),
@@ -1001,7 +992,6 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       string,
       { state: InvocationState; content: string; delivered?: () => void }
     >();
-    /** What the person answered about a request, for its result. */
     const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
     const answeredAt = (request: ToolRequest, after: unknown): void => {
       if (typeof after === 'number') {
