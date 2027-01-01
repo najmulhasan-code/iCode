@@ -185,6 +185,8 @@ describe('an SVG as an image, which is what the policy of the page lets in', () 
     // Shows that a request would be seen here.
     await fetch(`${at}seen`).catch(() => undefined);
     await expect.poll(() => asked.filter((url) => url.startsWith(at))).toEqual([`${at}seen`]);
+    // Else the browser goes on telling of every request, also once all tests have ended.
+    await session.send('Network.disable');
     const brush = document.createElement('canvas').getContext('2d');
     brush?.drawImage(image, 0, 0);
     expect([...(brush?.getImageData(15, 15, 1, 1).data ?? [])]).toEqual([0, 200, 0, 255]);
