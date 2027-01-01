@@ -27,11 +27,11 @@ import {
   partsOf,
   rowsOf,
 } from './replyRows';
-import { type Status, statusOf } from './status';
+import { type Status, endingOf, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
 import { wantsStillness } from './motion';
-import { cutShort, formatElapsed } from './timing';
+import { CLOCK_AFTER_MS, cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
@@ -142,11 +142,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
             register={register}
           />
         ))}
-        {pending === null ? (
-          <Resting last={shown.findLast((entry) => entry.kind !== 'notice')} />
-        ) : (
-          <StatusLine key={pending.id} pending={pending} />
-        )}
+        {pending !== null && <StatusLine key={pending.id} pending={pending} />}
         {state.waiting.length > 0 && <Waiting items={state.waiting} store={store} />}
         {state.notSent !== null && <p className="waits-not">{state.notSent}</p>}
       </div>
@@ -528,10 +524,7 @@ const TaskView = memo(
       );
     };
     return (
-      <div
-        ref={task}
-        className={`task ${past ? 'past' : over ? 'over' : ''} ${rises ? 'rises' : ''}`}
-      >
+      <div ref={task} className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
         {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
         {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
@@ -604,6 +597,9 @@ const TaskView = memo(
                 )}
                 {entries.map((entry, at) => {
                   const own = inside.filter((row) => row.entry === at);
+                  // The last words of a reply are the last of it: what it changed stands above them.
+                  const changesAt =
+                    !past && own.at(-1)?.row?.kind === 'text' ? own.length - 1 : own.length;
                   if (entry.kind !== 'reply' && entry.kind !== 'live') {
                     return own.map(draw);
                   }
@@ -612,23 +608,33 @@ const TaskView = memo(
                   return (
                     <div key={at}>
                       <div className="reply-rows">
-                        {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
+                        {/* Always drawn, so a reply that shows nothing is reported as such. */}
                         <div
                           ref={(element) => {
                             register(first + at, element);
                           }}
                         >
-                          {own.map(draw)}
+                          {/* One list, in which a row stays the same one when more comes after it. */}
+                          {own.map(draw).toSpliced(
+                            changesAt,
+                            0,
+                            entry.kind === 'reply' && entry.changes !== undefined && (
+                              <div key="changes" className="comes-in">
+                                <LineRow line="file">
+                                  <ChangedFiles
+                                    changes={entry.changes}
+                                    store={store}
+                                    actions={actions}
+                                  />
+                                </LineRow>
+                              </div>
+                            ),
+                          )}
                         </div>
                         {entry.kind === 'reply' && !past && entry.text !== '' && (
                           <CopyReply entry={entry} store={store} />
                         )}
                       </div>
-                      {entry.kind === 'reply' && entry.changes !== undefined && (
-                        <LineRow line="file">
-                          <ChangedFiles changes={entry.changes} store={store} actions={actions} />
-                        </LineRow>
-                      )}
                       {cut !== undefined && (
                         <LineRow line="talk">
                           <p className="notice">{cut}</p>
@@ -641,6 +647,7 @@ const TaskView = memo(
             )}
           </div>
         </div>
+        {!past && <Resting shown={entries} />}
       </div>
     );
   },
@@ -721,6 +728,7 @@ const ReplyRowView = memo(function ReplyRowView({
       {row.kind === 'text' && (
         <Words row={row} streaming={streaming} live={live} files={files} store={store} />
       )}
+      {row.kind === 'asked' && <Question text={row.text} />}
       {row.kind === 'answered' && (
         <>
           <Bubble text={row.text} />
@@ -751,14 +759,11 @@ function sameRow(
   if (Object.keys(rest).some((name) => rest[name] !== others[name])) {
     return false;
   }
-  if (a.kind === 'text' || a.kind === 'answered') {
-    return (
-      a.kind === b.kind &&
-      a.text === b.text &&
-      (a.kind === 'text'
-        ? a.question === (b as typeof a).question
-        : a.note === (b as typeof a).note)
-    );
+  if (a.kind === 'text' || a.kind === 'asked') {
+    return a.kind === b.kind && a.text === b.text;
+  }
+  if (a.kind === 'answered') {
+    return a.kind === b.kind && a.text === b.text && a.note === b.note;
   }
   const steps = (row: ReplyRow) =>
     row.kind === 'step'
@@ -779,10 +784,21 @@ function sameRow(
 }
 
 /**
- * Words of the model. A question comes last and is bold: it is the only bold
- * thing the page itself makes. It is drawn as plain text, in the model's own
- * words, and what it is about is in the box under it, from what would be done.
+ * What the person is asked, under the box of what it is about. It is the only
+ * bold thing the page itself makes, and is drawn as plain text: the words can
+ * be those of the model, and what would be done is in the box.
  */
+function Question({ text }: { text: string }): ReactNode {
+  return (
+    <p className="question" dir="auto">
+      <strong>
+        <Pieces pieces={linePieces(text)} />
+      </strong>
+    </p>
+  );
+}
+
+/** Words of the model. */
 function Words({
   row,
   streaming,
@@ -798,16 +814,7 @@ function Words({
 }): ReactNode {
   return (
     <div className="words">
-      {row.text !== '' && (
-        <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
-      )}
-      {row.question !== undefined && row.question !== '' && (
-        <p className="question" dir="auto">
-          <strong>
-            <Pieces pieces={linePieces(row.question)} />
-          </strong>
-        </p>
-      )}
+      <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
     </div>
   );
 }
@@ -996,9 +1003,6 @@ function AskBack({ id, named, store }: { id: number; named: string; store: ChatS
 
 // ---------------------------------------------------------------- the status
 
-/** How long one thing goes on before its time is shown: what ends sooner needs none. */
-export const CLOCK_AFTER_MS = 10_000;
-
 /** How long text may stand still before the status no longer says that it is written. */
 export const TEXT_PAUSE_MS = 1500;
 
@@ -1038,10 +1042,14 @@ function StatusLine({ pending }: { pending: Pending }): ReactNode {
   return (
     <div className="status" aria-hidden="true">
       <Dot color={now.color} rests={now.rests} />
-      <div className={`status-words status-${now.rests ? 'rests' : now.color}`}>
-        {paused ? 'Thinking' : now.words}
-        {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
-      </div>
+      {now.asks === true ? (
+        <Question text={now.words} />
+      ) : (
+        <div className={`status-words status-${now.color}`}>
+          {paused ? 'Thinking' : now.words}
+          {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -1063,18 +1071,26 @@ function Clock({ startedAt }: { startedAt: number }): ReactNode {
   );
 }
 
-/** The end of the line while nothing goes on. Only what did not end by itself is said. */
-function Resting({ last }: { last: Shown | undefined }): ReactNode {
-  const stopped =
-    last?.kind === 'error' ||
-    (last?.kind === 'reply' &&
-      (last.stopReason === 'cancelled' ||
-        last.stopReason === 'limit' ||
-        last.stopReason === 'max_tokens'));
+/**
+ * The end of the line of a task that is over, and how it went. It takes the
+ * place of the status and stays with the task when the next one begins. A
+ * screen reader hears it here, after the reply it is about.
+ */
+function Resting({ shown }: { shown: readonly Shown[] }): ReactNode {
+  const ending = endingOf(shown);
+  if (ending === undefined) {
+    return null;
+  }
+  const { words, took } = ending;
   return (
-    <div className="status">
+    <div
+      className={`status ends-${words === 'Done' ? 'well' : words === 'Failed' ? 'bad' : 'early'}`}
+    >
       <Dot color="answer" rests />
-      <div className="status-words status-rests">{stopped ? 'Stopped' : ''}</div>
+      <div className="status-words status-rests">
+        {words}
+        {took !== undefined && <span className="took">{` ${took}`}</span>}
+      </div>
     </div>
   );
 }

@@ -13,6 +13,9 @@ export function formatElapsed(milliseconds: number): string {
   return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
 }
 
+/** How long one thing goes on before its time is shown: what ends sooner needs none. */
+export const CLOCK_AFTER_MS = 10_000;
+
 /**
  * Why a reply is not whole, in a short sentence, when it did not end by
  * itself. One that the person stopped needs none: the status says that. These

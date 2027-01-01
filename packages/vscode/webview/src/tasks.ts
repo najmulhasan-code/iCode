@@ -21,8 +21,9 @@ export interface Task {
 
 /**
  * The conversation as tasks. Each begins with a message of the person. A
- * failure that comes after a reply that ended, as when a message could not
- * be sent, is one of its own: it is no part of the work before it.
+ * failure that comes after a reply that ended, or after a note on one that
+ * was saved, as when a message could not be sent, is one of its own: it is no
+ * part of the work before it.
  */
 export function tasksOf(shown: readonly Shown[]): readonly Task[] {
   const tasks: { first: number; entries: Shown[] }[] = [];
@@ -31,7 +32,9 @@ export function tasksOf(shown: readonly Shown[]): readonly Task[] {
     const before = task?.entries.at(-1);
     const apart =
       entry.kind === 'error' &&
-      (before?.kind === 'error' || (before?.kind === 'reply' && before.stopReason !== undefined));
+      (before?.kind === 'error' ||
+        before?.kind === 'notice' ||
+        (before?.kind === 'reply' && before.stopReason !== undefined));
     if (task === undefined || entry.kind === 'user' || apart) {
       tasks.push({ first: index, entries: [entry] });
     } else {
