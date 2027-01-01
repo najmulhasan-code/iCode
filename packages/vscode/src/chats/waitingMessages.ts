@@ -1,12 +1,4 @@
-import {
-  OWN_NUMBERS,
-  type ReturnedText,
-  type SentNote,
-  type SentPart,
-  type WaitingNote,
-  withSent,
-  wordsOf,
-} from '../panelProtocol';
+import { OWN_NUMBERS, type SentPart, withSent } from '../panelProtocol';
 import type { OpenPages } from '../views/openPages';
 import {
   type ChatRecord,
@@ -16,6 +8,7 @@ import {
   joinDraft,
   sentPart,
 } from './chatRecord';
+import { type ReturnedText, type SentNote, type WaitingNote, wordsOf } from './shownWaiting';
 
 /**
  * The messages a person sends while a reply is written. They wait in their

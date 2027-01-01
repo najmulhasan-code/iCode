@@ -5,6 +5,14 @@ import {
   isChangesNote,
 } from '../../src/changes/shownChanges';
 import {
+  isWaitingNote,
+  type ReturnedText,
+  type SentNote,
+  type WaitingNote,
+  whyNotSent,
+  wordsOf,
+} from '../../src/chats/shownWaiting';
+import {
   type KeyProvider,
   type KeysNote,
   type OldKeyPlace,
@@ -19,22 +27,16 @@ import {
   type ContextState,
   OWN_NUMBERS,
   isSentPart,
-  isWaitingNote,
   type PanelMessage,
   type ReplyPart,
-  type ReturnedText,
   type RunningNote,
   type RulesLine,
-  type SentNote,
   type ThinkingNote,
-  type WaitingNote,
   textOf,
-  whyNotSent,
   withSent,
   withText,
   withTool,
   withoutDrafts,
-  wordsOf,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keys/keyRules';
 import type { SaveEnd } from '../../src/drawing/pictureFile';

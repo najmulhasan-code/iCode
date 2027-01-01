@@ -23,7 +23,6 @@ import {
   isPageNumber,
   textOf,
   usedTools,
-  whyNotSent,
   withSent,
   withText,
   withTool,
@@ -66,6 +65,7 @@ import {
   sentPart,
 } from './chatRecord';
 import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './savedChats';
+import { whyNotSent } from './shownWaiting';
 import { WaitingMessages } from './waitingMessages';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from '../panelProtocol';
