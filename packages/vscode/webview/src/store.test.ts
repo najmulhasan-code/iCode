@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_MESSAGE_CHARS, MAX_WAITING, OWN_NUMBERS } from '../../src/panelProtocol';
+import { problemsOf } from './drawing/check';
 import { ChatStore, type PageMessage, askedAbout, linesKey } from './store';
+
+// Nothing is drawn without a browser.
+vi.mock('./drawing/check', () => ({ problemsOf: vi.fn() }));
 
 function open() {
   const posted: PageMessage[] = [];
@@ -37,6 +41,33 @@ function open() {
     },
   };
 }
+
+describe('the drawings of a reply', () => {
+  const problems = [{ drawing: 0, problem: 'unexpected "("', line: 2 }];
+  const parts = [{ kind: 'text', text: 'corrected' }] as const;
+
+  it('are answered for by whether they could be drawn', async () => {
+    vi.mocked(problemsOf).mockResolvedValueOnce(problems);
+    const page = open();
+    page.store.receive({ type: 'drawings', ask: 4, drawings: [{ kind: 'mermaid', text: 'x' }] });
+
+    await expect.poll(() => page.posted.at(-1)).toEqual({ type: 'drawn', ask: 4, problems });
+  });
+
+  it('take the place of the failed ones in the reply that is written', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.receive({ type: 'text', id, text: 'wrong' });
+    page.store.receive({ type: 'redrawn', id: id + 1, parts });
+    expect(page.state().pending?.reply).toBe('wrong');
+    page.store.receive({ type: 'redrawn', id, parts });
+    expect(page.state().pending).toMatchObject({ reply: 'corrected', parts });
+
+    page.store.receive({ type: 'end', id, stopReason: 'end' });
+    expect(page.state().entries.at(-1)).toMatchObject({ kind: 'reply', text: 'corrected' });
+  });
+});
 
 describe('a message without a model', () => {
   it('stays in the box while the list of models opens, and is sent once one is chosen', () => {

@@ -1,3 +1,5 @@
+import { type DrawingKind, isDrawingKind } from './drawings.js';
+
 /**
  * Version of the message protocol spoken between the core and its clients.
  *
@@ -87,6 +89,12 @@ export interface InitializeParams {
    * offered no tool that keeps a message for later.
    */
   readonly adds?: boolean;
+  /**
+   * The kinds of drawings this client draws in a reply. It then says of each
+   * whether it could (`chat/drawings` and `chat/drawn`). Without it the model
+   * is told that the chat draws none.
+   */
+  readonly drawings?: readonly DrawingKind[];
 }
 
 export interface InitializeResult {
@@ -127,7 +135,9 @@ export function isInitializeParams(value: unknown): value is InitializeParams {
     (params.workspace === undefined || isWorkspaceConfig(params.workspace)) &&
     (params.approvals === undefined || typeof params.approvals === 'boolean') &&
     (params.commands === undefined || typeof params.commands === 'boolean') &&
-    (params.adds === undefined || typeof params.adds === 'boolean')
+    (params.adds === undefined || typeof params.adds === 'boolean') &&
+    (params.drawings === undefined ||
+      (Array.isArray(params.drawings) && params.drawings.every(isDrawingKind)))
   );
 }
 

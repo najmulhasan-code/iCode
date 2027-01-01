@@ -30,6 +30,7 @@ import {
 import { type Status, endingOf, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
+import { wantsStillness } from './motion';
 import { CLOCK_AFTER_MS, cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
@@ -154,11 +155,6 @@ const OPENED_MS = 700;
 
 /** How long the page takes to glide up for a message that was sent. */
 const GLIDE_MS = 260;
-
-/** Whether the person asked for less motion, in the system or in VS Code. */
-const wantsStillness = (): boolean =>
-  matchMedia('(prefers-reduced-motion: reduce)').matches ||
-  document.querySelector('.vscode-reduce-motion') !== null;
 
 /**
  * Keeps the end of the conversation in sight while it grows, by whatever
@@ -579,7 +575,7 @@ const TaskView = memo(
             )}
             <div className="kept-words">
               {kept?.row?.kind === 'text' && (
-                <Words row={kept.row} streaming={false} files={files} store={store} />
+                <Words row={kept.row} streaming={false} live={false} files={files} store={store} />
               )}
               {ends.map((words, at) => (
                 <p key={at} className="notice">
@@ -729,7 +725,9 @@ const ReplyRowView = memo(function ReplyRowView({
 }): ReactNode {
   return (
     <LineRow line={line}>
-      {row.kind === 'text' && <Words row={row} streaming={streaming} files={files} store={store} />}
+      {row.kind === 'text' && (
+        <Words row={row} streaming={streaming} live={live} files={files} store={store} />
+      )}
       {row.kind === 'asked' && <Question text={row.text} />}
       {row.kind === 'answered' && (
         <>
@@ -804,17 +802,19 @@ function Question({ text }: { text: string }): ReactNode {
 function Words({
   row,
   streaming,
+  live,
   files,
   store,
 }: {
   row: Extract<ReplyRow, { kind: 'text' }>;
   streaming: boolean;
+  live: boolean;
   files: string;
   store: ChatStore;
 }): ReactNode {
   return (
     <div className="words">
-      <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
+      <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
     </div>
   );
 }
@@ -823,11 +823,13 @@ function Words({
 const ReplyText = memo(function ReplyText({
   text,
   streaming,
+  live,
   files,
   store,
 }: {
   text: string;
   streaming: boolean;
+  live: boolean;
   /** The files the task worked on, a line for each. */
   files: string;
   store: ChatStore;
@@ -836,6 +838,7 @@ const ReplyText = memo(function ReplyText({
     <Markdown
       text={text}
       streaming={streaming}
+      live={live}
       files={files}
       onCopy={(copied) => store.copy(copied)}
       onOpenLink={(url) => {

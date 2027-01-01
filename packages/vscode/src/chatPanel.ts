@@ -5,6 +5,9 @@ import {
   type ChatTurnReviewResult,
   type ChatsListResult,
   type ChatsOpenResult,
+  type Drawing,
+  type DrawingProblem,
+  isChatDrawnParams,
   MAX_CHAT_TITLE,
   type RulesInUse,
   type SavedChatItem,
@@ -77,6 +80,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
+import { withRedrawn } from './redrawn';
 import { folderNames, planReview } from './reviewPlan';
 import { rulesLine } from './rulesLine';
 import { chatEntriesOf, notSavedWords } from './savedChats';
@@ -93,6 +97,8 @@ export type SubmitResult = ChatOutcome & { readonly shown?: string };
 /** One open page of the chat panel. */
 export interface PanelPort {
   post(message: PanelMessage): void;
+  /** Whether the page is seen now. Without it, it is. */
+  visible?(): boolean;
   /** Loads the page again, for a page that stopped answering. */
   reload?(): void;
 }
@@ -503,6 +509,8 @@ interface PageState {
   readonly displayTimers: Map<number, ReturnType<typeof setTimeout>>;
   /** The submissions of a test that wait for their outcome, by token. */
   readonly waiting: Map<number, (result: SubmitResult) => void>;
+  /** The questions about drawings the page has not answered, each with who waits for it. */
+  readonly drawings: Map<number, (problems: unknown) => void>;
 }
 
 /**
@@ -633,6 +641,8 @@ export class ChatPanelController {
   /** The number of the next note of what a reply changed. */
   #nextChanges = 1;
   #nextSeq = 1;
+  /** The number of the next question about drawings. */
+  #nextAsk = 1;
   /** The number of the next reply begun here, or text given back. */
   #nextOwn = OWN_NUMBERS;
   /**
@@ -769,6 +779,7 @@ export class ChatPanelController {
       tokenByRequest: new Map(),
       displayTimers: new Map(),
       waiting: new Map(),
+      drawings: new Map(),
     };
     place.page = page;
     this.#pages.set(port, page);
@@ -882,6 +893,10 @@ export class ChatPanelController {
       ) {
         this.#records.delete(left.key);
       }
+    }
+    // Nobody is left who could say whether these came out.
+    for (const answer of page.drawings.values()) {
+      answer([]);
     }
     // A switch waiting for this page goes on without it.
     if (page.pending !== undefined) {
@@ -1169,6 +1184,8 @@ export class ChatPanelController {
       });
     } else if (message.type === 'shown' || message.type === 'notShown') {
       this.#handleShown(page, message);
+    } else if (message.type === 'drawn' && typeof message.ask === 'number') {
+      page.drawings.get(message.ask)?.(message.problems);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(page, message.token, { error: 'The chat panel did not accept the message.' });
     }
@@ -1339,6 +1356,31 @@ export class ChatPanelController {
     return [...this.#pages.values()].find(
       (page) => (page.pending?.record.key ?? page.key) === record.key,
     );
+  }
+
+  /**
+   * Asks the page that shows a chat which of these drawings it could not
+   * draw. Without a page that is seen, nobody can say, and nothing is wrong.
+   */
+  #checkDrawings(
+    record: ChatRecord,
+    drawings: readonly Drawing[],
+  ): Promise<readonly DrawingProblem[]> {
+    const page = this.#pageShowing(record);
+    if (page === undefined || page.port.visible?.() === false) {
+      return Promise.resolve([]);
+    }
+    const ask = this.#nextAsk;
+    this.#nextAsk += 1;
+    return new Promise((resolve) => {
+      page.drawings.set(ask, (problems) => {
+        page.drawings.delete(ask);
+        // The page is not trusted: only what the engine takes is passed on.
+        const answer = { check: '', problems };
+        resolve(isChatDrawnParams(answer) ? answer.problems : []);
+      });
+      page.port.post({ type: 'drawings', ask, drawings });
+    });
   }
 
   /** What a chat is doing now. */
@@ -2649,6 +2691,13 @@ export class ChatPanelController {
           },
           onAdded,
           kept,
+          {
+            check: (drawings) => this.#checkDrawings(record, drawings),
+            redrawn: (was, now) => {
+              running.parts = withRedrawn(running.parts, was, now);
+              post({ type: 'redrawn', id, parts: running.parts });
+            },
+          },
         );
       } finally {
         // On every way the request ends, no change waits any longer.

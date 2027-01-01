@@ -1155,6 +1155,66 @@ describe('the end of the conversation', () => {
   });
 });
 
+describe('a picture that comes into a reply', () => {
+  const drawing = (steps: number): string =>
+    `\`\`\`mermaid\nflowchart TB\n${Array.from({ length: steps }, (_, at) => ` A${String(at)} --> A${String(at + 1)}`).join('\n')}\n\`\`\``;
+  const words = 'Word '.repeat(400);
+  const pictures = () => [...document.querySelectorAll<HTMLElement>('.picture-view')];
+
+  it('moves nothing the person reads below it, and grows into its place where it is seen', async () => {
+    const { ask, store } = await open();
+    let id = await ask('first');
+    const log = page.getByRole('log').element();
+    store.receive({ type: 'text', id, text: `${drawing(5)}\n\n${words}\n\nThe last words.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByText('The last words.')).toBeVisible();
+    // A small move up: the end is not followed, and the picture is far above.
+    log.scrollTop -= 20;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // The words below the picture stay where they are when the way to the end does.
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const before = { below: below(), height: log.scrollHeight };
+    expect(pictures()).toHaveLength(0);
+
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    await expect.poll(() => log.scrollHeight).toBeGreaterThan(before.height + 50);
+    expect(Math.abs(below() - before.below)).toBeLessThanOrEqual(1);
+
+    id = await ask('second');
+    let grew = false;
+    const watcher = new MutationObserver(() => {
+      grew ||= (pictures()[1]?.parentElement?.getAnimations().length ?? 0) > 0;
+    });
+    watcher.observe(log, { childList: true, subtree: true });
+    store.receive({ type: 'text', id, text: `${drawing(6)}\n\nThe end.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(2);
+    watcher.disconnect();
+    expect(grew).toBe(true);
+    await expect.poll(below, { timeout: 3_000 }).toBeLessThan(2);
+  }, 60_000);
+
+  it('stays the same one on the page while more of the reply comes after it', async () => {
+    const { ask, store } = await open();
+    const id = await ask('draw');
+    store.receive({ type: 'text', id, text: `${drawing(2)}\n\nThen ` });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    const frame = pictures()[0]?.firstElementChild;
+
+    store.receive({ type: 'text', id, text: 'I read a file.' });
+    const read = { type: 'tool', id, call: 0, name: 'read_file', target: 'a.ts' } as const;
+    store.receive({ ...read, step: 'start' });
+    store.receive({ ...read, step: 'end', state: 'succeeded' });
+    store.receive({ type: 'text', id, text: 'It is done.' });
+    await expect.element(page.getByText('It is done.')).toBeVisible();
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByRole('log')).toHaveAttribute('aria-busy', 'false');
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+  }, 60_000);
+});
+
 describe('the step at work, for a screen reader', () => {
   it('is said once it has gone on for a moment, and a short one is not', async () => {
     const { ask, store } = await open();
@@ -3654,5 +3714,28 @@ describe('what a reply changed', () => {
       lines: { why: 'The copy is gone.' },
     });
     await expect.element(page.getByText('The copy is gone.')).toBeVisible();
+  });
+});
+
+describe('a reply with code that is still being written', () => {
+  it('keeps what is on the page while more text comes', async () => {
+    const { store, ask } = await open();
+    const id = await ask('Show me.');
+    store.receive({
+      type: 'text',
+      id,
+      text: 'See [it](https://example.com/):\n\n```ts\nconst one = 1;\n```\n\nThen',
+    });
+    await expect.element(page.getByText('Then')).toBeVisible();
+    const parts = (): (Element | null)[] =>
+      ['.icode-code', '.icode-link'].map((part) => document.querySelector(part));
+    const before = parts();
+    expect(before).not.toContain(null);
+
+    store.receive({ type: 'text', id, text: ' more.' });
+
+    await expect.element(page.getByText('Then more.')).toBeVisible();
+    // The same elements: made anew, they would flicker and lose a selection in them.
+    expect(parts().map((part, at) => part === before[at])).toEqual([true, true]);
   });
 });

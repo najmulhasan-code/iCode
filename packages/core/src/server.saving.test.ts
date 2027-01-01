@@ -1,4 +1,10 @@
-import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
+import {
+  type Message,
+  PROTOCOL_VERSION,
+  isChatDrawingsParams,
+  isResponse,
+  parseMessage,
+} from '@icode/protocol';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -63,6 +69,8 @@ describe('a conversation saved by the engine as it goes', () => {
     rules?: ProjectRules | (() => Promise<ToolSet>),
     /** Whether the client asks the person about changes. */
     approvals = false,
+    /** The kinds of drawings the client draws. It cannot draw a text that holds "bad". */
+    drawings: readonly string[] = [],
   ) {
     const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
     if (again === undefined) {
@@ -146,6 +154,7 @@ describe('a conversation saved by the engine as it goes', () => {
         storage: { root, folders: FOLDERS },
         ...(rules === undefined ? {} : { workspace: { folders: [root] } }),
         ...(approvals ? { approvals } : {}),
+        drawings,
       },
     });
     const initialized = await response(1);
@@ -169,9 +178,26 @@ describe('a conversation saved by the engine as it goes', () => {
         await new Promise<void>((resolve) => waiters.push(resolve));
       }
     };
+    /** Answers the question about drawings with this number, once it has come. */
+    const drawn = async (id: number, number: number): Promise<void> => {
+      for (;;) {
+        const asked = received.flatMap((one) =>
+          'method' in one && isChatDrawingsParams(one.params) ? [one.params] : [],
+        )[number];
+        if (asked !== undefined) {
+          const problems = asked.drawings.flatMap(({ text }, drawing) =>
+            text.includes('bad') ? [{ drawing, problem: 'no such arrow' }] : [],
+          );
+          await ask(id, 'chat/drawn', { check: asked.check, problems });
+          return;
+        }
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+    };
     return {
       root,
       model,
+      drawn,
       initialized,
       logged,
       received,
@@ -205,6 +231,43 @@ describe('a conversation saved by the engine as it goes', () => {
     expect(
       unsaved.received.some((message) => 'method' in message && message.method === 'chat/saved'),
     ).toBe(false);
+  });
+
+  it('shows a corrected drawing in its place when the chat is opened again, and goes on from all of it', async () => {
+    const block = (text: string) => `\`\`\`mermaid\n${text}\n\`\`\``;
+    const replies = [
+      { steps: [{ text: `The flow:\n\n${block('bad')}\n\nThat is all.` }] },
+      { steps: [{ text: block('good $& one') }] },
+    ];
+    const client = await connect(replies, [], undefined, undefined, false, ['mermaid']);
+    const answer = client.chat(3, 'Show me the flow.');
+    await client.drawn(4, 0);
+    await client.drawn(5, 1);
+    const { chatId } = ((await answer) as { result: { chatId: string } }).result;
+    await client.end();
+
+    const again = await connect([{ steps: [{ text: 'Red now.' }] }], [], client.root);
+    await again.ask(6, 'chats/list');
+    expect(await again.ask(3, 'chats/open', { chatId })).toMatchObject({
+      result: {
+        entries: [
+          { kind: 'user' },
+          {
+            kind: 'reply',
+            stopReason: 'end',
+            parts: [{ kind: 'text', text: `The flow:\n\n${block('good $& one')}\n\nThat is all.` }],
+          },
+        ],
+        saving: { state: 'on' },
+      },
+    });
+    await again.chat(4, 'Make it red.', 'c2');
+    await again.end();
+    // The model reads the exchange as it was, and so the drawing it is to change.
+    expect(again.model.asked[0]?.messages.slice(0, -1)).toEqual([
+      ...(client.model.asked[1]?.messages ?? []),
+      { role: 'assistant', parts: [{ kind: 'text', text: block('good $& one') }] },
+    ]);
   });
 
   it('saves each turn with its tool steps, and the saved chat is what the model was sent', async () => {

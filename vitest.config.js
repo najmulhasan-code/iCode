@@ -2,6 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
 import { configDefaults, defineConfig } from 'vitest/config';
+import { frameScript } from './packages/vscode/vite.frameScript.mjs';
 
 /** Tests that need a real browser: real keys, real focus, real layout. */
 const BROWSER_TESTS = 'packages/vscode/webview/src/**/*.browser.test.tsx';
@@ -25,7 +26,7 @@ export default defineConfig({
       {
         extends: true,
         // The page's styles are built as in its real build, so layout is real too.
-        plugins: [tailwindcss()],
+        plugins: [tailwindcss(), frameScript()],
         test: {
           name: 'browser',
           include: [BROWSER_TESTS],
