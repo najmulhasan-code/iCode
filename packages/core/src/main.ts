@@ -8,7 +8,6 @@ import { createOpenAIResponsesModel } from './openaiResponses.js';
 import { serve } from './server.js';
 import { listModels } from './modelList.js';
 import { RefusedLevels, ToldLevels } from './effort.js';
-import { ChatStore } from './chatStore.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
 function writeToStdout(text: string): Promise<void> {
@@ -78,7 +77,6 @@ async function main(): Promise<void> {
     write: writeToStdout,
     createModel,
     listModels: (params, signal) => listModels(params, { signal, refusedLevels, toldLevels }),
-    openChats: (root) => ChatStore.open({ root }),
     openTools: (workspace, offer) => openBuiltinTools(workspace, writeLog, offer),
     info: { name: 'icode-core', version: '0.0.0' },
     log: (text) => {
