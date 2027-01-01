@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ReplyPart } from '../../../src/panelProtocol';
 import { STAYS, type Step, backgroundFacts, lineOf, rowsOf } from './replyRows';
+import type { ReplyPart } from '../../../src/chats/replyParts';
 
 const tool = (call: number, name: string, more: object = {}): Step => ({
   kind: 'tool',

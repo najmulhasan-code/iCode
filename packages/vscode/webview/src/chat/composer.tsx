@@ -1,5 +1,4 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import type { KeysNote } from '../../../src/panelProtocol';
 import { Icon } from '../controls/controls';
 import { ContextMeter } from '../controls/meter';
 import { type ChatState, type ChatStore, askedAbout } from '../store';
@@ -10,6 +9,7 @@ import { KeyForm } from '../keys/keyForm';
 import { KeyList } from '../keys/keyList';
 import { LEVEL_WORDS, levelInUse } from '../providers/levels';
 import { ModelList } from '../providers/modelList';
+import type { KeysNote } from '../../../src/keys/shownKeys';
 
 /** How long clicks in the place of Stop still count as meant for it. */
 const AFTER_STOP_MS = 700;

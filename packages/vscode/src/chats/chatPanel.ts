@@ -8,28 +8,17 @@ import {
   type SavedChatItem,
 } from '@icode/protocol';
 import { type ChatSummary, chatListItems } from './chatList';
+import type { ChangesNote } from '../changes/shownChanges';
+import type { KeysNote } from '../keys/shownKeys';
 import {
   CHANGE_MODES,
   type ChangeMode,
-  type ChangesNote,
-  type KeysNote,
-  type ModelAccess,
-  type ModelsNote,
   type ChatActivity,
   type PanelMessage,
   type PictureAsked,
-  type ReplyPart,
   type RulesLine,
   type RunningNote,
-  type ToolStep,
   isPageNumber,
-  textOf,
-  usedTools,
-  whyNotSent,
-  withSent,
-  withText,
-  withTool,
-  withoutDrafts,
 } from '../panelProtocol';
 import {
   ChatError,
@@ -40,10 +29,21 @@ import {
 import type { ReplyEnd } from './chatSession';
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
+import {
+  type ReplyPart,
+  type ToolStep,
+  textOf,
+  usedTools,
+  withSent,
+  withText,
+  withTool,
+  withoutDrafts,
+} from './replyParts';
 import { rulesLine } from './rulesLine';
 import { ReplyThinking } from './replyThinking';
 import { replyQuestions } from '../approval/replyQuestions';
 import { ReplyChanges, reviewOwner } from '../changes/replyChanges';
+import type { ModelAccess, ModelsNote } from '../providers/pickList';
 import { type LastSeenStore, ProviderChoice } from '../providers/providerChoice';
 import { KeyList } from '../keys/keyList';
 import { DisplayReports } from '../views/displayReports';
@@ -67,6 +67,7 @@ import {
   sentPart,
 } from './chatRecord';
 import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './savedChats';
+import { whyNotSent } from './shownWaiting';
 import { WaitingMessages } from './waitingMessages';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from '../panelProtocol';

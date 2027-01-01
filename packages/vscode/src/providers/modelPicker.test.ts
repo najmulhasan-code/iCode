@@ -19,7 +19,7 @@ import {
   modelsNote,
   nameProblem,
 } from './modelPicker';
-import type { Level, ModelsNote } from '../panelProtocol';
+import type { Level, ModelsNote } from './pickList';
 
 interface Settings {
   provider: ModelProvider;

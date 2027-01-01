@@ -8,8 +8,8 @@ import {
   keyServer,
   keyWords,
   writtenAddress,
+  keyOwner,
 } from './keyRules';
-import { keyOwner } from '../panelProtocol';
 
 // Keys a person has already set on their computer, under the names the
 // providers' own libraries read. iCode reads such a key where it is, each

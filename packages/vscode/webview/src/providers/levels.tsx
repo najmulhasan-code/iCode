@@ -1,6 +1,6 @@
 // How much a model thinks: the words for each level, and the line a level is picked in.
 import type { ReactNode } from 'react';
-import type { Level, ModelAccess } from '../../../src/panelProtocol';
+import type { Level, ModelAccess } from '../../../src/providers/pickList';
 
 /** Each level as it is drawn, and in full for a hint and a screen reader. */
 export const LEVEL_WORDS: Readonly<Record<Level | 'default', { word: string; full: string }>> = {

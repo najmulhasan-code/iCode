@@ -1,8 +1,8 @@
 import type { StopReason } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import type { ReplyPart } from '../../../src/panelProtocol';
 import { endingOf, statusOf } from './status';
 import type { Shown } from './tasks';
+import type { ReplyPart } from '../../../src/chats/replyParts';
 
 const tool = (name: string, more: object = {}): ReplyPart => ({
   kind: 'tool',

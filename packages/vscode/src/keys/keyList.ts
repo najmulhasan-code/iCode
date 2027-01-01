@@ -1,7 +1,7 @@
 import type { PanelActions } from '../chats/panelInterfaces';
-import { KEY_PROVIDERS, type KeysNote, OLD_KEY_PLACES } from '../panelProtocol';
 import type { OpenPages, PageState } from '../views/openPages';
 import { KEY_PLACES, MAX_ADDRESS } from './keyRules';
+import { KEY_PROVIDERS, type KeysNote, OLD_KEY_PLACES } from './shownKeys';
 
 /** The longest key or address a page may pass on. What is longer is no key and no address. */
 const LONGEST_TYPED = MAX_ADDRESS + 64;

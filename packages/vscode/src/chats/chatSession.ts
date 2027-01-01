@@ -93,7 +93,7 @@ import {
   toChatError,
   unavailableWords,
 } from './chatErrors';
-import type { ToolStep } from '../panelProtocol';
+import type { ToolStep } from './replyParts';
 
 /** One turn of a conversation in the core: what is needed to ask the core what it changed. */
 export interface TurnRef {

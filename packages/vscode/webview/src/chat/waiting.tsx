@@ -1,8 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react';
-import type { SentNote } from '../../../src/panelProtocol';
 import { Bubble } from './bubble';
 import { STAYS } from './replyRows';
 import type { ChatStore } from '../store';
+import type { SentNote } from '../../../src/chats/shownWaiting';
 
 /** The most of a message that is said with a control for it. */
 const NAMED = 60;

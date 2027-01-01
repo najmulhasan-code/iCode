@@ -1,4 +1,5 @@
-import type { ChatEntry, ReplyPart } from '../../../src/panelProtocol';
+import type { ReplyPart } from '../../../src/chats/replyParts';
+import type { ChatEntry } from '../../../src/panelProtocol';
 import type { PendingThinking } from '../store';
 
 /** The reply that is being written, drawn in the place its entry will take. */

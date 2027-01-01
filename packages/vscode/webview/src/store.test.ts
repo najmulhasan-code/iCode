@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_MESSAGE_CHARS, MAX_WAITING, OWN_NUMBERS } from '../../src/panelProtocol';
+import { MAX_MESSAGE_CHARS, MAX_WAITING } from '../../src/chats/shownWaiting';
+import { OWN_NUMBERS } from '../../src/panelProtocol';
 import { problemsOf } from './drawing/check';
 import { ChatStore, type PageMessage, askedAbout, linesKey } from './store';
 

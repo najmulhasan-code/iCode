@@ -1,5 +1,6 @@
 import type { ChangeSettings } from '../chats/panelInterfaces';
-import type { ChangeMode, ToolStep } from '../panelProtocol';
+import type { ToolStep } from '../chats/replyParts';
+import type { ChangeMode } from '../panelProtocol';
 import { type ChangeDecision, type ChangeQuestion, TurnChangeDecisions } from './changeDecisions';
 import {
   type CommandDecision,

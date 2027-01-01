@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { ChatPanelController } from './chatPanel';
 import type { PanelPort } from '../views/openPages';
 import { ChatSession } from './chatSession';
-import type { SentNote, SentPart } from '../panelProtocol';
+import type { SentPart } from './replyParts';
+import type { SentNote } from './shownWaiting';
 
 /** The part of the page's store these tests use. */
 interface Page {
