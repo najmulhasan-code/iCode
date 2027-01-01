@@ -60,6 +60,8 @@ export interface BoxActions {
    * and the end of the conversation is not followed for it.
    */
   readonly hold: () => void;
+  /** Something folded above what is in sight: the page goes on from where it now stands. */
+  readonly settle: () => void;
 }
 
 // ------------------------------------------------------------- parts of a box
@@ -406,8 +408,8 @@ function NotDone({
 // --------------------------------------------------------------------- files
 
 /** How many lines of a file are in sight while it is written, and once it is done. */
-export const LINES_LIVE = 11;
-export const LINES_DONE = 5;
+const LINES_LIVE = 11;
+const LINES_DONE = 5;
 /** The most lines of a file that open in place. */
 const LINES_OPEN = 20;
 /** How many lines are drawn at once, however long a file is. */
@@ -454,9 +456,9 @@ const CodeRow = memo(function CodeRow({
 });
 
 /**
- * The lines of a file, the last of them in sight: up to eleven while they are
- * written, and five once they are there. It always holds whole lines, and its
- * height changes slowly, so nothing around it jumps.
+ * The lines of a file, the last of them in sight: up to `LINES_LIVE` while
+ * they are written, and `LINES_DONE` once they are there. It always holds
+ * whole lines, and its height changes slowly, so nothing around it jumps.
  */
 function Code({
   code,
@@ -681,7 +683,7 @@ function AskedChange({
 // ------------------------------------------------------------------ commands
 
 /** The most lines of what a command wrote that are in sight. */
-export const OUTPUT_LINES = 8;
+const OUTPUT_LINES = 8;
 
 /** What the person should know of a command that does not end with the reply. */
 export const BACKGROUND_HINT =
@@ -754,6 +756,7 @@ function CommandBox({
   const stand = standOf(note, state, fact);
   const ended = note.state !== undefined;
   const hidden = ended && lines.length > (passed ? 1 : OUTPUT_LINES);
+  const count = whole ? `${String(lines.length)} lines` : 'more';
   const typed = command.split('\n');
   const toggle = (): void => {
     actions.hold();
@@ -762,26 +765,30 @@ function CommandBox({
   return (
     <div className={`box terminal ${state === 'asked' ? 'asked' : ''}`}>
       <div className="command-head">
-        <span className="prompt" aria-hidden="true">
-          $
-        </span>
-        <span className="command" role="group" aria-label="Command" dir="ltr">
-          {typed.map((line, at) => (
-            <span key={at} className="command-line">
-              <Pieces pieces={linePieces(line)} />
-            </span>
-          ))}
+        <span className="typed">
+          <span className="prompt" aria-hidden="true">
+            $
+          </span>
+          <span className="command" role="group" aria-label="Command" dir="ltr">
+            {typed.map((line, at) => (
+              <span key={at} className="command-line">
+                <Pieces pieces={linePieces(line)} />
+              </span>
+            ))}
+          </span>
         </span>
         {hidden && (passed || open) && (
           // Beside the command and not around it, so its text can be marked and copied.
           <button
             type="button"
             className="more"
+            aria-label={open ? 'less' : count}
             aria-expanded={open}
             aria-controls={id}
+            data-other={open ? count : 'less'}
             onClick={toggle}
           >
-            {open ? 'less' : whole ? `${String(lines.length)} lines` : 'more'}
+            {open ? 'less' : count}
           </button>
         )}
       </div>

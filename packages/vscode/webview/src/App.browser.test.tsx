@@ -1,12 +1,13 @@
-import { beforeAll, describe, expect, it } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
 import { QUIET_AFTER_MS } from './boxes';
-import { CLOCK_AFTER_MS, TEXT_PAUSE_MS } from './conversation';
+import { TEXT_PAUSE_MS } from './conversation';
 import { STAYS } from './replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
+import { CLOCK_AFTER_MS } from './timing';
 
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {
@@ -210,7 +211,7 @@ const textsOf = (selector: string): string[] =>
 const heads = (): string[] => textsOf('.box-head');
 
 /** What the status says. It is for the eye: a screen reader is told by a part of its own. */
-const status = (): string => textsOf('.status-words')[0] ?? '';
+const status = (): string => textsOf('.status-words').at(-1) ?? '';
 
 /** The lines of code in sight, without their signs. */
 const codeLines = (): string[] => {
@@ -304,6 +305,22 @@ describe('what only looks', () => {
       { kind: 'reply', text: '', stopReason: 'end', parts: [step(0, 'read_file', 'a/b/c.ts')] },
     ]);
     await expect.poll(heads).toEqual(['Read b/c.ts']);
+  });
+
+  it('opens a page on this computer and a file from the links of a reply', async () => {
+    const { store, posted } = await open();
+    const text = '[Open the shop](http://127.0.0.1:8000) or see [the total](src/a.ts#L12).';
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text, stopReason: 'end' },
+    ]);
+    const before = posted.length;
+    await page.getByRole('link', { name: 'Open the shop' }).click();
+    await page.getByRole('link', { name: 'the total' }).click();
+    expect(sent(posted, before)).toEqual([
+      { type: 'openLink', url: 'http://127.0.0.1:8000/' },
+      { type: 'openFile', path: 'src/a.ts', line: 12 },
+    ]);
   });
 
   it('opens a file by its name, with the pointer and with the keyboard', async () => {
@@ -486,6 +503,67 @@ describe('the box of a command', () => {
     await expect.poll(said).toEqual(['line 20', lines(20).replaceAll('\n', '')]);
   });
 
+  it('gives the whole line to a long command, and says under it how much it wrote', async () => {
+    const { store } = await open();
+    const long = `node --version && ${'npm run check && '.repeat(4)}npm test`;
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: ['npm test', long].map((command, call) =>
+          run(call, command, { summary: 'exit code 0', output: lines(3) }),
+        ),
+      },
+    ]);
+    const counts = page.getByRole('button', { name: '3 lines' });
+    await expect.poll(() => counts.elements().length).toBe(2);
+    const places = [...document.querySelectorAll('.command-head')].map((head) => {
+      const [command, count] = [...head.children].map((part) => part.getBoundingClientRect());
+      return {
+        fills: command?.width === head.getBoundingClientRect().width,
+        under: (count?.top ?? 0) >= (command?.bottom ?? Infinity),
+      };
+    });
+    expect(places).toEqual([
+      { fills: false, under: false },
+      { fills: true, under: true },
+    ]);
+  });
+
+  it('keeps the word that opens its output in place when it is pressed', async () => {
+    const { store } = await open();
+    // Some fit beside the count, some only beside the shorter word, and some beside neither.
+    const commands = Array.from({ length: 24 }, (_, at) => 'x'.repeat(at + 12));
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: commands.map((command, call) =>
+          run(call, command, { summary: 'exit code 0', output: lines(120) }),
+        ),
+      },
+    ]);
+    await expect.element(page.getByText(commands[23] ?? '')).toBeInTheDocument();
+    const places = new Set<boolean>();
+    for (const head of document.querySelectorAll('.command-head')) {
+      const word = head.querySelector<HTMLElement>('.more');
+      const place = () => {
+        const [at, from] = [word, head].map((one) => one?.getBoundingClientRect());
+        return [(at?.left ?? 0) - (from?.left ?? 0), (at?.top ?? 0) - (from?.top ?? 0)];
+      };
+      const before = place();
+      places.add(before[1] === 0);
+      word?.click();
+      await expect.poll(() => word?.textContent).toBe('less');
+      expect(place()).toEqual(before);
+    }
+    expect(places.size).toBe(2);
+  });
+
   it('decides by how it ended, never by words in what it wrote', async () => {
     const { store } = await open();
     show(store, [
@@ -621,13 +699,17 @@ describe('a finished task', () => {
   const colors = (): string[] =>
     [...document.querySelectorAll('.stripe > span')].map((one) => one.className);
 
-  it('stays open until the next begins, then keeps its last words and a stripe of its work', async () => {
-    const { store, ask } = await open();
+  it('stays open while it is the last, and in an older chat keeps its last words and a stripe of its work', async () => {
+    const { store } = await open();
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
     await expect.element(page.getByText('I look first.')).toBeVisible();
     expect(stripe().elements()).toHaveLength(0);
 
-    await ask('second');
+    const later = [
+      { kind: 'user', text: 'second' },
+      { kind: 'reply', text: 'Yes.', stopReason: 'end' },
+    ];
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work), ...later], 10);
     await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
     expect(colors()).toEqual(['line-talk', 'line-look', 'line-bad', 'line-command']);
     await expect.element(page.getByText('It works now.')).toBeVisible();
@@ -635,8 +717,72 @@ describe('a finished task', () => {
     await expect.poll(() => document.querySelector('.task .box')).toBeNull();
   });
 
-  it('keeps in sight what the person sent into its work, each once, in order', async () => {
+  it('glides up as one when a message is sent, and folds the task before only out of sight', async () => {
+    const { store, box } = await open();
+    const lines = Array.from({ length: 40 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply(`${lines}\n\nThe end.`, work)]);
+    const last = page.getByText('The end.', { exact: true });
+    await expect.element(last).toBeVisible();
+    const task = document.querySelector('.task');
+    const place = () => last.element().getBoundingClientRect();
+    const [start, height] = [place(), task?.clientHeight ?? 0];
+
+    await box.fill('second');
+    await userEvent.keyboard('{Enter}');
+    const tops: number[] = [];
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      tops.push(place().top);
+    }
+
+    // It moves one way, in many small steps, and nothing in it changes.
+    expect(tops.every((top, at) => top <= (tops[at - 1] ?? start.top) + 0.5)).toBe(true);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect(start.top - (tops.at(-1) ?? 0)).toBeGreaterThan(40);
+    expect(place().height).toBe(start.height);
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(task?.clientHeight ?? 0).toBeGreaterThanOrEqual(height);
+    // That it is done stays with it, and the status of the next stands under that.
+    expect(textsOf('.status-words')).toEqual(['Done', 'Reading your message']);
+
+    // The next reply pushes it off the page: then it folds, and what is read stays where it is.
+    const { id } = store.getState().pending ?? {};
+    for (const line of [...lines.split('\n\n'), 'Second end.']) {
+      // A line comes in every frame, also in the one in which the task folds.
+      store.receive({ type: 'text', id, text: `${line}\n\n` });
+      await new Promise(requestAnimationFrame);
+    }
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
+    await expect.element(page.getByText('Second end.', { exact: true })).toBeInViewport();
+    const log = page.getByRole('log').element();
+    await expect.poll(() => log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
+  });
+
+  it('does not fold while the person marks text in it or has the cursor there', async () => {
     const { store, ask } = await open();
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
+    const id = await ask('second');
+    const words = page.getByText('It works now.', { exact: true }).element();
+    getSelection()?.selectAllChildren(words);
+
+    store.receive({ type: 'text', id, text: `${lines}\n\nThe end.` });
+    await expect.element(page.getByText('The end.', { exact: true })).toBeInViewport();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(document.querySelector('.task.past')).toBeNull();
+    expect(getSelection()?.toString()).toBe('It works now.');
+
+    // It folds the next time it leaves.
+    getSelection()?.removeAllRanges();
+    const log = page.getByRole('log').element();
+    log.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    log.scrollTop = log.scrollHeight;
+    await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
+  });
+
+  it('keeps in sight what the person sent into its work, each once, in order', async () => {
+    const { store } = await open();
     const sent = (key: number, text: string, more: object = {}) => ({
       kind: 'sent',
       key,
@@ -651,8 +797,9 @@ describe('a finished task', () => {
         sent(3, 'and the README', { state: 'taken' }),
         sent(4, 'round it down', { state: 'left' }),
       ]),
+      { kind: 'user', text: 'second' },
+      { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ]);
-    await ask('second');
     await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => document.querySelector('.task .work .box')).toBeNull();
     expect(textsOf('.task.past .bubble-words')).toEqual([
@@ -759,9 +906,9 @@ describe('a message of the person', () => {
     const words = () => document.querySelector('.bubble-words')?.clientHeight ?? 0;
     const more = page.getByRole('button', { name: 'more' });
     await expect.element(more).toBeVisible();
-    expect(words()).toBe(8 * 22);
+    expect(words()).toBe(8 * 23);
     await more.click();
-    await expect.poll(words).toBe(30 * 22);
+    await expect.poll(words).toBe(30 * 23);
   });
 });
 
@@ -799,6 +946,177 @@ describe('the conversation', () => {
 });
 
 describe('the end of the conversation', () => {
+  const steps = [step(0, 'create_file', 'src/a.ts'), { kind: 'text', text: 'It is made.' }];
+  const changes = { files: 2, named: ['src/a.ts', 'src/b.ts'] };
+
+  it('leaves the words in sight as they are when more comes after them', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'text', id, text: 'I will run them.' });
+    await expect.element(page.getByText('I will run them.')).toBeVisible();
+    const words = document.querySelector('.words');
+    store.receive({
+      type: 'tool',
+      id,
+      call: 0,
+      step: 'start',
+      name: 'run_command',
+      target: 'npm test',
+    });
+    await expect.element(page.getByRole('group', { name: 'Command' })).toBeVisible();
+    // Made anew, they would vanish and come in once more.
+    expect(document.querySelector('.words')).toBe(words);
+  });
+
+  it('is the last words of the reply, under what it changed, and then that it is done', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const ended = { stopReason: 'end', elapsedMs: 134_000, parts: steps, changes };
+    store.receive({ type: 'end', id, ...ended });
+    const end = () => document.querySelector('[role="log"]')?.textContent ?? '';
+    await expect.poll(end).toMatch(/Changed 2 files.*It is made\.Done in 2m 14s$/);
+
+    // Without last words, what it changed is the last thing.
+    show(store, [
+      { kind: 'user', text: 'make it' },
+      { kind: 'reply', text: '', stopReason: 'end', parts: steps.slice(0, 1), changes },
+    ]);
+    await expect.poll(end).toMatch(/src\/b\.tsDone$/);
+  });
+
+  it('makes room for what was changed in small steps where all of a chat is in sight', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    store.receive({ type: 'text', id, text: 'It is made.' });
+    const words = page.getByText('It is made.');
+    await expect.element(words).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const top = () => words.element().getBoundingClientRect().top;
+    const tops = [top()];
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps.slice(1), changes });
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      tops.push(top());
+    }
+    expect(tops.every((at, frame) => at >= (tops[frame - 1] ?? at) - 0.5)).toBe(true);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect((tops.at(-1) ?? 0) - (tops[0] ?? 0)).toBeGreaterThan(40);
+  });
+
+  it('makes room in small steps for the files that are named a moment later', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const files = Array.from({ length: 12 }, (_, at) => `src/${String(at)}.ts`);
+    const told = { files: 12, named: files.slice(0, 4), key: 1 };
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps, changes: told });
+    await expect.element(page.getByText('8 more')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const height = () => document.querySelector('.box.changed')?.getBoundingClientRect().height;
+    const heights = [height() ?? 0];
+    const list = files.map((path) => ({ path, change: 'new' as const }));
+    store.receive({ type: 'changes', chat: 1, changes: { ...told, list } });
+    await expect.element(page.getByText('11.ts')).toBeInTheDocument();
+    for (let frame = 0; frame < 40; frame += 1) {
+      heights.push(height() ?? 0);
+      await new Promise(requestAnimationFrame);
+    }
+    expect(heights.every((at, frame) => at >= (heights[frame - 1] ?? at) - 0.5)).toBe(true);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect((heights.at(-1) ?? 0) - (heights[0] ?? 0)).toBeGreaterThan(100);
+  });
+
+  it.each([0, 3])('opens the list from what stood there, with %i files not in it', async (more) => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const files = Array.from({ length: 9 }, (_, at) => `src/${String(at)}.ts`);
+    const told = { files: 9 + more, named: files.slice(0, 4), key: 1 };
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps, changes: told });
+    await expect.element(page.getByText(`${String(5 + more)} more`)).toBeVisible();
+    await expect
+      .poll(() => document.querySelector('.task')?.getAnimations({ subtree: true }))
+      .toEqual([]);
+    const height = () =>
+      document.querySelector('.box.changed')?.getBoundingClientRect().height ?? 0;
+    const before = height();
+    const list = files.map((path) => ({ path, change: 'new' as const }));
+    const rest = more === 0 ? {} : { more };
+    store.receive({ type: 'changes', chat: 1, changes: { ...told, list, ...rest } });
+    await expect.element(page.getByText('8.ts')).toBeInTheDocument();
+    for (const opening of document.querySelector('.box .comes-in')?.getAnimations() ?? []) {
+      opening.pause();
+      opening.currentTime = 0;
+    }
+    expect(Math.abs(height() - before)).toBeLessThan(1);
+  });
+
+  it('is told to a screen reader once, with the conversation', async () => {
+    const { exchange } = await open();
+    await exchange('hello');
+    const log = page.getByRole('log');
+    await expect.element(log).toHaveAttribute('aria-busy', 'false');
+    const done = page.getByText('Done', { exact: true });
+    expect(done.elements()).toHaveLength(1);
+    expect(done.element().closest('[aria-hidden="true"]')).toBeNull();
+    expect(log.element().contains(done.element())).toBe(true);
+  });
+
+  it.each([
+    ['followed', 0],
+    ['read further up in the last words', 300],
+    ['read above what was changed', 1400],
+  ])(
+    'leaves the words that are read in their place when what was changed comes in: %s',
+    async (_, up) => {
+      const { ask, store } = await open();
+      const id = await ask('make it');
+      const line = (name: string, at: number) => `${name} line ${String(at)}.`;
+      const long = (name: string) =>
+        Array.from({ length: 40 }, (__, at) => line(name, at)).join('\n\n');
+      const make = { type: 'tool', id, call: 0, name: 'create_file', target: 'src/a.ts' } as const;
+      store.receive({ type: 'text', id, text: long('First') });
+      store.receive({ ...make, step: 'start' });
+      store.receive({ ...make, step: 'end', state: 'succeeded' });
+      store.receive({ type: 'text', id, text: long('Last') });
+      await expect.element(page.getByText(line('Last', 39))).toBeInTheDocument();
+      const log = page.getByRole('log').element();
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      // The page has come to rest after the message.
+      await expect.poll(() => log.getAnimations({ subtree: true }).length).toBe(1);
+      if (up > 0) {
+        log.scrollTop -= up;
+        await frame();
+        await frame();
+      }
+      const { top, bottom } = log.getBoundingClientRect();
+      const lines = () => [...log.querySelectorAll('.words p')];
+      const read = lines().find((one) => {
+        const at = one.getBoundingClientRect();
+        return at.top > top && at.bottom < bottom;
+      })?.textContent;
+      // Found by what it says: the words of a reply are drawn anew once it has ended.
+      const place = (): number =>
+        lines()
+          .find((one) => one.textContent === read)
+          ?.getBoundingClientRect().top ?? NaN;
+      const before = place();
+      const parts = [
+        { kind: 'text', text: long('First') },
+        step(0, 'create_file', 'src/a.ts'),
+        { kind: 'text', text: long('Last') },
+      ];
+      store.receive({ type: 'end', id, stopReason: 'end', parts, changes });
+      const places: number[] = [];
+      for (const from = performance.now(); performance.now() - from < 700;) {
+        await frame();
+        // Once the frame is painted: within it the page is still put right.
+        await new Promise((resolve) => setTimeout(resolve));
+        places.push(place() - before);
+      }
+      await expect.element(page.getByText('Changed')).toBeInTheDocument();
+      expect(places.filter((moved) => !(Math.abs(moved) < 1.5))).toEqual([]);
+    },
+  );
+
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
     const { ask, store, box } = await open();
     const more = (id: number): void => {
@@ -835,6 +1153,66 @@ describe('the end of the conversation', () => {
     more(id);
     await expect.poll(below).toBeLessThan(2);
   });
+});
+
+describe('a picture that comes into a reply', () => {
+  const drawing = (steps: number): string =>
+    `\`\`\`mermaid\nflowchart TB\n${Array.from({ length: steps }, (_, at) => ` A${String(at)} --> A${String(at + 1)}`).join('\n')}\n\`\`\``;
+  const words = 'Word '.repeat(400);
+  const pictures = () => [...document.querySelectorAll<HTMLElement>('.picture-view')];
+
+  it('moves nothing the person reads below it, and grows into its place where it is seen', async () => {
+    const { ask, store } = await open();
+    let id = await ask('first');
+    const log = page.getByRole('log').element();
+    store.receive({ type: 'text', id, text: `${drawing(5)}\n\n${words}\n\nThe last words.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByText('The last words.')).toBeVisible();
+    // A small move up: the end is not followed, and the picture is far above.
+    log.scrollTop -= 20;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // The words below the picture stay where they are when the way to the end does.
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const before = { below: below(), height: log.scrollHeight };
+    expect(pictures()).toHaveLength(0);
+
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    await expect.poll(() => log.scrollHeight).toBeGreaterThan(before.height + 50);
+    expect(Math.abs(below() - before.below)).toBeLessThanOrEqual(1);
+
+    id = await ask('second');
+    let grew = false;
+    const watcher = new MutationObserver(() => {
+      grew ||= (pictures()[1]?.parentElement?.getAnimations().length ?? 0) > 0;
+    });
+    watcher.observe(log, { childList: true, subtree: true });
+    store.receive({ type: 'text', id, text: `${drawing(6)}\n\nThe end.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(2);
+    watcher.disconnect();
+    expect(grew).toBe(true);
+    await expect.poll(below, { timeout: 3_000 }).toBeLessThan(2);
+  }, 60_000);
+
+  it('stays the same one on the page while more of the reply comes after it', async () => {
+    const { ask, store } = await open();
+    const id = await ask('draw');
+    store.receive({ type: 'text', id, text: `${drawing(2)}\n\nThen ` });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    const frame = pictures()[0]?.firstElementChild;
+
+    store.receive({ type: 'text', id, text: 'I read a file.' });
+    const read = { type: 'tool', id, call: 0, name: 'read_file', target: 'a.ts' } as const;
+    store.receive({ ...read, step: 'start' });
+    store.receive({ ...read, step: 'end', state: 'succeeded' });
+    store.receive({ type: 'text', id, text: 'It is done.' });
+    await expect.element(page.getByText('It is done.')).toBeVisible();
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByRole('log')).toHaveAttribute('aria-busy', 'false');
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+  }, 60_000);
 });
 
 describe('the step at work, for a screen reader', () => {
@@ -878,6 +1256,25 @@ describe('the Stop button', () => {
     );
   });
 
+  it('has a square that is seen where the system replaces the colours', async () => {
+    const { ask } = await open();
+    await ask('first');
+    const stop = page.getByRole('button', { name: 'Stop' });
+    await expect.element(stop).toBeVisible();
+    const session = cdp() as unknown as { send: (name: string, more: object) => Promise<unknown> };
+    const forced = (features: object[]) => session.send('Emulation.setEmulatedMedia', { features });
+    onTestFinished(async () => {
+      await forced([]);
+    });
+    await forced([{ name: 'forced-colors', value: 'active' }]);
+    await expect.poll(() => matchMedia('(forced-colors: active)').matches).toBe(true);
+    const ground = getComputedStyle(stop.element()).backgroundColor;
+    const icon = stop.element().querySelector('.codicon');
+    const square = icon === null ? undefined : getComputedStyle(icon, '::before');
+    expect(square?.borderTopWidth).toBe('5px');
+    expect(square?.borderTopColor).not.toBe(ground);
+  });
+
   it('shows the pointing hand over buttons that can be pressed, and the arrow over the rest', async () => {
     const { box } = await open();
     const send = page.getByRole('button', { name: 'Send' });
@@ -919,7 +1316,7 @@ describe('the Stop button', () => {
     await expect.poll(status).toBe('Typing');
 
     store.receive({ type: 'end', id, stopReason: 'end' });
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
   });
 
   it('is under a status with a clock once one thing has taken a while', async () => {
@@ -1219,6 +1616,69 @@ describe('a message sent while a reply is written', () => {
 });
 
 describe('the context meter', () => {
+  const filled = { ...known, usedTokens: 100_000 };
+  /** The page as wide as the panel, with a model in the message box. */
+  async function inPanel(width: number, name: string) {
+    await page.viewport(width, 600);
+    onTestFinished(() => page.viewport(414, 896));
+    const opened = await open();
+    document.querySelector<HTMLElement>('[style*="320px"]')?.style.setProperty('width', '100%');
+    opened.store.receive({ type: 'mode', mode: 'auto' });
+    opened.store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, id: 'b', model: name, level: 'high' },
+    });
+    const model = page.getByRole('button', { name: /^Model: / });
+    await expect.element(model).toBeVisible();
+    return {
+      ...opened,
+      place: (): string => JSON.stringify(model.element().getBoundingClientRect()),
+    };
+  }
+
+  it.each([
+    [280, 'Model B'],
+    [280, 'a-model-with-a-very-long-name-1'],
+    [330, 'Model B 5.6 Large'],
+    [400, 'a-model-with-a-very-long-name-1'],
+    [600, 'Model B'],
+  ])(
+    'never moves the model when it comes, nor with its number: %i pixels, %s',
+    async (width, name) => {
+      const { exchange, place } = await inPanel(width, name);
+      const before = place();
+      await exchange('first', { context: filled });
+      await expect.element(meter()).toBeVisible();
+      expect(place()).toBe(before);
+      await exchange('second', { context: known });
+      await expect.element(meter()).toHaveAttribute('aria-valuenow', '86');
+      expect(place()).toBe(before);
+    },
+  );
+
+  it('shows its number where there is room for it, and its details inside the panel', async () => {
+    const { exchange } = await inPanel(280, 'a-model-with-a-very-long-name-1');
+    await exchange('first', { context: known });
+    const number = page.getByText('86%', { exact: true });
+    await expect.element(number).not.toBeVisible();
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+    const details = numbers().element().closest('.context-details')?.getBoundingClientRect();
+    expect(details?.left).toBeGreaterThanOrEqual(0);
+    expect(details?.right).toBeLessThanOrEqual(280);
+    await page.viewport(600, 600);
+    await expect.element(number).toBeVisible();
+  });
+
+  it('is a count in every panel where the limit is not known', async () => {
+    const { exchange } = await inPanel(280, 'a-model-with-a-very-long-name-1');
+    await exchange('first', { context: { kind: 'known', usedTokens: 1_200_000 } });
+    const count = page.getByText('1.2M', { exact: true });
+    await expect.element(count).toBeVisible();
+    const mode = page.getByRole('button', { name: 'Auto' }).element().getBoundingClientRect();
+    expect(count.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(mode.right);
+  });
+
   it('is reached with Tab, shows its numbers while it has the focus, and hides them when the focus moves on', async () => {
     const { exchange, box } = await open();
     await exchange('first', { context: known });
@@ -1270,7 +1730,7 @@ describe('the cursor when a reply ends', () => {
     store.receive({ type: 'text', id, text: 'Second reply.' });
     store.receive({ type: 'end', id, stopReason: 'end', elapsedMs: 3_000 });
 
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
     await expect.element(copy.first()).toHaveFocus();
   });
 
@@ -1370,7 +1830,13 @@ describe('deleting a saved chat from the list', () => {
     const trash = page.getByRole('button', { name: 'Delete chat' });
 
     await expect.element(trash).toBeVisible();
+    // The question takes the room the row had, so that the rows below it stay.
+    const height = () =>
+      page.getByRole('listbox').getByRole('option').nth(1).element().clientHeight;
+    const before = height();
     await trash.click();
+    await expect.element(page.getByText('Delete this chat?')).toBeVisible();
+    expect(height()).toBe(before);
     await page.getByRole('button', { name: 'Cancel' }).click();
     expect(posted.filter((message) => message.type === 'deleteChat')).toEqual([]);
     await trash.click();
@@ -1504,6 +1970,9 @@ describe('the controls in the message box', () => {
         }),
       )
       .toHaveTextContent('Model BExtra');
+    // They are read as one line of text, in one size.
+    const [name, level] = [...model().element().children].map((part) => getComputedStyle(part));
+    expect(level?.fontSize).toBe(name?.fontSize);
 
     // A level the model no longer has is not shown.
     store.receive({
@@ -1614,6 +2083,12 @@ describe('how changes are made, chosen above the message box', () => {
 
     await expect.element(mode('Auto')).toBeVisible();
     await expect.element(box).toHaveAttribute('placeholder', 'What should iCode do?');
+  });
+
+  it('asks for a reply from the first message on, also while that one is answered', async () => {
+    const { ask, box } = await open();
+    await ask('first');
+    await expect.element(box).toHaveAttribute('placeholder', 'Reply to iCode');
   });
 
   it('offers both modes with what each does, and tells the extension the one that is picked', async () => {
@@ -1762,6 +2237,22 @@ describe('the model, chosen above the message box', () => {
     await expect.element(row(/model-one/)).toBeVisible();
     store.receive({ type: 'models', models: note });
     await expect.poll(height).toBeLessThan(full);
+  });
+
+  it('closes up in steps around a short list that took a while to come', async () => {
+    const { store } = await open();
+    store.receive({ type: 'models', models: { state: 'loading' } });
+    await expect.poll(() => document.querySelector('.sheet.seen')).not.toBeNull();
+    const height = () => document.querySelector('.sheet')?.getBoundingClientRect().height ?? NaN;
+    const heights = [height()];
+    store.receive({ type: 'models', models: { state: 'ready', items: [{ id: 'model-one' }] } });
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      heights.push(height());
+    }
+    expect(heights.every((at, frame) => at <= (heights[frame - 1] ?? at) + 0.5)).toBe(true);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect(heights.at(-1)).toBeLessThan((heights[0] ?? 0) / 2);
   });
 
   it('keeps its order when the first model is picked, and an older one that was in use stays', async () => {
@@ -2175,7 +2666,8 @@ describe('the levels of a model, in the list of models', () => {
       .poll(() => {
         const words = line().element().getBoundingClientRect();
         const room = list().element().getBoundingClientRect();
-        return words.top >= room.top && words.bottom <= room.bottom;
+        // A list scrolls by whole pixels, so a part of one can be missing.
+        return words.top > room.top - 1 && words.bottom < room.bottom + 1;
       })
       .toBe(true);
   });
@@ -2332,7 +2824,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect
       .element(page.getByRole('checkbox', { name: /OpenAI, work.*api\.openai\.com/ }))
       .toBeChecked();
-    // A key is typed in a box of the editor, never in this page.
+    // The list holds no field: a key is typed in the form that opens from it.
     expect(document.querySelectorAll('.sheet input, .sheet textarea')).toHaveLength(0);
     expect(posted.filter((message) => message.type.endsWith('Key'))).toEqual([]);
   });
@@ -2768,6 +3260,52 @@ describe('an empty chat', () => {
     expect(box.width / box.height).toBeCloseTo(659.7 / 161.1, 1);
   });
 
+  it.each([
+    [180, false],
+    [180, true],
+    [220, true],
+    [300, false],
+    [500, false],
+  ])(
+    'has its button for a key in reach in a panel %i pixels high, in a tab: %s',
+    async (high, inTab) => {
+      await page.viewport(320, high);
+      onTestFinished(() => page.viewport(414, 896));
+      const { store, box } = await open();
+      store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+      if (inTab) {
+        store.receive({ type: 'inTab' });
+      }
+      const button = page.getByRole('button', { name: 'Add API key' });
+      await expect.element(button).toBeVisible();
+      const hit = () => {
+        const at = button.element().getBoundingClientRect();
+        return [at.top + 2, at.bottom - 2].every(
+          (y) => document.elementFromPoint(at.left + at.width / 2, y) === button.element(),
+        );
+      };
+      expect(hit()).toBe(true);
+      // With a long message it may have to be scrolled to.
+      await box.fill('a line\n'.repeat(12));
+      button.element().scrollIntoView({ block: 'center' });
+      expect(hit()).toBe(true);
+    },
+  );
+
+  it('keeps its logo in place while a message grows, and when a key is there', async () => {
+    const { store, box } = await open();
+    const access = { provider: '', hasKey: false };
+    store.receive({ type: 'access', access });
+    await expect.element(page.getByText('Add an API key to start.')).toBeVisible();
+    const top = () =>
+      page.getByRole('img', { name: 'iCode' }).element().getBoundingClientRect().top;
+    const before = top();
+    store.receive({ type: 'access', access: { ...access, hasKey: true } });
+    await expect.element(page.getByText('Add an API key to start.')).not.toBeInTheDocument();
+    await box.fill('one\ntwo\nthree\nfour');
+    expect(top()).toBe(before);
+  });
+
   // VS Code marks a high contrast light theme with vscode-high-contrast as well.
   it.each([
     ['vscode-light', 'rgb(11, 15, 20)', 'rgb(10, 158, 110)'],
@@ -2812,7 +3350,7 @@ describe('a question about a command', () => {
     parts: ['npm ci', 'npm test'],
   });
 
-  it('shows the command alone when the model gave no words, and makes up none', async () => {
+  it('is asked in plain words when the model gave none', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...command({ command: 'npm test', always: false }) });
@@ -2820,20 +3358,19 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm test');
-    expect(document.querySelector('.question')).toBeNull();
+    expect(textsOf('.question')).toEqual(['Can I run this command?']);
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your answer: npm test');
+      .toHaveTextContent('Can I run this command? npm test');
   });
 
-  it('is asked in words with the whole command under it, and has no buttons', async () => {
+  it('is asked in words with the whole command over it, and has no buttons', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
-    expect(status()).toBe('Waiting for you');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -2890,7 +3427,7 @@ describe('a question about a command', () => {
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
   });
 
-  it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
+  it('shows the words of the model as plain text, and the real command in a box of the page over them', async () => {
     const { ask, store } = await open();
     const id = await ask('Call the API');
     // The words try to pass for a box with another command, and hide a character.
@@ -2904,12 +3441,12 @@ describe('a question about a command', () => {
     const line = document.querySelector('.question');
     expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
     expect(line?.querySelector('pre, code')).toBeNull();
-    // The words come first, and the box of the page under them, once. A block
+    // The box of the page comes first, once, and the words under it. A block
     // of code in the reply is no such box and has no such name.
     expect(document.querySelectorAll('.box')).toHaveLength(1);
     const [box] = document.querySelectorAll('.box');
-    const under = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
-    expect(under & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const over = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
+    expect(over & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0);
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
   });
 
@@ -2931,7 +3468,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.box')).toBe(box);
   });
 
-  it('has one box, in its place between the question and the answer, from the question to its end', async () => {
+  it('has one box, with the question and the answer under it, from the question to its end', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
@@ -2946,15 +3483,19 @@ describe('a question about a command', () => {
     const all = (...more: string[]) => [
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm test',
+      'Shall I run the tests?',
       ...more,
     ];
 
     store.receive(asks);
     await expect.poll(order).toEqual(all());
+    const place = () => document.querySelector('.question strong')?.getBoundingClientRect().top;
+    const asked = place();
     store.receive({ ...asks, waiting: false, said: 'go', reading: true });
     await expect.poll(order).toEqual(all('go'));
+    // It stays where it was read.
+    expect(place()).toEqual(asked);
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
     await expect.poll(status).toBe('Running npm ci && npm test');
@@ -2966,8 +3507,8 @@ describe('a question about a command', () => {
     expect(order()).toEqual([
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm testpassed',
+      'Shall I run the tests?',
       'go',
     ]);
   });
@@ -3062,7 +3603,7 @@ describe('a question about a change', () => {
     expect(page.getByRole('button', { name: /Accept|Reject/ }).elements()).toHaveLength(0);
 
     const since = posted.length;
-    await page.getByPlaceholder('Answer iCode').fill('sure, do it');
+    await page.getByPlaceholder('Yes, no, or something else').fill('sure, do it');
     await userEvent.keyboard('{Enter}');
     expect(sent(posted, since)).toContainEqual({
       type: 'answer',

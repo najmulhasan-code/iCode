@@ -2,6 +2,7 @@ import type { ModelProvider, StopReason } from '@icode/protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { keptSecret } from './accountSecret';
 import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
@@ -129,8 +130,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
-    // The editor's own folder for this extension, outside every project.
-    // The core keeps there what it needs to put files back.
+    // Where the core keeps the chats and what it needs to put files back.
     storage: async () => {
       const folders = (vscode.workspace.workspaceFolders ?? [])
         .filter((folder) => folder.uri.scheme === 'file')
@@ -138,13 +138,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       if (folders.length === 0) {
         return undefined;
       }
-      await vscode.workspace.fs.createDirectory(context.globalStorageUri);
-      // As the disk spells each folder, so that one project has one name
-      // however the editor was given its path.
-      const spelled = await Promise.all(
-        folders.map((folder) => realpath(folder).catch(() => folder)),
-      );
-      return storageConfig(context.globalStorageUri.fsPath, spelled);
+      return storageConfig(process.env.ICODE_HOME, homedir(), folders, realpath);
     },
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>
@@ -311,20 +305,35 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
           pictureTabs.open(picture);
         }
       },
-      // The controller passes only links that are full https or mailto addresses.
+      // The controller passes only links that are full web or mail addresses.
       openLink: (url) => {
         void vscode.env.openExternal(vscode.Uri.parse(url, true));
       },
-      openNamed: (name) => {
+      openNamed: (name, line = 0) => {
         const folders = (vscode.workspace.workspaceFolders ?? [])
           .filter((folder) => folder.uri.scheme === 'file')
           .map((folder) => folder.uri.fsPath);
         const file = namedFile(name, folders);
         if (file === undefined) {
+          // Without its name: a notification makes links of its text, and the name comes from a page.
+          void vscode.window.showInformationMessage('iCode opens only files of this workspace.');
           return;
         }
-        void vscode.window.showTextDocument(vscode.Uri.file(file)).then(undefined, () => {
-          void vscode.window.showInformationMessage(`iCode could not open ${name}.`);
+        const uri = vscode.Uri.file(file);
+        const at = new vscode.Position(Math.max(0, line - 1), 0);
+        const open = async (): Promise<void> => {
+          const { type } = await vscode.workspace.fs.stat(uri);
+          await ((type & vscode.FileType.Directory) !== 0
+            ? vscode.commands.executeCommand('revealInExplorer', uri)
+            : // The editor that fits the file, such as the one for pictures.
+              vscode.commands.executeCommand(
+                'vscode.open',
+                uri,
+                line > 0 ? { selection: new vscode.Range(at, at) } : {},
+              ));
+        };
+        void open().catch(() => {
+          void vscode.window.showInformationMessage('iCode could not open this file.');
         });
       },
       // A rules file the engine named, in a folder of the workspace.
@@ -382,9 +391,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         rename: (id, name) => {
           act(() => actions.rename(id, name));
         },
-        use: (id) => {
-          act(() => actions.use(id));
-        },
         remove: (id) => {
           act(() => actions.remove(id));
         },
@@ -434,9 +440,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     return isKnownModels(kept) ? kept : undefined;
   };
   const tried = new Set<string>();
-  // The panel is told which key is in use in this window, which model it
-  // is, and which keys are saved, at the start and whenever one of them
-  // changes. Only the latest look counts: one that answers late is not told.
   // Model servers on this computer, asked for again at most every few
   // seconds, so that a list shown again soon does not ask every port again.
   const ask: Ask = (url, init) => fetch(url, init);
@@ -451,6 +454,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }
     return asked.servers;
   };
+  // The panel is told which key is in use in this window, which model it
+  // is, and which keys are saved, at the start and whenever one of them
+  // changes. Only the latest look counts: one that answers late is not told.
   const tellAccess = latestOnly(
     async () => {
       const now = await keys.inUse();
@@ -636,6 +642,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   showWorking = (count) => {
     chatView.setWorking(count);
   };
+  const tellTextSize = (): void => {
+    const size = vscode.workspace.getConfiguration('chat').get('fontSize');
+    if (typeof size === 'number') {
+      panel.setTextSize(size);
+    }
+  };
+  tellTextSize();
   const chatTabs = new ChatTabs(context.extensionUri, panel);
   tabs = chatTabs;
 
@@ -664,6 +677,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       ) {
         // What is suggested for a key of an earlier version follows them.
         tellAccess();
+      }
+      if (changed.affectsConfiguration('chat.fontSize')) {
+        tellTextSize();
       }
       if (changed.affectsConfiguration('icode.edits') && modeWrites.pending === 0) {
         panel.setMode(readChangeMode());

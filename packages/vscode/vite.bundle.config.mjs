@@ -1,7 +1,6 @@
 // Joins the extension and its engine into the few files that VS Code runs,
 // under dist/bundle. They need no node_modules folder, so an installed copy
-// works on its own. The engine is a program of its own, and so is the worker
-// that saves chats: each keeps its file.
+// works on its own. The engine is a program of its own, and keeps its file.
 import { URL, fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
@@ -17,10 +16,7 @@ const extension = {
 /** The engine: ES modules, which the package.json beside them says. */
 const core = {
   outDir: here('./dist/bundle/core'),
-  input: {
-    main: here('../core/src/main.ts'),
-    chatWorker: here('../core/src/chatWorker.ts'),
-  },
+  input: { main: here('../core/src/main.ts') },
   format: 'es',
 };
 

@@ -121,10 +121,12 @@ import {
   runTurn,
 } from './agentLoop.js';
 import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './answerReader.js';
-import { ChatSaver, type EndOfTurn, type SavingStore } from './chatSaving.js';
+import { type ChatPlace, ChatSaver, type EndOfTurn } from './chatSaving.js';
+import { ChatFile, openChatGroup, refusalOf } from './chatFile.js';
+import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chatFolder.js';
+import { ChatLocks } from './chatLock.js';
 import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
-import type { ChatIdentity, ChatStore, CheckedChat } from './chatStore.js';
-import { chatItem, pastEntries } from './savedChatsView.js';
+import { pastEntries } from './savedChatsView.js';
 import { leadFor } from './shortening.js';
 import { Conversation, type Written, personsWords } from './conversation.js';
 import { takenBackNote } from './keptMessages.js';
@@ -197,7 +199,7 @@ export interface ToolSet {
  * How long the answer to a turn waits to learn what the turn changed in
  * the files. When that takes longer, the answer says nothing of it.
  */
-export const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
+const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
 
 /** What of the tools a connection can use. */
 export interface ToolOffer {
@@ -218,6 +220,11 @@ export interface ToolOffer {
   readonly snapshots?: string;
   /** The kinds of drawings the client draws in a reply. */
   readonly drawings?: readonly DrawingKind[];
+  /**
+   * The folder where iCode keeps its own files, as the client gave it: no
+   * tool reaches it. Also when the saved chats in it could not be opened.
+   */
+  readonly storage?: string;
 }
 
 /**
@@ -274,15 +281,8 @@ export interface ServerOptions {
     signal: AbortSignal,
   ) => Promise<ListModelsResult>;
   /**
-   * Opens the database of saved chats in the storage folder the client
-   * gives with `initialize`. Without it, or when it rejects, conversations
-   * are kept in memory only. It rejects with a `StorageRefused` when the
-   * storage cannot be used.
-   */
-  readonly openChats?: (root: string) => Promise<SavedChatsStore>;
-  /**
    * The tools a model may ask for, in the order they are offered. Without
-   * any, a turn is one reply of the model, as it always was.
+   * any, a turn is one reply of the model.
    */
   readonly tools?: readonly Tool[];
   /**
@@ -308,8 +308,6 @@ export interface ServerOptions {
   readonly elapsed?: () => number;
   /** How long to wait for pending output after the client stops sending. */
   readonly shutdownTimeoutMs?: number;
-  /** How long the connection is quiet before the saved chats are tidied. By default `IDLE_TIDY_MS`. */
-  readonly idleMs?: number;
 }
 
 /** Failures of a provider that can be gone a little later. */
@@ -366,19 +364,6 @@ interface Who {
 /** The most characters of a model name told in a note. */
 const MAX_NOTED_NAME = 100;
 
-/** How the client names a workspace: a hash in 64 hexadecimal digits. */
-const WORKSPACE_HASH = /^[0-9a-f]{64}$/;
-
-/**
- * How long the connection is quiet, with nothing running, before the saved
- * chats are tidied: the space of deleted chats is freed then, when no one waits.
- */
-export const IDLE_TIDY_MS = 60_000;
-
-/** What the core needs of the store of saved chats. Replaced in tests. */
-export type SavedChatsStore = SavingStore &
-  Pick<ChatStore, 'listChats' | 'readChat' | 'deleteChat' | 'tidyAll' | 'close'>;
-
 /** Who a model chosen with `params` is. */
 function whoFor(params: SetModelParams): Who {
   if (params.model !== undefined) {
@@ -434,19 +419,20 @@ export async function serve(options: ServerOptions): Promise<void> {
   const repliedBy = new WeakMap<Conversation, Who>();
   /** How a request to each model is described in a saved chat. */
   const described = new WeakMap<Model, RequestDescription>();
-  /** The database of saved chats, the workspace it saves for, and its folder, once open. */
-  let chats: { store: SavedChatsStore; workspace: string; root: string } | undefined;
+  /** Where the chats of this connection are saved, once that place was looked at. */
+  let chats: ChatPlace | undefined;
   /** Why no chat is saved on this connection, when none is: no storage was given, or it failed. */
   let chatsOff: 'not-configured' | 'unavailable' = 'not-configured';
-  /** The chats the lists of this connection gave, as they were listed. */
-  const listed = new Map<string, ChatIdentity>();
   /** What saves each conversation, and the turn it stops when the chat is taken over. */
   const savers = new WeakMap<Conversation, { saver: ChatSaver; turn?: AbortController }>();
   /**
    * The saver of a conversation, made with its first turn when chats are
    * saved, or when a saved chat is opened as the conversation.
    */
-  const saverOf = (conversation: Conversation, from?: CheckedChat) => {
+  const saverOf = (
+    conversation: Conversation,
+    opened?: { readonly from: ChatFile; readonly toldHeld: boolean },
+  ) => {
     if (chats === undefined) {
       return undefined;
     }
@@ -454,12 +440,11 @@ export async function serve(options: ServerOptions): Promise<void> {
     if (held === undefined) {
       const made: { saver: ChatSaver; turn?: AbortController } = {
         saver: new ChatSaver({
-          store: chats.store,
-          workspace: chats.workspace,
-          ...(from === undefined ? {} : { from }),
+          ...chats,
+          ...opened,
           // The chat is another window's now: what this one does for it stops.
           onTaken: () => {
-            log('a chat was taken over in another window');
+            log('another window went on with a chat');
             made.turn?.abort();
           },
         }),
@@ -516,13 +501,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
-  /**
-   * Work on the store that needs no client: opening it, saves, and the
-   * tidying when quiet. The end waits for it also when the connection has failed.
-   */
-  const maintenance = new Set<Promise<void>>();
-  /** Set when the client has stopped sending or the connection has failed. */
-  let ending = false;
   /** Aborted when the connection can no longer be used. */
   const connection = new AbortController();
   const connectionClosed = whenAborted(connection.signal);
@@ -564,32 +542,17 @@ export async function serve(options: ServerOptions): Promise<void> {
     send({ jsonrpc: '2.0', id, error: { code, message } });
 
   /**
-   * Opens the saved chats in the storage the client gave, when it gave one
-   * and this core can save. A storage that cannot be used turns saving off
-   * and fails nothing: its reason is told, and never a path.
+   * Finds the place of the saved chats in the storage the client gave, when
+   * it gave one. A storage that cannot be used turns saving off and fails
+   * nothing: its reason is told, and never a path.
    */
   const openSavedChats = async (storage: StorageConfig | undefined): Promise<SavedChats> => {
-    const openChats = options.openChats;
-    if (storage === undefined || openChats === undefined) {
+    if (storage === undefined) {
       return { state: 'off', why: 'not-configured' };
     }
     try {
-      // The workspace also names the folder of its snapshots: only a hash is taken.
-      if (!WORKSPACE_HASH.test(storage.workspace)) {
-        throw new StorageRefused('workspace');
-      }
-      // Taken once: what was checked as text is what is passed on.
-      const opening = openChats(storage.root);
-      // Opening works on the disk, so the end waits for it like for any
-      // other work on the store, also when the connection has failed.
-      const held: Promise<void> = opening
-        .then(
-          () => undefined,
-          () => undefined,
-        )
-        .finally(() => maintenance.delete(held));
-      maintenance.add(held);
-      chats = { store: await opening, workspace: storage.workspace, root: storage.root };
+      const group = await openChatGroup(storage.root, storage.folders);
+      chats = { group, locks: new ChatLocks() };
       return { state: 'on' };
     } catch (error) {
       const refused = error instanceof StorageRefused ? error : undefined;
@@ -641,17 +604,14 @@ export async function serve(options: ServerOptions): Promise<void> {
             changes: request.params.approvals === true,
             commands: request.params.approvals === true && request.params.commands === true,
             ...(drawingKinds.length === 0 ? {} : { drawings: drawingKinds }),
+            ...(typeof request.params.storage?.root === 'string'
+              ? { storage: request.params.storage.root }
+              : {}),
             // Beside the saved chats, and only where those could be opened:
             // the storage is then one that was checked.
-            ...(savedChats.state === 'on' && request.params.storage !== undefined
-              ? {
-                  snapshots: join(
-                    request.params.storage.root,
-                    SNAPSHOT_FOLDER,
-                    request.params.storage.workspace,
-                  ),
-                }
-              : {}),
+            ...(chats === undefined
+              ? {}
+              : { snapshots: join(chats.group.root, SNAPSHOT_FOLDER, chats.group.name) }),
           },
         );
       } catch {
@@ -794,10 +754,11 @@ export async function serve(options: ServerOptions): Promise<void> {
 
   /** Fails a request about a saved chat that could not be had, saying why in one word. */
   const unavailable = (request: RequestMessage, outcome: string): Promise<unknown> => {
-    const why = ['missing', 'damaged', 'too-large', 'busy'].includes(outcome)
+    const why = ['missing', 'damaged', 'newer', 'too-large', 'held', 'busy'].includes(outcome)
       ? outcome
-      : outcome === 'deleted'
-        ? 'missing'
+      : // No line of it can be read.
+        outcome === 'empty'
+        ? 'damaged'
         : 'failed';
     return send({
       jsonrpc: '2.0',
@@ -831,23 +792,15 @@ export async function serve(options: ServerOptions): Promise<void> {
       await noChats(request);
       return;
     }
-    const after = request.params?.after;
-    const page = await chats.store.listChats(
-      chats.workspace,
-      after === undefined ? null : { lastAt: after.lastAt, chat: after.chatId },
-    );
-    if (page.outcome !== 'done') {
-      await unavailable(request, page.outcome);
+    let result: ChatsListResult;
+    try {
+      result = await listChatFiles(chats.group, chats.locks, request.params?.after);
+    } catch (error) {
+      // Only the code: the message of a failure of the disk holds a path.
+      log(`the saved chats could not be listed: ${codeOf(error) ?? 'no code'}`);
+      await unavailable(request, refusalOf(error));
       return;
     }
-    for (const entry of page.value.entries) {
-      listed.set(entry.chat, entry.identity);
-    }
-    const next = page.value.next;
-    const result: ChatsListResult = {
-      chats: page.value.entries.map(chatItem),
-      ...(next === null ? {} : { next: { lastAt: next.lastAt, chatId: next.chat } }),
-    };
     await reply(request.id, result);
   };
 
@@ -866,12 +819,10 @@ export async function serve(options: ServerOptions): Promise<void> {
       await inUse(request, open[0]);
       return;
     }
-    // Only a chat of this workspace: one its list gave.
-    if (!listed.has(chatId)) {
-      await unavailable(request, 'missing');
-      return;
-    }
-    const read = await chats.store.readChat(chatId);
+    // Looked at first: a window that lets go meanwhile has written its last.
+    const use = await chats.locks.look(chats.group, chatId).catch(() => 'free' as const);
+    const elsewhere = use === 'held';
+    const read = await ChatFile.open(chats.group, chatId);
     if (read.outcome !== 'done') {
       await unavailable(request, read.outcome);
       return;
@@ -882,13 +833,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       await inUse(request, already[0]);
       return;
     }
-    // Deleted while it was read.
-    if (!listed.has(chatId)) {
-      await unavailable(request, 'missing');
-      return;
-    }
-    const checked = read.value;
-    const { reading } = checked;
+    const from = read.value;
+    const { reading } = from;
     const conversation = Conversation.restore(
       messagesForRequest(reading),
       reading.pending,
@@ -913,17 +859,18 @@ export async function serve(options: ServerOptions): Promise<void> {
           : { key: named, name: named },
       );
     }
-    const saver = saverOf(conversation, checked)?.saver;
+    const saver = saverOf(conversation, { from, toldHeld: elsewhere })?.saver;
     const conversationId = newConversationId();
     conversations.set(conversationId, conversation);
     const why = saver?.stopped;
     const result: ChatsOpenResult = {
       conversationId,
-      entries: pastEntries(reading.display),
+      entries: pastEntries(from, elsewhere),
       ...(reading.context === undefined || reading.context === 'unavailable'
         ? {}
         : { context: reading.context }),
       saving: why === undefined ? { state: 'on' } : { state: 'stopped', why },
+      ...(elsewhere ? { elsewhere } : {}),
     };
     await reply(request.id, result);
   };
@@ -948,31 +895,18 @@ export async function serve(options: ServerOptions): Promise<void> {
       deleting.add(open[1]);
     }
     try {
-      const known = listed.get(chatId);
-      if (known === undefined && open === undefined) {
-        await unavailable(request, 'missing');
+      await (open === undefined ? undefined : savers.get(open[1])?.saver.settled());
+      const deleted = await deleteChatFile(chats.group, chats.locks, chatId);
+      if (deleted !== 'done') {
+        await unavailable(request, deleted);
         return;
       }
-      // As it is now: the list may be older than the last turn. A chat that
-      // cannot be read whole is deleted as the list gave it.
-      const read = await chats.store.readChat(chatId);
-      const identity = read.outcome === 'done' ? read.value.identity : known;
-      const deleted = identity === undefined ? read : await chats.store.deleteChat(identity);
-      if (
-        deleted.outcome === 'done' ||
-        deleted.outcome === 'missing' ||
-        deleted.outcome === 'deleted'
-      ) {
-        listed.delete(chatId);
-        // The conversation ends with its chat, and what its commands still run.
-        if (open !== undefined) {
-          conversations.delete(open[0]);
-          await toolsOf.get(open[1])?.end?.();
-        }
-        await reply(request.id, {});
-        return;
+      // The conversation ends with its chat, and what its commands still run.
+      if (open !== undefined) {
+        conversations.delete(open[0]);
+        await toolsOf.get(open[1])?.end?.();
       }
-      await unavailable(request, deleted.outcome === 'conflict' ? 'busy' : deleted.outcome);
+      await reply(request.id, {});
     } finally {
       if (open !== undefined) {
         deleting.delete(open[1]);
@@ -1665,6 +1599,18 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(turn.told.pending === 0 ? {} : { pending: turn.told.pending }),
         ...(turn.told.joins ? { joins: true as const } : {}),
       });
+      if (saver?.state === 'taken') {
+        // What the conversation holds is not what the chat holds now, so the
+        // model is not asked. The client opens the chat again.
+        for (const [id, held] of conversations) {
+          if (held === conversation) {
+            conversations.delete(id);
+          }
+        }
+        await own.end?.();
+        await fail(request.id, CoreErrorCode.ChatWentOn, 'the chat went on in another window');
+        return;
+      }
       // The client knows the chat from here on, while the reply is written.
       const savedIn = saver?.chat;
       if (savedIn !== undefined && saver?.state === 'saving') {
@@ -2163,68 +2109,6 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, result);
   };
 
-  const idleMs = options.idleMs ?? IDLE_TIDY_MS;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The tidying under way, which stops between steps once `stop` is set. */
-  let tidying: { stop: boolean } | undefined;
-  /** Set once a quiet time was tidied, until the client sends again. */
-  let tidiedSinceSent = false;
-
-  /**
-   * Tidies the saved chats on a store of its own, opened for it and closed
-   * after, so that a save never waits behind it. It stops between short
-   * steps when the client sends anything.
-   */
-  const tidyWhenQuiet = (): void => {
-    idleTimer = undefined;
-    if (ending || tidiedSinceSent) {
-      return;
-    }
-    if (tasks.size > 0 || running.size > 0 || tidying !== undefined) {
-      // A start, a reply or the last tidying is still under way: quiet means after it.
-      idleTimer = setTimeout(tidyWhenQuiet, idleMs);
-      return;
-    }
-    if (chats === undefined) {
-      return;
-    }
-    const { root } = chats;
-    const openChats = options.openChats;
-    if (openChats === undefined) {
-      return;
-    }
-    const job = { stop: false };
-    tidying = job;
-    tidiedSinceSent = true;
-    const work = (async () => {
-      let store: SavedChatsStore | undefined;
-      try {
-        store = await openChats(root);
-        await store.tidyAll(() => job.stop || ending);
-      } catch (error) {
-        // Only the reason: the message of a failure of the disk holds a path.
-        const why = error instanceof StorageRefused ? error.why : (codeOf(error) ?? 'no code');
-        log(`tidying the saved chats failed: ${why}`);
-      } finally {
-        await store?.close({ checkpoint: false }).catch(() => undefined);
-        tidying = undefined;
-      }
-    })().finally(() => maintenance.delete(work));
-    maintenance.add(work);
-  };
-
-  /** The client sent something: tidying stops, and waits for the next quiet time. */
-  const sent = (): void => {
-    if (tidying !== undefined) {
-      tidying.stop = true;
-    }
-    tidiedSinceSent = false;
-    if (idleTimer !== undefined) {
-      clearTimeout(idleTimer);
-    }
-    idleTimer = setTimeout(tidyWhenQuiet, idleMs);
-  };
-
   const handleRequest = (request: RequestMessage): void => {
     if (request.method === INITIALIZE_METHOD) {
       const task = initialize(request)
@@ -2378,7 +2262,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   };
 
   const handleLine = (line: string): void => {
-    sent();
     let message: Message;
     try {
       message = parseMessage(line);
@@ -2420,10 +2303,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   } finally {
     // The client has stopped sending: stop the model requests, then give
     // their final answers a bounded time to be written.
-    ending = true;
-    if (idleTimer !== undefined) {
-      clearTimeout(idleTimer);
-    }
     for (const controller of running.values()) {
       controller.abort();
     }
@@ -2431,30 +2310,25 @@ export async function serve(options: ServerOptions): Promise<void> {
     const timedOut = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, shutdownTimeoutMs);
     });
-    /** Waits until a set of work is empty, also of what was added while waiting. */
-    const drained = async (work: ReadonlySet<Promise<void>>): Promise<void> => {
-      while (work.size > 0) {
-        await Promise.all(work);
-      }
-    };
     // Nothing a tool started runs on after the engine: ended at once,
     // beside the turns that end, so that it never waits for them.
     const toolsClosed = toolSet.close?.();
     const settled = (async () => {
-      await drained(tasks);
+      // Also what is added while this waits.
+      while (tasks.size > 0) {
+        await Promise.all(tasks);
+      }
       await lastWrite;
     })();
     // On a connection that failed nothing can be answered, so the requests
-    // are not waited for. Work on the store is waited for in every case,
-    // within the same time: when the time is over the end no longer waits,
-    // and what the system has taken may still be finished after it.
+    // are not waited for. What is being saved is waited for in every case,
+    // within the same time.
     await Promise.race([settled, timedOut, connectionClosed]);
     await Promise.race([toolsClosed, timedOut]);
-    await Promise.race([drained(maintenance), timedOut]);
-    // Every save was waited for with its turn: the database can be closed.
-    if (chats !== undefined) {
-      await Promise.race([chats.store.close(), timedOut]);
-    }
+    const saved = [...conversations.values()].flatMap(
+      (held) => savers.get(held)?.saver.settled() ?? [],
+    );
+    await Promise.race([Promise.all(saved), timedOut]);
     clearTimeout(timer);
     closeConnection();
   }

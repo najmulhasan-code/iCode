@@ -54,7 +54,10 @@ async function seen(text: string, format: PictureFormat) {
       ) ?? { data: [] };
       let count = 0;
       for (let place = 0; place < data.length; place += 4) {
-        count += Math.abs((data[place] ?? 0) - (data[0] ?? 0)) > 60 ? 1 : 0;
+        const apart = [0, 1, 2].map((part) =>
+          Math.abs((data[place + part] ?? 0) - (data[part] ?? 0)),
+        );
+        count += Math.max(...apart) > 60 ? 1 : 0;
       }
       return count;
     },

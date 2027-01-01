@@ -4,12 +4,11 @@ import {
   EMPTY_STATE,
   type JournalKind,
   type JournalRecord,
-  MAX_LINE_BYTES,
   MAX_NESTING,
   advance,
+  decodeLine,
   encodeLine,
   jsonSnapshot,
-  readJournal,
 } from './journal.js';
 
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
@@ -25,6 +24,31 @@ function fileOf(lines: readonly [JournalKind, Record<string, unknown>][], from =
     out += text(line.bytes);
   });
   return utf8(out);
+}
+
+/** The lines of a journal up to the first that is none of it, and why that is. */
+function readLines(bytes: Uint8Array) {
+  const records: JournalRecord[] = [];
+  const sums: string[] = [];
+  let state = EMPTY_STATE;
+  for (let at = 0; at < bytes.length;) {
+    const feed = bytes.indexOf(0x0a, at);
+    const read = decodeLine(bytes.subarray(at, feed), state.sum);
+    const after =
+      typeof read === 'string'
+        ? read
+        : read.record === undefined
+          ? 'newer'
+          : advance(state, read.record);
+    if (typeof read === 'string' || read.record === undefined || typeof after === 'string') {
+      return { records, sums, state, reason: after as string };
+    }
+    records.push(read.record);
+    sums.push(read.sum);
+    state = { ...after, sum: read.sum };
+    at = feed + 1;
+  }
+  return { records, sums, state, reason: undefined };
 }
 
 const HEADER: [JournalKind, Record<string, unknown>] = ['header', { format: 1, sessionId: 's1' }];
@@ -69,11 +93,11 @@ describe('a line of a journal', () => {
       return sum;
     });
 
-    const read = readJournal(fileOf(lines));
+    const read = readLines(fileOf(lines));
 
     expect(read.sums).toEqual(expected);
     expect(read.sums.at(-1)).toBe(read.state.sum);
-    expect(readJournal(utf8('not a journal' + String.fromCharCode(10))).sums).toEqual([]);
+    expect(readLines(utf8('not a journal' + String.fromCharCode(10))).sums).toEqual([]);
   });
 
   it('has exactly these bytes and check values, computed apart from this code', () => {
@@ -107,8 +131,8 @@ describe('a line of a journal', () => {
     });
     // And the bytes are read back as the same three records.
     const bytes = Uint8Array.from(Buffer.from(vectors.map((vector) => vector[1]).join(''), 'hex'));
-    expect(readJournal(bytes)).toMatchObject({ end: 'clean', state: { next: 3, turns: 1 } });
-    expect(readJournal(bytes).records.map((record) => record.body)).toEqual(
+    expect(readLines(bytes)).toMatchObject({ reason: undefined, state: { next: 3, turns: 1 } });
+    expect(readLines(bytes).records.map((record) => record.body)).toEqual(
       lines.map((line) => line[1]),
     );
   });
@@ -118,43 +142,17 @@ describe('a line of a journal', () => {
     const bytes = fileOf([HEADER, ['turn-start', { turn: 0, ...body }]]);
 
     expect(bytes[0]).toBe(0x7b);
-    expect(readJournal(bytes).records[1]?.body).toEqual({ turn: 0, ...body });
+    expect(readLines(bytes).records[1]?.body).toEqual({ turn: 0, ...body });
   });
 });
 
 describe('reading a journal', () => {
   it('reads every line of a file that ends cleanly', () => {
     const bytes = fileOf([HEADER, START, END]);
-    const reading = readJournal(bytes);
-
-    expect(reading.end).toBe('clean');
-    expect(reading.validBytes).toBe(bytes.length);
+    const reading = readLines(bytes);
+    expect(reading.reason).toBeUndefined();
     expect(reading.records.map((record) => record.t)).toEqual(['header', 'turn-start', 'turn-end']);
     expect(reading.state).toMatchObject({ next: 3, openTurn: undefined, final: false });
-  });
-
-  it.each([
-    ['an empty file', new Uint8Array()],
-    ['a header that was not finished', fileOf([HEADER]).subarray(0, 20)],
-    ['bytes that are not a journal and have no line feed', utf8('hello')],
-  ])('finds no session in %s', (_name, bytes) => {
-    expect(readJournal(bytes)).toMatchObject({ end: 'empty', records: [], validBytes: 0 });
-  });
-
-  it('knows a half-written end from damage: bytes after the valid part without a line feed', () => {
-    const good = fileOf([HEADER, START]);
-    const next = fileOf([HEADER, START, END]).subarray(good.length);
-    for (const tail of [
-      next.subarray(0, 1),
-      next.subarray(0, next.length - 1),
-      new Uint8Array(64),
-    ]) {
-      const reading = readJournal(Uint8Array.from([...good, ...tail]));
-
-      expect(reading.end).toBe('partial');
-      expect(reading.validBytes).toBe(good.length);
-      expect(reading.records).toHaveLength(2);
-    }
   });
 
   const good = fileOf([HEADER, START, END]);
@@ -172,54 +170,20 @@ describe('reading a journal', () => {
     ['a line that is not UTF-8', Uint8Array.from([...good, 0xff, 0xfe, 0x0a]), 3],
     ['an empty line', Uint8Array.from([...good, 0x0a]), 3],
   ])('stops at %s, and takes nothing after it', (_name, bytes, valid) => {
-    const reading = readJournal(bytes);
+    const reading = readLines(bytes);
 
-    expect(reading.end).toBe('damaged');
-    expect(reading.records).toHaveLength(valid);
     expect(reading.reason).toEqual(expect.any(String));
-  });
-
-  it('cut at any byte, is its whole lines and a half-written end, and never damage', () => {
-    // Text with characters of two, three and four bytes, so that a cut can
-    // fall inside a character, inside the header, and at the end of a line.
-    const whole = fileOf([
-      ['header', { format: 1, sessionId: 'séance' }],
-      ['turn-start', { turn: 0, user: 'naïve \u2028 😀' }],
-      ['turn-end', { turn: 0, text: '日本語' }],
-    ]);
-    const ends: number[] = [];
-    whole.forEach((byte, index) => {
-      if (byte === 0x0a) {
-        ends.push(index + 1);
-      }
-    });
-    for (let length = 0; length <= whole.length; length += 1) {
-      const reading = readJournal(whole.subarray(0, length));
-      const lines = ends.filter((end) => end <= length).length;
-      const atEnd = length === 0 || ends.includes(length);
-
-      expect(reading.records).toHaveLength(lines);
-      expect(reading.validBytes).toBe(lines === 0 ? 0 : (ends[lines - 1] ?? 0));
-      expect(reading.end).toBe(lines === 0 ? 'empty' : atEnd ? 'clean' : 'partial');
-    }
-  });
-
-  it('does not take a whole wrong line and the half-written one after it for one half-written end', () => {
-    const good = fileOf([HEADER, START]);
-    const bytes = Uint8Array.from([...good, ...utf8('junk\n{"seq":3,"t":"no')]);
-
-    expect(readJournal(bytes)).toMatchObject({ end: 'damaged', validBytes: good.length });
+    expect(reading.records).toHaveLength(valid);
   });
 
   it('does not take a good line that follows a bad one', () => {
     const start = text(fileOf([HEADER, START])).split('\n')[1] ?? '';
     const bytes = utf8(`${lines[0] ?? ''}\njunk\n${start}\n`);
 
-    expect(readJournal(bytes)).toMatchObject({
-      end: 'damaged',
-      validBytes: (lines[0] ?? '').length + 1,
+    expect(readLines(bytes)).toMatchObject({
+      reason: expect.any(String) as unknown,
     });
-    expect(readJournal(bytes).records).toHaveLength(1);
+    expect(readLines(bytes).records).toHaveLength(1);
   });
 
   it.each<[string, [JournalKind, Record<string, unknown>][]]>([
@@ -238,11 +202,10 @@ describe('reading a journal', () => {
     ['a cut that does not say how many bytes', [HEADER, ['cut', {}]]],
     ['a line after the one that said saving stopped', [HEADER, ['stopped', {}], ['note', {}]]],
     ['a line after the one that sealed the file', [HEADER, ['sealed', {}], ['note', {}]]],
-    ['a line of a kind that is none', [HEADER, ['later-kind' as JournalKind, {}]]],
   ])('refuses %s, though every line is well written and chained', (_name, written) => {
-    const reading = readJournal(fileOf(written));
+    const reading = readLines(fileOf(written));
 
-    expect(reading.end).toBe('damaged');
+    expect(reading.reason).toEqual(expect.any(String));
     expect(reading.records).toHaveLength(written.length - 1);
   });
 
@@ -254,8 +217,8 @@ describe('reading a journal', () => {
     const again = encodeLine({ seq: 0, t: 'note', body: {} }, header.sum);
 
     for (const second of [skipped, again]) {
-      const reading = readJournal(Uint8Array.from([...header.bytes, ...second.bytes]));
-      expect(reading).toMatchObject({ end: 'damaged', validBytes: header.bytes.length });
+      const reading = readLines(Uint8Array.from([...header.bytes, ...second.bytes]));
+      expect(reading.records).toHaveLength(1);
       expect(reading.reason).toMatch(/numbered/);
     }
   });
@@ -275,24 +238,26 @@ describe('reading a journal', () => {
     ]);
 
     expect(at).toBeGreaterThan(0);
-    expect(readJournal(Uint8Array.from([...header.bytes, ...line.bytes])).end).toBe('clean');
-    expect(readJournal(Uint8Array.from([...header.bytes, ...swapped]))).toMatchObject({
-      end: 'damaged',
+    expect(readLines(Uint8Array.from([...header.bytes, ...line.bytes])).reason).toBeUndefined();
+    expect(readLines(Uint8Array.from([...header.bytes, ...swapped]))).toMatchObject({
       reason: 'a line is not UTF-8',
     });
   });
 
-  it('refuses a line of a kind it does not know', () => {
+  it('takes a whole line of a kind it does not know as one of a newer iCode', () => {
     const header = text(fileOf([HEADER]));
     const sum = /"sum":"([0-9a-f]{16})"/.exec(header)?.[1] ?? '';
     const base = '{"seq":1,"t":"something-new","body":{}}';
     const next = createHash('sha256').update(sum, 'utf8').update(base, 'utf8').digest('hex');
     const bytes = utf8(`${header}${base.slice(0, -1)},"sum":"${next.slice(0, 16)}"}\n`);
 
-    expect(readJournal(bytes)).toMatchObject({
-      end: 'damaged',
-      reason: 'a line is of an unknown kind',
+    expect(readLines(bytes)).toMatchObject({
+      reason: 'newer',
+      records: [{ t: 'header' }],
     });
+    // With a check value that does not fit, it is a damaged line like any other.
+    bytes[bytes.length - 4] = bytes.at(-4) === 0x30 ? 0x31 : 0x30;
+    expect(readLines(bytes).reason).toEqual(expect.any(String));
   });
 
   it('refuses a line that is good JSON but not written as this code writes it', () => {
@@ -303,24 +268,7 @@ describe('reading a journal', () => {
     const next = createHash('sha256').update(sum, 'utf8').update(base, 'utf8').digest('hex');
     const bytes = utf8(`${header}${base.slice(0, -1)},"sum":"${next.slice(0, 16)}"}\n`);
 
-    expect(readJournal(bytes).end).toBe('damaged');
-  });
-
-  it('leaves a file of a newer format alone, and says so', () => {
-    const reading = readJournal(fileOf([['header', { format: 2 }], START]));
-
-    expect(reading).toMatchObject({ end: 'newer', records: [], validBytes: 0 });
-  });
-
-  it('accepts a line of the largest size and refuses a longer one', () => {
-    const header = fileOf([HEADER]);
-    const fitted = (extra: number): Uint8Array => {
-      const empty = fileOf([HEADER, ['note', { pad: '' }]]).length - header.length;
-      return fileOf([HEADER, ['note', { pad: 'x'.repeat(MAX_LINE_BYTES - empty + extra) }]]);
-    };
-
-    expect(readJournal(fitted(0)).end).toBe('clean');
-    expect(readJournal(fitted(1))).toMatchObject({ end: 'damaged', validBytes: header.length });
+    expect(readLines(bytes).reason).toEqual(expect.any(String));
   });
 });
 
@@ -354,14 +302,12 @@ describe('a byte order mark', () => {
     const header = fileOf([HEADER]);
     const second = fileOf([HEADER, START]).subarray(header.length);
 
-    expect(readJournal(Uint8Array.from([...MARK, ...header]))).toMatchObject({
-      end: 'damaged',
-      validBytes: 0,
+    expect(readLines(Uint8Array.from([...MARK, ...header]))).toMatchObject({
+      records: [],
       reason: 'a line begins with a byte order mark',
     });
-    expect(readJournal(Uint8Array.from([...header, ...MARK, ...second]))).toMatchObject({
-      end: 'damaged',
-      validBytes: header.length,
+    expect(readLines(Uint8Array.from([...header, ...MARK, ...second]))).toMatchObject({
+      records: [{ t: 'header' }],
       reason: 'a line begins with a byte order mark',
     });
   });
@@ -371,7 +317,7 @@ describe('a byte order mark', () => {
     const second = fileOf([HEADER, START]).subarray(header.length);
     const inside = Uint8Array.from([...second.subarray(0, 1), ...MARK, ...second.subarray(1)]);
 
-    expect(readJournal(Uint8Array.from([...header, ...inside])).end).toBe('damaged');
+    expect(readLines(Uint8Array.from([...header, ...inside])).reason).toEqual(expect.any(String));
   });
 });
 
@@ -379,9 +325,8 @@ describe('what is written is what was checked', () => {
   it.each(['object', 'list'] as const)(
     'reads a line with %ss nested deeper than may be as damage, as the writer would refuse it',
     (kind) => {
-      const read = readJournal(fileOf([HEADER, ['note', nested(MAX_NESTING + 1, kind)]]));
+      const read = readLines(fileOf([HEADER, ['note', nested(MAX_NESTING + 1, kind)]]));
 
-      expect(read.end).toBe('damaged');
       expect(read.reason).toBe('a line holds what a line may not hold');
       expect(read.records).toHaveLength(1);
     },
@@ -389,9 +334,8 @@ describe('what is written is what was checked', () => {
 
   it('reads a file whose line has a member named __proto__ without taking a number from it', () => {
     const start = JSON.parse('{"__proto__":{"turn":0}}') as Record<string, unknown>;
-    const read = readJournal(fileOf([HEADER, ['turn-start', start]]));
+    const read = readLines(fileOf([HEADER, ['turn-start', start]]));
 
-    expect(read.end).toBe('damaged');
     expect(read.reason).toBe('a turn starts without its number, which is the next');
     expect(read.records).toHaveLength(1);
   });
@@ -406,9 +350,9 @@ describe('what is written is what was checked', () => {
       .slice(0, 16);
     const bytes = utf8(`${text(header)}${base.slice(0, -1)},"sum":"${sum}"}\n`);
 
-    const read = readJournal(bytes);
+    const read = readLines(bytes);
 
-    expect(read.end).toBe('damaged');
+    expect(read.reason).toEqual(expect.any(String));
     expect(read.records).toHaveLength(1);
   });
 });
@@ -601,9 +545,9 @@ describe('the copy of what is saved', () => {
       JSON.parse('{"b":1,"2":1,"1":1,"01":1,"":1,"__proto__":{"a":1},"n":-0}'),
     )?.value as Record<string, unknown>;
 
-    const read = readJournal(fileOf([HEADER, ['note', body]]));
+    const read = readLines(fileOf([HEADER, ['note', body]]));
 
-    expect(read.end).toBe('clean');
+    expect(read.reason).toBeUndefined();
     expect(JSON.stringify(read.records.at(-1)?.body)).toBe(JSON.stringify(body));
   });
 
@@ -650,13 +594,13 @@ describe('the copy of what is saved', () => {
     it('takes no turn number and no format from there when a file is read', () => {
       base.turn = 0;
       base.format = 1;
-      const noFormat = readJournal(fileOf([['header', { sessionId: 's1' }]]));
-      const noTurn = readJournal(fileOf([HEADER, ['turn-start', { user: 'x' }]]));
-      const noEnd = readJournal(fileOf([HEADER, START, ['turn-end', {}]]));
+      const noFormat = readLines(fileOf([['header', { sessionId: 's1' }]]));
+      const noTurn = readLines(fileOf([HEADER, ['turn-start', { user: 'x' }]]));
+      const noEnd = readLines(fileOf([HEADER, START, ['turn-end', {}]]));
       Reflect.deleteProperty(base, 'turn');
       Reflect.deleteProperty(base, 'format');
 
-      expect(noFormat).toMatchObject({ end: 'damaged', reason: 'the header states no format' });
+      expect(noFormat).toMatchObject({ reason: 'the header states no format' });
       expect(noTurn.reason).toBe('a turn starts without its number, which is the next');
       expect(noEnd.reason).toBe('a turn ends that is not the open one');
     });

@@ -10,7 +10,7 @@ export interface ColumnGroup {
 }
 
 /** Whether a tab shows a chat: the window puts a prefix of its own before the type. */
-export function isChatTab(tab: ColumnTab, viewType: string): boolean {
+function isChatTab(tab: ColumnTab, viewType: string): boolean {
   const { input } = tab;
   return (
     typeof input === 'object' &&

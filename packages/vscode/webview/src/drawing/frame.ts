@@ -17,7 +17,7 @@ export function pageNonce(): string {
 
 /** Makes text safe as the content of a style element: it cannot end the element. */
 function insideStyle(css: string): string {
-  return css.replaceAll('<', '\\3c ');
+  return css.replaceAll('</', '<\\/');
 }
 
 /** The styles that hold in the frame that draws as well as in the one that shows. */
@@ -26,23 +26,37 @@ export function baseStyles(font: string, ink: string, ground: string, dark: bool
 body{margin:0;color:${ink};font:14px/1.5 ${font}}`;
 }
 
+/**
+ * A mask, a pattern and the like give their form to other parts. What is inside
+ * one, or is copied into one, cannot have such a form itself: a few lines would
+ * ask for millions of layers, and all that is painted with them would wait. The
+ * first layer of styles wins over every later one with what is important in it,
+ * and one without a name cannot be added to.
+ */
+export const COPIED_INTO_FORM = 'data-in-form';
+export const FORMS = 'mask,pattern,clipPath,marker,filter';
+export const NO_NESTING = `@layer{:is(${FORMS}) *,[${COPIED_INTO_FORM}],[${COPIED_INTO_FORM}] *{mask:none!important;filter:none!important;clip-path:none!important;marker:none!important}}`;
+
 /** The document of a frame. */
 export function framePage(parts: {
   readonly css: string;
   readonly markup?: string;
   /** A script that starts the frame. Without it, no script is allowed. */
   readonly script?: string;
+  /** More rules for a frame that runs a script not written here. */
+  readonly rules?: string;
 }): string {
   const nonce = pageNonce();
-  const { css, markup = '', script } = parts;
-  // The frame that draws also makes images of its own pictures. One that only shows needs none.
-  const more = script === undefined ? '' : ` script-src 'nonce-${nonce}'; img-src data:;`;
+  const { css, markup = '', script, rules = '' } = parts;
+  // The policy of the chat page asks for its value, but a script with that value
+  // could then fetch others. This one holds as well, and allows no address at all.
+  const scripts = script === undefined ? '' : ` script-src 'unsafe-inline';${rules}`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}';${more} base-uri 'none'; form-action 'none'">
-<style nonce="${nonce}">${insideStyle(css)}</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}';${scripts} base-uri 'none'; form-action 'none'">
+<style nonce="${nonce}">${NO_NESTING}${insideStyle(css)}</style>
 </head>
 <body>${markup}${script === undefined ? '' : `<script nonce="${nonce}">${script}</script>`}</body>
 </html>`;

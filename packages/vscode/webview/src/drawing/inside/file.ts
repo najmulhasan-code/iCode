@@ -1,5 +1,6 @@
-import { baseStyles } from '../frame';
+import { NO_NESTING, baseStyles } from '../frame';
 import type { FileOrder } from '../messages';
+import { widthIs } from './own';
 import { asSvg } from './svgFile';
 
 /**
@@ -50,8 +51,9 @@ async function asPng(
 
 /** Makes the file that an order asks for: the bytes of a PNG, or the text of an SVG. */
 export async function makeFile({ format, drawn, look }: FileOrder): Promise<ArrayBuffer | string> {
+  await widthIs(drawn.width);
   const sheet = document.createElement('style');
-  sheet.textContent = `${baseStyles(look.font, look.ink, drawn.ground, look.dark)}\nhtml{overflow:hidden}\n${drawn.css}`;
+  sheet.textContent = `${NO_NESTING}${baseStyles(look.font, look.ink, drawn.ground, look.dark)}\nhtml{overflow:hidden}\n${drawn.css}`;
   document.head.append(sheet);
   let svg: string;
   try {

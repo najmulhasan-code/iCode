@@ -19,6 +19,7 @@ import {
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { putInPlace } from './editTools.js';
+import { asOnDisk } from './workspace.js';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -128,10 +129,9 @@ const MIN_GIT: readonly [number, number] = [2, 32];
 /** One snapshot: the name of its tree, and what was left out of it. */
 export interface Snapshot {
   readonly id: string;
-  /** New files left out for their size. Paths from the folder, with forward slashes. */
-  readonly tooLarge: readonly string[];
   /**
-   * Everything left out: files and folders, without a slash at the end.
+   * Everything left out: files and folders, as paths from the folder with
+   * forward slashes, without a slash at the end.
    * What lies in a folder named here is left out with it.
    */
   readonly leftOut: readonly string[];
@@ -241,23 +241,12 @@ function goneIds(changes: readonly RawChange[]): ReadonlySet<string> {
  * resolved, and the rest is taken as written.
  */
 export async function liesIn(folder: string, place: string): Promise<boolean> {
-  let there = place;
-  const rest: string[] = [];
-  let real: string | undefined;
-  while (real === undefined) {
-    try {
-      real = await realpath(there);
-    } catch {
-      const up = dirname(there);
-      if (up === there) {
-        // Nothing of the way is there: nothing can be said, so nothing is made.
-        return true;
-      }
-      rest.unshift(relative(up, there));
-      there = up;
-    }
+  const real = await asOnDisk(place);
+  if (real === undefined) {
+    // Nothing of the way is there: nothing can be said, so nothing is made.
+    return true;
   }
-  const between = relative(await realpath(folder), join(real, ...rest));
+  const between = relative(await realpath(folder), real);
   const outside = between === '..' || between.startsWith(`..${sep}`) || isAbsolute(between);
   return between === '' || !outside;
 }
@@ -345,7 +334,7 @@ export class SnapshotStore {
       '* -text -eol -filter -ident -working-tree-encoding\n',
     );
     if (process.platform !== 'win32') {
-      // A store made before this rule.
+      // A folder that was there already keeps its permissions, so they are set here.
       await chmod(realStore, 0o700);
     }
     await made.#used();
@@ -664,7 +653,6 @@ export class SnapshotStore {
     ).map((path) => (path.endsWith('/') ? path.slice(0, -1) : path));
     // What is new since the last snapshot.
     const fresh = listed(await this.#run(['ls-files', '--others', '--exclude-standard', '-z']));
-    const tooLarge: string[] = [];
     const leftOut = new Set<string>();
     /** For each folder on the way to something new: the folder to leave out, when it is a link. */
     const links = new Map<string, string | undefined>();
@@ -700,7 +688,6 @@ export class SnapshotStore {
       try {
         const found = await lstat(join(this.#folder, path));
         if (found.isFile() && found.size > this.#maxNewFileBytes) {
-          tooLarge.push(path);
           leftOut.add(path);
         }
       } catch {
@@ -752,7 +739,7 @@ export class SnapshotStore {
         }
       }
     }
-    return { id, tooLarge, leftOut: all, leftOutOnDisk, takenAt };
+    return { id, leftOut: all, leftOutOnDisk, takenAt };
   }
 
   /**

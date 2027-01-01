@@ -100,6 +100,8 @@ export interface ChatState {
   readonly history: HistoryState | null;
   /** How changes to files are made, as the extension last said. Null until then. */
   readonly mode: ChangeMode | null;
+  /** The size of text in chats that is set in VS Code, in pixels, or null until the extension says it. */
+  readonly textSize: number | null;
   /** Whether a model can be reached, as the extension last said. Null until then. */
   readonly access: ModelAccess | null;
   /** The list of models above the message box, while it is open. */
@@ -161,6 +163,7 @@ const INITIAL: ChatState = {
   rules: null,
   history: null,
   mode: null,
+  textSize: null,
   access: null,
   models: null,
   keys: null,
@@ -516,6 +519,11 @@ export class ChatStore {
           this.#set({ mode: data.mode });
         }
         return;
+      case 'textSize':
+        if (Number.isFinite(data.px)) {
+          this.#set({ textSize: data.px });
+        }
+        return;
       case 'access':
         if (typeof data.access.provider === 'string' && typeof data.access.hasKey === 'boolean') {
           const { model, id, level, levels }: Record<string, unknown> = { ...data.access };
@@ -737,12 +745,6 @@ export class ChatStore {
     this.#post({ type: 'renameKey', id, name });
   }
 
-  /** The person chose the saved key to use in this window. */
-  useKey(id: string): void {
-    this.closeKeys();
-    this.#post({ type: 'useKey', id });
-  }
-
   /** The person asked to remove a saved key. The editor asks once more before it does. */
   removeKey(id: string): void {
     this.closeKeys();
@@ -891,9 +893,9 @@ export class ChatStore {
     this.#post({ type: 'openRules', index });
   }
 
-  /** Asks the extension to open a file named in the chat. The extension checks the path. */
-  openFile(path: string): void {
-    this.#post({ type: 'openFile', path });
+  /** Asks the extension to open a file named in the chat, at a line when one is given. The extension checks the path. */
+  openFile(path: string, line?: number): void {
+    this.#post({ type: 'openFile', path, ...(line === undefined ? {} : { line }) });
   }
 
   /**

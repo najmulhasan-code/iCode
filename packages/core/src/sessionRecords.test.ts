@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
 import { takenBackNote } from './keptMessages.js';
 import { Conversation } from './conversation.js';
-import { type JournalKind, type JournalRecord, encodeLine, readJournal } from './journal.js';
+import { type JournalKind, type JournalRecord, decodeLine, encodeLine } from './journal.js';
 import {
   type ChatMessage,
   type MessagePart,
@@ -52,16 +52,15 @@ const REQUEST: RequestDescription = {
  */
 function written(lines: readonly Line[]): readonly JournalRecord[] {
   let sum = '';
-  const chunks: Uint8Array[] = [];
-  lines.forEach(([t, body], seq) => {
+  return lines.map(([t, body], seq) => {
     const line = encodeLine({ seq, t, body }, sum);
+    const read = decodeLine(line.bytes.subarray(0, -1), sum);
+    if (typeof read === 'string' || read.record === undefined) {
+      throw new Error(`a line is not read back: ${typeof read === 'string' ? read : t}`);
+    }
     sum = line.sum;
-    chunks.push(line.bytes);
+    return read.record;
   });
-  const read = readJournal(Buffer.concat(chunks));
-  expect(read.end, read.reason).toBe('clean');
-  expect(read.records).toHaveLength(lines.length);
-  return read.records;
 }
 
 /** The session the lines hold, after a header. It must hold no damage. */
@@ -2301,6 +2300,17 @@ describe('a turn in which a drawing was corrected', () => {
         ended(5),
       ]),
     ).toEqual([`One\n${block('a')}\n${block('b 3')}\nEnd`, 'Simpler.']);
+  });
+
+  it('shows a correction as deep in a list as the drawing stood, and closed', () => {
+    expect(
+      shown([
+        said('1. One\n   ```mermaid\n   a\n   ```\n2. Two', 0),
+        asks(1),
+        said('```mermaid\nb\n c', 2, [{ from: 0, to: 0 }]),
+        ended(3),
+      ]),
+    ).toEqual(['1. One\n   ```mermaid\n   b\n    c\n   ```\n2. Two']);
   });
 
   it('shows a correction where it was written when what it names is not there', () => {

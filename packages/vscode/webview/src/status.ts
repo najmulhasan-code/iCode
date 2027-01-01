@@ -1,7 +1,9 @@
-import type { ReplyPart } from '../../src/panelProtocol';
-import { type LineColor, type Step, isGoing, isKeeping } from './replyRows';
+import { type ReplyPart, usedTools } from '../../src/panelProtocol';
+import { type LineColor, type Step, isGoing, isKeeping, stepsAfter } from './replyRows';
 import { askedAbout } from './store';
-import { aboutOf, fileName, isFileStep, isLook, stateOf, verbOf } from './toolWords';
+import type { Shown } from './tasks';
+import { CLOCK_AFTER_MS, formatElapsed } from './timing';
+import { aboutOf, fileName, isFileStep, isLook, questionOf, stateOf, verbOf } from './toolWords';
 
 /**
  * What goes on now, in a few words, at the end of the line. It is the only
@@ -14,9 +16,11 @@ export interface Status {
    */
   readonly about: string;
   readonly words: string;
-  readonly color: LineColor;
+  readonly color: Exclude<LineColor, 'command' | 'bad'>;
   /** Nothing moves: the person is asked, or the work is over. */
   readonly rests: boolean;
+  /** The words are the question itself. */
+  readonly asks?: true;
 }
 
 /** The longest thing a status names. What is longer is cut, since its box has it whole. */
@@ -79,10 +83,19 @@ export function statusOf(
   /** The command a request about one in the background names by its number. */
   commandOf: (call: number) => string | undefined = () => undefined,
 ): Status {
-  if (askedAbout(parts) !== undefined) {
-    return { about: 'asked', words: 'Waiting for you', color: 'answer', rests: true };
-  }
   const steps = parts.filter((part) => part.kind === 'tool').filter((step) => !isKeeping(step));
+  const call = askedAbout(parts);
+  if (call !== undefined) {
+    const asked = steps.find((one) => one.call === call);
+    const after = stepsAfter(parts, call);
+    if (after !== undefined) {
+      // The question stands under its own box, over what follows.
+      const words = after === 0 ? '' : `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
+      return { about: 'asked', words, color: 'talk', rests: true };
+    }
+    const words = asked === undefined ? 'Can I go on?' : questionOf(asked);
+    return { about: 'asked', words, color: 'answer', rests: true, asks: true };
+  }
   const step =
     steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
     steps.findLast((one) => one.state === undefined && one.draft === 'written');
@@ -111,3 +124,50 @@ export function statusOf(
  */
 const isBegun = (step: Step): boolean =>
   step.draft === 'writing' && step.target === undefined && step.lines === undefined;
+
+/** How a task ended, at the end of its line. */
+export interface Ending {
+  readonly words: 'Done' | 'Stopped' | 'Failed' | 'Not sent';
+  /** How long all of it took, where that is known and worth saying. */
+  readonly took?: string;
+}
+
+/**
+ * How a task ended, from its entries. Nothing is said while it goes on, and
+ * where its end is not known, as of a saved reply that broke off: the line
+ * about it in the chat tells all there is to tell.
+ */
+export function endingOf(shown: readonly Shown[]): Ending | undefined {
+  const at = shown.findLastIndex((entry) => entry.kind !== 'notice');
+  const [before, last] = [shown[at - 1], shown[at]];
+  if (last?.kind === 'reply') {
+    const { stopReason, parts, elapsedMs } = last;
+    if (stopReason === undefined) {
+      return undefined;
+    }
+    return stopReason === 'end'
+      ? { words: 'Done', ...tookOf('in', elapsedMs, parts) }
+      : { words: 'Stopped', ...tookOf('after', elapsedMs, parts) };
+  }
+  if (last?.kind !== 'error') {
+    return undefined;
+  }
+  // One that stands alone is of a message that was never sent.
+  return before === undefined
+    ? { words: 'Not sent' }
+    : {
+        words: 'Failed',
+        ...tookOf('after', last.elapsedMs, before.kind === 'reply' ? before.parts : undefined),
+      };
+}
+
+/** The time of a task. A few words that came in a moment were no work, and need none. */
+function tookOf(
+  link: 'in' | 'after',
+  elapsedMs: number | undefined,
+  parts: readonly ReplyPart[] = [],
+): { readonly took?: string } {
+  return elapsedMs === undefined || elapsedMs < (usedTools(parts) ? 1000 : CLOCK_AFTER_MS)
+    ? {}
+    : { took: `${link} ${formatElapsed(elapsedMs)}` };
+}

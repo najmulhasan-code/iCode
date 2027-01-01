@@ -4,6 +4,7 @@ import { drawMermaid } from './mermaid';
 import { drawOwn } from './own';
 import { problemOf } from './problem';
 import { styleThroughObjects } from './styles';
+import { tryPainting } from './trial';
 
 /**
  * The script of the frame that draws. It gets its orders through a port that
@@ -24,9 +25,18 @@ function reasonOf(error: unknown, { kind, text }: Order): NotDrawn {
   return { why: error instanceof Error ? error.message : 'it cannot be read as SVG or HTML' };
 }
 
+/** What a picture calls itself: its label, or its title as SVG has it. */
+function nameIn(markup: string): string {
+  const { body } = new DOMParser().parseFromString(markup, 'text/html');
+  const named = body.querySelector('body > [aria-label], body > svg > title');
+  return named?.getAttribute('aria-label') ?? named?.textContent ?? '';
+}
+
 async function draw(order: Order): Promise<Result> {
   try {
-    return { drawn: await (order.kind === 'mermaid' ? drawMermaid(order) : drawOwn(order)) };
+    const drawn = await (order.kind === 'mermaid' ? drawMermaid(order) : drawOwn(order));
+    await tryPainting(drawn, order.look);
+    return { drawn: { ...drawn, name: nameIn(drawn.markup) } };
   } catch (error) {
     return { notDrawn: reasonOf(error, order) };
   } finally {

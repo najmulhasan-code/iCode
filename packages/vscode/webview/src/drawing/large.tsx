@@ -1,4 +1,3 @@
-import type { DrawingKind } from '@icode/protocol';
 import {
   type KeyboardEvent,
   type PointerEvent,
@@ -11,7 +10,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { currentLook, watchLook } from './look';
-import type { Drawn, Look, NotDrawn } from './messages';
+import type { Drawn, Look, NotDrawn, PictureKind } from './messages';
 import { StillFrame, offerOf } from './picture';
 import { PictureTools } from './tools';
 import { drawPicture } from './workroom';
@@ -19,7 +18,7 @@ import { type Place, fitting, moved, zoomed } from './zoom';
 
 /** A picture to be shown large. */
 export interface LargeOne {
-  readonly kind: DrawingKind;
+  readonly kind: PictureKind;
   readonly text: string;
   /** The width it is laid out for, which is that of the chat it is from. */
   readonly width: number;

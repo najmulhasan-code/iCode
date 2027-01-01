@@ -1,8 +1,7 @@
-import type { DrawingKind } from '@icode/protocol';
 import { createContext } from 'react';
 import type { SaveEnd } from '../../../src/pictureFile';
 import type { PictureAct } from '../../../src/panelProtocol';
-import type { PictureFormat } from './messages';
+import type { PictureFormat, PictureKind } from './messages';
 
 /** A file of a picture, for the extension to save. */
 export interface SavedFile {
@@ -17,7 +16,7 @@ export interface PictureWays {
   save(file: SavedFile): Promise<SaveEnd>;
   /** Opens it large. Not there where it is large already. */
   open?(picture: {
-    readonly kind: DrawingKind;
+    readonly kind: PictureKind;
     readonly text: string;
     readonly width: number;
   }): void;

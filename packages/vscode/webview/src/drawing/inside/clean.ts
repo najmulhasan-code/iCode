@@ -1,4 +1,5 @@
 import createDOMPurify from 'dompurify';
+import { COPIED_INTO_FORM, FORMS } from '../frame';
 
 /**
  * Keeps of a picture what can be drawn. No script runs where pictures are
@@ -15,8 +16,58 @@ const INSIDE = /^#[^%\s\p{Cc}]+$/u;
 
 const purifier = createDOMPurify(window);
 
+const form = document.createElement('form');
+
+/**
+ * The name of a part, as it is in the page. One such as "title" could stand in
+ * the way of what a page or a form has under that name, so it is taken away by
+ * the purifier, and what points to it would find nothing. It gets another name.
+ */
+const nameFor = (name: string): string =>
+  name in document || name in form ? `${name}-in-picture` : name;
+
+/** The same for every place that points to a part: `url(#title)` or `#title` in an attribute, or a rule. */
+const IN_ATTRIBUTES = /#([^\s"'()]+)/g;
+const IN_RULES = /#([\w-]+)/g;
+const pointsFor = (text: string, places: RegExp): string =>
+  text.replace(places, (_all, name: string) => `#${nameFor(name)}`);
+
+/**
+ * Rules in which nothing looks like markup, which the purifier would take out
+ * with all rules beside it: `'<angle>'` names a kind of value, and `width<9px`
+ * compares.
+ */
+const withoutMarkup = (rules: string): string =>
+  rules
+    .replace(/<!--|-->/g, '')
+    .replace(/<(?=\d)/g, '< ')
+    .replace(/<(?=[/\w!])/g, '\\3c ');
+
+purifier.addHook('uponSanitizeElement', (node) => {
+  if (!(node instanceof Element)) {
+    return;
+  }
+  if (node.localName === 'style') {
+    node.textContent = withoutMarkup(pointsFor(node.textContent, IN_RULES));
+  }
+  // Beside a remark, a text such as "a <b" would be taken for markup, and go.
+  for (const part of [...node.childNodes]) {
+    if (part instanceof Comment) {
+      part.remove();
+    }
+  }
+});
+
 purifier.addHook('uponSanitizeAttribute', (_element, attribute) => {
-  if (/(?:^|:)href$/.test(attribute.attrName) && !INSIDE.test(attribute.attrValue)) {
+  const { attrName, attrValue } = attribute;
+  if (attrName === 'id') {
+    attribute.attrValue = nameFor(attrValue);
+  } else if (/^aria-(?:labelledby|describedby)$/.test(attrName)) {
+    attribute.attrValue = attrValue.split(/\s+/).map(nameFor).join(' ');
+  } else {
+    attribute.attrValue = pointsFor(attrValue, IN_ATTRIBUTES);
+  }
+  if (/(?:^|:)href$/.test(attrName) && !INSIDE.test(attrValue)) {
     attribute.keepAttr = false;
   }
 });
@@ -42,6 +93,9 @@ function boundCopies(parts: DocumentFragment): void {
       copy.remove();
     } else if (original !== undefined) {
       copied += 1 + original.querySelectorAll('*').length;
+      if (copy.closest(FORMS) !== null) {
+        original.setAttribute(COPIED_INTO_FORM, '');
+      }
     }
   }
   if (copied > MOST_COPIED) {
@@ -61,6 +115,7 @@ export function clean(markup: string): DocumentFragment {
       'a',
       'area',
       'audio',
+      'feImage',
       'form',
       'image',
       'img',

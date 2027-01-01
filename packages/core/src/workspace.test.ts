@@ -344,6 +344,91 @@ describe('a name that is kept from tools, under every name a path has', () => {
   });
 });
 
+describe('the folder of the files of iCode itself', () => {
+  const KEPT = { refused: 'the path is in the folder where iCode keeps its own files' };
+
+  /** A home folder that is opened as the workspace, with the storage in it. */
+  async function home(make = true) {
+    const root = await temporary();
+    const storage = join(root, '.icode');
+    await mkdir(join(root, 'work'));
+    if (make) {
+      await mkdir(join(storage, 'chats'), { recursive: true });
+      await writeFile(join(storage, 'chats', 'a.jsonl'), 'a chat\n');
+    }
+    return { root, storage, workspace: await Workspace.open([root], undefined, storage) };
+  }
+
+  it('is neither read nor written by a tool, while what lies beside it is', async () => {
+    const { storage, workspace } = await home();
+
+    for (const access of ['read', 'write'] as const) {
+      for (const path of [
+        '.icode',
+        '.icode/chats/a.jsonl',
+        // The answer does not tell whether something is there.
+        '.icode/chats/none/b.jsonl',
+        'work/../.ICODE/chats/a.jsonl',
+        join(storage, 'chats', 'a.jsonl'),
+      ]) {
+        expect(await workspace.locate(path, access), path).toEqual(KEPT);
+      }
+      expect(await workspace.locate('.icode-notes.md', access)).toMatchObject({ exists: false });
+      expect(await workspace.locate('work', access)).toMatchObject({ exists: true });
+    }
+  });
+
+  it('is not reached through a link', async (context) => {
+    const { root, storage, workspace } = await home();
+    await link(join(storage, 'chats'), join(root, 'work', 'plain'), () => {
+      context.skip();
+    });
+
+    expect(await workspace.locate('work/plain/a.jsonl', 'read')).toEqual(KEPT);
+    expect(await workspace.locate('work/plain/new.jsonl', 'write')).toEqual(KEPT);
+  });
+
+  it('is kept when it is given through a link', async (context) => {
+    const { root, storage } = await home();
+    const beside = join(await temporary(), 'link');
+    await link(root, beside, () => {
+      context.skip();
+    });
+    const workspace = await Workspace.open([root], undefined, join(beside, '.icode'));
+
+    expect(await workspace.locate(join(storage, 'chats', 'a.jsonl'), 'read')).toEqual(KEPT);
+    expect(workspace.storageIn(workspace.root)).toBe('.icode');
+  });
+
+  it('is kept also when it is made only later', async () => {
+    const { storage, workspace } = await home(false);
+    expect(await workspace.locate('.icode', 'write')).toEqual(KEPT);
+
+    await mkdir(storage);
+    await writeFile(join(storage, 'chats.db'), '');
+
+    expect(await workspace.locate('.icode/chats.db', 'read')).toEqual(KEPT);
+  });
+
+  it('is told like any path outside when it is not in the workspace', async () => {
+    const { storage, root } = await home();
+    const workspace = await Workspace.open([join(root, 'work')], undefined, storage);
+
+    expect(await workspace.locate(join(storage, 'chats', 'a.jsonl'), 'read')).toEqual({
+      refused: 'the path is outside the workspace',
+    });
+    expect(workspace.storageIn(workspace.root)).toBeUndefined();
+  });
+
+  it('is no workspace, and neither is a folder in it', async () => {
+    const { storage } = await home();
+
+    for (const folder of [storage, join(storage, 'chats')]) {
+      await expect(Workspace.open([folder], undefined, storage)).rejects.toThrow('kept from tools');
+    }
+  });
+});
+
 describe('the folders of a workspace', () => {
   it.each(['.ssh', '.git', '.aws', '.SSH'])(
     'are not one that is kept from tools: %s',

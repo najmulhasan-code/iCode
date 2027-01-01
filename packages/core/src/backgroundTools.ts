@@ -5,7 +5,7 @@ import type { BackgroundRead, ConversationBackground } from './backgroundCommand
 // keep running, by the names run_command gave them.
 
 /** The longest the model may wait for a command to end, in seconds. */
-export const MAX_WAIT_SECONDS = 60;
+const MAX_WAIT_SECONDS = 60;
 
 /** What the model is told of what a command wrote since it last looked, and how it stands. */
 export function backgroundOutcome(name: string, read: BackgroundRead): ToolOutcome {

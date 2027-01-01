@@ -192,7 +192,7 @@ function Meter({ view }: { view: MeterView }): ReactNode {
     <span
       {...semantics}
       tabIndex={0}
-      className="context-meter relative flex h-[22px] shrink-0 items-center gap-[5px] rounded px-[3px]"
+      className="context-meter flex h-[22px] shrink-0 items-center gap-[5px] rounded px-[3px]"
       onMouseEnter={() => {
         tell('enter');
       }}
@@ -207,7 +207,7 @@ function Meter({ view }: { view: MeterView }): ReactNode {
       }}
     >
       {view.short !== undefined && (
-        <span aria-hidden="true" className="meter-short text-[11.5px] tabular-nums">
+        <span aria-hidden="true" className="meter-short text-[0.92em] tabular-nums">
           {view.short}
         </span>
       )}

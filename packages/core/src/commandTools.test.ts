@@ -324,6 +324,32 @@ describe('the tool that runs a command', () => {
       rmSync(place, { recursive: true, force: true });
     }
   });
+
+  it('asks about a command that looks at the files of iCode itself, where they lie in the folder', async () => {
+    const place = mkdtempSync(join(tmpdir(), 'icode-home-'));
+    try {
+      const storage = join(place, '.icode');
+      mkdirSync(storage);
+      writeFileSync(join(storage, 'talk.jsonl'), 'a chat\n');
+      writeFileSync(join(place, 'notes.txt'), 'seen\n');
+      const offer = { changes: true, commands: true };
+      const asked = async (command: string, given: object) => {
+        const set = await openBuiltinTools({ folders: [place] }, undefined, { ...offer, ...given });
+        const made = set
+          .forConversation()
+          .tools.find(({ definition }) => definition.name === 'run_command');
+        return made === undefined ? undefined : (await proposal(made, { command })).ask;
+      };
+      const read = { posix: 'cat', cmd: 'type', powershell: 'Get-Content' }[readingOf(findShell())];
+      const talk = `${read} .icode${readingOf(findShell()) === 'cmd' ? '\\' : '/'}talk.jsonl`;
+
+      expect(await asked(`${read} notes.txt`, { storage })).toMatchObject({ toAllow: [] });
+      expect(await asked(talk, {})).toMatchObject({ toAllow: [] });
+      expect(await asked(talk, { storage })).toMatchObject({ toAllow: [talk.split(' ')] });
+    } finally {
+      rmSync(place, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('a command that keeps running', () => {

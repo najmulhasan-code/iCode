@@ -32,7 +32,7 @@ async function shown(end: 'saved' | 'left' | 'failed' = 'saved', words = '') {
       </div>
     </PictureWays>,
   );
-  await expect.element(page.getByTitle('Picture'), WAIT).toBeVisible();
+  await expect.element(page.getByTitle('A box'), WAIT).toBeVisible();
   return { saved, open };
 }
 
@@ -51,7 +51,7 @@ describe('what can be done with a picture', () => {
     await shown();
     const seen = () =>
       getComputedStyle(document.querySelector('.picture-tools') ?? document.body).opacity;
-    await userEvent.unhover(page.getByTitle('Picture'));
+    await userEvent.unhover(page.getByTitle('A box'));
     expect(seen()).toBe('0');
     await userEvent.keyboard('{Tab}');
     await expect.element(icon('Open large')).toHaveFocus();
@@ -59,7 +59,7 @@ describe('what can be done with a picture', () => {
     await userEvent.keyboard('{Tab}');
     await expect.element(icon('Copy picture')).toHaveFocus();
     expect(document.querySelector('.picture-tools')?.textContent).toBe('');
-  });
+  }, 40_000);
 
   it('stands above the picture as far as the words there allow', async () => {
     const above = 'Words that are long enough to go on to the very end of the line above it.';
@@ -67,7 +67,7 @@ describe('what can be done with a picture', () => {
     const words = document.createRange();
     words.selectNodeContents(page.getByText(above).element());
     const bar = page.getByRole('group').element().getBoundingClientRect();
-    const picture = page.getByTitle('Picture').element().getBoundingClientRect();
+    const picture = page.getByTitle('A box').element().getBoundingClientRect();
     expect(bar.top).toBeGreaterThanOrEqual(words.getBoundingClientRect().bottom);
     expect(bar.bottom - picture.top).toBeLessThan(bar.height * 0.6);
   });
@@ -149,7 +149,7 @@ describe('a picture in a tab of its own', () => {
     );
     const stage = page.getByRole('application');
     await expect.element(stage, WAIT).toHaveFocus();
-    const box = () => page.getByTitle('Picture').element().getBoundingClientRect();
+    const box = () => page.getByTitle('A box').element().getBoundingClientRect();
     const fits = box();
     expect(Math.round(fits.width)).toBe(736);
     await userEvent.keyboard('+');

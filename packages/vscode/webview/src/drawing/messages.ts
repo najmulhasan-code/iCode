@@ -6,12 +6,14 @@ import { type DrawingKind, MAX_DRAWING_PROBLEM } from '@icode/protocol';
  * has exactly this shape, and its markup is shown only where no script runs.
  */
 
-/** The colours and the font of the chat, with every colour as `rgb(...)`. */
+/** The colours, the font and the text size of the chat, with every colour as `rgb(...)`. */
 export interface Look {
   readonly dark: boolean;
   /** Whether the theme is one of high contrast. */
   readonly high: boolean;
   readonly font: string;
+  /** How much larger than usual the person has the text of the chat. A picture grows by as much. */
+  readonly zoom: number;
   readonly ground: string;
   readonly ink: string;
   readonly quietInk: string;
@@ -27,12 +29,15 @@ export interface Look {
   readonly grey: string;
 }
 
+/** The drawings that become a still picture. A scene runs in a frame of its own. */
+export type PictureKind = Exclude<DrawingKind, 'scene'>;
+
 /** One picture to draw. */
 export interface Order {
   readonly id: number;
-  readonly kind: DrawingKind;
+  readonly kind: PictureKind;
   readonly text: string;
-  /** The width there is for it, in pixels. */
+  /** The width there is for it, in pixels, before it is made larger with the text of the chat. */
   readonly width: number;
   readonly look: Look;
 }
@@ -47,6 +52,8 @@ export interface Drawn {
   /** How far it can shrink with its smallest text still readable. Above 1, it has to grow. */
   readonly leastScale: number;
   readonly ground: string;
+  /** What the picture calls itself, for those who do not see it. */
+  readonly name?: string;
 }
 
 /** The files that a picture can be saved as. */
@@ -89,11 +96,25 @@ function isSize(value: unknown, most: number): value is number {
   return typeof value === 'number' && value > 0 && value <= most;
 }
 
+/** The most characters of the name of a picture. */
+const LONGEST_NAME = 200;
+
+/** Words out of a picture, which can be any, as one line of plain text. */
+function plainLine(words: unknown, most: number): string | undefined {
+  return typeof words === 'string'
+    ? words
+        .replace(/[\s\p{Cc}]+/gu, ' ')
+        .trim()
+        .slice(0, most) || undefined
+    : undefined;
+}
+
 function readDrawn(value: unknown): Drawn | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { markup, css, width, height, leastScale, ground } = value as Record<string, unknown>;
+  const { markup, css, width, height, leastScale, ground, name } = value as Record<string, unknown>;
+  const called = plainLine(name, LONGEST_NAME);
   return typeof markup === 'string' &&
     typeof css === 'string' &&
     isSize(width, LARGEST_SIDE) &&
@@ -101,7 +122,15 @@ function readDrawn(value: unknown): Drawn | undefined {
     isSize(leastScale, 10) &&
     typeof ground === 'string' &&
     COLOUR.test(ground)
-    ? { markup, css, width, height, leastScale, ground }
+    ? {
+        markup,
+        css,
+        width,
+        height,
+        leastScale,
+        ground,
+        ...(called === undefined ? {} : { name: called }),
+      }
     : undefined;
 }
 
@@ -110,15 +139,8 @@ function readNotDrawn(value: unknown): NotDrawn | undefined {
     return undefined;
   }
   const { why, line } = value as Record<string, unknown>;
-  if (typeof why !== 'string') {
-    return undefined;
-  }
-  // It can hold any words of the picture, so it stays one line of plain text.
-  const short = why
-    .replace(/[\s\p{Cc}]+/gu, ' ')
-    .trim()
-    .slice(0, MAX_DRAWING_PROBLEM);
-  if (short === '') {
+  const short = plainLine(why, MAX_DRAWING_PROBLEM);
+  if (short === undefined) {
     return undefined;
   }
   return Number.isSafeInteger(line) && Number(line) > 0

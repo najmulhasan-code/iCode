@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Look } from './messages';
+import { endProcess } from './process';
 import { DRAW_MS, drawPicture } from './workroom';
 
 /** Stands in for the libraries: it never answers to one text, and answers any other at once. */
@@ -48,6 +49,14 @@ describe('the frame that draws', () => {
     expect(await draw('forged')).toHaveProperty('notDrawn');
     expect(rooms()).toBe(0);
     expect(await draw('after')).toMatchObject({ drawn: { markup: 'after' } });
+  });
+
+  it('draws a picture again that was not done when every frame had to go', async () => {
+    const interrupted = draw('interrupted');
+    await expect.poll(rooms).toBe(1);
+    endProcess();
+    expect(rooms()).toBe(0);
+    expect(await interrupted).toMatchObject({ drawn: { markup: 'interrupted' } });
   });
 
   it('leaves out a picture that is no longer wanted when its turn comes', async () => {

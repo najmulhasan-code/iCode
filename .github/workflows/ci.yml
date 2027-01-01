@@ -36,9 +36,7 @@ jobs:
       - run: sudo apt-get install --yes ripgrep
       - run: npm test
         env:
-          # The store's tests must run here, and must not be skipped unseen.
-          ICODE_REQUIRE_SQLITE: '1'
-          # The same for the tests of the search tools.
+          # The tests of the search tools must run here, and must not be skipped unseen.
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 
@@ -53,8 +51,8 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            # The package service does not always answer, and the installer
-            # then ends without a failure. Tried again a few times.
+            # The package service can fail to answer while the installer
+            # reports success, so it is tried a few times.
             ripgrep: >-
               for ($try = 1; $try -le 4; $try++) {
               choco install ripgrep --yes --no-progress;
@@ -80,7 +78,6 @@ jobs:
       - run: rg --version
       - run: npm test
         env:
-          ICODE_REQUIRE_SQLITE: '1'
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 

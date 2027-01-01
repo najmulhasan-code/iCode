@@ -1,34 +1,63 @@
 import { describe, expect, it } from 'vitest';
-import type { ChatIdentity } from './chatStore.js';
-import { chatItem, pastEntries } from './savedChatsView.js';
+import type { ChatFile } from './chatFile.js';
+import { pastEntries } from './savedChatsView.js';
+import { type DisplayEntry, type SessionReading, type TurnStart } from './sessionRecords.js';
+
+/** A chat that shows these entries, and ends in the way that is given. */
+const chat = (
+  display: readonly DisplayEntry[],
+  more: Partial<Pick<ChatFile, 'damage' | 'newer' | 'tail'>> & { readonly open?: TurnStart } = {},
+): Pick<ChatFile, 'reading' | 'damage' | 'newer' | 'tail'> => ({
+  reading: { display, open: more.open } as unknown as SessionReading,
+  damage: more.damage,
+  newer: more.newer ?? false,
+  tail: more.tail,
+});
 
 describe('saved chats as a client shows them', () => {
   it('groups the replies and tools of each turn into one reply, in the order they came, each thinking after the tools before it', () => {
     expect(
-      pastEntries([
-        { kind: 'user', turn: 0, text: 'Fix a.ts' },
-        {
-          kind: 'reply',
-          turn: 0,
-          text: 'I will look.',
-          thinking: [{ summary: 'Where to start', elapsedMs: 50 }],
-        },
-        { kind: 'tool', turn: 0, key: 'k1', name: 'read_file', target: 'a.ts', state: 'succeeded' },
-        { kind: 'sent', turn: 0, text: 'and b.ts', state: 'dropped' },
-        { kind: 'tool', turn: 0, key: 'k2', name: 'edit_file', target: 'a.ts', state: 'succeeded' },
-        {
-          kind: 'reply',
-          turn: 0,
-          text: 'Fixed.',
-          stopReason: 'end',
-          elapsedMs: 900,
-          thinking: [{ summary: 'Planning', elapsedMs: 100 }],
-        },
-        { kind: 'user', turn: 1, text: 'Again', at: 1_700_000_000_000 },
-        { kind: 'error', turn: 1, failure: 'rate-limited', elapsedMs: 50 },
-        { kind: 'user', turn: 2, text: 'Once more', at: 0 },
-        { kind: 'notice', turn: 2, notice: 'not-saved', why: 'full' },
-      ]),
+      pastEntries(
+        chat([
+          { kind: 'user', turn: 0, text: 'Fix a.ts' },
+          {
+            kind: 'reply',
+            turn: 0,
+            text: 'I will look.',
+            thinking: [{ summary: 'Where to start', elapsedMs: 50 }],
+          },
+          {
+            kind: 'tool',
+            turn: 0,
+            key: 'k1',
+            name: 'read_file',
+            target: 'a.ts',
+            state: 'succeeded',
+          },
+          { kind: 'sent', turn: 0, text: 'and b.ts', state: 'dropped' },
+          {
+            kind: 'tool',
+            turn: 0,
+            key: 'k2',
+            name: 'edit_file',
+            target: 'a.ts',
+            state: 'succeeded',
+          },
+          {
+            kind: 'reply',
+            turn: 0,
+            text: 'Fixed.',
+            stopReason: 'end',
+            elapsedMs: 900,
+            thinking: [{ summary: 'Planning', elapsedMs: 100 }],
+          },
+          { kind: 'user', turn: 1, text: 'Again', at: 1_700_000_000_000 },
+          { kind: 'error', turn: 1, failure: 'rate-limited', elapsedMs: 50 },
+          { kind: 'user', turn: 2, text: 'Once more', at: 0 },
+          { kind: 'notice', turn: 2, notice: 'not-saved', why: 'full' },
+        ]),
+        false,
+      ),
     ).toEqual([
       { kind: 'user', text: 'Fix a.ts' },
       {
@@ -54,38 +83,38 @@ describe('saved chats as a client shows them', () => {
     ]);
   });
 
-  it('gives a list row a title on one line, cut short without breaking a character', () => {
-    const identity: ChatIdentity = {
-      chat: 'a'.repeat(32),
-      epoch: 1,
-      revision: 1,
-      count: 1,
-      head: '',
-    };
+  const OPEN: TurnStart = { turn: 0, user: 'Go', request: { adapter: 'a', builder: 1 } };
+  const unended: DisplayEntry[] = [
+    { kind: 'user', turn: 0, text: 'Go' },
+    { kind: 'notice', turn: 0, notice: 'open' },
+  ];
+  const notices = (...given: Parameters<typeof pastEntries>): string[] =>
+    pastEntries(...given).flatMap((entry) => (entry.kind === 'notice' ? [entry.notice] : []));
 
-    const row = chatItem({
-      chat: identity.chat,
-      identity,
-      first: `Fix\n  this ${'x'.repeat(190)}\u{1F600}more`,
-      turns: 2,
-      createdAt: 1,
-      lastAt: 5,
-      open: false,
-    });
+  it('says of a turn without an end that it broke off, unless another window writes it now', () => {
+    expect(notices(chat(unended, { open: OPEN }), false)).toEqual(['interrupted']);
+    expect(notices(chat(unended, { open: OPEN }), true)).toEqual(['open']);
+  });
 
-    expect(row.title).toBe(`Fix this ${'x'.repeat(190)}`);
-    expect(row).toMatchObject({ chatId: identity.chat, turns: 2, lastAt: 5 });
-    expect(row).not.toHaveProperty('open');
-    expect(
-      chatItem({
-        chat: identity.chat,
-        identity,
-        first: null,
-        turns: 0,
-        createdAt: 1,
-        lastAt: 5,
-        open: true,
-      }),
-    ).toMatchObject({ open: true });
+  it('says when what was written last cannot be read, and nothing of a reply that broke off in a line', () => {
+    const ended: DisplayEntry[] = [
+      { kind: 'user', turn: 0, text: 'Go' },
+      { kind: 'reply', turn: 0, text: 'Gone.', stopReason: 'end' },
+    ];
+    expect(notices(chat(ended, { tail: 'damaged' }), false)).toEqual(['last-damaged']);
+    // What the person wrote next never arrived whole.
+    expect(notices(chat(ended, { tail: 'unfinished' }), false)).toEqual(['last-damaged']);
+    // Another window is writing it now, or the turn shows already that it broke off.
+    expect(notices(chat(ended, { tail: 'unfinished' }), true)).toEqual([]);
+    expect(notices(chat(unended, { open: OPEN, tail: 'unfinished' }), false)).toEqual([
+      'interrupted',
+    ]);
+  });
+
+  it('says once that the rest of a chat cannot be read, and when a newer iCode wrote it', () => {
+    expect(notices(chat(unended, { open: OPEN, newer: true }), false)).toEqual(['newer']);
+    expect(notices(chat(unended, { open: OPEN, damage: 'a line is missing' }), false)).toEqual([
+      'damaged',
+    ]);
   });
 });

@@ -3,12 +3,8 @@ import { types } from 'node:util';
 
 // A journal is a file that only grows by whole lines. Each line records one
 // thing that happened in a session. This module knows how a line is written
-// and checked, in which order lines may follow each other, and how a line is
-// made to reach the disk. It does not know what the lines mean, where the
-// file lives, or who may open it.
-//
-// One rule comes from outside and is not checked here: a journal has one
-// writer. Only the process that created a file may open it for writing.
+// and checked, and in which order lines may follow each other. It does not
+// know what the lines mean, where the file lives, or who writes to it.
 
 /** The version of the format this code writes and reads. */
 export const JOURNAL_FORMAT = 1;
@@ -70,7 +66,6 @@ export const EMPTY_STATE: JournalState = {
   final: false,
 };
 
-const LINE_FEED = 0x0a;
 const SUM_LENGTH = 16;
 const encoder = new TextEncoder();
 // Strict, and keeping a byte order mark as a character: nothing is dropped unseen.
@@ -330,12 +325,14 @@ const SUM_SUFFIX = /,"sum":"([0-9a-f]{16})"\}$/;
 /**
  * Reads one line, without its line feed, and checks it against the line
  * before. The answer is the record with its check value, or a reason in
- * words why this is not a line of the journal.
+ * words why this is not a line of the journal. A line of a kind this code
+ * does not know, with the right check value, was written by a newer iCode:
+ * it is whole, and has its check value alone.
  */
-function decodeLine(
+export function decodeLine(
   line: Uint8Array,
   previousSum: string,
-): { record: JournalRecord; sum: string } | string {
+): { record: JournalRecord; sum: string } | { record: undefined; sum: string } | string {
   // The writer never writes one, and a decoder would drop it without a word,
   // so bytes would be in the file that no check value covers.
   if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) {
@@ -365,8 +362,11 @@ function decodeLine(
   if (!isRecordObject(value) || !isCount(value.seq) || !isRecordObject(value.body)) {
     return 'a line has not the shape of a record';
   }
-  if (typeof value.t !== 'string' || !(JOURNAL_KINDS as readonly string[]).includes(value.t)) {
-    return 'a line is of an unknown kind';
+  if (typeof value.t !== 'string') {
+    return 'a line has not the shape of a record';
+  }
+  if (!(JOURNAL_KINDS as readonly string[]).includes(value.t)) {
+    return { record: undefined, sum };
   }
   // The same copy the writer takes: what the writer would refuse, such as
   // content nested too deep, is no line of a journal, and what is given
@@ -383,84 +383,4 @@ function decodeLine(
     return 'a line is not written as a record is written';
   }
   return { record, sum };
-}
-
-/** How a file ends after its valid part. */
-export type JournalEnd =
-  /** Nothing follows the valid part. */
-  | 'clean'
-  /** Bytes follow that do not end in a line feed: a write that was not finished. */
-  | 'partial'
-  /** A whole line follows that is not a line of this journal. */
-  | 'damaged'
-  /** The header states a newer format than this code knows. */
-  | 'newer'
-  /** There is no header: the file holds no session. */
-  | 'empty';
-
-export interface JournalReading {
-  /** The valid part: the unbroken run of good lines from the first on. */
-  readonly records: readonly JournalRecord[];
-  /** The check value of each of those lines, in the same order. */
-  readonly sums: readonly string[];
-  /** How many bytes the valid part has. */
-  readonly validBytes: number;
-  readonly state: JournalState;
-  readonly end: JournalEnd;
-  /** Why the valid part ends where it does, when it is damaged. */
-  readonly reason?: string;
-}
-
-/**
- * Reads the bytes of a journal file. It changes nothing.
- *
- * The valid part is the unbroken run of lines from the first on, each of
- * which is a record with the next number and the right check value, of a
- * known kind, standing where it may. A line that merely parses further on
- * does not make anything before it good.
- */
-export function readJournal(bytes: Uint8Array): JournalReading {
-  const records: JournalRecord[] = [];
-  const sums: string[] = [];
-  let state = EMPTY_STATE;
-  let offset = 0;
-  const done = (end: JournalEnd, reason?: string): JournalReading => ({
-    records,
-    sums,
-    validBytes: offset,
-    state,
-    end,
-    ...(reason === undefined ? {} : { reason }),
-  });
-  for (;;) {
-    const feed = bytes.indexOf(LINE_FEED, offset);
-    if (feed === -1) {
-      if (offset === bytes.length) {
-        return done(records.length === 0 ? 'empty' : 'clean');
-      }
-      // A header that was never finished is no session at all.
-      return done(records.length === 0 ? 'empty' : 'partial');
-    }
-    if (feed + 1 - offset > MAX_LINE_BYTES) {
-      return done('damaged', 'a line is longer than a line may be');
-    }
-    const decoded = decodeLine(bytes.subarray(offset, feed), state.sum);
-    if (typeof decoded === 'string') {
-      return done('damaged', decoded);
-    }
-    const after = advance(state, decoded.record);
-    if (typeof after === 'string') {
-      return done('damaged', after);
-    }
-    if (
-      decoded.record.t === 'header' &&
-      (own(decoded.record.body, 'format') as number) > JOURNAL_FORMAT
-    ) {
-      return done('newer');
-    }
-    records.push(decoded.record);
-    sums.push(decoded.sum);
-    state = { ...after, sum: decoded.sum };
-    offset = feed + 1;
-  }
 }

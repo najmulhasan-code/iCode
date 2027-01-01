@@ -72,6 +72,7 @@ const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
   type ChatLine,
+  ChatWentOnError,
   ConversationLostError,
   type ConversationRef,
   SavedChatInUseError,
@@ -144,8 +145,8 @@ export interface ChatSummary {
   /** iCode's engine has lost its history, so it can be read but not continued. */
   readonly lost: boolean;
   /**
-   * Another window is in it: `working`, it had a reply that has not ended
-   * and was written to lately; `taken`, it took this window's chat over.
+   * Another window is in it: `working`, it writes a reply in it; `taken`,
+   * it took this window's chat over.
    */
   readonly elsewhere?: 'working' | 'taken';
   /** A saved chat, not the current one, that may be deleted. */
@@ -169,13 +170,6 @@ export type OpenResult = 'opened' | 'current' | 'gone' | 'elsewhere';
 /** The most text a page may ask to copy at once. */
 const MAX_COPY_LENGTH = 1_000_000;
 
-/**
- * How long a saved chat with a reply that has not ended counts as working
- * in another window after it was last written. A window that ended without
- * ending its reply leaves the same mark, so an old one says nothing.
- */
-const OTHER_WINDOW_MS = 10 * 60_000;
-
 /** What the controller may do in the editor on the page's behalf. */
 export interface PanelActions {
   /** Puts text on the clipboard. Rejects when it could not. */
@@ -188,8 +182,8 @@ export interface PanelActions {
   openLink(url: string): void;
   /** Opens a file of the workspace in the editor: a folder as the engine was given it, and the path from it. */
   openFile?(root: string, path: string): void;
-  /** Opens a file by its name in a chat: a path from the first folder of the workspace, or a whole one. */
-  openNamed?(path: string): void;
+  /** Opens a file by its name in a chat, at a line when one is given: a path from the first folder of the workspace, or a whole one. */
+  openNamed?(path: string, line?: number): void;
   /** Tells the person something they should know, beside the chat. */
   say?(message: string): void;
   /** Shows files side by side in the editor: each before a reply, and now. */
@@ -214,8 +208,6 @@ export interface PanelActions {
     save(key: string, place?: KeyPlace, address?: string, name?: string): void;
     /** The person gave a saved key another name. It is checked by what keeps it. */
     rename(id: string, name: string): void;
-    /** The person chose the key to use in this window. */
-    use(id: string): void;
     /** The person asked to remove a saved key. */
     remove(id: string): void;
     /** The person said where a key of an earlier version belongs. */
@@ -277,7 +269,7 @@ export interface LastSeen {
 }
 
 /** Whether a value read back from storage is a {@link LastSeen}. */
-export function isLastSeen(value: unknown): value is LastSeen {
+function isLastSeen(value: unknown): value is LastSeen {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
@@ -419,6 +411,13 @@ interface ChatRecord {
   /**
    * What the person sent while a reply is written, until the model reads it
    * or it begins a reply of its own. Empty while no reply is written.
+   *
+   * It is kept here and not in the page: the reply goes on without a page,
+   * and so does what waits for it. It is given to the engine at once, for
+   * the model to read between two steps. When the reply ends, what was not
+   * read begins the next one, and after it each message the model kept for
+   * later. When it is stopped or fails, all that waits goes back to the
+   * composer.
    */
   sent: SentItem[];
   /** The highest number of a message that was sent so. */
@@ -438,6 +437,8 @@ interface ChatRecord {
   /** The host the last message of the chat went to. */
   sentTo?: string;
   lost: boolean;
+  /** Why it cannot be continued, when that is not a restart of the engine. */
+  lostWords?: string;
   /** How full the context is, once a reply has ended. */
   context: ContextState | undefined;
   /**
@@ -454,8 +455,8 @@ interface ChatRecord {
   /** Another window took the chat over: it saves the chat from then on. */
   taken?: boolean;
   /**
-   * Opened while another window may still write a reply in it. The first
-   * message sent asks first, since sending stops that reply.
+   * Opened while another window writes a reply in it. The first message
+   * sent asks first, since sending stops that reply.
    */
   theirs?: boolean;
   /** The project rules the engine gave the model with its last answer, when there were any. */
@@ -549,11 +550,6 @@ function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;
 }
 
-/** Whether a saved row had a reply that has not ended and was written to lately. */
-function isWorkingElsewhere(item: SavedChatItem | undefined, now: number): boolean {
-  return item?.open === true && now - item.lastAt < OTHER_WINDOW_MS;
-}
-
 /** The unsent text of a chat, with the text of messages not yet given back to the page. */
 function fullDraft(record: ChatRecord): string {
   const words = wordsOf(inOrder([...record.returns.values()]));
@@ -593,31 +589,14 @@ function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
  * same chat again. A chat that is opened again is only shown: nothing in it
  * runs again.
  *
- * Switches run one after another, and each waits until the page confirms it.
- * The confirmation carries the final unsent text of the chat the page left.
- * Messages from one page arrive in the order it sent them, so nothing older
- * about that chat can arrive later. Each message the page sends names the
- * chat it was sent in, and one that names any other chat is refused. A page
- * that does not confirm in time is loaded again. Chats can also be switched
- * while no page is open, and the next page shows the current one.
- *
  * Typed text is never lost. A message that is not sent stays in the record
  * of its chat until the page reports the text back in its composer.
  *
- * What the person sends while a reply is written is kept here as well, and
- * not in the page: the reply goes on without a page, and so does what waits
- * for it. It is given to the engine at once, for the model to read between
- * two steps. When the reply ends, what was not read begins the next one, and
- * after it each message the model kept for later. When it is stopped or
- * fails, all that waits goes back to the composer.
- *
- * The page is not trusted. Only a well-formed request is acted on, and all a
- * page can ask for is to send a message, to stop the reply, to keep the
- * unsent text of the chat it shows, to open a chat from the list, to copy
- * text, to open a link that passes the link check, to answer a change that
- * waits in the reply being written, to switch the mode in which changes
- * are made, and to be asked for the key of the provider in the editor's own
- * box. The page is iCode's own, and the yes of the person is taken from it.
+ * The page is not trusted. Only a well-formed request is acted on, and one
+ * about a chat or a saved key only when this window knows it. A link is
+ * checked again before it is opened, and a file named in a chat opens only
+ * inside the folders of the workspace. The page is iCode's own, and the yes
+ * of the person is taken from it.
  *
  * Changes to files are decided here, one set of decisions for each request,
  * which ends with the request on every way it ends. Until changes are set
@@ -641,6 +620,8 @@ export class ChatPanelController {
   readonly #tabs = new Set<Place>();
   readonly #changes: ChangeSettings | undefined;
   #mode: ChangeMode;
+  /** The size of text in chats, in pixels, once it was told. */
+  #textSize: number | undefined;
   readonly #displayTimeout: number;
   #nextToken = 1;
   #access: ModelAccess | undefined;
@@ -670,7 +651,16 @@ export class ChatPanelController {
   #nextAsk = 1;
   /** The number of the next reply begun here, or text given back. */
   #nextOwn = OWN_NUMBERS;
-  /** Switches run one after another. While one runs, no message is sent. */
+  /**
+   * Switches run one after another, and each waits until the page confirms
+   * it. While one runs, no message is sent. The confirmation carries the
+   * final unsent text of the chat the page left. Messages from one page
+   * arrive in the order it sent them, so nothing older about that chat can
+   * arrive later. Each message the page sends names the chat it was sent in,
+   * and one that names any other chat is refused. A page that does not
+   * confirm in time is loaded again. Chats can also be switched while no page
+   * is open, and the next page shows the current one.
+   */
   #switches: Promise<unknown> = Promise.resolve();
   #switching = 0;
   /** The chat list was asked for while no page was open. */
@@ -800,6 +790,9 @@ export class ChatPanelController {
     place.page = page;
     this.#pages.set(port, page);
     port.post({ type: 'mode', mode: this.#mode });
+    if (this.#textSize !== undefined) {
+      port.post({ type: 'textSize', px: this.#textSize });
+    }
     if (this.#levelsWanted) {
       this.refreshLevels();
     }
@@ -986,7 +979,6 @@ export class ChatPanelController {
       this.#saved.set(record.key, {
         chatId: savedId,
         title: first?.kind === 'user' ? first.text.slice(0, MAX_CHAT_TITLE) : '',
-        turns: record.entries.filter((entry) => entry.kind === 'user').length,
         lastAt: record.lastUsed,
       });
     }).catch(() => undefined);
@@ -1047,8 +1039,7 @@ export class ChatPanelController {
         this.#actions?.keys?.save(key, place, address, name);
       }
     } else if (
-      (message.type === 'useKey' ||
-        message.type === 'removeKey' ||
+      (message.type === 'removeKey' ||
         message.type === 'renameKey' ||
         message.type === 'showKey') &&
       typeof message.id === 'string' &&
@@ -1056,9 +1047,7 @@ export class ChatPanelController {
     ) {
       // Only a key the page was told of is named by a page.
       if (this.#keys?.items.some((item) => item.id === message.id) === true) {
-        if (message.type === 'useKey') {
-          this.#actions?.keys?.use(message.id);
-        } else if (message.type === 'removeKey') {
+        if (message.type === 'removeKey') {
           this.#actions?.keys?.remove(message.id);
         } else if (message.type === 'showKey') {
           if (typeof message.shown === 'boolean') {
@@ -1178,7 +1167,8 @@ export class ChatPanelController {
     } else if (message.type === 'openFile' && typeof message.path === 'string') {
       // A name of a file in the chat. The page is not trusted, so what opens
       // it takes only files inside the folders of the workspace.
-      this.#actions?.openNamed?.(message.path);
+      const { path, line } = message;
+      this.#actions?.openNamed?.(path, Number.isSafeInteger(line) ? (line as number) : undefined);
     } else if (message.type === 'openRules' && typeof message.index === 'number') {
       // A file of the rules line, by its place in the line. The page names no
       // path, so it can open only a rules file the engine named.
@@ -1352,6 +1342,12 @@ export class ChatPanelController {
     if (mode !== this.#mode) {
       this.#switchMode(mode, undefined);
     }
+  }
+
+  /** The size of text in chats, as VS Code has it now. */
+  setTextSize(px: number): void {
+    this.#textSize = px;
+    this.#broadcast({ type: 'textSize', px });
   }
 
   /**
@@ -1528,9 +1524,28 @@ export class ChatPanelController {
     // A chat the engine lost when it restarted goes on from what it saved,
     // unless another place shows it.
     if (target.lost && target.savedId !== undefined && (this.#placeOf(target) ?? place) === place) {
-      return this.#openSaved(place, key, target.savedId);
+      try {
+        return await this.#openSaved(place, key, target.savedId);
+      } catch (error) {
+        // What it holds here, an unsent message too, can still be read.
+        this.#endsHere(target, error);
+        if (target === place.current && place.page !== undefined) {
+          await this.#show(place.page, target, place.page.key === key);
+          return 'current';
+        }
+      }
     }
     return this.#showIn(place, target);
+  }
+
+  /** Says in a chat that cannot be opened again why, and how to go on. */
+  #endsHere(record: ChatRecord, error: unknown): void {
+    const why = error instanceof Error ? error.message : 'The chat could not be opened.';
+    record.lostWords = `${why} Start a new chat to continue. Your message goes with it.`;
+    if (record.entries.at(-1)?.kind === 'error') {
+      record.entries.pop();
+    }
+    record.entries.push({ kind: 'error', text: record.lostWords });
   }
 
   /**
@@ -1559,15 +1574,19 @@ export class ChatPanelController {
   /**
    * Opens a saved chat from the engine as a chat of this window, under the
    * key of its row, and shows it. The chat that was shown stays in the list.
+   * Of a chat of this window that is opened again, the unsent text stays.
+   *
+   * @param notice Said after its last entry.
    */
-  async #openSaved(place: Place, key: number, chatId: string): Promise<OpenResult> {
+  async #openSaved(
+    place: Place,
+    key: number,
+    chatId: string,
+    notice?: string,
+  ): Promise<OpenResult> {
     if (this.#chat.openSaved === undefined) {
       return 'gone';
     }
-    // Only a row of the list that another window works in now: not one of
-    // this window's own chats, as after the engine restarted, nor an old
-    // one a window left open when it ended.
-    const theirs = isWorkingElsewhere(this.#saved.get(key), this.#now());
     // Opened before anything is set aside: a chat that cannot be opened changes nothing.
     let found: Awaited<ReturnType<NonNullable<ChatBackend['openSaved']>>>;
     try {
@@ -1579,10 +1598,12 @@ export class ChatPanelController {
       throw error;
     }
     const { conversation, opened } = found;
+    const before = this.#records.get(key);
+    const entries = chatEntriesOf(opened.entries);
     const record: ChatRecord = {
       key,
-      entries: chatEntriesOf(opened.entries),
-      draft: '',
+      entries: notice === undefined ? entries : [...entries, { kind: 'notice', text: notice }],
+      draft: before === undefined ? '' : fullDraft(before),
       returns: new Map(),
       line: this.#chat.chat(conversation),
       running: undefined,
@@ -1596,16 +1617,44 @@ export class ChatPanelController {
       changedFiles: false,
       savedId: chatId,
       ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
-      ...(theirs ? { theirs: true } : {}),
+      ...(opened.elsewhere === true ? { theirs: true } : {}),
     };
     this.#records.set(key, record);
     this.#saved.delete(key);
     place.current = record;
     const { page } = place;
     if (page !== undefined) {
-      await this.#show(page, record, false);
+      // A page that shows it already has its unsent text as it is now.
+      await this.#show(page, record, page.key === key);
     }
     return 'opened';
+  }
+
+  /**
+   * Shows a chat that went on in another window as it is now, where it is
+   * shown. When it cannot be opened, as when it was deleted there, it stays
+   * to be read, and says so.
+   */
+  #openAsItIs(record: ChatRecord, words: string): Promise<void> {
+    return this.#serialize(async () => {
+      const place = this.#placeOf(record);
+      const { savedId } = record;
+      if (
+        place === undefined ||
+        savedId === undefined ||
+        this.#records.get(record.key) !== record
+      ) {
+        return;
+      }
+      try {
+        await this.#openSaved(place, record.key, savedId, words);
+      } catch (error) {
+        this.#endsHere(record, error);
+        if (place.page !== undefined) {
+          await this.#show(place.page, record, place.page.key === record.key);
+        }
+      }
+    });
   }
 
   /**
@@ -1701,7 +1750,7 @@ export class ChatPanelController {
 
   /**
    * Posts the chat list, with the saved chats when the engine gives them in
-   * time. Without them it shows the chats of this window, as before.
+   * time. Without them it shows the chats of this window.
    */
   async #postHistory(page: PageState): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1754,7 +1803,6 @@ export class ChatPanelController {
    */
   chats(port?: PanelPort): ChatSummary[] {
     const place = (port === undefined ? undefined : this.#pages.get(port)?.place) ?? this.#side;
-    const now = this.#now();
     const saved: ChatSummary[] = [...this.#saved].map(([key, item]) => ({
       key,
       text: item.title,
@@ -1762,7 +1810,7 @@ export class ChatPanelController {
       current: false,
       notSent: false,
       lost: false,
-      ...(isWorkingElsewhere(item, now) ? { elsewhere: 'working' as const } : {}),
+      ...(item.open === true ? { elsewhere: 'working' as const } : {}),
       deletable: true,
     }));
     return (
@@ -1926,7 +1974,8 @@ export class ChatPanelController {
       typeof left.draft === 'string'
     ) {
       applyDraft(leftRecord, left.draft, left.returned);
-      if (pending.carry) {
+      // A chat that was opened again in its place has it already.
+      if (pending.carry && pending.record !== leftRecord) {
         // The page kept its composer text for the new chat.
         pending.record.draft = fullDraft(leftRecord);
         leftRecord.draft = '';
@@ -2042,12 +2091,12 @@ export class ChatPanelController {
     } else if (chat !== place.current.key || chat !== page.key) {
       refuse('The chat was switched before this message arrived. Send it again.');
     } else if (place.current.lost) {
-      refuse(new ConversationLostError().message);
+      refuse(place.current.lostWords ?? new ConversationLostError().message);
     } else if (place.current.theirs === true) {
       // Asked once: the same message sent again goes.
       place.current.theirs = false;
       refuse(
-        'This chat may still be writing a reply in another window. Sending here stops that reply. Send again to go ahead.',
+        'Another window is writing a reply in this chat. Sending here stops that reply. Send again to go ahead.',
       );
     } else if (adds) {
       place.current.lastSent = Math.max(place.current.lastSent, id);
@@ -2572,6 +2621,8 @@ export class ChatPanelController {
     let made: { changes?: ChangesNote } = {};
     let outcome: ChatOutcome;
     let lost = false;
+    /** The same, since the chat went on in another window. */
+    let wentOn = false;
     /** The time the request took, kept with the chat so that a reopened chat shows it again. */
     let elapsedMs = 0;
     const since = (from: number): number =>
@@ -2743,6 +2794,7 @@ export class ChatPanelController {
       if (error instanceof ConversationLostError) {
         // Nothing was sent. The message leaves the chat and goes back to the composer.
         lost = true;
+        wentOn = error instanceof ChatWentOnError;
         record.lost = true;
         record.entries.pop();
         record.entries.push({ kind: 'error', text: message });
@@ -2782,6 +2834,9 @@ export class ChatPanelController {
         void this.#listChanges(record, made.changes.key);
       }
       this.#goOn(record);
+      if (wentOn && 'error' in outcome) {
+        void this.#openAsItIs(record, outcome.error);
+      }
     };
     if (!told) {
       after();

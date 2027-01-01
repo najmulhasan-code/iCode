@@ -2,9 +2,13 @@ import type { MermaidConfig } from 'mermaid';
 import type { Look, Order } from '../messages';
 import { type Colour, asHex, mix, readColour } from './colour';
 import { LEAST_TEXT } from './size';
+import { isTalk } from './talk';
 
 /** The size of the text of a picture: a little smaller than the talk around it. */
 const TEXT = 13;
+
+/** The most letters of a word that are kept together. */
+const LONGEST_WORD = 24;
 
 /** The sizes of text in one drawing, in pixels. */
 interface Sizes {
@@ -23,6 +27,13 @@ export interface OwnLook {
   readonly larger: number;
   /** How much further apart than usual the sides of a talk stand, in pixels. */
   readonly apart: number;
+  /** Whether its parts stand close together, for a drawing that is too wide otherwise. */
+  readonly tight: boolean;
+}
+
+/** The colour of lines between parts: quieter than the words next to them. */
+function lineOf(look: Look): Colour {
+  return mix(readColour(look.quietInk), readColour(look.ground), look.high ? 1 : 0.7);
 }
 
 /** The ground a theme of Mermaid is made for, or undefined for the ground of the chat. */
@@ -71,7 +82,7 @@ function themeColours(order: Order, sizes: Sizes): Record<string, unknown> {
   const numbered = (name: string, from: number, value: (colour: Colour) => string) =>
     Object.fromEntries(colours.map((colour, at) => [`${name}${String(at + from)}`, value(colour)]));
   const words = { ink: asHex(ink), quiet: asHex(quiet), ground: asHex(ground) };
-  const line = asHex(quiet);
+  const line = asHex(lineOf(look));
   return {
     mainBkg: soft(blue),
     primaryBorderColor: asHex(blue),
@@ -252,8 +263,8 @@ function rootColours({ look }: Order): Record<string, unknown> {
     secondaryTextColor: colour(look.ink),
     tertiaryColor: colour(look.box),
     tertiaryTextColor: colour(look.ink),
-    lineColor: colour(look.quietInk),
-    arrowheadColor: colour(look.quietInk),
+    lineColor: asHex(lineOf(look)),
+    arrowheadColor: asHex(lineOf(look)),
     textColor: colour(look.ink),
     useGradient: false,
     dropShadow: 'none',
@@ -284,7 +295,6 @@ function shapes({ look }: Order, { text, small }: Sizes, colours: readonly Colou
   .edgePath path, .flowchart-link, .transition, .relation, .relationshipLine { stroke-width: 1.4px; }
   .edgeLabel rect, .edgeLabel .label rect { fill: ${ground}; opacity: 1; }
   marker circle[fill='white'] { fill: ${ground}; }
-  .messageText, .loopText, .loopText tspan { paint-order: stroke; stroke: ${ground}; stroke-width: 5px; }
   .grid .tick text { font-size: ${String(small)}px; }
   .grid .tick line { stroke: ${rule}; }
   .titleText, text[font-size='4ex'] { font-size: ${String(text + 1)}px; }
@@ -299,6 +309,32 @@ ${parts}`;
 /** The types of the library leave out one kind that has settings too. */
 interface AllKinds extends MermaidConfig {
   readonly treemap: { readonly nodeWidth: number; readonly nodeHeight: number };
+}
+
+/** The least width of a side of a talk, and the room beside the words in it, in pixels. */
+const SIDE = 84;
+const BESIDE_WORDS = 22;
+
+/**
+ * How wide the sides of a talk have to be so that no word of their names is
+ * broken apart. Mermaid breaks a word that is wider than that.
+ */
+function sideFor(text: string, font: string, size: number): number {
+  const brush = document.createElement('canvas').getContext('2d');
+  if (brush === null) {
+    return SIDE;
+  }
+  // The names stand before the first colon of a line, with the arrow between them.
+  const words = text
+    .replace(/:.*$/gm, '')
+    .split(/[\s;]+|<br\s*\/?>|<{0,2}-{1,2}(?:>{1,2}|[x)])[+-]?/i)
+    .filter((word) => word.length <= LONGEST_WORD);
+  // Mermaid measures with both, and takes the wider.
+  const wide = ['sans-serif', font].flatMap((family) => {
+    brush.font = `${String(size)}px ${family}`;
+    return words.map((word) => brush.measureText(word).width);
+  });
+  return Math.ceil(wide.reduce((most, one) => Math.max(most, one + BESIDE_WORDS), SIDE));
 }
 
 /** The kinds that take the width there is, each with its own name for it. */
@@ -323,7 +359,12 @@ function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKi
       axisFormat: '%d %b',
     },
     pie: { legendPosition: width < 340 ? 'bottom' : 'right' },
-    xyChart: { width: wide, height: Math.round(wide * 0.62), titleFontSize: sizes.text + 1 },
+    xyChart: {
+      width: wide,
+      // Lower than this, the numbers beside it lie over each other.
+      height: Math.max(230, Math.round(wide * 0.62)),
+      titleFontSize: sizes.text + 1,
+    },
     quadrantChart: {
       chartWidth: wide,
       chartHeight: wide,
@@ -335,10 +376,11 @@ function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKi
     sankey: { width: wide, height: Math.round(wide * 0.7) },
     radar: { width: wide * 0.7, height: wide * 0.7 },
     c4: { width: 150, c4ShapeMargin: 36, diagramMarginX: 8 },
-    treemap: { nodeWidth: wide / 10, nodeHeight: wide / 14 },
+    // Parts that are higher leave room for the numbers in them.
+    treemap: { nodeWidth: wide / 10, nodeHeight: Math.max(wide / 14, 26) },
     packet: { bitsPerRow: narrow ? 16 : 32, bitWidth: Math.floor(wide / (narrow ? 17 : 33)) },
     sequence: {
-      width: 84,
+      width: isTalk(text) ? sideFor(text, look.font, sizes.text) : SIDE,
       height: 36,
       actorMargin: 12 + own.apart,
       diagramMarginX: 8,
@@ -373,6 +415,10 @@ export function mermaidConfig(order: Order, own: OwnLook): MermaidConfig {
   };
   const chat = own.theme === undefined || own.theme === 'base';
   const layout = 'dagre';
+  const nodeSpacing = own.tight ? 14 : 28;
+  // A label wraps between words. A word wider than the label would be cut in two.
+  const letters = order.text.match(/[\p{L}\p{N}]+/gu)?.map((word) => word.length) ?? [];
+  const longest = Math.min(Math.max(0, ...letters), LONGEST_WORD) * sizes.text * 0.65;
   return {
     ...widths(order, sizes, own),
     startOnLoad: false,
@@ -401,17 +447,17 @@ export function mermaidConfig(order: Order, own: OwnLook): MermaidConfig {
     flowchart: {
       layout,
       padding: 10,
-      nodeSpacing: 28,
+      nodeSpacing,
       rankSpacing: 36,
-      wrappingWidth: 160,
+      wrappingWidth: Math.max(160, longest),
       minNodeWidth: 0,
     },
-    state: { layout, nodeSpacing: 28, rankSpacing: 36, minNodeWidth: 0 },
-    class: { layout, nodeSpacing: 28, rankSpacing: 40, padding: 8, hideEmptyMembersBox: true },
-    er: { layout, nodeSpacing: 40, rankSpacing: 76, fontSize: sizes.text },
+    state: { layout, nodeSpacing, rankSpacing: 36, minNodeWidth: 0 },
+    class: { layout, nodeSpacing, rankSpacing: 40, padding: 8, hideEmptyMembersBox: true },
+    er: { layout, nodeSpacing: own.tight ? 14 : 40, rankSpacing: 76, fontSize: sizes.text },
     requirement: { layout },
     usecase: { layout },
-    mindmap: { maxNodeWidth: 140, padding: 6 },
+    mindmap: { maxNodeWidth: Math.max(140, longest), padding: 6 },
     timeline: { disableMulticolor: false },
     gitGraph: { rotateCommitLabel: false },
     kanban: { sectionWidth: 150 },

@@ -11,6 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -19,8 +20,9 @@ import { SNAPSHOT_LIMITS, SnapshotStore } from './snapshotStore.js';
 // The real git program works here, on folders of the test.
 
 const base = mkdtempSync(join(tmpdir(), 'icode-snap-'));
-afterAll(() => {
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+afterAll(async () => {
+  // Without holding up the process: a folder of Windows is free once the last program in it has ended.
+  await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Each call of the git program takes a while, most of all on Windows.
@@ -102,7 +104,7 @@ describe('a snapshot of a folder', SLOW, () => {
     work.write('small.bin', Buffer.alloc(100, 1));
     const after = await work.store.take();
 
-    expect(after.tooLarge).toEqual(['large.bin']);
+    expect(after.leftOut).toEqual(['large.bin']);
     expect(await work.store.changed(before.id, after.id)).toEqual([
       { path: 'small.bin', kind: 'added' },
     ]);

@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { Markdown } from './markdown';
 
 /** Renders a reply as the page would, to its markup. */
-function render(text: string): string {
+function render(text: string, files = ''): string {
   return renderToStaticMarkup(
     <Markdown
       text={text}
       streaming={false}
+      files={files}
       onOpenLink={() => undefined}
+      onOpenFile={() => undefined}
       onCopy={() => Promise.resolve(true)}
     />,
   );
@@ -81,17 +83,33 @@ describe('a reply in the panel', () => {
     expect(html).not.toMatch(/<a[\s>]/i);
   });
 
+  it('keeps a link to a page on this computer, and one to a file', () => {
+    expect(render('[Open it](http://127.0.0.1:8000)')).toContain('title="http://127.0.0.1:8000/"');
+    const html = render('See [the page](index.html) and [the total](src/my%20a.ts#L12).');
+    expect(html).toContain('title="index.html"');
+    expect(html).toContain('title="src/my a.ts:12"');
+    expect(html).not.toMatch(/href=/i);
+  });
+
+  it('gives a file name inside a link to the link alone, and leaves a footnote as it is', () => {
+    const html = render('See [`a.ts`](http://example.com/x) and `a.ts`.', 'src/a.ts');
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toMatch(/title="http:\/\/example\.com\/x"[^>]*><code/);
+    expect(render('A fact[^1].\n\n[^1]: The source.')).not.toContain('(#');
+  });
+
   it.each([
     ['a script link', '[click](javascript:alert(1))'],
-    ['a plain web link', '[click](http://example.com)'],
-    ['a relative link', '[click](docs/readme.md)'],
     ['a protocol-relative link', '[click](//example.com)'],
     ['a file link', '[click](file:///C:/secret.txt)'],
     ['a command link', '[click](command:workbench.action.terminal.new)'],
     ['a data link', '[click](data:text/html,<b>x</b>)'],
     ['an encoded script link', '[click](javascript&#58;alert(1))'],
-  ])('turns %s into plain text', (_name, text) => {
+  ])('turns %s into plain text with its address behind it', (_name, text) => {
     const html = render(text);
+    const [, address = ''] = /\]\((.*?)\)/.exec(text.replaceAll('&#58;', ':')) ?? [];
+
+    expect(html).toContain(`click (${address.slice(0, 10)}`);
 
     expect(html).not.toMatch(/<a /i);
     expect(html).not.toMatch(/href=/i);

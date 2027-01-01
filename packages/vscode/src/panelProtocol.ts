@@ -64,13 +64,7 @@ export interface ThinkingNote {
 }
 
 /** How much a model can be asked to think, the least first. Each model has some of these or none. */
-export const LEVELS = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const satisfies readonly EffortLevel[];
+const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[];
 export type Level = EffortLevel;
 
 export function isLevel(value: unknown): value is Level {
@@ -557,7 +551,6 @@ export type ModelsNote =
     }
   | { readonly state: 'failed'; readonly words: string };
 
-/** The bounds the core keeps for a list: how many models, and how long an id or a name. */
 /** The most models of one list. The models of several saved keys are listed together. */
 export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
@@ -1064,6 +1057,8 @@ export type PanelMessage =
   | { readonly type: 'redrawn'; readonly id: number; readonly parts: readonly ReplyPart[] }
   /** How the person has chosen that changes are made. Sent when a page opens and when it changes. */
   | { readonly type: 'mode'; readonly mode: ChangeMode }
+  /** The size of text in chats that is set in VS Code, in pixels. Sent when a page opens and when it changes. */
+  | { readonly type: 'textSize'; readonly px: number }
   /** Whether iCode can reach a model. Sent when a page opens and when it changes. */
   | { readonly type: 'access'; readonly access: ModelAccess }
   /** The list of models to show above the message box. */

@@ -75,12 +75,79 @@ export function show(parts: DocumentFragment): void {
   document.body.replaceChildren(parts);
 }
 
+/** What can make a part many times slower to paint than its shape alone. */
+const COSTLY = [
+  'filter',
+  'backdrop-filter',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+] as const;
+
+/** Forms that are painted again and again, so nothing inside one moves. */
+const REPEATED = 'filter, marker, pattern';
+const MARKERS = COSTLY.filter((name) => name.startsWith('marker'));
+
+/**
+ * Takes out each animation written as an element that could make a picture
+ * many times slower than it was on trial: one inside a repeated form, and one
+ * that gives a line with markers more points, each of which gets a marker.
+ */
+function stopCostlyMoves(): void {
+  for (const move of document.body.querySelectorAll('animate, animateMotion, animateTransform')) {
+    const name = move.getAttribute('href') ?? move.getAttribute('xlink:href');
+    const target = name === null ? move.parentElement : document.getElementById(name.slice(1));
+    const repeated = [move, target].some((part) => part?.closest(REPEATED));
+    const points = /^(?:d|points)$/.test(move.getAttribute('attributeName') ?? '');
+    const marked = (part: Element): boolean =>
+      MARKERS.some(
+        (marker) => !/^(?:none)?$/.test(getComputedStyle(part).getPropertyValue(marker)),
+      );
+    if (repeated || (points && target !== null && marked(target))) {
+      move.remove();
+    }
+  }
+}
+
+/**
+ * Rules that keep what is costly as it is now, without any animation. What is
+ * painted on trial is then what is shown: an animation can move and colour a
+ * part, but it cannot bring a filter that was not there. They stand in a layer
+ * before all styles of the picture, so none of those is stronger.
+ */
+function keepCostly(): string {
+  const still = document.createElement('style');
+  still.textContent = '*{animation:none!important}';
+  document.head.append(still);
+  stopCostlyMoves();
+  // Without such an element, a clip is a simple shape, and can change.
+  const names = document.querySelector('clipPath') === null ? COSTLY : [...COSTLY, 'clip-path'];
+  const rule = (value: (name: string) => string): string =>
+    `{${names.map((name) => `${name}:${value(name)}!important`).join(';')}}`;
+  const rules = [...document.body.querySelectorAll('*')].flatMap((element, at) => {
+    const styles = getComputedStyle(element);
+    const value = (name: string): string => styles.getPropertyValue(name) || 'none';
+    if (names.every((name) => value(name) === 'none')) {
+      return [];
+    }
+    element.setAttribute('data-costly', String(at));
+    const own = `[data-costly="${String(at)}"]`;
+    // Each point of a line with markers gets one, so the line keeps its points.
+    const line = MARKERS.some((name) => value(name) !== 'none') ? styles.getPropertyValue('d') : '';
+    return [`${own}${rule(value)}`, ...(line === '' ? [] : [`${own}{d:${line}!important}`])];
+  });
+  still.remove();
+  return `@layer{:is(${REPEATED}) *{animation:none!important}:not([data-costly])${rule(() => 'none')}${rules.join('')}}`;
+}
+
 /**
  * Takes all styles out of the page, as one stylesheet. A style of an element
  * becomes a rule for that element alone, which is stronger than any rule that
  * finds it by its id, as the style itself was.
  */
 export function takeStyles(): string {
+  const kept = keepCostly();
   const sheets = [...document.body.querySelectorAll('style')].map((sheet) => {
     sheet.remove();
     return sheet.textContent;
@@ -91,5 +158,5 @@ export function takeStyles(): string {
     element.setAttribute('data-own', String(at));
     return rule;
   });
-  return [...sheets, ...own].join('\n');
+  return [kept, ...sheets, ...own].join('\n');
 }

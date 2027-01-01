@@ -48,6 +48,7 @@ import { STAYS } from './replyRows';
 import { statusOf } from './status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
 import { composerTakesFocus, enterKey, stopsReply } from './timing';
+import { questionOf } from './toolWords';
 
 /**
  * The full logo, "> iCode": the icon's i is the first letter of the name, so
@@ -96,6 +97,12 @@ function Wordmark({ className }: { className: string }): ReactNode {
 
 export function App({ store }: { store: ChatStore }): ReactNode {
   const state = useSyncExternalStore(store.subscribe, store.getState);
+  const { textSize } = state;
+  useLayoutEffect(() => {
+    if (textSize !== null) {
+      document.documentElement.style.setProperty('--chat-font-size', `${String(textSize)}px`);
+    }
+  }, [textSize]);
   return (
     <PictureWays value={store.pictures}>
       {state.history === null ? (
@@ -181,7 +188,7 @@ function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNo
       <Composer store={store} state={state} />
       {state.rules !== null && <RulesNote store={store} rules={state.rules} />}
       {state.notSaved !== null && (
-        <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+        <p className="px-4 pb-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]">
           {state.notSaved}
         </p>
       )}
@@ -215,7 +222,7 @@ function Settled({ words }: { words: string }): ReactNode {
  */
 function RulesNote({ store, rules }: { store: ChatStore; rules: RulesLine }): ReactNode {
   return (
-    <p className="px-4 pb-2 text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+    <p className="px-4 pb-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]">
       {rules.folders.length > 0 && (
         <>
           Following AGENTS.md in{' '}
@@ -269,14 +276,14 @@ function waitingWords({ waiting, pending, notSent }: ChatState): string {
   ].join('. ');
 }
 
-/** What the status line says while a request waits for the person, if one does. */
+/** What a screen reader says while a request needs a yes, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const call = askedAbout(parts);
   const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
-    const { question = 'Waiting for your answer:', command, background } = asked.command;
-    const words = [question, ...command.split(/\r?\n/)].map((line) =>
+    const { command, background } = asked.command;
+    const words = [questionOf(asked), ...command.split(/\r?\n/)].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
         .join(''),
@@ -286,7 +293,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.change === undefined) {
     return undefined;
   }
-  return `Wants to ${asked.name === 'create_file' ? 'create' : 'change'} ${asked.change.change.path}`;
+  return questionOf(asked, (path) => path);
 }
 
 /** The words of the step that goes on now, for a screen reader, or nothing between steps. */
@@ -306,7 +313,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       (state.keys.local ?? []).filter((one) => one.needsKey !== true).length >
       0;
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
+    <div className={`welcome ${needsKey ? 'asks' : ''}`}>
       <Wordmark className="h-8 w-auto" />
       {needsKey ? (
         <>
@@ -342,6 +349,9 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
 
+/** How long a sheet that still asks for what it shows stays out of sight. The styles wait as long. */
+const SHEET_WAITS_MS = 200;
+
 /**
  * A small sheet that opens just above the message box. It closes when the
  * person presses Escape, presses anywhere else in the page, or moves the
@@ -364,6 +374,16 @@ function Sheet({
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
+  // One that was in sight with its full height closes up in steps around what came.
+  const [seen, setSeen] = useState(!waits);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSeen(true);
+    }, SHEET_WAITS_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, []);
   // The latest one is called, and the listeners are set once.
   const close = useRef(onClose);
   useEffect(() => {
@@ -405,7 +425,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet absolute right-3 bottom-full left-3 z-10 mb-0.5 flex max-h-[min(60vh,360px)] flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
+      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} ${seen ? 'seen' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -832,9 +852,9 @@ function TextLine({
 }
 
 /**
- * The saved keys of the person. A click on one makes it the key in use in
- * this window. The page is told a name and a host of each, and never any
- * part of a key.
+ * The saved keys of the person. A tick takes the models of a key into the
+ * list of models; the model picked there decides which key is used. The page
+ * is told a name and a host of each, and never any part of a key.
  */
 function KeyList({
   keys,
@@ -1320,7 +1340,7 @@ function ModelList({
         <li
           key={`group ${group.id}`}
           role="presentation"
-          className="px-3 pt-1.5 pb-0.5 text-[0.85em] text-[var(--vscode-descriptionForeground)]"
+          className="px-3 pt-1.5 pb-0.5 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
         >
           {group.label}
           {group.words !== undefined && `: ${group.words}`}
@@ -1479,7 +1499,7 @@ function ModelList({
                   {groups.length > 0 && (
                     <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
                   )}
-                  <span className="history-description min-w-0 flex-1 truncate text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                  <span className="history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]">
                     {[
                       // Why a model is apart comes first: a long id is cut at its end.
                       ...(row.line.shelf === 'other' ? ['not for chat'] : []),
@@ -1556,14 +1576,6 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // While the reply asks about something, a message is the answer to it.
   const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
   const canSend = state.chatKey !== null && state.draft.trim() !== '';
-  // The text area grows with its text, up to a limit, then scrolls.
-  useLayoutEffect(() => {
-    const element = input.current;
-    if (element !== null) {
-      element.style.height = 'auto';
-      element.style.height = `${String(Math.min(element.scrollHeight, 200))}px`;
-    }
-  }, [state.draft]);
   // Never while the list of keys is open: the cursor in the message would close it.
   const keysShown = useRef(state.keysOpen);
   useEffect(() => {
@@ -1587,8 +1599,9 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // When Stop was pressed: Send comes to its place once a message that waited is back in the box.
   const stopped = useRef(-Infinity);
   const placeholder = asking
-    ? 'Answer iCode'
-    : state.entries.length === 0
+    ? 'Yes, no, or something else'
+    : // From the first message on, whatever is written is part of a talk that goes on.
+      state.entries.length === 0 && !working
       ? 'What should iCode do?'
       : 'Reply to iCode';
   const [sheet, setSheet] = useState<'mode' | null>(null);
@@ -1745,12 +1758,20 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 store.closeKeys();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
-              className="text-button composer-choice mr-auto flex shrink-0 items-center gap-1"
+              className="text-button composer-choice flex shrink-0 items-center gap-1"
             >
               <Icon name={MODES[state.mode].icon} />
               <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
+          {/*
+            Its room is all of the row that is free, and is there before it is:
+            the name of the model does not move for it.
+          */}
+          <span className="meter-room">
+            {/* Keyed by the chat, so open details never carry over to another chat. */}
+            <ContextMeter key={state.chatKey ?? -1} context={state.context} />
+          </span>
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               ref={modelButton}
@@ -1782,17 +1803,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   store.closeModels();
                 }
               }}
-              className="text-button composer-choice flex min-w-0 items-baseline gap-1.5"
+              className="text-button composer-choice flex min-w-0 items-baseline gap-2"
             >
               {/* In a narrow panel the name gives way, and the level stays whole. */}
               <span className="min-w-0 truncate">{state.access.model}</span>
               {level !== undefined && (
-                <span className="soft-word shrink-0">{LEVEL_WORDS[level].word}</span>
+                <span className="choice-level shrink-0">{LEVEL_WORDS[level].word}</span>
               )}
             </button>
           )}
-          {/* Keyed by the chat, so open details never carry over to another chat. */}
-          <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {/*
             One button: Stop while a reply is written, and Send as soon as
             there is something to send. Escape stops the reply either way.
@@ -1963,7 +1982,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               id={`history-item-${String(item.key)}`}
               role="option"
               aria-selected={index === history.highlighted}
-              className="history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
+              className="chat-row history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
               onClick={() => {
                 if (confirming !== item.key) {
                   store.pick(item.key);
@@ -2005,12 +2024,12 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                 <>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate">{item.title}</span>
-                    <span className="history-description text-[0.9em] text-[var(--vscode-descriptionForeground)]">
+                    <span className="history-description text-[0.92em] text-[var(--vscode-descriptionForeground)]">
                       {item.description}
                       {item.state === undefined
                         ? null
                         : item.state === 'waiting'
-                          ? ', waiting for you'
+                          ? ', has a question for you'
                           : ', working'}
                     </span>
                   </span>
