@@ -15,6 +15,8 @@ it.each([
   ['picture', '<svg><title>The water &amp; the sun</title></svg>', 'The water the sun'],
   ['picture', '<div><h2 class="a">What <b>to</b>\n do</h2></div>', 'What to do'],
   ['picture', '<svg><rect/></svg>', 'picture'],
+  ['scene', '// A small house\nscene.add(house);', 'A small house'],
+  ['scene', 'scene.add(house);', '3D scene'],
 ])('names a %s picture %j', (kind, text, name) => {
   expect(pictureName(kind, text)).toBe(name);
 });

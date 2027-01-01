@@ -29,8 +29,21 @@ function plain(text: string | undefined): string {
     .trim();
 }
 
+/** The remark that the code of a 3D scene starts with, which says what it shows. */
+export function remarkOf(code: string): string {
+  return (
+    /^\s*\/[/*]+[ \t]*([^\n]*)/
+      .exec(code)?.[1]
+      ?.replace(/\*\/.*/, '')
+      .trim() ?? ''
+  );
+}
+
 /** What a picture is called: the title it has, or else the kind of picture it is. */
 export function pictureName(kind: string, text: string): string {
+  if (kind === 'scene') {
+    return plain(remarkOf(text)) || '3D scene';
+  }
   if (kind === 'mermaid') {
     const title =
       /^\s*accTitle\s*:\s*(.+)$/m.exec(text)?.[1] ??

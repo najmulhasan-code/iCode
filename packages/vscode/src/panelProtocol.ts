@@ -1008,7 +1008,7 @@ export interface RulesLine {
 }
 
 /** What can be done with a picture from its menu. */
-export const PICTURE_ACTS = ['copy', 'png', 'svg'] as const;
+export const PICTURE_ACTS = ['large', 'copy', 'png', 'svg'] as const;
 export type PictureAct = (typeof PICTURE_ACTS)[number];
 
 /** The person chose this in the menu of a picture, which the editor shows. Every page is told; one has it. */

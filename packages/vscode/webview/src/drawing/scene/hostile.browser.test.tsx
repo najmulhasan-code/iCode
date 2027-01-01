@@ -28,6 +28,7 @@ function whatItFinds(code: string): Promise<string> {
         silent: () => true,
         leave: () => undefined,
         menu: () => undefined,
+        over: () => undefined,
         failed: (failure) => {
           scene.end();
           resolve(failure.type === 'mistake' ? failure.mistake.text : failure.type);

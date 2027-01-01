@@ -111,6 +111,9 @@ if (start !== undefined) {
         menu: (x, y) => {
           say({ type: 'menu', x, y });
         },
+        over: (over) => {
+          say({ type: 'over', over });
+        },
       });
       const words = made.words().join(', ');
       canvas.setAttribute('role', 'img');

@@ -57,6 +57,7 @@ describe('the extension manifest', () => {
     const { menus } = manifest.contributes;
     const acts = (menus['webview/context'] ?? []).map(({ command, when }) => [command, when]);
     expect(acts).toEqual([
+      ['icode.openPicture', 'icodePicture && icodePictureLarge'],
       ['icode.copyPicture', 'icodePicture'],
       ['icode.savePicturePng', 'icodePicture'],
       ['icode.savePictureSvg', 'icodePicture && icodePictureSvg'],

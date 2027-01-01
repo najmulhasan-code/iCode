@@ -1,15 +1,20 @@
 import {
   type ReactNode,
+  use,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
+import { pictureName } from '../../../../src/pictureName';
 import { currentLook, watchLook } from '../look';
+import { type Offer, PictureTools } from '../tools';
+import { PictureWays } from '../ways';
 import type { Failure } from './live';
 import type { Still } from './messages';
 import { SceneRunner, type SceneState, nameOf, stateBefore } from './runner';
+import { paintStill } from './still';
 
 /** What went wrong, for the person who reads the chat. */
 function wordsFor(failure: Failure): string {
@@ -35,10 +40,7 @@ function wordsFor(failure: Failure): string {
 function Picture({ still, name }: { readonly still: Still; readonly name: string }): ReactNode {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
-    const pixels = new Uint8ClampedArray(still.pixels);
-    canvas.current
-      ?.getContext('2d')
-      ?.putImageData(new ImageData(pixels, still.width, still.height), 0, 0);
+    paintStill(still, canvas.current?.getContext('2d'));
   }, [still]);
   return (
     <canvas ref={canvas} role="img" aria-label={name} width={still.width} height={still.height} />
@@ -95,26 +97,47 @@ function OneScene({ code, whole, live, otherwise }: SceneProps): ReactNode {
   const { running, still } = state;
   const failure = live ? undefined : state.failure;
   const gone = failure !== undefined && !running && still === undefined;
+  const ways = use(PictureWays);
+  // A click on a scene stops and starts it, so only its icon and its menu open it large.
+  const offer: Offer | undefined =
+    running || still !== undefined
+      ? {
+          name: pictureName('scene', code),
+          png: async () => {
+            const file = await runner.current?.save();
+            return file === undefined ? { notMade: 'the scene does not answer' } : { file };
+          },
+          ...(ways?.open !== undefined &&
+            (running || state.failure === undefined) && {
+              open: () => {
+                const width = place.current?.clientWidth ?? 0;
+                ways.open?.({ kind: 'scene', text: code, width });
+              },
+            }),
+        }
+      : undefined;
   const wake = (): void => {
     runner.current?.wake();
   };
   return (
     <div className="scene">
       {!gone && (
-        <div
-          className="scene-place"
-          ref={place}
-          tabIndex={running ? -1 : 0}
-          onPointerEnter={wake}
-          // By then the person may have turned it.
-          onPointerLeave={() => {
-            runner.current?.remember();
-          }}
-          onFocus={wake}
-        >
-          {!running && still !== undefined && <Picture still={still} name={nameOf(code)} />}
-          {!running && still === undefined && <div className="scene-to-come">Drawing</div>}
-        </div>
+        <PictureTools offer={offer}>
+          <div
+            className="scene-place"
+            ref={place}
+            tabIndex={running ? -1 : 0}
+            onPointerEnter={wake}
+            // By then the person may have turned it.
+            onPointerLeave={() => {
+              runner.current?.remember();
+            }}
+            onFocus={wake}
+          >
+            {!running && still !== undefined && <Picture still={still} name={nameOf(code)} />}
+            {!running && still === undefined && <div className="scene-to-come">Drawing</div>}
+          </div>
+        </PictureTools>
       )}
       {failure !== undefined && (
         <p className="scene-words" role="status">

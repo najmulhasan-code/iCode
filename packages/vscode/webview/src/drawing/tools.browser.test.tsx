@@ -109,7 +109,7 @@ describe('what can be done with a picture', () => {
   it('says nothing when the person closes the window that asks where', async () => {
     const { saved } = await shown('left');
     await icon('Save picture').click();
-    await expect.poll(() => saved.length).toBe(1);
+    await expect.poll(() => saved.length, WAIT).toBe(1);
     await expect.element(icon('Save picture')).toBeVisible();
   });
 

@@ -399,7 +399,10 @@ body {
   opacity: 0;
 }
 
-.picture-tools-around:is(:hover, :focus-within) > .picture-tools,
+/* A scene keeps the focus after it was turned. That alone is no wish for its icons. */
+.picture-tools-around:focus-within:not(:has(> .scene-place:focus-within)) > .picture-tools,
+.picture-tools-around:hover > .picture-tools,
+.picture-tools-around:has(> [data-over]) > .picture-tools,
 .picture-tools:has(.said),
 .vscode-context-menu-visible .picture-tools-around:hover > .picture-tools {
   opacity: 1;
@@ -439,7 +442,8 @@ body {
 }
 
 /* Nothing is read under them here, so the icons stay. */
-.large-stage + .picture-tools {
+.large-stage + .picture-tools,
+.large-scene .picture-tools {
   top: 12px;
   right: 12px;
   opacity: 1;
@@ -483,6 +487,36 @@ body {
   max-width: none;
   border: 0;
   pointer-events: none;
+}
+
+/* A scene fills its tab too, and takes the pointer itself. */
+.large-scene {
+  height: 100vh;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+.large-scene > .scene {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.large-scene .picture-tools-around {
+  flex: 1;
+  min-height: 0;
+}
+
+.large-scene .scene-place {
+  aspect-ratio: auto;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+}
+
+.large-scene .scene-words {
+  margin: 0;
+  padding: 12px 24px;
 }
 
 .large-words {

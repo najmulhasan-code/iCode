@@ -1,4 +1,5 @@
-import { type ReactNode, use, useEffect, useState } from 'react';
+import { type ReactNode, use, useEffect, useEffectEvent, useState } from 'react';
+import type { PictureAct } from '../../../src/panelProtocol';
 import { ActIcon, type Act, type Ended, useAct } from '../copy';
 import type { MadeFile, PictureFormat } from './messages';
 import { PictureWays, hearMenu } from './ways';
@@ -56,19 +57,22 @@ async function copyPng(make: Offer['png']): Promise<Ended> {
   }
 }
 
-/** The icons and the menu of a picture, around the picture itself. */
+/**
+ * The icons and the menu of a picture, around the picture itself. Without an
+ * offer there is nothing to see yet: both are left out, and come with it.
+ */
 export function PictureTools({
   offer,
   children,
 }: {
-  offer: Offer;
+  offer: Offer | undefined;
   children: ReactNode;
 }): ReactNode {
   const ways = use(PictureWays);
   const [id] = useState(() => crypto.randomUUID());
   const saveAs = async (format: PictureFormat): Promise<Ended> => {
-    const made = await (format === 'svg' ? offer.svg : offer.png)?.();
-    if (made === undefined || ways === undefined) {
+    const made = await (format === 'svg' ? offer?.svg : offer?.png)?.();
+    if (offer === undefined || made === undefined || ways === undefined) {
       return { failed: '' };
     }
     if ('notMade' in made) {
@@ -77,67 +81,77 @@ export function PictureTools({
     const end = await ways.save({ format, data: made.file, name: offer.name });
     return end === 'saved' ? 'done' : end === 'left' ? 'left' : { failed: '' };
   };
-  const copy = useAct(() => copyPng(offer.png));
+  const copy = useAct(() =>
+    offer === undefined ? Promise.resolve({ failed: '' }) : copyPng(offer.png),
+  );
   const [format, setFormat] = useState<PictureFormat>('png');
   const save = useAct(() => saveAs('png'));
   const saveSvg = useAct(() => saveAs('svg'));
-  const { start: startCopy } = copy;
-  const { start: startSave } = save;
-  const { start: startSvg } = saveSvg;
+  const chosen = useEffectEvent((act: PictureAct) => {
+    if (act === 'large') {
+      offer?.open?.();
+    } else if (act === 'copy') {
+      copy.start();
+    } else {
+      setFormat(act);
+      (act === 'svg' ? saveSvg : save).start();
+    }
+  });
   useEffect(
     () =>
       hearMenu(id, (act) => {
-        if (act === 'copy') {
-          startCopy();
-        } else {
-          setFormat(act);
-          (act === 'svg' ? startSvg : startSave)();
-        }
+        chosen(act);
       }),
-    [id, startCopy, startSave, startSvg],
+    [id],
   );
   if (ways === undefined) {
     return children;
   }
   // One icon stands for both files, and says what came of the one asked for last.
   const saving: Act = format === 'svg' && saveSvg.state !== 'idle' ? saveSvg : save;
-  const open = offer.open;
+  const open = offer?.open;
   return (
     <div
       className="picture-tools-around"
       // What the menu of the editor shows for a right click here, and tells the extension.
-      data-vscode-context={JSON.stringify({
-        icodePicture: id,
-        icodePictureSvg: offer.svg !== undefined,
-        preventDefaultContextMenuItems: true,
-      })}
+      data-vscode-context={
+        offer &&
+        JSON.stringify({
+          icodePicture: id,
+          icodePictureSvg: offer.svg !== undefined,
+          icodePictureLarge: open !== undefined,
+          preventDefaultContextMenuItems: true,
+        })
+      }
     >
       {children}
-      <div className="picture-tools" role="group" aria-label={`Picture: ${offer.name}`}>
-        {open !== undefined && (
+      {offer && (
+        <div className="picture-tools" role="group" aria-label={`Picture: ${offer.name}`}>
+          {open !== undefined && (
+            <ActIcon
+              icon="large"
+              words={{ does: 'Open large', done: '', failed: '' }}
+              act={{ state: 'idle', why: '', start: open }}
+            />
+          )}
           <ActIcon
-            icon="large"
-            words={{ does: 'Open large', done: '', failed: '' }}
-            act={{ state: 'idle', why: '', start: open }}
+            icon="copy"
+            words={{ does: 'Copy picture', done: 'Copied', failed: 'Could not copy' }}
+            act={copy}
           />
-        )}
-        <ActIcon
-          icon="copy"
-          words={{ does: 'Copy picture', done: 'Copied', failed: 'Could not copy' }}
-          act={copy}
-        />
-        <ActIcon
-          icon="save"
-          words={{ does: 'Save picture', done: 'Saved', failed: 'Could not save' }}
-          act={{
-            ...saving,
-            start: () => {
-              setFormat('png');
-              startSave();
-            },
-          }}
-        />
-      </div>
+          <ActIcon
+            icon="save"
+            words={{ does: 'Save picture', done: 'Saved', failed: 'Could not save' }}
+            act={{
+              ...saving,
+              start: () => {
+                setFormat('png');
+                save.start();
+              },
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

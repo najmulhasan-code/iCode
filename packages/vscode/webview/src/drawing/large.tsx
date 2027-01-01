@@ -1,3 +1,4 @@
+import type { DrawingKind } from '@icode/protocol';
 import {
   type KeyboardEvent,
   type PointerEvent,
@@ -12,13 +13,14 @@ import {
 import { currentLook, watchLook } from './look';
 import type { Drawn, Look, NotDrawn, PictureKind } from './messages';
 import { StillFrame, offerOf } from './picture';
+import { Scene } from './scene/scene';
 import { PictureTools } from './tools';
 import { drawPicture } from './workroom';
 import { type Place, fitting, moved, zoomed } from './zoom';
 
 /** A picture to be shown large. */
 export interface LargeOne {
-  readonly kind: PictureKind;
+  readonly kind: DrawingKind;
   readonly text: string;
   /** The width it is laid out for, which is that of the chat it is from. */
   readonly width: number;
@@ -139,7 +141,32 @@ function Stage({ drawn, look }: { drawn: Drawn; look: Look }): ReactNode {
   );
 }
 
+/**
+ * A 3D scene that fills the tab. It runs there as in the chat, in the same
+ * closed-off frame, so that it is sharp at this size and can be turned.
+ */
+function LargeScene({ code }: { code: string }): ReactNode {
+  const around = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Its keys work at once. A scene that is still starting takes the focus over.
+    around.current?.querySelector<HTMLElement>('.scene-place')?.focus();
+  }, []);
+  return (
+    <div className="large-scene" ref={around}>
+      <Scene code={code} whole live={false} otherwise={null} />
+    </div>
+  );
+}
+
 export function LargeView({ kind, text, width }: LargeOne): ReactNode {
+  return kind === 'scene' ? (
+    <LargeScene code={text} />
+  ) : (
+    <LargePicture kind={kind} text={text} width={width} />
+  );
+}
+
+function LargePicture({ kind, text, width }: LargeOne & { readonly kind: PictureKind }): ReactNode {
   const look = useSyncExternalStore(watchLook, currentLook);
   const [last, setLast] = useState<{ drawn: Drawn; look: Look }>();
   const [failed, setFailed] = useState<NotDrawn>();

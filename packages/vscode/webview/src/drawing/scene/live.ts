@@ -144,6 +144,7 @@ export function startScene(
     readonly silent: () => boolean;
     readonly leave: () => void;
     readonly menu: (x: number, y: number) => void;
+    readonly over: (over: boolean) => void;
   },
 ): LiveScene {
   const { port1: port, port2 } = new MessageChannel();
@@ -220,6 +221,9 @@ export function startScene(
         break;
       case 'menu':
         tell.menu(said.x, said.y);
+        break;
+      case 'over':
+        tell.over(said.over);
         break;
       default:
         clearTimeout(late);

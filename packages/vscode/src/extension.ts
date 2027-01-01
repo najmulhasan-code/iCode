@@ -710,6 +710,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     // the picture: its name, which the page that has the picture knows.
     ...(
       [
+        ['icode.openPicture', 'large'],
         ['icode.copyPicture', 'copy'],
         ['icode.savePicturePng', 'png'],
         ['icode.savePictureSvg', 'svg'],

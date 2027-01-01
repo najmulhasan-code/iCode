@@ -62,7 +62,9 @@ export type Said =
   /** The answer to `save`: a PNG. */
   | { readonly type: 'saved'; readonly png: ArrayBuffer }
   /** The person asks for a menu at this place of the frame. */
-  | { readonly type: 'menu'; readonly x: number; readonly y: number };
+  | { readonly type: 'menu'; readonly x: number; readonly y: number }
+  /** The pointer has come over the frame, or has left it. */
+  | { readonly type: 'over'; readonly over: boolean };
 
 const SIMPLE = ['ready', 'drawn', 'alive', 'leave', 'empty', 'no-graphics', 'lost'] as const;
 const LONGEST_TEXT = 300;
@@ -122,7 +124,7 @@ function isPlace(value: unknown): value is number {
 
 /** Reads what came out of the frame, or undefined when it is none of the messages. */
 export function readSaid(value: unknown): Said | undefined {
-  const { type, mistake, still, png, x, y } = fieldsOf(value) ?? {};
+  const { type, mistake, still, png, x, y, over } = fieldsOf(value) ?? {};
   if (type === 'mistake') {
     const read = readMistake(mistake);
     return read && { type, mistake: read };
@@ -136,6 +138,9 @@ export function readSaid(value: unknown): Said | undefined {
   }
   if (type === 'menu') {
     return isPlace(x) && isPlace(y) ? { type, x, y } : undefined;
+  }
+  if (type === 'over') {
+    return typeof over === 'boolean' ? { type, over } : undefined;
   }
   const simple = SIMPLE.find((one) => one === type);
   return simple && { type: simple };

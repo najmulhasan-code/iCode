@@ -34,6 +34,7 @@ describe('what comes out of the frame of a scene', () => {
     ['a kind with markup in it', { type: 'mistake', mistake: { kind: '<b>', text: '' } }],
     ['too few pixels', { type: 'picture', still: { ...still, width: 3 } }],
     ['a size without end', { type: 'picture', still: { ...still, height: Infinity } }],
+    ['a pointer that is neither over it nor not', { type: 'over', over: 'yes' }],
     ['a view that is no place', { type: 'picture', still: { ...still, view: [NaN] } }],
   ])('leaves out %s', (_what, value) => {
     expect(readSaid(value)).toBeUndefined();
