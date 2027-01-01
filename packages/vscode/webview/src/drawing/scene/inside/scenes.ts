@@ -100,10 +100,18 @@ if (start !== undefined) {
         return;
       }
       time.rest(resting);
+      const pause = (): void => {
+        resting = !resting;
+        time.rest(resting);
+      };
+      const hearsClicks = made.hearsClicks();
       listen(canvas, made.controls, {
-        pause: () => {
-          resting = !resting;
-          time.rest(resting);
+        pause,
+        // Where something in the scene can be clicked, a click is meant for that.
+        clicked: () => {
+          if (resting || !hearsClicks) {
+            pause();
+          }
         },
         leave: () => {
           say({ type: 'leave' });

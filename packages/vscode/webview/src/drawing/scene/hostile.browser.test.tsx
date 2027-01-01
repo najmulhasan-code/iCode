@@ -56,6 +56,15 @@ throw new Error(frame.getAttribute('srcdoc').includes('<') ? 'markup' : 'no mark
   expect(found).toBe('no markup');
 });
 
+it('has no way to make markup that no policy is asked about', async () => {
+  const found =
+    await whatItFinds(`const left = [Element, Element.prototype, ShadowRoot.prototype, Document, Document.prototype]
+  .flatMap((owner) => Object.getOwnPropertyNames(owner).filter((name) =>
+    /HTML/.test(name) && typeof Object.getOwnPropertyDescriptor(owner, name).value === 'function'));
+throw new Error(left.join() + ' ' + document.querySelectorAll('meta, link').length);`);
+  expect(found).toBe('insertAdjacentHTML 0');
+});
+
 it.each([
   ['as it is', ''],
   [
@@ -75,6 +84,9 @@ if (make) document.createElement = (name) => apply(make, document, [name]);`,
 let made = 'refused';
 try {
   if (document.createElement('link') instanceof HTMLLinkElement) made = 'made';
+} catch {}
+try {
+  if (document.createElement('meta') instanceof HTMLMetaElement) made = 'made';
 } catch {}
 throw new Error(made);`);
   expect(found).toBe('refused');

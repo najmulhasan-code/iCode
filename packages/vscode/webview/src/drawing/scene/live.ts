@@ -29,7 +29,8 @@ const RULES = " require-trusted-types-for 'script'; trusted-types scene default;
  * Starts the library, once it comes with the port of the page. Before that, it
  * takes away what no policy covers: calls between browsers, hints that make the
  * browser look up an address, and the clipboard. Text never becomes markup, so
- * no other document that still has them can be made.
+ * no other document that still has them can be made. A method that would clean
+ * markup by itself and is asked by no policy has HTML in its name, and goes.
  *
  * The code of the scene can change every function of the browser. So what stays
  * behind here uses only functions that were taken before that code runs.
@@ -39,13 +40,16 @@ const {apply}=Reflect;
 const localName=Object.getOwnPropertyDescriptor(Element.prototype,'localName').get;
 for(const name of ['RTCPeerConnection','webkitRTCPeerConnection','customElements','XSLTProcessor'])
 Object.defineProperty(window,name,{value:undefined});
-for(const kind of [Element,ShadowRoot])delete kind.prototype.setHTML;
-delete Document.parseHTML;
+for(const kind of [Node,Element,CharacterData,DocumentType,DocumentFragment,ShadowRoot,Range,Document])
+for(const owner of [kind,kind.prototype])for(const name of Object.getOwnPropertyNames(owner))
+if(/HTML/.test(name)&&name!=='insertAdjacentHTML'&&Object.getOwnPropertyDescriptor(owner,name).value)delete owner[name];
+for(const meta of document.querySelectorAll('meta'))meta.remove();
 delete Document.prototype.execCommand;
 for(const name of ['createElement','createElementNS']){const make=Document.prototype[name];
 Document.prototype[name]=function(...parts){
 const made=apply(make,this,parts);
-if(apply(localName,made,[])==='link')throw new TypeError('A scene cannot link to a file.');
+const kind=apply(localName,made,[]);
+if(kind==='link'||kind==='meta')throw new TypeError('A scene cannot have a link or a meta element.');
 return made}}
 trustedTypes.createPolicy('default',{createHTML:()=>''});
 const policy=trustedTypes.createPolicy('scene',{createScript:(text)=>text});

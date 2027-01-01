@@ -1,8 +1,14 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { stubFrames } from './framesForTests';
 import { endProcess, framesAreBack, framesAreGone, keepFrames, othersAtWork } from './process';
 
 beforeEach(() => {
   vi.useFakeTimers();
+  stubFrames();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 it('is without frames for a moment, and what was at work is tried before the others come back', async () => {
@@ -35,5 +41,17 @@ it('is without frames for a moment, and what was at work is tried before the oth
     'room is back',
     'frames can be made',
   ]);
+  forget();
+});
+
+it('has no frame come back while the browser still puts new ones into the stuck process', async () => {
+  const comeBack = vi.fn();
+  const forget = keepFrames({ leave: () => undefined, comeBack });
+  stubFrames(2);
+  endProcess();
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(comeBack).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(comeBack).toHaveBeenCalledOnce();
   forget();
 });

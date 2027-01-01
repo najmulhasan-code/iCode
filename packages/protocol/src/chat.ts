@@ -1382,6 +1382,7 @@ export const CoreErrorCode = {
   /**
    * A message was not taken, since another window went on with the saved chat
    * or deleted it. The conversation is closed: the chat is to be opened again.
+   * `stopped` in the `data` is true when commands it had left running were ended.
    */
   ChatWentOn: -32017,
 } as const;

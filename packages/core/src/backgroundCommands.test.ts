@@ -34,7 +34,9 @@ describe('commands that keep running', () => {
       });
     }
 
-    await commands.stop(mine);
+    // Whether any still ran is told, so that the person can be.
+    expect(await commands.stop(mine)).toBe(true);
+    expect(await commands.stop(mine)).toBe(false);
     expect(ended.map((one) => (one === 'running' ? one : one.ended))).toEqual([
       'stopped',
       'stopped',

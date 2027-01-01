@@ -1,12 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stubFrames } from '../framesForTests';
 import type { Seat } from './seats';
 
 let seats: typeof import('./seats');
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  stubFrames();
   vi.resetModules();
   seats = await import('./seats');
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 /** A scene that only notes what is asked of it. */
@@ -18,7 +24,7 @@ function scene(name: string, log: string[], inView = true): Seat {
       log.push(`${name} gives up`);
       seats.leaveSeat(seat);
     },
-    leave: () => log.push(`${name} leaves`),
+    leave: (found) => log.push(`${name} leaves${found ? ', not to blame' : ''}`),
   };
   return seat;
 }
@@ -78,6 +84,19 @@ describe('the scenes that run', () => {
     // The others are silent as well while the one that starts is stuck.
     expect(seats.isStuck(b)).toBe(false);
     expect(seats.isStuck(a)).toBe(true);
+    seats.leaveSeat(a);
+    seats.started(b);
+    log.length = 0;
+    seats.endStuck();
+    expect(log).toEqual(['b leaves, not to blame']);
+  });
+
+  it('all start again when one that runs may hold up the one that starts', () => {
+    const log: string[] = [];
+    const [a] = run(['a'], log) as [Seat];
+    seats.takeSeat(scene('b', log));
+    expect(seats.isStuck(a)).toBe(false);
+    expect(log.slice(-2)).toEqual(['a leaves', 'b leaves']);
   });
 
   it('are waited for by who wants to know what came of them', async () => {

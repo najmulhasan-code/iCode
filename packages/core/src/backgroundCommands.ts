@@ -234,21 +234,25 @@ export class BackgroundCommands {
   /**
    * Ends the commands of an owner, or all of them, and resolves when they
    * have ended. They are let go of: their names name nothing after this.
-   * Once all were ended, no command starts any more.
+   * Once all were ended, no command starts any more. Gives whether any of
+   * them still ran.
    */
-  async stop(owner?: object): Promise<void> {
+  async stop(owner?: object): Promise<boolean> {
     if (owner === undefined) {
       this.#closed = true;
     }
     const ending: Promise<unknown>[] = [];
+    let ran = false;
     for (const [name, entry] of this.#all) {
       if (owner === undefined || entry.owner === owner) {
+        ran ||= entry.result === undefined;
         this.#all.delete(name);
         entry.running.stop();
         ending.push(entry.running.ended);
       }
     }
     await Promise.all(ending);
+    return ran;
   }
 }
 

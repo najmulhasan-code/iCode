@@ -17,6 +17,7 @@ import type { Look } from '../../messages';
 import { LARGEST_SIDE, type Still, type View } from '../messages';
 import type { Clock } from './clock';
 import { contentOf, fitCamera, isFlat, isPerspective } from './fit';
+import { noteClicks } from './keys';
 import { labelsFor } from './label';
 import { library } from './library';
 
@@ -39,6 +40,8 @@ export interface Setting {
   /** What the code finds by name. */
   readonly names: Readonly<Record<string, unknown>>;
   readonly canvas: HTMLCanvasElement;
+  /** Called once the code has run: whether it listens for clicks. */
+  readonly hearsClicks: () => boolean;
   readonly controls: () => OrbitControls;
   /** The words of all labels. */
   readonly words: () => readonly string[];
@@ -216,6 +219,7 @@ export function makeSetting(
     takeSize();
     drawNow();
   });
+  const clicks = noteClicks(canvas);
 
   return {
     names: {
@@ -226,7 +230,7 @@ export function makeSetting(
         },
         OrbitControls: function (own: Camera) {
           controls.dispose();
-          controls = takeControls(new OrbitControls(own, canvas));
+          controls = clicks.without(() => takeControls(new OrbitControls(own, canvas)));
           return controls;
         },
         EffectComposer: function (own: WebGLRenderer, target?: unknown) {
@@ -242,6 +246,7 @@ export function makeSetting(
       theme: look,
     },
     canvas,
+    hearsClicks: clicks.end,
     controls: () => controls,
     words: labels.words,
     turn(seconds, resting) {
