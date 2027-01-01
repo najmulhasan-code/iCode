@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ChatPanelController, type PanelMessage } from '../chats/chatPanel';
 import type { ChatBackend } from '../chats/panelInterfaces';
 import { PageLoads } from './pageLoads';
@@ -80,12 +80,12 @@ describe('PageLoads', () => {
   });
 
   it('loads a new document when the controller asks, and listens only to that one', async () => {
-    const { controller, loads, rendered } = setup({ confirmTimeout: 20 });
+    const { controller, loads, rendered } = setup({ confirmTimeout: 200 });
     loads.receive({ type: 'ready', load: 1 });
     // The document never confirms, so the controller asks for a new one.
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(rendered).toEqual([1, 2]);
+    await vi.waitFor(() => {
+      expect(rendered).toEqual([1, 2]);
+    }, 4_000);
     expect(controller.isOpen).toBe(false);
     loads.receive({ type: 'ready', load: 1 });
     await settle();
@@ -128,7 +128,7 @@ describe('PageLoads', () => {
   });
 
   it('loads a tab again with the chat it was switched to, when the switch was not confirmed', async () => {
-    const first = setup({ confirmTimeout: 20, tab: { chat: 999 } });
+    const first = setup({ confirmTimeout: 200, tab: { chat: 999 } });
     first.loads.receive({ type: 'ready', load: 1 });
     await settle();
     first.confirm(1);
@@ -158,9 +158,9 @@ describe('PageLoads', () => {
       load: 1,
     });
     loads.receive({ type: 'open', key: other, load: 1 });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(rendered).toEqual([1, 2]);
+    await vi.waitFor(() => {
+      expect(rendered).toEqual([1, 2]);
+    }, 4_000);
     loads.receive({ type: 'ready', load: 2 });
     await settle();
     expect(posted.filter((message) => message.type === 'show').at(-1)).toMatchObject({

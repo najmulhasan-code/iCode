@@ -1630,7 +1630,7 @@ describe('text of a message that was not sent', () => {
 describe('a page that does not confirm a switch', () => {
   it('is loaded again after a while, and the switch goes on without it', async () => {
     const chat = fakeChat();
-    const controller = new ChatPanelController(chat.backend, { confirmTimeout: 20 });
+    const controller = new ChatPanelController(chat.backend, { confirmTimeout: 200 });
     let reloads = 0;
     const stuck = page(controller, { held: true });
     const port = {
@@ -1642,11 +1642,10 @@ describe('a page that does not confirm a switch', () => {
     };
     controller.attach(port);
     const started = controller.newChat();
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await expect(started).resolves.toBe('empty');
 
     expect(reloads).toBe(1);
     expect(controller.isOpen).toBe(false);
-    await expect(started).resolves.toBe('empty');
     // A confirmation that comes too late changes nothing.
     stuck.deliver();
     const fresh = page(controller);

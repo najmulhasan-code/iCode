@@ -783,7 +783,7 @@ describe('a finished task', () => {
     getSelection()?.removeAllRanges();
     const log = page.getByRole('log').element();
     log.scrollTop = 0;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     log.scrollTop = log.scrollHeight;
     await expect.poll(() => document.querySelector('.task.past')).not.toBeNull();
   });
@@ -848,7 +848,7 @@ describe('a finished task', () => {
     const answer = page.getByText('Answer 5.', { exact: true });
     await expect.element(answer).toBeInTheDocument();
     answer.element().scrollIntoView({ block: 'center' });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const top = (): number => answer.element().getBoundingClientRect().top;
     const before = top();
     (answer.element() as HTMLElement).click();
@@ -1017,7 +1017,9 @@ describe('the end of the conversation', () => {
     const told = { files: 12, named: files.slice(0, 4), key: 1 };
     store.receive({ type: 'end', id, stopReason: 'end', parts: steps, changes: told });
     await expect.element(page.getByText('8 more')).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect
+      .poll(() => document.querySelector('.task')?.getAnimations({ subtree: true }))
+      .toEqual([]);
     const height = () => document.querySelector('.box.changed')?.getBoundingClientRect().height;
     const heights = [height() ?? 0];
     const list = files.map((path) => ({ path, change: 'new' as const }));
@@ -1195,11 +1197,18 @@ describe('a picture that comes into a reply', () => {
       grew ||= (pictures()[1]?.closest('.picture')?.getAnimations().length ?? 0) > 0;
     });
     watcher.observe(log, { childList: true, subtree: true });
-    store.receive({ type: 'text', id, text: `${drawing(6)}\n\nThe end.` });
-    store.receive({ type: 'end', id, stopReason: 'end' });
+    // It grows out of a place that was seen, so its last line comes once the place is on the screen.
+    const [start, fence] = [drawing(6).slice(0, -3), '```'];
+    store.receive({ type: 'text', id, text: start });
+    await expect.poll(() => document.querySelectorAll('.picture').length).toBe(2);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    store.receive({ type: 'text', id, text: fence });
     await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(2);
     watcher.disconnect();
     expect(grew).toBe(true);
+    store.receive({ type: 'text', id, text: '\n\nThe end.' });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByText('The end.')).toBeVisible();
     await expect.poll(below, { timeout: 3_000 }).toBeLessThan(2);
   }, 60_000);
 
@@ -2193,9 +2202,18 @@ describe('the model, chosen above the message box', () => {
     const { store } = await withKey();
     const sheet = () => document.querySelector<HTMLElement>('.sheet');
     const seen = () => getComputedStyle(sheet() ?? document.body).opacity;
+    // Read as it comes: a click can take longer than the sheet stays out of sight.
+    const first = new Promise<string>((resolve) => {
+      new MutationObserver((_, watcher) => {
+        if (sheet() !== null) {
+          watcher.disconnect();
+          resolve(seen());
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     await model().click();
     // Nothing yet, but what is typed is already taken.
-    expect(seen()).toBe('0');
+    expect(await first).toBe('0');
     await expect.element(search()).toHaveFocus();
     store.receive(READY);
     await expect.element(row(/Model B/)).toBeVisible();
