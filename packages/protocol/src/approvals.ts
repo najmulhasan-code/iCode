@@ -5,13 +5,13 @@ import { MAX_CHANGE_PATH, type TurnFile, isPathFromFolder, isTurnFiles } from '.
 import { isCount, isRecord } from './valueChecks.js';
 
 /**
- * Notification from the core: a change waits for an answer. The client
- * answers with `chat/approve`, for the person or with what they said.
+ * Notification from the core: a change or a command waits for an answer. The
+ * client answers with `chat/approve`, for the person or with what they said.
  * Sent only to a client that said at `initialize` that it does this.
  */
 export const CHAT_APPROVAL_METHOD = 'chat/approval';
 
-/** Request from a client: the answer to a change that waits. */
+/** Request from a client: the answer to a change or a command that waits. */
 export const CHAT_APPROVE_METHOD = 'chat/approve';
 
 /** The most characters of the lines of one change together, line ends counted. */
@@ -80,7 +80,6 @@ export interface ChatApprovalParams {
   readonly wanted?: boolean;
 }
 
-/** The most characters a command line may have. */
 export const MAX_COMMAND_CHARS = 8000;
 
 /** The most characters of the sentence the model asks about a command with. */

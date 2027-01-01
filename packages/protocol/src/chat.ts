@@ -77,11 +77,11 @@ export function isChatSavedParams(value: unknown): value is ChatSavedParams {
 }
 
 /**
- * Request from a client: let go of a conversation, its messages and what
- * its tools keep, when the client no longer needs it. A saved chat stays
- * saved and can be opened again. A conversation that is writing a reply,
- * or whose chat is being deleted, is refused as busy.
- * One that is not known is answered as closed.
+ * Request from a client: let go of a conversation, its messages and what its
+ * tools keep, when the client no longer needs it. A saved chat stays saved and
+ * can be opened again. A conversation that is still working, or whose chat is
+ * being deleted, is refused as busy. One that is not known is answered as
+ * closed.
  */
 export const CHAT_CLOSE_METHOD = 'chat/close';
 
@@ -204,7 +204,6 @@ export interface ThinkingNote {
   readonly afterCall?: number;
 }
 
-/** Whether a value is one stretch of thinking of the shape above. */
 export function isThinkingNote(value: unknown): value is ThinkingNote {
   return (
     isRecord(value) &&
@@ -281,7 +280,6 @@ export interface ChangedByTurn {
   readonly named?: readonly TurnFile[];
 }
 
-/** The most files that are named of what a turn changed. */
 export const MAX_NAMED_FILES = 4;
 
 /** What a core told of the changes of a turn, when it is whole. */
@@ -434,18 +432,17 @@ export const MAX_LIVE_OUTPUT_CHARS = 4_000;
 export const MAX_WRITING_TAIL_CHARS = 4_000;
 
 /**
- * One step of a tool during a turn. `call` tells the requests of a turn
- * apart, counted from zero in the order they are first told. A request
- * starts at most once and ends once. One that is never run ends without a
- * start. A turn that is stopped can leave a request without its end.
+ * One step of a tool during a turn. `call` tells the requests of a turn apart,
+ * counted from zero in the order they are first told, which is not always the
+ * order the model asked in. A request starts at most once and ends once. One
+ * that is never run ends without a start. A turn that is stopped can leave a
+ * request without its end.
  *
- * `target` and `summary` are short words for a person, on one line: what
- * the tool works on, such as a path, and how it went, such as the number of
- * lines read. What a tool returned to the model is never in them. A target
- * is a path or a pattern that the model wrote, cut short: a client draws it
- * as plain text, and does not take it as free of anything the model has
- * seen. `call` is the order in which requests are first told, which is not
- * always the order the model asked in.
+ * `target` and `summary` are short words for a person, on one line: what the
+ * tool works on, such as a path, and how it went, such as the number of lines
+ * read. What a tool returned to the model is never in them. A target is a path
+ * or a pattern that the model wrote, cut short: a client draws it as plain
+ * text, and does not take it as free of anything the model has seen.
  */
 export type ChatToolParams =
   | {
@@ -597,10 +594,9 @@ export function isChatCloseParams(value: unknown): value is ChatCloseParams {
   return isRecord(value) && typeof value.conversationId === 'string' && value.conversationId !== '';
 }
 
-/** The most rule files one answer names: one for each folder of the workspace. */
+/** The most rule files in each list of one answer, those of folders below the roots included. */
 export const MAX_RULE_FILES = 1000;
 
-/** Whether a value is the project rules of a turn, as the core tells them. */
 export function isRulesInUse(value: unknown): value is RulesInUse {
   if (!isRecord(value)) {
     return false;
@@ -618,7 +614,6 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
 /** Longer than any request can take. A time above it is a fault and is not shown. */
 export const MAX_ELAPSED_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Whether a value can be a time a request or a stretch of thinking took. */
 function isDuration(value: unknown): value is number {
   return isCount(value) && value <= MAX_ELAPSED_MS;
 }
@@ -636,7 +631,6 @@ export function readWaitedMs(params: unknown): number {
   return isCount(waited) ? Math.min(waited, MAX_WAITED_MS) : 0;
 }
 
-/** The effort a send asks for, when it names one the core knows. */
 export function readEffort(params: unknown): EffortLevel | undefined {
   const effort = isRecord(params) ? params.effort : undefined;
   return isEffortLevel(effort) ? effort : undefined;

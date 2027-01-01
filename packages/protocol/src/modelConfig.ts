@@ -52,10 +52,8 @@ export const LIST_MODELS_METHOD = 'model/list';
 /** As `SetModelParams`, without a model: the credential travels only in this message. */
 export type ListModelsParams = Omit<SetModelParams, 'model' | 'accountSecret'>;
 
-/** The most models one answer names. */
 export const MAX_LISTED_MODELS = 500;
 
-/** The most characters an id or a name of a listed model has. */
 export const MAX_MODEL_TEXT = 200;
 
 /**
@@ -105,7 +103,6 @@ export interface ListedModel {
 
 export type ModelShelf = 'older' | 'other';
 
-/** Whether a value is a day as `retires` gives it. */
 export function isModelDay(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }

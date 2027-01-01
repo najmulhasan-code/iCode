@@ -45,10 +45,8 @@ export interface ChatDrawingsParams {
   readonly drawings: readonly Drawing[];
 }
 
-/** The most characters of what is wrong with a drawing. */
 export const MAX_DRAWING_PROBLEM = 600;
 
-/** A drawing that could not be drawn. */
 export interface DrawingProblem {
   /** Its place in the list that was asked about, from zero. */
   readonly drawing: number;
