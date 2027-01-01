@@ -384,10 +384,8 @@ describe('a picture in a reply that is being written', () => {
       await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd more`, streaming: true });
       expect(frames()[0]).toBe(frame);
 
-      // The end of the reply may make its parts anew: the picture is there at once.
       await change({ text: `Look:\n\n${block('mermaid', STEPS)}\n\nAnd more.`, streaming: false });
-      expect(page.getByText('Drawing').query()).toBeNull();
-      expect(frames()).toHaveLength(1);
+      expect(frames()[0]).toBe(frame);
     },
     FIRST_MS,
   );

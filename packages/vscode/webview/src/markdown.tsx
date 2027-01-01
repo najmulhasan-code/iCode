@@ -1,5 +1,12 @@
 import { code } from '@streamdown/code';
-import { type ComponentProps, type ReactNode, createContext, isValidElement, use } from 'react';
+import {
+  type ComponentProps,
+  type ReactNode,
+  createContext,
+  isValidElement,
+  use,
+  useState,
+} from 'react';
 import {
   type Components,
   Streamdown,
@@ -322,15 +329,22 @@ const COMPONENTS: Components = {
   code: CodeBlock,
 };
 
+/** The address behind a name that is used elsewhere in the text. Only a text read as a whole finds it. */
+const DEFINITION = /^ {0,3}\[[^\]]+\]:/m;
+
 export function Markdown({ text, ...ofReply }: MarkdownProps): ReactNode {
   const { streaming } = ofReply;
+  // A text that was seen while it was written stays in the same parts when it
+  // ends, so that a picture or a code block in it is not made anew.
+  const [inParts] = useState(streaming);
+  const asWhole = !inParts || (!streaming && DEFINITION.test(text));
   return (
     <OfReply value={ofReply}>
       <Streamdown
         className="icode-markdown"
-        mode={streaming ? 'streaming' : 'static'}
+        mode={asWhole ? 'static' : 'streaming'}
         isAnimating={streaming}
-        parseIncompleteMarkdown
+        parseIncompleteMarkdown={streaming}
         rehypePlugins={REHYPE_PLUGINS}
         allowedElements={ALLOWED_ELEMENTS}
         unwrapDisallowed={false}

@@ -1086,6 +1086,26 @@ describe('a picture that comes into a reply', () => {
     expect(grew).toBe(true);
     await expect.poll(below, { timeout: 3_000 }).toBeLessThan(2);
   }, 60_000);
+
+  it('stays the same one on the page while more of the reply comes after it', async () => {
+    const { ask, store } = await open();
+    const id = await ask('draw');
+    store.receive({ type: 'text', id, text: `${drawing(2)}\n\nThen ` });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    const frame = pictures()[0]?.firstElementChild;
+
+    store.receive({ type: 'text', id, text: 'I read a file.' });
+    const read = { type: 'tool', id, call: 0, name: 'read_file', target: 'a.ts' } as const;
+    store.receive({ ...read, step: 'start' });
+    store.receive({ ...read, step: 'end', state: 'succeeded' });
+    store.receive({ type: 'text', id, text: 'It is done.' });
+    await expect.element(page.getByText('It is done.')).toBeVisible();
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByRole('log')).toHaveAttribute('aria-busy', 'false');
+    expect(pictures()[0]?.firstElementChild).toBe(frame);
+  }, 60_000);
 });
 
 describe('the step at work, for a screen reader', () => {
