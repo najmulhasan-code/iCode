@@ -92,9 +92,10 @@ iCode to work on files.
   recognised by name and kept from the model's file tools. A command can still
   read them, including one that Auto runs without asking, and its output goes to
   the provider.
-- Chats are saved on your computer until you delete them.
+- Chats are saved on your computer until you delete them, in the folder `.icode`
+  of your home folder. Each chat is a file of its own.
 - To be able to undo, iCode keeps copies of your project's files, except those
-  Git ignores, in VS Code's storage folder on your computer. They can stay there
+  Git ignores, in the same folder. They can stay there
   for about 30 days after you last use the project.
 
 ## Requirements
