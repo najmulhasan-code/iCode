@@ -1,0 +1,45 @@
+/** The longest name of a picture, in characters. */
+const LONGEST = 60;
+
+/** What each kind of diagram is called, by the first word of its text. */
+const KINDS: Record<string, string> = {
+  flowchart: 'flowchart',
+  graph: 'flowchart',
+  sequenceDiagram: 'sequence diagram',
+  classDiagram: 'class diagram',
+  stateDiagram: 'state diagram',
+  erDiagram: 'entity diagram',
+  gantt: 'schedule',
+  pie: 'pie chart',
+  mindmap: 'mind map',
+  timeline: 'timeline',
+  gitGraph: 'git graph',
+  journey: 'journey',
+  quadrantChart: 'quadrant chart',
+  xychart: 'chart',
+};
+
+function plain(text: string | undefined): string {
+  return (text ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(amp|lt|gt|quot|#39);/g, ' ')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .replace(/^["' ]+|["' ]+$/g, '')
+    .slice(0, LONGEST)
+    .trim();
+}
+
+/** What a picture is called: the title it has, or else the kind of picture it is. */
+export function pictureName(kind: string, text: string): string {
+  if (kind === 'mermaid') {
+    const title =
+      /^\s*accTitle\s*:\s*(.+)$/m.exec(text)?.[1] ??
+      /^\s*(?:pie\s+)?title\s*:?\s+(.+)$/m.exec(text)?.[1];
+    const first = /^\s*([a-z]+)/im.exec(text.replace(/^\s*---\n[\s\S]*?\n---|%%.*$/gm, ''))?.[1];
+    return plain(title) || (KINDS[first ?? ''] ?? 'diagram');
+  }
+  const title =
+    /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] ??
+    /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(text)?.[1];
+  return plain(title) || 'picture';
+}

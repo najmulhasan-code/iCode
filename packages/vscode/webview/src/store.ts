@@ -39,7 +39,9 @@ import {
   wordsOf,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keyRules';
+import type { SaveEnd } from '../../src/pictureFile';
 import { problemsOf } from './drawing/check';
+import { type PictureWays, chosenInMenu } from './drawing/ways';
 
 /** The message being answered: its number, its text, the reply so far, and the test token it came with. */
 export interface Pending {
@@ -366,6 +368,8 @@ export class ChatStore {
   /** Messages sent while a reply is written that the extension has not told of yet. */
   #own: readonly SentNote[] = [];
   readonly #copies = new Map<number, (ok: boolean) => void>();
+  #nextSave = 1;
+  readonly #saves = new Map<number, (end: SaveEnd) => void>();
   #nextCopy = 1;
 
   readonly #clock: () => number;
@@ -573,6 +577,13 @@ export class ChatStore {
       case 'end':
       case 'error':
         this.#answer(data);
+        return;
+      case 'pictureSaved':
+        this.#saves.get(data.id)?.(data.end);
+        this.#saves.delete(data.id);
+        return;
+      case 'pictureAsked':
+        chosenInMenu(data.picture, data.act);
         return;
       case 'copied': {
         const resolve = this.#copies.get(data.id);
@@ -816,6 +827,21 @@ export class ChatStore {
       this.#post({ type: 'copy', id, text });
     });
   }
+
+  /** What the page can do with its pictures. The extension owns the files and the tabs. */
+  readonly pictures: PictureWays = {
+    save: (file) => {
+      const id = this.#nextSave;
+      this.#nextSave += 1;
+      return new Promise((resolve) => {
+        this.#saves.set(id, resolve);
+        this.#post({ type: 'savePicture', id, ...file });
+      });
+    },
+    open: (picture) => {
+      this.#post({ type: 'openPicture', ...picture });
+    },
+  };
 
   /** The view tells the extension what it displayed for a request that ended. */
   reportShown(id: number, text: string): void {

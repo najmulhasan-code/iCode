@@ -46,6 +46,7 @@ import {
   type ChatEntry,
   type ContextState,
   type PanelMessage,
+  type PictureAsked,
   type PickedModel,
   type ReplyPart,
   type RulesLine,
@@ -79,6 +80,7 @@ import {
   type TurnRef,
 } from './chatSession';
 import { validateLink } from './links';
+import type { SaveEnd } from './pictureFile';
 import { withRedrawn } from './redrawn';
 import { folderNames, planReview } from './reviewPlan';
 import { rulesLine } from './rulesLine';
@@ -178,6 +180,10 @@ const OTHER_WINDOW_MS = 10 * 60_000;
 export interface PanelActions {
   /** Puts text on the clipboard. Rejects when it could not. */
   copy(text: string): Promise<void>;
+  /** Saves a file made of a picture where the person says. It looks at what the page sent. */
+  savePicture?(message: Record<string, unknown>): Promise<SaveEnd>;
+  /** Opens a picture large. It looks at what the page sent. */
+  openPicture?(message: Record<string, unknown>): void;
   /** Opens a web or mail address that has passed the link check. */
   openLink(url: string): void;
   /** Opens a file of the workspace in the editor: a folder as the engine was given it, and the path from it. */
@@ -1152,6 +1158,16 @@ export class ChatPanelController {
       typeof message.text === 'string'
     ) {
       this.#copy(port, message.id, message.text);
+    } else if (message.type === 'savePicture' && typeof message.id === 'number') {
+      const { id } = message;
+      const saved = this.#actions?.savePicture?.(message) ?? Promise.resolve('failed' as const);
+      void saved.then((end) => {
+        if (this.#pages.has(port)) {
+          port.post({ type: 'pictureSaved', id, end });
+        }
+      });
+    } else if (message.type === 'openPicture') {
+      this.#actions?.openPicture?.(message);
     } else if (message.type === 'openLink' && typeof message.url === 'string') {
       // The page checked the link when it drew it. It is checked again here,
       // because the page is not trusted.
@@ -1199,6 +1215,11 @@ export class ChatPanelController {
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
       this.#settle(page, message.token, { error: 'The chat panel did not accept the message.' });
     }
+  }
+
+  /** The person chose something in the menu of a picture. The page that has the picture does it. */
+  tellPicture(asked: PictureAsked): void {
+    this.#broadcast(asked);
   }
 
   /** The saved keys have changed, or are known for the first time. */

@@ -42,6 +42,8 @@ import { findSearchProgram, workspaceConfig } from './workspaceConfig';
 import { storageConfig } from './storageConfig';
 import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
 import { namedFile } from './namedFile';
+import { pictureSaver } from './pictureSaver';
+import { PictureTabs, readLargePicture } from './pictureTab';
 
 /** Where the model and its levels the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
@@ -242,6 +244,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let tabs: ChatTabs | undefined = undefined;
   // What files held before a reply, read-only, for the editor's diff.
   const reviewFiles = new ReviewFiles();
+  const savePicture = pictureSaver();
+  const pictureTabs = new PictureTabs(context.extensionUri, savePicture);
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider(REVIEW_SCHEME, reviewFiles, {
       isReadonly: true,
@@ -299,6 +303,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     actions: {
       copy: async (text) => {
         await vscode.env.clipboard.writeText(text);
+      },
+      savePicture,
+      openPicture: (message) => {
+        const picture = readLargePicture(message);
+        if (picture !== undefined) {
+          pictureTabs.open(picture);
+        }
       },
       // The controller passes only links that are full https or mailto addresses.
       openLink: (url) => {
@@ -679,6 +690,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     // One more chat in a tab of its own, in the column of the chats and
     // never among the files. Each tab holds its own chat.
     vscode.commands.registerCommand('icode.newChatInTab', () => chatTabs.show()),
+    // The menu of a picture. The editor hands over what the page wrote beside
+    // the picture: its name, which the page that has the picture knows.
+    ...(
+      [
+        ['icode.copyPicture', 'copy'],
+        ['icode.savePicturePng', 'png'],
+        ['icode.savePictureSvg', 'svg'],
+      ] as const
+    ).map(([command, act]) =>
+      vscode.commands.registerCommand(command, (from?: { icodePicture?: unknown }) => {
+        const picture = from?.icodePicture;
+        if (typeof picture === 'string') {
+          const asked = { type: 'pictureAsked', picture, act } as const;
+          panel.tellPicture(asked);
+          pictureTabs.tell(asked);
+        }
+      }),
+    ),
   );
 
   if (context.extensionMode !== vscode.ExtensionMode.Test) {

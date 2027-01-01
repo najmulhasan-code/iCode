@@ -1,6 +1,9 @@
 import type { DrawingKind } from '@icode/protocol';
 import {
+  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
+  use,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -9,10 +12,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { pictureName } from '../../../src/pictureName';
 import { baseStyles, framePage } from './frame';
 import { currentLook, watchLook } from './look';
 import type { Drawn, Look, Result } from './messages';
-import { drawPicture, resultBefore } from './workroom';
+import { type Offer, PictureTools } from './tools';
+import { PictureWays } from './ways';
+import { drawPicture, fileOf, resultBefore } from './workroom';
 
 /** The narrowest width that a picture is laid out for, in pixels. */
 const NARROWEST = 160;
@@ -26,10 +32,16 @@ export function scaleOf({ width, leastScale }: Drawn, room: number): number {
   return Math.max(Math.min(1, room / width), Math.min(leastScale, 1.5));
 }
 
-/** A finished picture, in a frame where no script runs. One that is too wide moves sideways. */
-function Shown({ drawn, look, room }: { drawn: Drawn; look: Look; room: number }): ReactNode {
-  const scale = scaleOf(drawn, room);
-  const width = Math.floor(drawn.width * scale);
+/** The frame of a finished picture, in which no script runs. */
+export function StillFrame({
+  drawn,
+  look,
+  scale,
+}: {
+  drawn: Drawn;
+  look: Look;
+  scale: number;
+}): ReactNode {
   const page = useMemo(
     () =>
       framePage({
@@ -41,14 +53,60 @@ ${drawn.css}`,
     [drawn, look],
   );
   return (
-    <div className="picture-view" tabIndex={width > room ? 0 : undefined}>
-      <iframe
-        title="Picture"
-        sandbox=""
-        tabIndex={-1}
-        srcDoc={page}
-        style={{ width, height: Math.ceil(drawn.height * scale) }}
-      />
+    <iframe
+      title="Picture"
+      sandbox=""
+      tabIndex={-1}
+      srcDoc={page}
+      style={{ width: Math.floor(drawn.width * scale), height: Math.ceil(drawn.height * scale) }}
+    />
+  );
+}
+
+/** What can be done with a flat picture that is drawn. */
+export function offerOf(kind: DrawingKind, text: string, drawn: Drawn, look: Look): Offer {
+  return {
+    name: pictureName(kind, text),
+    png: () => fileOf({ format: 'png', drawn, look }),
+    svg: () => fileOf({ format: 'svg', drawn, look }),
+  };
+}
+
+/** How far the pointer may move in a click, in pixels. A longer way marks text or moves the picture. */
+const CLICK = 4;
+
+/** A finished picture. One that is too wide moves sideways, and a click opens it large. */
+function Shown({
+  drawn,
+  look,
+  room,
+  open,
+}: {
+  drawn: Drawn;
+  look: Look;
+  room: number;
+  open: (() => void) | undefined;
+}): ReactNode {
+  const scale = scaleOf(drawn, room);
+  const pressed = useRef<{ x: number; y: number }>(undefined);
+  const click = ({ clientX, clientY }: MouseEvent): void => {
+    const from = pressed.current;
+    const still = from !== undefined && Math.hypot(clientX - from.x, clientY - from.y) <= CLICK;
+    // The end of marking a text is no wish to see the picture larger.
+    if (still && window.getSelection()?.isCollapsed !== false) {
+      open?.();
+    }
+  };
+  return (
+    <div
+      className={`picture-view ${open === undefined ? '' : 'opens'}`}
+      tabIndex={Math.floor(drawn.width * scale) > room ? 0 : undefined}
+      onPointerDown={({ clientX, clientY }: PointerEvent) => {
+        pressed.current = { x: clientX, y: clientY };
+      }}
+      onClick={click}
+    >
+      <StillFrame drawn={drawn} look={look} scale={scale} />
     </div>
   );
 }
@@ -118,6 +176,7 @@ export function Picture({
   readonly otherwise: ReactNode;
 }): ReactNode {
   const place = useRef<HTMLDivElement>(null);
+  const ways = use(PictureWays);
   const look = useSyncExternalStore(watchLook, currentLook);
   const { room, settled } = useRoom(place);
   const [last, setLast] = useState<Finished>();
@@ -148,13 +207,26 @@ export function Picture({
   // While it is drawn for another width or theme, the picture that is there stays.
   const shown =
     known === undefined ? (last?.text === text ? last : undefined) : { result: known, look };
+  const open =
+    ways?.open === undefined
+      ? undefined
+      : (): void => {
+          ways.open?.({ kind, text, width: settled });
+        };
   const toCome = shown === undefined || (live && 'notDrawn' in shown.result);
   return (
     <div className="picture" ref={place}>
       {toCome ? (
         <div className="picture-to-come">Drawing</div>
       ) : 'drawn' in shown.result ? (
-        <Shown drawn={shown.result.drawn} look={shown.look} room={room} />
+        <PictureTools
+          offer={{
+            ...offerOf(kind, text, shown.result.drawn, shown.look),
+            ...(open === undefined ? {} : { open }),
+          }}
+        >
+          <Shown drawn={shown.result.drawn} look={shown.look} room={room} open={open} />
+        </PictureTools>
       ) : (
         otherwise
       )}

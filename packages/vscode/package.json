@@ -103,9 +103,52 @@
         "title": "New Chat in Tab",
         "category": "iCode",
         "icon": "$(empty-window)"
+      },
+      {
+        "command": "icode.copyPicture",
+        "title": "Copy picture"
+      },
+      {
+        "command": "icode.savePicturePng",
+        "title": "Save picture as PNG"
+      },
+      {
+        "command": "icode.savePictureSvg",
+        "title": "Save picture as SVG"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "icode.copyPicture",
+          "when": "false"
+        },
+        {
+          "command": "icode.savePicturePng",
+          "when": "false"
+        },
+        {
+          "command": "icode.savePictureSvg",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "icode.copyPicture",
+          "when": "icodePicture",
+          "group": "picture@1"
+        },
+        {
+          "command": "icode.savePicturePng",
+          "when": "icodePicture",
+          "group": "picture@2"
+        },
+        {
+          "command": "icode.savePictureSvg",
+          "when": "icodePicture && icodePictureSvg",
+          "group": "picture@3"
+        }
+      ],
       "editor/title": [
         {
           "command": "icode.open",

@@ -42,6 +42,7 @@ import { BACKGROUND_HINT } from './boxes';
 import { Icon, IconButton } from './controls';
 import { Thread } from './conversation';
 import { linePieces } from './diffLines';
+import { PictureWays } from './drawing/ways';
 import { ContextMeter } from './meter';
 import { STAYS } from './replyRows';
 import { statusOf } from './status';
@@ -95,10 +96,14 @@ function Wordmark({ className }: { className: string }): ReactNode {
 
 export function App({ store }: { store: ChatStore }): ReactNode {
   const state = useSyncExternalStore(store.subscribe, store.getState);
-  return state.history === null ? (
-    <Chat store={store} state={state} />
-  ) : (
-    <History store={store} state={state} />
+  return (
+    <PictureWays value={store.pictures}>
+      {state.history === null ? (
+        <Chat store={store} state={state} />
+      ) : (
+        <History store={store} state={state} />
+      )}
+    </PictureWays>
   );
 }
 

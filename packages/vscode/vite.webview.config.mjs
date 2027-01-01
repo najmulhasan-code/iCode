@@ -22,9 +22,10 @@ export default defineConfig({
     // The licences of the packages whose code is in these files.
     license: { fileName: 'licenses.md' },
     rolldownOptions: {
-      input: here('./webview/src/main.tsx'),
+      // The chat, and the page of a picture that is opened large.
+      input: { main: here('./webview/src/main.tsx'), large: here('./webview/src/large.tsx') },
       output: {
-        entryFileNames: 'main.js',
+        entryFileNames: '[name].js',
         chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: '[name][extname]',
       },
