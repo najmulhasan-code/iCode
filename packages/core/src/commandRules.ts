@@ -381,13 +381,13 @@ const LISTING = new Set(['get-childitem', 'gci', 'ls', 'dir']);
 const TAKES_PATHS = new Set([...LISTING, 'get-content', 'gc', 'cat', 'type']);
 
 /**
- * Whether a part of a PowerShell command that names no path is handed the
- * paths it reads by the parts before it, so that they cannot be told from
- * how the command is written. A search takes text as well: it opens files
+ * Whether a part of a PowerShell command may be handed the paths it reads
+ * by the parts before it, so that they cannot be told from how the command
+ * is written. A search takes text as well: it opens files
  * only when a listing stands before it.
  */
-function handedPaths({ parts, piped }: CommandLine, at: number): boolean {
-  if (!piped.has(at)) {
+function handedPaths({ parts, piped }: CommandLine, at: number, shell: CommandShell): boolean {
+  if (shell !== 'powershell' || !piped.has(at)) {
     return false;
   }
   const name = first(parts[at] ?? []);
@@ -419,7 +419,7 @@ export function pathsLookedAt(
   let folders: readonly string[] = [''];
   return line.parts.map((part, at) => {
     const paths = lookedAt(part, shell, programs);
-    if (shell === 'powershell' && paths?.length === 0 && handedPaths(line, at)) {
+    if (paths?.length === 0 && handedPaths(line, at, shell)) {
       return undefined;
     }
     // Past a few moves the folders to judge from grow too many: the parts after them are asked about.
@@ -1053,9 +1053,10 @@ export function decideCommand(
   if (!looking && parts.some((part) => MOVING.has(first(part)))) {
     return { decision: 'ask', ordinary };
   }
-  // A part on the danger list is asked about even when the person's list holds it.
+  // A part on the danger list is asked about even when the person's list holds it. So is one that
+  // is handed the files it reads: allowed for good, it would read whatever a later command hands it.
   if (
-    parts.some((part) => dangerous(part)) ||
+    parts.some((part, at) => dangerous(part) || (!read[at] && handedPaths(line, at, shell))) ||
     toAllow.some((part) => CHANGING.has(first(part)) || (part[0] ?? '').includes('='))
   ) {
     return { decision: 'ask', ordinary };

@@ -221,11 +221,15 @@ describe('a command that only looks', () => {
     'gc list.txt | ls',
     'gci src | sls todo',
     'gci src | echo | sls -Pattern todo',
-  ])('asks about what is handed the files it reads in PowerShell: %s', (command) => {
-    expect(decideCommand(command, 'powershell', [])).toMatchObject({
-      decision: 'ask',
-      ordinary: false,
-    });
+    'gci src | gc -Encoding utf8',
+  ])('asks every time about what is handed the files it reads in PowerShell: %s', (command) => {
+    const allowed = commandLine(command, 'powershell')?.parts ?? [];
+    for (const list of [[], allowed]) {
+      expect(decideCommand(command, 'powershell', list)).toEqual({
+        decision: 'ask',
+        ordinary: false,
+      });
+    }
   });
 
   it.each([
