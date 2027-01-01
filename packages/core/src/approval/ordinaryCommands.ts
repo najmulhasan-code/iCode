@@ -124,7 +124,7 @@ const ASKED_ANYWHERE = new Set([
   ...['invoke-item', 'send-mailmessage', 'enter-pssession', 'set-executionpolicy'],
 ]);
 
-/** Names of the danger list that are too often a plain word, such as a script named `format`. */
+/** Names of programs that are asked about, but are too often a plain word, such as a script named `format`. */
 const PLAIN_WORDS = new Set(['format', 'port', 'reg', 'snap']);
 
 /** Programs that read files: one that does not count as only looking reads what was not judged. */

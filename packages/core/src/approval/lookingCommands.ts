@@ -9,12 +9,12 @@ import {
 // The commands that only look, and the paths each of them reads.
 
 /**
- * A path that stays inside the folder the command runs in, and is no
- * option, nor an old form of one with a plus. A comma or an equals sign is refused as well: the Windows shell
- * reads them as a gap between two arguments of its own commands. A colon
- * names a drive, or a store of PowerShell that is no folder. A star, a
- * question mark or a bracket can stand for other names: the Windows shell
- * and PowerShell fill them in, also inside quotes.
+ * A path that stays inside the folder the command runs in, and is no option,
+ * nor an old form of one with a plus. A comma or an equals sign is refused as
+ * well: the Windows shell reads them as a gap between two arguments of its
+ * own commands. A colon names a drive, or a store of PowerShell that is no
+ * folder. A star, a question mark or a bracket can stand for other names: the
+ * Windows shell and PowerShell fill them in, also inside quotes.
  */
 function inside(word: string): boolean {
   return (

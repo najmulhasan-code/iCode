@@ -112,10 +112,6 @@ export type ContextState =
   | { readonly kind: 'known'; readonly usedTokens: number; readonly limitTokens?: number }
   | { readonly kind: 'unavailable' };
 
-/**
- * A message from the extension to the page. Every reply message names the
- * request it belongs to.
- */
 /** The line that names the project rules (AGENTS.md) the model follows in a chat. */
 export interface RulesLine {
   /** The names of the folders whose rules file the model follows, in order. The page opens one by its place here. */
@@ -135,6 +131,10 @@ export interface PictureAsked {
   readonly act: PictureAct;
 }
 
+/**
+ * A message from the extension to the page. Every reply message names the
+ * request it belongs to.
+ */
 export type PanelMessage =
   | { readonly type: 'text'; readonly id: number; readonly text: string }
   /**
