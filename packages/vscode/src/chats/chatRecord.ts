@@ -153,6 +153,11 @@ export interface ChatRecord {
   rules?: RulesInUse | undefined;
 }
 
+/** The first message of a chat, which names it. None while nothing in it was answered. */
+export function firstMessage(record: ChatRecord): string | undefined {
+  return record.entries.find((entry) => entry.kind === 'user')?.text;
+}
+
 /** Text taken back from a request goes before what the composer already holds. */
 export function joinDraft(text: string, draft: string): string {
   return draft === '' ? text : `${text}\n${draft}`;

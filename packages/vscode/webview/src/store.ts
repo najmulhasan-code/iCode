@@ -332,6 +332,37 @@ export function askedAbout(parts: readonly ReplyPart[]): number | undefined {
   return asked?.kind === 'tool' ? asked.call : undefined;
 }
 
+/** What has to be given before a message can be sent: a first key, one of the keys there are, or a model. */
+export type Missing = 'key' | 'keys' | 'model';
+
+/** The words of the button that opens what is missing before a message can be sent. */
+export const MISSING_WORDS: Record<Missing, string> = {
+  key: 'Add API key',
+  keys: 'Choose a key',
+  model: 'Choose a model',
+};
+
+export function missingOf({ access, keys }: ChatState): Missing | undefined {
+  if (access === null) {
+    return undefined;
+  }
+  if (access.hasKey) {
+    return access.modelNeeded === true ? 'model' : undefined;
+  }
+  // The model that is picked decides which of the saved keys is used.
+  if (keys?.items.some((item) => item.waiting === undefined && item.hidden !== true) === true) {
+    return 'model';
+  }
+  const offers =
+    keys !== null &&
+    keys.items.length +
+      keys.old.length +
+      (keys.found ?? []).filter((one) => one.problem === undefined).length +
+      (keys.local ?? []).filter((one) => one.needsKey !== true).length >
+      0;
+  return offers ? 'keys' : 'key';
+}
+
 /** The message a reply answers, as an entry of the chat. */
 function messageOf({ text, at }: Pending): ChatEntry {
   return { kind: 'user', text, ...(at === undefined ? {} : { at }) };
@@ -639,11 +670,10 @@ export class ChatStore {
     const { pending, chatKey, draft } = this.#state;
     const call = pending === null ? undefined : askedAbout(pending.parts);
     if (pending === null || call === undefined) {
-      // Without a model the message could only fail. It stays in the box
-      // while the person chooses one.
-      if (this.#state.access?.modelNeeded === true && pending === null && draft.trim() !== '') {
-        this.closeKeys();
-        this.openModels();
+      // Without a key or a model the message could only fail. It stays in the
+      // box while the person gives what is missing.
+      if (pending === null && draft.trim() !== '' && missingOf(this.#state) !== undefined) {
+        this.openMissing();
         return false;
       }
       return pending === null ? this.#submit(draft, undefined, true) : this.#add(draft);
@@ -729,6 +759,19 @@ export class ChatStore {
     this.closeModels();
     this.closeHistory();
     this.#set({ keysOpen: true, keyForm: true });
+  }
+
+  /** Opens the place where what is missing before a message can be sent is given. */
+  openMissing(): void {
+    const missing = missingOf(this.#state);
+    if (missing === 'key') {
+      this.addKey();
+    } else if (missing === 'keys') {
+      this.openKeys();
+    } else if (missing === 'model') {
+      this.closeKeys();
+      this.openModels();
+    }
   }
 
   /** The person left the form for a new key, back to the list of keys. */
@@ -1205,15 +1248,24 @@ export class ChatStore {
     // A failure says where the context stands only when it changed that.
     const context = data.context ?? this.#state.context;
     if (data.withdraw === true) {
-      // The message was not sent. It goes back into the composer, and the reason is shown.
+      // Nothing came of the message. It goes back into the composer, and the reason is shown.
       this.#returned.push(pending.id);
-      const entries: ChatEntry[] = [...this.#state.entries, { kind: 'error', text: data.message }];
+      const tried = data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs };
+      const entries: ChatEntry[] = [
+        ...this.#state.entries,
+        { kind: 'error', text: data.message, ...tried },
+      ];
       this.#set({
         pending: null,
         context,
         draft: joinDraft(pending.text, this.#state.draft),
         entries,
-        focusComposer: this.#state.focusComposer + 1,
+        ...(data.notSaved === undefined ? {} : { notSaved: data.notSaved }),
+        ...(data.rules === undefined ? {} : { rules: data.rules }),
+        // While it was tried the person can have gone somewhere else in the page.
+        ...(data.elapsedMs === undefined
+          ? { focusComposer: this.#state.focusComposer + 1 }
+          : { replyEnded: this.#state.replyEnded + 1 }),
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
       this.#reportDraft();

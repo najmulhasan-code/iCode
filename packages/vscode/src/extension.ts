@@ -549,8 +549,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     chosen: (now) => {
       // Another key may be listed where the one before was refused.
       tried.clear();
-      if (now.connection.provider === 'openai-compatible' && now.info.model === undefined) {
-        // Such a server has no model that is used when none is chosen.
+      if (now.info.model === undefined) {
+        // No message can be sent before one is chosen.
         void late.choice?.open();
       }
     },

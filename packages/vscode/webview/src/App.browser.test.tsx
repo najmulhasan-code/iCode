@@ -10,6 +10,10 @@ import { ChatStore, type PageMessage } from './store';
 import './styles.css';
 import { CLOCK_AFTER_MS } from './chat/timing';
 
+/** The choice of whose a key is, in the form for a new key. */
+const provider = (form: ReturnType<typeof page.getByRole>) =>
+  form.getByRole('combobox', { name: 'Provider of the key' });
+
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {
   return posted.slice(since).filter((one) => (one as { type?: unknown }).type !== 'keysOpened');
@@ -3036,10 +3040,10 @@ describe('the saved keys, listed above the message box', () => {
     const form = page.getByRole('group', { name: 'Add a key' });
     await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
     await expect.element(form.getByText('Choose the provider of this key.')).toBeVisible();
-    expect(form.getByRole('radio', { name: 'xAI (Grok)' }).elements()).toHaveLength(1);
+    expect(form.getByRole('option', { name: 'xAI (Grok)' }).elements()).toHaveLength(1);
     // The line that will say where the key goes is in the page before it says it.
     expect(form.getByRole('status').elements()).toHaveLength(2);
-    await form.getByRole('radio', { name: 'OpenRouter' }).click();
+    await provider(form).selectOptions('OpenRouter');
 
     await expect.element(form.getByText('Sent only to openrouter.ai.')).toBeVisible();
     expect(form.getByLabelText('Address of the server').elements()).toEqual([]);
@@ -3050,6 +3054,30 @@ describe('the saved keys, listed above the message box', () => {
     ]);
   });
 
+  it.each([614, 420, 340])(
+    'has all of the form for a key of a server in view in a panel %i pixels high',
+    async (high) => {
+      await page.viewport(290, high);
+      onTestFinished(() => page.viewport(414, 896));
+      const { store } = await withKeys();
+      store.addKey();
+      const form = page.getByRole('group', { name: 'Add a key' });
+      await form.getByPlaceholder('Paste your API key').fill('a1b2c3d4e5f6');
+      await provider(form).selectOptions('Other OpenAI-compatible server');
+      const address = form.getByLabelText('Address of the server');
+      await address.fill('http://my-server');
+      const wrong = form.getByText(/unless the server is on this computer/);
+      const save = form.getByRole('button', { name: 'Save' });
+      for (const part of [address, wrong, save]) {
+        await expect.element(part).toBeVisible();
+        const { left, right, top, bottom } = part.element().getBoundingClientRect();
+        const middle = (left + right) / 2;
+        expect(document.elementFromPoint(middle, top + 2)).toBe(part.element());
+        expect(document.elementFromPoint(middle, bottom - 2)).toBe(part.element());
+      }
+    },
+  );
+
   it('recognises the key of a provider by its beginning, and asks nothing more', async () => {
     const { posted } = await withKeys();
     const before = posted.length;
@@ -3059,11 +3087,11 @@ describe('the saved keys, listed above the message box', () => {
     const form = page.getByRole('group', { name: 'Add a key' });
     // A provider chosen for an earlier text does not hold for a key that is recognised.
     await form.getByPlaceholder('Paste your API key').fill('or-plain-test');
-    await form.getByRole('radio', { name: 'Together AI' }).click();
+    await provider(form).selectOptions('Together AI');
     await form.getByPlaceholder('Paste your API key').fill('gsk_test');
 
     await expect.element(form.getByText('Groq key. Sent only to api.groq.com.')).toBeVisible();
-    expect(form.getByRole('radio').elements()).toEqual([]);
+    expect(provider(form).elements()).toEqual([]);
     await form.getByRole('button', { name: 'Save' }).click();
 
     expect(sent(posted, before)).toEqual([{ type: 'saveKey', key: 'gsk_test' }]);
@@ -3078,7 +3106,7 @@ describe('the saved keys, listed above the message box', () => {
     await page.getByRole('button', { name: 'Add a key' }).click();
     const form = page.getByRole('group', { name: 'Add a key' });
     await form.getByPlaceholder('Paste your API key').fill('sk-plain-test');
-    await form.getByRole('radio', { name: 'Other OpenAI-compatible server' }).click();
+    await provider(form).selectOptions('Other OpenAI-compatible server');
     await form.getByLabelText('Address of the server').fill('https://models.example/v1');
     // The first key of a place needs no name.
     expect(form.getByLabelText('Name of the key').elements()).toEqual([]);
@@ -3162,7 +3190,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(form.getByText('Choose the provider of this key.')).toBeVisible();
     await expect.element(save).toBeDisabled();
 
-    await form.getByRole('radio', { name: 'Other OpenAI-compatible server' }).click();
+    await provider(form).selectOptions('Other OpenAI-compatible server');
     await expect.element(save).toBeDisabled();
     const address = form.getByLabelText('Address of the server');
     await address.fill('http://models.example/v1');
@@ -3274,8 +3302,9 @@ describe('the saved keys, listed above the message box', () => {
     await userEvent.keyboard('{Escape}');
 
     store.receive({ type: 'keys', keys: { ...KEYS, items: [KEYS.items[1]] } });
-    await page.getByRole('button', { name: 'Choose a key' }).click();
-    await expect.element(list()).toBeVisible();
+    // The model decides which of the saved keys is used.
+    await page.getByRole('button', { name: 'Choose a model' }).click();
+    expect(posted.at(-1)).toEqual({ type: 'models' });
   });
 
   it('offers the keys found on this computer from the empty chat, with where each goes, and uses one on a click', async () => {
@@ -3385,6 +3414,103 @@ describe('the saved keys, listed above the message box', () => {
     await expect
       .element(page.getByRole('checkbox', { name: /Groq.*api\.groq\.com, from GROQ_API_KEY/ }))
       .toBeVisible();
+  });
+});
+
+describe('a message sent while no key is in use', () => {
+  const NO_KEY = { provider: '', hasKey: false } as const;
+  const form = () => page.getByRole('group', { name: 'Add a key' });
+
+  it('stays in the box while the form for a key opens, and goes with the next Enter after', async () => {
+    const { store, posted, sends, box } = await open();
+    store.receive({ type: 'access', access: NO_KEY });
+    store.receive({ type: 'keys', keys: { items: [], old: [] } });
+    await box.fill('What does this project do?');
+    await userEvent.keyboard('{Enter>3/}');
+
+    // What is missing is said where the cursor is now.
+    await expect.element(form().getByLabelText('Add a key to send your message')).toHaveFocus();
+    expect(sends()).toEqual([]);
+    await expect.element(box).toHaveValue('What does this project do?');
+    await expect.element(page.getByRole('button', { name: 'Add API key' })).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+    await expect.element(box).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    await form().getByPlaceholder('Paste your API key').fill('gsk_test');
+    await userEvent.keyboard('{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'saveKey', key: 'gsk_test' });
+    await expect.element(box).toHaveFocus();
+    store.receive({
+      type: 'access',
+      access: { provider: 'Groq', hasKey: true, model: 'Model B', id: 'model-b' },
+    });
+    expect(sends()).toEqual([]);
+    await userEvent.keyboard('{Enter}');
+    expect(sends()).toMatchObject([{ text: 'What does this project do?' }]);
+  });
+
+  it('is asked for in a chat with messages too, where the model was named', async () => {
+    const { store, sends, box, exchange } = await open();
+    await exchange('hello');
+    store.receive({ type: 'access', access: NO_KEY });
+    store.receive({ type: 'keys', keys: { items: [], old: [] } });
+    const add = page.getByRole('button', { name: 'Add API key' });
+    await expect.element(add).toBeVisible();
+
+    await box.fill('again');
+    await userEvent.keyboard('{Enter}');
+    await expect.element(form()).toBeVisible();
+    expect(sends()).toHaveLength(1);
+    await userEvent.keyboard('{Escape}');
+    await expect.element(box).toHaveFocus();
+
+    // The button opens the form and closes it again, and gets the cursor back.
+    await add.click();
+    await expect.element(form()).toBeVisible();
+    await add.click();
+    await expect.element(form()).not.toBeInTheDocument();
+    await add.click();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(add).toHaveFocus();
+    await expect.element(box).toHaveValue('again');
+  });
+
+  it('leads to the models of the keys that are still saved, and to a key that is found', async () => {
+    const { store, sends, box } = await open();
+    store.receive({ type: 'access', access: NO_KEY });
+    const saved = { id: 'id-b', label: 'Work', place: 'api.openai.com' };
+    store.receive({ type: 'keys', keys: { items: [saved], old: [] } });
+    await box.fill('hello');
+    await userEvent.keyboard('{Enter}');
+    store.receive({
+      type: 'models',
+      models: {
+        state: 'ready',
+        items: [{ id: 'model-b', name: 'Model B', key: 'id-b' }],
+        groups: [{ id: 'id-b', label: 'Work' }],
+      },
+    });
+    await page.getByRole('option', { name: /Model B/ }).click();
+    await expect.element(box).toHaveFocus();
+    expect(sends()).toEqual([]);
+
+    store.receive({
+      type: 'keys',
+      keys: {
+        items: [],
+        old: [],
+        found: [{ variable: 'GROQ_API_KEY', label: 'Groq', place: 'api.groq.com' }],
+      },
+    });
+    await userEvent.keyboard('{Enter}');
+    const choose = page.getByRole('group', { name: 'Choose a key to send your message' });
+    await expect.element(choose).toHaveFocus();
+    await userEvent.keyboard('{Tab}');
+    await expect
+      .element(choose.getByRole('button', { name: 'Use Groq from GROQ_API_KEY' }))
+      .toHaveFocus();
+    await expect.element(box).toHaveValue('hello');
   });
 });
 
