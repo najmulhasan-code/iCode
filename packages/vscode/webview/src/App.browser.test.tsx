@@ -1494,15 +1494,26 @@ describe('the context meter', () => {
     const model = page.getByRole('button', { name: /^Model: / });
     await expect.element(model).toBeVisible();
     const place = (): string => JSON.stringify(model.element().getBoundingClientRect());
-    const before = place();
+    let before = place();
     await exchange('first', { context: { ...known, usedTokens: 100_000 } });
     await expect.element(meter()).toBeVisible();
     expect(place()).toBe(before);
-    // Nor when it becomes wider, with a number.
+
+    // Nor when it is nearly full, with a number where there is room for one.
     await exchange('second', { context: known });
-    await expect.element(page.getByText('86%', { exact: true })).toBeVisible();
+    const number = page.getByText('86%', { exact: true });
+    await expect.element(meter()).toHaveAttribute('aria-valuenow', '86');
+    await expect.element(number).not.toBeVisible();
+    expect(place()).toBe(before);
+    await page.viewport(400, 600);
+    await expect.element(number).toBeVisible();
+    before = place();
+    await exchange('third', { context: { ...known, usedTokens: 100_000 } });
+    await expect.element(number).not.toBeInTheDocument();
     expect(place()).toBe(before);
 
+    await page.viewport(280, 600);
+    await exchange('fourth', { context: known });
     await userEvent.hover(meter());
     await expect.element(numbers()).toBeVisible();
     const details = numbers().element().closest('.context-details')?.getBoundingClientRect();
@@ -1644,7 +1655,13 @@ describe('deleting a saved chat from the list', () => {
     const trash = page.getByRole('button', { name: 'Delete chat' });
 
     await expect.element(trash).toBeVisible();
+    // The question takes the room the row had, so that the rows below it stay.
+    const height = () =>
+      page.getByRole('listbox').getByRole('option').nth(1).element().clientHeight;
+    const before = height();
     await trash.click();
+    await expect.element(page.getByText('Delete this chat?')).toBeVisible();
+    expect(height()).toBe(before);
     await page.getByRole('button', { name: 'Cancel' }).click();
     expect(posted.filter((message) => message.type === 'deleteChat')).toEqual([]);
     await trash.click();
@@ -2045,6 +2062,22 @@ describe('the model, chosen above the message box', () => {
     await expect.element(row(/model-one/)).toBeVisible();
     store.receive({ type: 'models', models: note });
     await expect.poll(height).toBeLessThan(full);
+  });
+
+  it('closes up in steps around a short list that took a while to come', async () => {
+    const { store } = await open();
+    store.receive({ type: 'models', models: { state: 'loading' } });
+    await expect.poll(() => document.querySelector('.sheet.seen')).not.toBeNull();
+    const height = () => document.querySelector('.sheet')?.getBoundingClientRect().height ?? NaN;
+    const heights = [height()];
+    store.receive({ type: 'models', models: { state: 'ready', items: [{ id: 'model-one' }] } });
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      heights.push(height());
+    }
+    expect(heights.every((at, frame) => at <= (heights[frame - 1] ?? at) + 0.5)).toBe(true);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect(heights.at(-1)).toBeLessThan((heights[0] ?? 0) / 2);
   });
 
   it('keeps its order when the first model is picked, and an older one that was in use stays', async () => {
@@ -3050,6 +3083,20 @@ describe('an empty chat', () => {
     const box = (logo.element() as SVGSVGElement).getBoundingClientRect();
     expect(box.height).toBeGreaterThanOrEqual(20);
     expect(box.width / box.height).toBeCloseTo(659.7 / 161.1, 1);
+  });
+
+  it('keeps its logo in place while a message grows, and when a key is there', async () => {
+    const { store, box } = await open();
+    const access = { provider: '', hasKey: false };
+    store.receive({ type: 'access', access });
+    await expect.element(page.getByText('Add an API key to start.')).toBeVisible();
+    const top = () =>
+      page.getByRole('img', { name: 'iCode' }).element().getBoundingClientRect().top;
+    const before = top();
+    store.receive({ type: 'access', access: { ...access, hasKey: true } });
+    await expect.element(page.getByText('Add an API key to start.')).not.toBeInTheDocument();
+    await box.fill('one\ntwo\nthree\nfour');
+    expect(top()).toBe(before);
   });
 
   // VS Code marks a high contrast light theme with vscode-high-contrast as well.

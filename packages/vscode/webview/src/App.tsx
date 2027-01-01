@@ -308,7 +308,8 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       (state.keys.local ?? []).filter((one) => one.needsKey !== true).length >
       0;
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
+    // At a height of its own, so that it stays where it is while the message below it grows.
+    <div className="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-hidden pt-[38vh] text-[var(--vscode-descriptionForeground)]">
       <Wordmark className="h-8 w-auto" />
       {needsKey ? (
         <>
@@ -344,6 +345,9 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
 
+/** How long a sheet that still asks for what it shows stays out of sight. The styles wait as long. */
+const SHEET_WAITS_MS = 200;
+
 /**
  * A small sheet that opens just above the message box. It closes when the
  * person presses Escape, presses anywhere else in the page, or moves the
@@ -366,6 +370,16 @@ function Sheet({
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
+  // One that was in sight with its full height closes up in steps around what came.
+  const [seen, setSeen] = useState(!waits);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSeen(true);
+    }, SHEET_WAITS_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, []);
   // The latest one is called, and the listeners are set once.
   const close = useRef(onClose);
   useEffect(() => {
@@ -407,7 +421,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
+      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} ${seen ? 'seen' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -1964,7 +1978,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               id={`history-item-${String(item.key)}`}
               role="option"
               aria-selected={index === history.highlighted}
-              className="history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
+              className="chat-row history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
               onClick={() => {
                 if (confirming !== item.key) {
                   store.pick(item.key);

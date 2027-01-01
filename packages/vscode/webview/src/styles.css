@@ -250,6 +250,17 @@ body {
 
 /* ------------------------------------------------------------ controls */
 
+/* The square that stops something is filled: as a thin outline it is hard to see. */
+.codicon-primitive-square::before {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 3px;
+  border-radius: 2px;
+  background: currentcolor;
+}
+
 .icon-button:hover {
   background: var(--vscode-toolbar-hoverBackground);
 }
@@ -290,6 +301,14 @@ body {
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 }
 
+/* As wide as the disc of the meter, also while there is none. */
+.meter-room {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  min-width: 20px;
+}
+
 /*
  * In a narrow panel the mode keeps only its icon, so the model's name keeps
  * room to be read. Its word stays for screen readers, and the tooltip still
@@ -309,24 +328,34 @@ body {
     white-space: nowrap;
   }
 
-  .composer-choice:has(.choice-word) {
-    padding: 1px 5px;
-  }
-
-  /* A little smaller, so that more of the name of the model is there. */
+  /* Smaller and closer together, so that more of the name of the model is there. */
   .composer-choice {
+    column-gap: 6px;
+    padding: 1px 5px;
     font-size: 0.86em;
   }
-}
 
-/* In the narrowest side bar the meter keeps only its disc and the controls draw closer. */
-@container (max-width: 190px) {
   .composer-row > * + * {
     margin-left: -3px;
   }
 
-  .composer-choice,
-  .composer-choice:has(.choice-word) {
+  .meter-room {
+    min-width: 14px;
+  }
+
+  .context-meter {
+    padding: 0;
+  }
+
+  /* Its disc and its details say as much, and the name would give way to it. */
+  .context-meter .meter-short {
+    display: none;
+  }
+}
+
+/* In the narrowest side bar little is left of the name. */
+@container (max-width: 190px) {
+  .composer-choice {
     padding: 1px 3px;
   }
 
@@ -338,10 +367,6 @@ body {
   /* Smaller still, so that it fits in the wider fonts of other systems too. */
   .composer-choice .choice-level {
     font-size: 0.82em;
-  }
-
-  .context-meter .meter-short {
-    display: none;
   }
 }
 
@@ -421,14 +446,6 @@ body {
   .level {
     padding: 1px 3px;
   }
-}
-
-/* As wide as the disc of the meter, also while there is none. */
-.meter-room {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  min-width: 20px;
 }
 
 /* The context meter. Its numbers use the normal text colour; only the disc is coloured. */
@@ -583,6 +600,11 @@ body {
 :where(.vscode-light, .vscode-dark) .stop-button:hover:not(:disabled) {
   color: var(--brand-on-ink);
   background: var(--brand-ink);
+}
+
+/* As high as its two lines, also while it asks whether to delete the chat: the rows below stay. */
+.chat-row {
+  min-height: calc(1.55em * 1.92 + 14px);
 }
 
 .history-item:hover {
@@ -1626,6 +1648,14 @@ button.changed-row:hover {
     animation: none !important;
     transition: none !important;
   }
+
+  .sheet {
+    transition: none !important;
+  }
+}
+
+.vscode-reduce-motion .sheet {
+  transition: none !important;
 }
 
 .vscode-reduce-motion .conversation * {
@@ -1695,6 +1725,12 @@ button.changed-row:hover {
  */
 .sheet.roomy {
   height: var(--sheet-most);
+}
+
+/* A list shorter than the room that was kept for it. */
+.sheet.seen {
+  interpolate-size: allow-keywords;
+  transition: height 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .sheet.waits {
