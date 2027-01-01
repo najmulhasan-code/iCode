@@ -2303,6 +2303,17 @@ describe('a turn in which a drawing was corrected', () => {
     ).toEqual([`One\n${block('a')}\n${block('b 3')}\nEnd`, 'Simpler.']);
   });
 
+  it('shows a correction as deep in a list as the drawing stood, and closed', () => {
+    expect(
+      shown([
+        said('1. One\n   ```mermaid\n   a\n   ```\n2. Two', 0),
+        asks(1),
+        said('```mermaid\nb\n c', 2, [{ from: 0, to: 0 }]),
+        ended(3),
+      ]),
+    ).toEqual(['1. One\n   ```mermaid\n   b\n    c\n   ```\n2. Two']);
+  });
+
   it('shows a correction where it was written when what it names is not there', () => {
     expect(
       shown([said(block('a'), 0), asks(1), said(block('b'), 2, [{ from: 5, to: 0 }]), ended(3)]),

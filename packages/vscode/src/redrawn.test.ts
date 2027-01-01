@@ -29,6 +29,15 @@ describe('a corrected drawing', () => {
     });
   });
 
+  it('takes the place of one of two that are the same', () => {
+    const block = `\`\`\`mermaid\n${was.text}\n\`\`\``;
+
+    expect(textAfter(`${block}\n\n${block}`)).toEqual({
+      kind: 'text',
+      text: `\`\`\`mermaid\n${now.text}\n\`\`\`\n\n${block}`,
+    });
+  });
+
   it('cannot end its block by what is inside it', () => {
     const text = `\`\`\`mermaid\n${was.text}\n\`\`\``;
     const inside = '%% ```\nflowchart TB\n A';
