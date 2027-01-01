@@ -21,6 +21,7 @@ import {
   partText,
 } from './model.js';
 import { redact } from './modelErrors.js';
+import { KIND_BY_ERROR_CODE, toModelError } from './openaiErrors.js';
 import {
   MAX_ID_LENGTH,
   MAX_NAME_LENGTH,
@@ -28,8 +29,7 @@ import {
   type WrittenCall,
   toolCallIds,
   writtenRequest,
-} from './openai.js';
-import { KIND_BY_ERROR_CODE, toModelError } from './openaiErrors.js';
+} from './openaiToolCalls.js';
 import { InputWatch } from './toolInputProgress.js';
 import { MAX_TOOL_INPUT_BYTES, MAX_TOOL_REQUESTS, unpairedTools } from '../tools/tools.js';
 
