@@ -1,0 +1,180 @@
+/* The text of a reply: headings, lists, code, tables and links. */
+
+.icode-markdown {
+  overflow-wrap: anywhere;
+}
+
+.icode-markdown > * + * {
+  margin-top: 10px;
+}
+
+.icode-markdown :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: inherit;
+  background: var(--talk-box);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.92em;
+}
+
+/* A heading is bold text of the same size: a reply reads as talk, not as a page. */
+.icode-markdown [data-streamdown^='heading-'] {
+  margin: 0;
+  font-weight: 700;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.icode-markdown > * + [data-streamdown^='heading-'] {
+  margin-top: 10px;
+}
+
+.icode-markdown [data-streamdown='strong'] {
+  font-weight: 700;
+}
+
+/* The numbers of a list stand in a narrow column of their own. */
+@counter-style talk-number {
+  system: extends decimal;
+  suffix: '\2003';
+}
+
+@counter-style talk-point {
+  system: cyclic;
+  symbols: '\2022';
+  suffix: '\2003';
+}
+
+.icode-markdown :is(ol, ul) {
+  padding-left: 1.6em;
+  list-style: talk-number outside;
+}
+
+.icode-markdown ul {
+  list-style-type: talk-point;
+}
+
+.icode-markdown li {
+  padding: 3px 0;
+}
+
+.icode-markdown li::marker {
+  color: var(--talk-quiet);
+}
+
+/* A code block looks like the code of a file in a box. */
+.icode-markdown pre,
+.icode-markdown pre code {
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+}
+
+/* The colours of code are chosen for the ground of an editor. These lines hold them to the ground here. */
+.icode-markdown pre [style*='--sdm-c'] {
+  color: oklch(from var(--sdm-c) min(l, 0.42) c h);
+}
+
+.vscode-dark .icode-markdown pre [style*='--sdm-c'] {
+  color: oklch(from var(--shiki-dark, var(--sdm-c)) max(l, 0.74) c h);
+}
+
+.icode-markdown [data-streamdown='code-block'] {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  background: var(--talk-code);
+}
+
+.icode-markdown [data-streamdown='code-block-header'] {
+  display: none;
+}
+
+.icode-markdown [data-streamdown='code-block-body'] {
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* A table is one box, with thin lines between its rows. */
+.icode-markdown [data-streamdown='table-wrapper'] {
+  gap: 0;
+  margin: 0;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--talk-box);
+}
+
+.icode-markdown [data-streamdown='table-wrapper'] > div {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.icode-markdown :is([data-streamdown='table-header'], [data-streamdown='table-body']) {
+  background: transparent;
+}
+
+.icode-markdown [data-streamdown='table-row'] {
+  border-color: var(--talk-rule);
+}
+
+.icode-markdown [data-streamdown='table-header-cell'],
+.icode-markdown [data-streamdown='table-cell'] {
+  padding: 5px 10px;
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  /* Cells break between words only, never inside one; a table too wide for
+     the panel scrolls sideways instead. */
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.icode-markdown [data-streamdown='table-header-cell'] {
+  color: var(--talk-quiet);
+  font-weight: 400;
+}
+
+/* High contrast themes keep their own contrast: code is shown without colours. */
+.vscode-high-contrast .icode-markdown pre *,
+.vscode-high-contrast-light .icode-markdown pre * {
+  color: var(--vscode-editor-foreground) !important;
+}
+
+/* A link is a control that asks the extension to open it. */
+.icode-link {
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  text-underline-offset: 2px;
+}
+
+.words .icode-link {
+  color: var(--word-file);
+}
+
+.icode-link:hover {
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
+  text-decoration: underline;
+}
+
+.icode-link:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+/* The icon that copies a code block sits over its corner, and shows on hover. */
+.icode-code {
+  position: relative;
+}
+
+.icode-code > .copy-button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: var(--talk-code);
+}

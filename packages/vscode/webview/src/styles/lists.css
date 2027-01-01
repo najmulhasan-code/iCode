@@ -1,0 +1,19 @@
+/* The rows of a list to choose from, such as the saved chats. */
+
+/* As high as its two lines, also while it asks whether to delete the chat: the rows below stay. */
+.chat-row {
+  min-height: calc(1.55em * 1.92 + 14px);
+}
+
+.history-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.history-item[aria-selected='true'] {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  background: var(--vscode-list-activeSelectionBackground);
+}
+
+.history-item[aria-selected='true'] .history-description {
+  color: inherit;
+}

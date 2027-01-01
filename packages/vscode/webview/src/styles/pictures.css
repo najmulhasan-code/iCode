@@ -1,0 +1,261 @@
+/* Pictures in a reply, and a picture in a tab of its own. */
+
+.picture {
+  position: relative;
+}
+
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* A picture too wide to be read at the width of the panel moves sideways here. */
+.picture-view {
+  overflow: auto hidden;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-start) calc(100% - var(--fade-end)),
+    transparent
+  );
+}
+
+/*
+ * It fades out on each side where there is more of it. This follows its own
+ * place and not time, so it holds for a person who asked for less motion too.
+ * A picture that fits has nothing to follow, and no fade.
+ */
+.conversation .picture-view {
+  animation: more-beside linear both !important;
+  animation-timeline: scroll(self inline) !important;
+}
+
+@keyframes more-beside {
+  from {
+    --fade-start: 0px;
+    --fade-end: 32px;
+  }
+
+  10%,
+  90% {
+    --fade-start: 32px;
+    --fade-end: 32px;
+  }
+
+  to {
+    --fade-start: 32px;
+    --fade-end: 0px;
+  }
+}
+
+.picture-view:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.picture-view.opens {
+  cursor: zoom-in;
+}
+
+.picture-tools-around {
+  position: relative;
+}
+
+/*
+ * On a ground of its own, so that the icons are clear on every picture. It
+ * stands in the space above the picture as far as the words there allow, so
+ * that it covers little of the first shape in a narrow chat.
+ */
+.picture-tools {
+  position: absolute;
+  top: -11px;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  border: 1px solid var(--talk-rule);
+  border-radius: 6px;
+  background: var(--talk-ground);
+  opacity: 0;
+}
+
+/*
+ * With the keyboard the icons show while the focus is in the picture, and not
+ * after a click. A scene keeps the focus after it was turned, and does not show
+ * its icons for that.
+ */
+.picture-tools-around:has(:focus-visible):not(:has(> .scene-place:focus-within)) > .picture-tools,
+.picture-tools-around:hover > .picture-tools,
+.picture-tools-around:has(> [data-over]) > .picture-tools,
+.picture-tools:has(.said),
+.vscode-context-menu-visible .picture-tools-around:hover > .picture-tools {
+  opacity: 1;
+}
+
+.picture-tools .act-icon {
+  width: 24px;
+  height: 22px;
+}
+
+/* A reason is long: it starts at the edge of all the icons, so that a narrow chat does not cut it. */
+.picture-tools .act-icon.failed {
+  position: static;
+}
+
+.picture-tools .act-icon:hover {
+  background: var(--talk-code);
+}
+
+/* Without a pointer that can rest on a picture, the icons are always there. */
+@media (hover: none) {
+  .picture-tools {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------- a picture in a tab of its own */
+
+#root:has(> .picture-tools-around > .large-stage) {
+  height: 100vh;
+}
+
+#root > .picture-tools-around:has(> .large-stage) {
+  height: 100%;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+/* Nothing is read under them here, so the icons stay. */
+.large-stage + .picture-tools,
+.large-scene .picture-tools {
+  top: 12px;
+  right: 12px;
+  opacity: 1;
+}
+
+.large-stage {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.large-stage.moving {
+  cursor: grabbing;
+}
+
+.large-stage:focus-visible {
+  outline: none;
+}
+
+/* Over the picture, which would cover an outline. */
+.large-stage:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--vscode-focusBorder);
+  pointer-events: none;
+}
+
+.large-picture {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.large-picture > iframe {
+  display: block;
+  max-width: none;
+  border: 0;
+  pointer-events: none;
+}
+
+/* A scene fills its tab too, and takes the pointer itself. */
+.large-scene {
+  height: 100vh;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+.large-scene > .scene {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.large-scene .picture-tools-around {
+  flex: 1;
+  min-height: 0;
+}
+
+.large-scene .scene-place {
+  aspect-ratio: auto;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+}
+
+.large-scene .scene-words {
+  margin: 0;
+  padding: 12px 24px;
+}
+
+.large-words {
+  padding: 24px;
+  font-size: var(--size-panel);
+}
+
+/* Nothing in a picture can be pressed, so the wheel and the pointer belong to the chat. */
+.picture-view > iframe {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.picture-to-come {
+  display: grid;
+  place-items: center;
+  height: 120px;
+  border-radius: 10px;
+  color: var(--talk-quiet);
+  background: var(--talk-code);
+  font-size: var(--size-small);
+}
+
+.picture-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+}
+
+/*
+ * The frame that draws. It has to be laid out to measure text, but is never
+ * seen. It is clear and not hidden: a hidden frame that runs apart from the
+ * page is not told when its width changes.
+ */
+.workroom {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  height: 600px;
+  max-width: none;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
