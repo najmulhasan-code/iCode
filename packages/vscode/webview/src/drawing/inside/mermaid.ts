@@ -44,9 +44,12 @@ function tidySchedule(drawing: SVGSVGElement): void {
 let count = 0;
 
 /** How a drawing is made different from the usual, so that it fits better. */
-type Fit = Partial<Pick<OwnLook, 'larger' | 'apart'>>;
+type Fit = Partial<Pick<OwnLook, 'larger' | 'apart' | 'tight'>>;
 
-async function drawOnce(order: Order, text: string, fit: Fit = {}): Promise<Drawn> {
+/** A drawing as it came out, and how many of its texts are wider than what they stand on. */
+type Tried = ReturnType<typeof finishSvg>;
+
+async function drawOnce(order: Order, text: string, fit: Fit = {}): Promise<Tried> {
   const theme = sets(text, 'theme');
   const colours = sets(text, 'themeVariables') !== undefined;
   mermaid.initialize(
@@ -56,6 +59,7 @@ async function drawOnce(order: Order, text: string, fit: Fit = {}): Promise<Draw
       elk: /\belk\b/.test(text),
       larger: 1,
       apart: 0,
+      tight: false,
       ...fit,
     }),
   );
@@ -89,9 +93,9 @@ function roomBetween({ markup, width }: Drawn, room: number): number {
 
 /**
  * Draws text in the language of Mermaid. One that is too wide to be read is
- * drawn again in its other direction, and then with larger text: many kinds
- * have parts of a fixed size, which leave room for that. The narrowest is
- * kept. A talk between a few sides gets the whole width instead.
+ * drawn again in its other direction, then with its parts close together, and
+ * then with larger text: many kinds have parts of a fixed size, which leave
+ * room for that. The narrowest is kept. A talk between a few sides gets the whole width instead.
  */
 export async function drawMermaid(order: Order): Promise<Drawn> {
   const { look, text, width } = order;
@@ -99,25 +103,38 @@ export async function drawMermaid(order: Order): Promise<Drawn> {
   base.textContent = baseStyles(look.font, look.ink, look.ground, look.dark);
   document.head.append(base);
   try {
-    let best = { drawn: await drawOnce(order, text), text };
+    const first = await drawOnce(order, text);
+    let best = { drawn: first.drawn, text };
     const apart = Math.min(roomBetween(best.drawn, width), 120);
     if (apart > 8) {
-      return await drawOnce(order, text, { apart });
+      return (await drawOnce(order, text, { apart })).drawn;
     }
-    const tryAs = async (other: string, fit?: Fit): Promise<void> => {
+    /** Keeps what is narrower. Says whether the texts still have room where they stand. */
+    const tryAs = async (other: string, fit?: Fit): Promise<boolean> => {
       // One that fails takes nothing away: there is a drawing already.
-      const drawn = await drawOnce(order, other, fit).catch(() => undefined);
-      if (drawn !== undefined && leastWidth(drawn) < leastWidth(best.drawn)) {
-        best = { drawn, text: other };
+      const tried = await drawOnce(order, other, fit).catch(() => undefined);
+      if (tried === undefined || tried.spills > first.spills) {
+        return false;
       }
+      if (leastWidth(tried.drawn) < leastWidth(best.drawn)) {
+        best = { drawn: tried.drawn, text: other };
+      }
+      return true;
     };
     const other = turned(text);
     if (leastWidth(best.drawn) > width && other !== undefined) {
       await tryAs(other);
     }
+    if (leastWidth(best.drawn) > width) {
+      await tryAs(best.text, { tight: true });
+    }
     const short = leastWidth(best.drawn) / width;
     if (short > 1) {
-      await tryAs(best.text, { larger: Math.min(short * 1.05, LARGEST) });
+      const more = Math.min(short * 1.05, LARGEST) - 1;
+      // All that is needed can be too much for boxes of a fixed size, and half of it right.
+      if (!(await tryAs(best.text, { tight: true, larger: 1 + more }))) {
+        await tryAs(best.text, { tight: true, larger: 1 + more / 2 });
+      }
     }
     return best.drawn;
   } finally {

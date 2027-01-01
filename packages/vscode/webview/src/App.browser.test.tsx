@@ -920,6 +920,46 @@ describe('the end of the conversation', () => {
   });
 });
 
+describe('a picture that comes into a reply', () => {
+  const drawing = (steps: number): string =>
+    `\`\`\`mermaid\nflowchart TB\n${Array.from({ length: steps }, (_, at) => ` A${String(at)} --> A${String(at + 1)}`).join('\n')}\n\`\`\``;
+  const words = 'Word '.repeat(400);
+  const pictures = () => [...document.querySelectorAll<HTMLElement>('.picture-view')];
+
+  it('moves nothing the person reads below it, and grows into its place where it is seen', async () => {
+    const { ask, store } = await open();
+    let id = await ask('first');
+    const log = page.getByRole('log').element();
+    store.receive({ type: 'text', id, text: `${drawing(5)}\n\n${words}\n\nThe last words.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.element(page.getByText('The last words.')).toBeVisible();
+    // A small move up: the end is not followed, and the picture is far above.
+    log.scrollTop -= 20;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // The words below the picture stay where they are when the way to the end does.
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const before = { below: below(), height: log.scrollHeight };
+    expect(pictures()).toHaveLength(0);
+
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(1);
+    await expect.poll(() => log.scrollHeight).toBeGreaterThan(before.height + 50);
+    expect(Math.abs(below() - before.below)).toBeLessThanOrEqual(1);
+
+    id = await ask('second');
+    let grew = false;
+    const watcher = new MutationObserver(() => {
+      grew ||= (pictures()[1]?.parentElement?.getAnimations().length ?? 0) > 0;
+    });
+    watcher.observe(log, { childList: true, subtree: true });
+    store.receive({ type: 'text', id, text: `${drawing(6)}\n\nThe end.` });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(() => pictures().length, { timeout: 40_000 }).toBe(2);
+    watcher.disconnect();
+    expect(grew).toBe(true);
+    await expect.poll(below, { timeout: 3_000 }).toBeLessThan(2);
+  }, 60_000);
+});
+
 describe('the step at work, for a screen reader', () => {
   it('is said once it has gone on for a moment, and a short one is not', async () => {
     const { ask, store } = await open();

@@ -8,8 +8,8 @@ import { type Colour, asText, contrast, mix, readColour } from './colour';
  */
 
 /** Below this, text of the usual size is hard to read; themes of high contrast ask for more. */
-const LEAST = 3;
-const LEAST_HIGH = 4.5;
+const LEAST = 4.5;
+const LEAST_HIGH = 7;
 
 /** Something with a colour of its own that text can lie on. */
 interface Ground {
@@ -88,16 +88,26 @@ export function textsOf(root: Element): Written[] {
   );
 }
 
+/** A text, with what was found about it. */
+export interface Read {
+  readonly text: Written;
+  /** The colour that lies under it. */
+  readonly under: Colour;
+  /** Whether it is wider than the shape it stands on. */
+  readonly spills: boolean;
+}
+
 export function makeReadable(
   root: Element,
   look: { readonly ground: Colour; readonly ink: Colour; readonly high: boolean },
-): void {
+): Read[] {
   const { ground, ink, high } = look;
   const grounds = [...root.querySelectorAll('*')].flatMap((element) => groundOf(element) ?? []);
-  for (const text of textsOf(root)) {
+  return textsOf(root).map((text) => {
     const box = text.getBoundingClientRect();
     const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
     let under = ground;
+    let room = Number.POSITIVE_INFINITY;
     for (const one of grounds) {
       // What is painted later lies over the text, and does not carry it.
       const before =
@@ -105,18 +115,21 @@ export function makeReadable(
         (one.element.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
       if (before && covers(one, x, y)) {
         under = mix(one.colour, under, one.colour.a);
+        room = one.element === text ? room : one.box.width;
       }
     }
+    const read = { text, under, spills: box.width > room };
     const styles = getComputedStyle(text);
     const drawn = text instanceof SVGElement;
     const colour = drawn ? fillOf(text, styles) : readColour(styles.color);
     if (colour === undefined) {
-      continue;
+      return read;
     }
     const seen = mix(colour, under, colour.a);
     if (contrast(seen, under) < (high ? LEAST_HIGH : LEAST)) {
       const better = contrast(ink, under) >= contrast(ground, under) ? ink : ground;
       text.style.setProperty(drawn ? 'fill' : 'color', asText(better), 'important');
     }
-  }
+    return read;
+  });
 }

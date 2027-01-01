@@ -16,8 +16,38 @@ const INSIDE = /^#[^%\s\p{Cc}]+$/u;
 
 const purifier = createDOMPurify(window);
 
+const form = document.createElement('form');
+
+/**
+ * The name of a part, as it is in the page. One such as "title" could stand in
+ * the way of what a page or a form has under that name, so it is taken away by
+ * the purifier, and what points to it would find nothing. It gets another name.
+ */
+const nameFor = (name: string): string =>
+  name in document || name in form ? `${name}-in-picture` : name;
+
+/** The same for every place that points to a part: `url(#title)` or `#title` in an attribute, or a rule. */
+const IN_ATTRIBUTES = /#([^\s"'()]+)/g;
+const IN_RULES = /#([\w-]+)/g;
+const pointsFor = (text: string, places: RegExp): string =>
+  text.replace(places, (_all, name: string) => `#${nameFor(name)}`);
+
+purifier.addHook('uponSanitizeElement', (node) => {
+  if (node instanceof Element && node.localName === 'style') {
+    node.textContent = pointsFor(node.textContent, IN_RULES);
+  }
+});
+
 purifier.addHook('uponSanitizeAttribute', (_element, attribute) => {
-  if (/(?:^|:)href$/.test(attribute.attrName) && !INSIDE.test(attribute.attrValue)) {
+  const { attrName, attrValue } = attribute;
+  if (attrName === 'id') {
+    attribute.attrValue = nameFor(attrValue);
+  } else if (/^aria-(?:labelledby|describedby)$/.test(attrName)) {
+    attribute.attrValue = attrValue.split(/\s+/).map(nameFor).join(' ');
+  } else {
+    attribute.attrValue = pointsFor(attrValue, IN_ATTRIBUTES);
+  }
+  if (/(?:^|:)href$/.test(attrName) && !INSIDE.test(attrValue)) {
     attribute.keepAttr = false;
   }
 });

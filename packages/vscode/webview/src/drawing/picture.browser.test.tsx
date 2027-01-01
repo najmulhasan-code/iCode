@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
 import { cleanup, render } from 'vitest-browser-react';
 import { fromVsCode } from '../bridge';
@@ -57,6 +57,27 @@ const frames = (): HTMLIFrameElement[] => [
 async function pictureShown(): Promise<Document> {
   await expect.poll(() => frames().length, { timeout: FIRST_MS }).toBeGreaterThan(0);
   return new DOMParser().parseFromString(frames()[0]?.srcdoc ?? '', 'text/html');
+}
+
+/** The page of the first picture without its walls, so that its layout and styles can be read. */
+async function opened(): Promise<Document> {
+  await pictureShown();
+  const open = document.createElement('iframe');
+  open.srcdoc = frames()[0]?.srcdoc ?? '';
+  open.style.width = `${String(frames()[0]?.offsetWidth ?? 0)}px`;
+  const loaded = new Promise((resolve) => {
+    open.addEventListener('load', resolve, { once: true });
+  });
+  document.body.append(open);
+  await loaded;
+  onTestFinished(() => {
+    open.remove();
+  });
+  const { contentDocument } = open;
+  if (contentDocument === null) {
+    throw new Error('The page of the picture cannot be read.');
+  }
+  return contentDocument;
 }
 
 /** Runs a script in a frame made as the one that draws, and gives what it says. */
@@ -201,29 +222,51 @@ describe('a picture in a reply', () => {
           `<style>@layer { rect { mask: url(#one) !important } }</style>
 <svg viewBox="0 0 50 50"><text y="20">Masks</text>
 <mask id="one"><circle r="9" fill="#fff"/></mask>
-<g id="part"><rect id="copied" width="9" height="9" fill="#fff"/></g>
-<mask id="two"><rect id="inner" width="30" height="30" fill="#fff"/><use href="#part"/></mask>
+<g id="group"><rect id="copied" width="9" height="9" fill="#fff"/></g>
+<mask id="two"><rect id="inner" width="30" height="30" fill="#fff"/><use href="#group"/></mask>
 <rect id="outer" width="50" height="50" style="mask: url(#two) !important"/></svg>`,
         ),
       });
-      await pictureShown();
-      // The same page without its walls, so that its styles can be read.
-      const open = document.createElement('iframe');
-      open.srcdoc = frames()[0]?.srcdoc ?? '';
-      const loaded = new Promise((resolve) => {
-        open.addEventListener('load', resolve, { once: true });
-      });
-      document.body.append(open);
-      await loaded;
+      const drawing = await opened();
       const maskOf = (id: string): string | undefined => {
-        const part = open.contentDocument?.getElementById(id);
-        return part ? open.contentWindow?.getComputedStyle(part).maskImage : undefined;
+        const part = drawing.getElementById(id);
+        return part ? getComputedStyle(part).maskImage : undefined;
       };
 
       expect(maskOf('inner')).toBe('none');
       expect(maskOf('copied')).toBe('none');
       expect(maskOf('outer')).toContain('#');
-      open.remove();
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'finds its parts also by a name that a page or a form has for something else',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>#part { stroke: #08c }</style><svg viewBox="0 0 50 50">
+<linearGradient id="title"><stop stop-color="#08c"/></linearGradient>
+<marker id="target" markerWidth="4" markerHeight="4"><path d="M0 0L4 2L0 4z"/></marker>
+<rect width="50" height="40" fill="url(#title)"/>
+<path id="part" d="M0 45H40" marker-end="url(#target)"/></svg>`,
+        ),
+      });
+      const drawing = await opened();
+      const pointsTo = (from: string, attribute: string): string | undefined => {
+        const name = /#([\w-]+)/.exec(
+          drawing.querySelector(from)?.getAttribute(attribute) ?? '',
+        )?.[1];
+        return name === undefined ? undefined : drawing.getElementById(name)?.localName;
+      };
+      const line = drawing.querySelector('[marker-end]');
+
+      expect(pointsTo('rect', 'fill')).toBe('linearGradient');
+      expect(pointsTo('[marker-end]', 'marker-end')).toBe('marker');
+      expect(line && getComputedStyle(line).stroke).toBe('rgb(0, 136, 204)');
+      // No part has a name that could stand in the way.
+      expect([...drawing.querySelectorAll('[id]')].filter(({ id }) => id in document)).toEqual([]);
     },
     FIRST_MS,
   );
@@ -384,6 +427,64 @@ describe('a picture in a reply that is being written', () => {
   );
 });
 
+describe('a drawing that a library laid out', () => {
+  it(
+    'has no line in front of a label it runs through',
+    async () => {
+      await reply({
+        text: block(
+          'mermaid',
+          `architecture-beta
+  service one(server)[Server]
+  service two(disk)[Files]
+  one:B --> T:two`,
+        ),
+      });
+      const drawing = await opened();
+      const label = [...drawing.querySelectorAll('text')].find(
+        ({ textContent }) => textContent.trim() === 'Server',
+      );
+      const line = drawing.querySelector('path.edge');
+
+      expect(label && getComputedStyle(label).paintOrder).toBe('stroke');
+      expect(
+        label && line && line.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'keeps its texts inside boxes of a fixed size when it is made to fit',
+    async () => {
+      await reply({
+        text: block(
+          'mermaid',
+          `journey
+  section Start
+    Install: 5: Person
+    Add a key: 3: Person
+  section Work
+    Ask: 5: Person
+    Review: 4: Person`,
+        ),
+        width: 280,
+      });
+      const drawing = await opened();
+      const label = [...drawing.querySelectorAll('text')].find(
+        ({ textContent }) => textContent.trim() === 'Add a key',
+      );
+      const box = label?.parentElement?.querySelector('rect.task');
+
+      expect(box).toBeTruthy();
+      expect(label?.getBoundingClientRect().width).toBeLessThan(
+        box?.getBoundingClientRect().width ?? 0,
+      );
+    },
+    FIRST_MS,
+  );
+});
+
 describe('the size of a picture', () => {
   it(
     'turns a flow that is too wide, so that it fits a narrow panel',
@@ -414,12 +515,47 @@ describe('the size of a picture', () => {
       const place = document.querySelector('.picture-view');
       expect(place?.clientWidth).toBeLessThanOrEqual(90);
       expect(place?.scrollWidth).toBeGreaterThan(90);
+
+      // In the chat it fades out where there is more of it.
+      document.querySelector('.picture')?.closest('[style]')?.classList.add('conversation');
+      const fade = (side: string) =>
+        place ? getComputedStyle(place).getPropertyValue(`--fade-${side}`) : '';
+      await expect.poll(() => [fade('start'), fade('end')]).toEqual(['0px', '32px']);
+      place?.scrollTo({ left: place.scrollWidth });
+      await expect.poll(() => [fade('start'), fade('end')]).toEqual(['32px', '0px']);
     },
     FIRST_MS,
   );
 
   it(
-    'never makes text smaller than 12 pixels: what is wider moves sideways',
+    'fits the panel whole when its text is nearly as large as it should be by that',
+    async () => {
+      const text = `<svg viewBox="0 0 300 60"><text x="10" y="50" font-size="12">Whole</text></svg>`;
+      await reply({ text: block('picture', text), width: 280 });
+      await pictureShown();
+
+      expect(frames()[0]?.offsetWidth).toBe(280);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'grows with the text of the chat',
+    async () => {
+      const text = `<svg viewBox="0 0 100 60"><text x="10" y="50" font-size="14">Large</text></svg>`;
+      await reply({ text: block('picture', text) });
+      await pictureShown();
+      expect(frames()[0]?.offsetWidth).toBe(100);
+
+      document.documentElement.style.setProperty('--chat-font-size', '26px');
+      await expect.poll(() => frames()[0]?.offsetWidth).toBe(200);
+      document.documentElement.style.removeProperty('--chat-font-size');
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'never makes text smaller than 12 pixels where it moves sideways',
     async () => {
       const wide = `<svg viewBox="0 0 900 100"><text x="10" y="50" font-size="14">Small</text></svg>`;
       await reply({ text: block('picture', wide), width: 280 });

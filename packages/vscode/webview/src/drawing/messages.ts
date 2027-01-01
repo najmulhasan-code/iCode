@@ -6,12 +6,14 @@ import { type DrawingKind, MAX_DRAWING_PROBLEM } from '@icode/protocol';
  * has exactly this shape, and its markup is shown only where no script runs.
  */
 
-/** The colours and the font of the chat, with every colour as `rgb(...)`. */
+/** The colours, the font and the text size of the chat, with every colour as `rgb(...)`. */
 export interface Look {
   readonly dark: boolean;
   /** Whether the theme is one of high contrast. */
   readonly high: boolean;
   readonly font: string;
+  /** How much larger than usual the person has the text of the chat. A picture grows by as much. */
+  readonly zoom: number;
   readonly ground: string;
   readonly ink: string;
   readonly quietInk: string;
@@ -32,7 +34,7 @@ export interface Order {
   readonly id: number;
   readonly kind: DrawingKind;
   readonly text: string;
-  /** The width there is for it, in pixels. */
+  /** The width there is for it, in pixels, before it is made larger with the text of the chat. */
   readonly width: number;
   readonly look: Look;
 }

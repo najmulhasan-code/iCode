@@ -30,6 +30,7 @@ import {
 import { type Status, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
+import { wantsStillness } from './motion';
 import { cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
@@ -158,11 +159,6 @@ const OPENED_MS = 700;
 
 /** How long the page takes to glide up for a message that was sent. */
 const GLIDE_MS = 260;
-
-/** Whether the person asked for less motion, in the system or in VS Code. */
-const wantsStillness = (): boolean =>
-  matchMedia('(prefers-reduced-motion: reduce)').matches ||
-  document.querySelector('.vscode-reduce-motion') !== null;
 
 /**
  * Keeps the end of the conversation in sight while it grows, by whatever

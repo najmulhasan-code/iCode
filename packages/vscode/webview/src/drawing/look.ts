@@ -4,7 +4,7 @@ import type { Look } from './messages';
 const COLOURS = {
   ground: '--talk-ground',
   ink: '--talk-ink',
-  quietInk: '--talk-ink-3',
+  quietInk: '--talk-quiet',
   box: '--talk-box',
   edge: '--talk-waits',
   rule: '--talk-rule',
@@ -16,6 +16,9 @@ const COLOURS = {
   red: '--line-bad',
   grey: '--line-tool',
 } as const;
+
+/** The size of the text of the chat that the sizes in a picture are made for, in pixels. */
+const USUAL_TEXT = 14;
 
 /** Reads the look of the chat as it is now. */
 function readLook(): Look {
@@ -30,12 +33,15 @@ function readLook(): Look {
     }),
   ) as Record<keyof typeof COLOURS, string>;
   const font = styles.fontFamily;
+  probe.style.fontSize = 'var(--size-panel)';
+  const zoom = Number.parseFloat(styles.fontSize) / USUAL_TEXT;
   probe.remove();
   const { classList } = document.body;
   const highLight = classList.contains('vscode-high-contrast-light');
   return {
     ...colours,
     font,
+    zoom,
     dark: !highLight && !classList.contains('vscode-light'),
     high: highLight || classList.contains('vscode-high-contrast'),
   };

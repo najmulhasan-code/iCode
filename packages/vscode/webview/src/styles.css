@@ -254,10 +254,56 @@ body {
   position: relative;
 }
 
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* A picture too wide to be read at the width of the panel moves sideways here. */
 .picture-view {
   overflow: auto hidden;
   scrollbar-width: thin;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-start) calc(100% - var(--fade-end)),
+    transparent
+  );
+}
+
+/*
+ * It fades out on each side where there is more of it. This follows its own
+ * place and not time, so it holds for a person who asked for less motion too.
+ * A picture that fits has nothing to follow, and no fade.
+ */
+.conversation .picture-view {
+  animation: more-beside linear both !important;
+  animation-timeline: scroll(self inline) !important;
+}
+
+@keyframes more-beside {
+  from {
+    --fade-start: 0px;
+    --fade-end: 32px;
+  }
+
+  10%,
+  90% {
+    --fade-start: 32px;
+    --fade-end: 32px;
+  }
+
+  to {
+    --fade-start: 32px;
+    --fade-end: 0px;
+  }
 }
 
 .picture-view:focus-visible {
@@ -280,9 +326,9 @@ body {
   place-items: center;
   height: 120px;
   border-radius: 10px;
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
   background: var(--talk-code);
-  font-size: 13px;
+  font-size: var(--size-small);
 }
 
 .picture-text {

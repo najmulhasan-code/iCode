@@ -1,5 +1,6 @@
 import type { Drawn, Order } from '../messages';
 import { readColour, asText } from './colour';
+import { freeLabels } from './labels';
 import { makeReadable, textsOf } from './readable';
 import { takeStyles } from './styles';
 
@@ -75,9 +76,16 @@ function placeOf(text: SVGGraphicsElement, svg: SVGSVGElement): Box {
  *
  * It keeps the part it says it shows, made larger where a text would be cut off.
  *
- * @param cut Whether to cut it to what is in that part.
+ * @param laidOut Whether a library laid it out. Such a drawing can have room
+ *   left at its edges, which is cut off, and lines that run through its text.
+ * @returns The drawing, and how many of its texts are wider than what they stand on.
  */
-export function finishSvg(svg: SVGSVGElement, order: Order, cut: boolean, ground: string): Drawn {
+export function finishSvg(
+  svg: SVGSVGElement,
+  order: Order,
+  laidOut: boolean,
+  ground: string,
+): { readonly drawn: Drawn; readonly spills: number } {
   const part = shownPart(svg);
   svg.removeAttribute('width');
   svg.removeAttribute('height');
@@ -89,15 +97,15 @@ export function finishSvg(svg: SVGSVGElement, order: Order, cut: boolean, ground
     svg.style.setProperty('height', `${String(height)}px`);
   };
   show(part);
-  const drawn = svg.getBBox();
-  if (drawn.width === 0 && drawn.height === 0) {
+  const painted = svg.getBBox();
+  if (painted.width === 0 && painted.height === 0) {
     throw new Error(EMPTY);
   }
   const texts = textsOf(svg).filter((text) => text instanceof SVGGraphicsElement);
-  const shape = cut ? overlap(drawn, part) : part;
+  const shape = laidOut ? overlap(painted, part) : part;
   const whole = around([shape, ...texts.map((text) => placeOf(text, svg))]);
   const grown = whole.width > part.width || whole.height > part.height;
-  const edge = ground !== order.look.ground ? OWN_EDGE : cut || grown ? EDGE : 0;
+  const edge = ground !== order.look.ground ? OWN_EDGE : laidOut || grown ? EDGE : 0;
   const size = {
     x: whole.x - edge,
     y: whole.y - edge,
@@ -105,19 +113,25 @@ export function finishSvg(svg: SVGSVGElement, order: Order, cut: boolean, ground
     height: Math.ceil(whole.height + 2 * edge),
   };
   show(size);
-  makeReadable(svg, readLook(order, ground));
+  const read = makeReadable(svg, readLook(order, ground));
+  if (laidOut) {
+    freeLabels(svg, read);
+  }
   const leastScale = LEAST_TEXT / smallestText(svg);
   // The page gives the picture its size, so it fills what it gets.
   svg.style.setProperty('width', '100%');
   svg.style.setProperty('height', 'auto');
   const css = takeStyles();
   return {
-    markup: document.body.innerHTML,
-    css,
-    width: size.width,
-    height: size.height,
-    leastScale,
-    ground: asText(readColour(ground)),
+    drawn: {
+      markup: document.body.innerHTML,
+      css,
+      width: size.width,
+      height: size.height,
+      leastScale,
+      ground: asText(readColour(ground)),
+    },
+    spills: read.filter(({ spills }) => spills).length,
   };
 }
 

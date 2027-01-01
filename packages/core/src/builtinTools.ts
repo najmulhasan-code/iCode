@@ -59,35 +59,37 @@ export const SAY_FIRST =
 export const REPLY =
   'Write as a capable colleague would in a chat. Begin with the answer itself, in one short sentence that stands on its own: what the person wanted to know, what you did and whether it worked, or what you must ask. After small work, add only what they need and cannot see: the chat shows the files you edited and the commands you ran, but not all that a command changed. Always say what failed, what is left undone and what they must decide, also when the chat shows it. Say more when the question calls for it. Claim only what you checked, and say what you did not check.';
 
+/** What the chat makes of every reply, whether it draws pictures or not. */
+const DRAWS_MARKDOWN =
+  'The chat draws Markdown, with tables, links and code blocks in colour. A link opens a web address, also one on this computer such as http://localhost:3000, or a file of the workspace by its path.';
+
 /**
  * What a chat that draws nothing makes of a reply. Without it a model that is
  * asked for a picture writes a diagram in a language the chat shows as code.
  */
-export const CHAT_DRAWS =
-  'The chat draws Markdown, with tables, links and code blocks in colour. A link opens a web address, also one on this computer such as http://localhost:3000, or a file of the workspace by its path. It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.';
+export const CHAT_DRAWS = `${DRAWS_MARKDOWN} It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.`;
 
-/** How a drawing of each kind begins, and what it may hold. */
+/** How a drawing of each kind begins, and what it holds. */
 const DRAWN_AS: Readonly<Record<DrawingKind, string>> = {
-  mermaid: '```mermaid for any kind of diagram or chart of Mermaid',
-  picture: '```picture for one SVG, or HTML with CSS, that you write yourself',
+  mermaid: '```mermaid and holds what Mermaid can draw',
+  picture: '```picture and holds SVG, or HTML with CSS, that you write yourself',
 };
 
 /**
  * What the chat makes of a reply, for a client that draws these kinds. It
- * says what is possible and what holds for every picture. What to draw, and
- * how it looks, is for the model and the person to decide.
+ * says what is possible and what holds for every picture. Whether to draw,
+ * what, and how it looks is for the model and the person to decide.
  */
 export function chatDraws(kinds: readonly DrawingKind[]): string {
   return kinds.length === 0
     ? CHAT_DRAWS
     : [
-        'The chat draws Markdown, with tables, links and code blocks in colour, but no images, formulas or HTML.',
+        DRAWS_MARKDOWN,
         `It also draws pictures, each from a code block of its own that begins with ${kinds.map((kind) => DRAWN_AS[kind]).join(', or ')}.`,
-        'Nothing in them runs a script or loads a file.',
-        'Write in sentences, and draw where a picture explains better than words.',
-        'What you draw, how, and in which colours is your choice, and what the person says about it, you do.',
-        'A picture without colours of its own has those of the chat, in dark and in light. Where you colour an area, colour the text on it too, so that it can be read.',
-        'The chat is a narrow column, so let a picture grow downwards.',
+        'Images, formulas and HTML anywhere else are not drawn.',
+        'Whether to draw, what, how and in which colours is your choice, and what the person asks for comes first.',
+        'A picture can move by CSS, but no script runs in it, it loads no file, and nothing in it can be pressed.',
+        'The chat is a narrow column, in a dark or a light theme. What you give no colour has those of the theme, so where you colour an area, colour the text on it too.',
         ...(kinds.includes('mermaid')
           ? [
               'In Mermaid, put a label with brackets, slashes or other signs in double quotes, and write a double quote inside it as #quot;.',
