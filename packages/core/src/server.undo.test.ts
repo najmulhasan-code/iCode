@@ -17,7 +17,8 @@ import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel
 const folders: string[] = [];
 afterEach(async () => {
   for (const folder of folders.splice(0)) {
-    await rm(folder, { recursive: true, force: true });
+    // A file may be held for a moment on Windows.
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -209,7 +210,7 @@ async function connect(replies: readonly ScriptedReply[], options: Options = {})
   };
 }
 
-describe('getting back what files held before an earlier reply', () => {
+describe('getting back what files held before an earlier reply', { timeout: 60_000 }, () => {
   it('is offered as one tool, to a client that shows what is asked about', async () => {
     const client = await connect(CHANGES);
     const other = await connect([], { commands: false });
@@ -477,7 +478,7 @@ describe('whether the person must be asked about a change of the real tools', ()
 
     expect(client.asks).toEqual([false, true]);
     await client.end();
-  });
+  }, 60_000);
 });
 
 describe('showing what an earlier reply changed', () => {

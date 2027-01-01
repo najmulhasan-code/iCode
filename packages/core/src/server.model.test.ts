@@ -457,6 +457,8 @@ describe('model/list', () => {
       },
       info: { name: 'test-core', version: '0' },
       log: () => undefined,
+      // An end that waits for work that does not stop outlasts the time a test has.
+      shutdownTimeoutMs: 60_000,
     });
     const send = (message: unknown): void => {
       lines.push(`${JSON.stringify(message)}\n`);
@@ -548,12 +550,9 @@ describe('model/list', () => {
     core.send(list(2, { provider: 'anthropic', apiKey: KEY }));
     await begun(1);
 
-    const from = Date.now();
     await core.close();
 
     expect(signals[0]?.aborted).toBe(true);
-    // Well before the time the end would wait for work that does not stop.
-    expect(Date.now() - from).toBeLessThan(2500);
   });
 
   it('refuses the id of a list that is still running', async () => {

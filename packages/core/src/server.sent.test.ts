@@ -358,6 +358,8 @@ describe('a message that is a job of its own', () => {
 
 describe('whether the person asked for a command', () => {
   type Client = ReturnType<typeof connect>;
+  // The one second that is usual can be too short on a busy machine.
+  const WAIT = { timeout: 4_000 };
   const RUN: ScriptedReply = { steps: [{ tool: 'run_command' }] };
   const YES: ScriptedReply = { steps: [{ text: 'yes' }] };
   const NO: ScriptedReply = { steps: [{ text: 'other' }] };
@@ -373,7 +375,7 @@ describe('whether the person asked for a command', () => {
   const decide = async (client: Client, at: number, answer: object): Promise<void> => {
     await vi.waitFor(() => {
       expect(waits(client).length).toBeGreaterThan(at);
-    });
+    }, WAIT);
     client.send('chat/approve', { approval: waits(client)[at]?.approval, ...answer });
   };
   /** The messages of the person as they were read before a command. */
@@ -569,7 +571,7 @@ describe('whether the person asked for a command', () => {
     const turn = client.chat('Tidy up.');
     await vi.waitFor(() => {
       expect(waits(client)).toHaveLength(1);
-    });
+    }, WAIT);
     // On its way as the question appears.
     await client.add('yes, go ahead');
     await decide(client, 0, { decision: 'refuse', said: 'no, do not push' });

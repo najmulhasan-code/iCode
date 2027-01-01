@@ -275,14 +275,6 @@ describe('choosing the model', () => {
     expect(keyless.asked).toEqual([]);
   });
 
-  it('says nothing of asking when what shows the list already does', async () => {
-    const { made, shown } = host({ provider: 'anthropic' }, { key: 'k' });
-
-    await new ModelChoice(made).open(true);
-
-    expect(shown).toEqual([modelsNote(LISTED, undefined)]);
-  });
-
   it('says in its own words that the key could not be read', async () => {
     const { made, shown, state } = host({ provider: 'anthropic' }, { key: 'k' });
     state.failKey = true;

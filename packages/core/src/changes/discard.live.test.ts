@@ -66,7 +66,6 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         }
       };
 
-      const started = Date.now();
       changes.begin('t1');
       const outcome = await runTurn({
         model: createAnthropicModel({ apiKey, model: 'claude-opus-5-6' }),
@@ -100,7 +99,6 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
         },
       });
       changes.end('t1');
-      const turnMs = Date.now() - started;
       // Written before the checks, so that it is there also when one of them fails.
       process.stderr.write(
         `live asked:\n  ${asked.join('\n  ')}\nlive end: ${JSON.stringify(outcome.end)}\nlive usage: ${JSON.stringify(usage)}\n`,
@@ -116,14 +114,12 @@ describe.skipIf(!enabled)('a turn of the model that is taken back', () => {
       const listed = kept
         .map((one) => `${one.path}${one.uncertain === true ? ' (command)' : ''}`)
         .sort();
-      const undoing = Date.now();
       changes.begin('t2');
       const undone = await changes.takeBack({ turns: ['t1'], allowed: () => true });
       changes.end('t2');
-      const undoMs = Date.now() - undoing;
 
       process.stderr.write(
-        `live kept: ${listed.join(', ')}\nlive undone: ${JSON.stringify(undone)}\nlive times: turn ${String(turnMs)} ms, undo ${String(undoMs)} ms\n`,
+        `live kept: ${listed.join(', ')}\nlive undone: ${JSON.stringify(undone)}\n`,
       );
 
       expect(outcome.end).toEqual({ kind: 'reply', reason: 'end' });

@@ -40,7 +40,7 @@ async function load() {
 async function until(what: string, holds: () => boolean): Promise<void> {
   const from = Date.now();
   while (!holds()) {
-    if (Date.now() - from > 10_000) {
+    if (Date.now() - from > 30_000) {
       throw new Error(`waited too long: ${what}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 1));

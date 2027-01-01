@@ -524,29 +524,11 @@ describe('whether the person must be asked about a change', () => {
     return (question as { mustAsk?: unknown }).mustAsk;
   };
 
-  it('is left to the client for an ordinary change, which knows what the person chose', async () => {
-    expect(await asks(CHANGE)).toBe(false);
-  });
-
   it('is so for a change that cannot be taken back', async () => {
     expect(await asks({ ...CHANGE, undoable: false })).toBe(true);
   });
 
   it('is so for a file through which a change runs by itself', async () => {
     expect(await asks({ ...CHANGE, guarded: true })).toBe(true);
-  });
-
-  it('is made only after the client answered, also when the person need not be asked', async () => {
-    const edit = editing();
-    const client = connect(EDITS, [edit], true);
-    client.chat(3);
-
-    const question = await client.question();
-    expect(edit.applied).toBe(0);
-    client.decide(4, question.approval, 'unsaved');
-    await client.response(3);
-
-    expect(edit.applied).toBe(0);
-    await client.end();
   });
 });

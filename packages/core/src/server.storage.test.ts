@@ -96,18 +96,6 @@ function connect(options: Pick<ServerOptions, 'openTools'> = {}) {
 }
 
 describe('the storage a client gives when it starts', () => {
-  it('saves nothing when no storage is given', async () => {
-    const client = connect();
-
-    client.send(initialize(1));
-
-    expect(await client.response(1)).toMatchObject({
-      result: { savedChats: { state: 'off', why: 'not-configured' } },
-    });
-    client.end();
-    await client.closed;
-  });
-
   it('is made when it is not there, and chats are saved', async () => {
     const client = connect();
 

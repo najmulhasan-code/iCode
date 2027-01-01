@@ -533,11 +533,21 @@ describe('the models a key can use', () => {
   /** An answer whose headers come at once and whose body goes on until it is cancelled. */
   function endless() {
     let cancelled = false;
+    let pulls = 0;
+    let tellRead = (): void => undefined;
+    const read = new Promise<void>((resolve) => {
+      tellRead = resolve;
+    });
     const fake: typeof fetch = () =>
       Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
             pull(controller) {
+              pulls += 1;
+              // The first piece is made ahead. The second is asked for once that one was read.
+              if (pulls === 2) {
+                tellRead();
+              }
               return new Promise((resolve) => {
                 setTimeout(() => {
                   if (!cancelled) {
@@ -554,7 +564,7 @@ describe('the models a key can use', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       );
-    return { fake, cancelled: () => cancelled };
+    return { fake, cancelled: () => cancelled, read };
   }
 
   it.each([[ANTHROPIC], [COMPATIBLE]])(
@@ -562,7 +572,7 @@ describe('the models a key can use', () => {
     async (params) => {
       const { fake, cancelled } = endless();
 
-      const said = await failure(listModels(params, { fetch: fake, timeoutMs: 60 }));
+      const said = await failure(listModels(params, { fetch: fake, timeoutMs: 500 }));
 
       expect(said).toBe('the provider did not answer in time');
       expect(cancelled()).toBe(true);
@@ -595,10 +605,10 @@ describe('the models a key can use', () => {
       });
 
     const said = await failure(listModels(COMPATIBLE, { fetch: fake, timeoutMs: 20 }));
-    await new Promise((resolve) => setTimeout(resolve, 120));
 
     expect(said).toBe('the provider did not answer in time');
-    expect(cancelled).toBe(true);
+    // The answer comes after the failure, and is closed then.
+    await expect.poll(() => cancelled, { timeout: 4_000 }).toBe(true);
   });
 
   it('fail when the answer is larger than may be read', async () => {
@@ -612,15 +622,13 @@ describe('the models a key can use', () => {
   });
 
   it('end when they are stopped, also while the answer is coming', async () => {
-    const { fake, cancelled } = endless();
+    const { fake, cancelled, read } = endless();
     const stop = new AbortController();
-    setTimeout(() => {
-      stop.abort();
-    }, 20);
+    const listed = failure(listModels(ANTHROPIC, { fetch: fake, signal: stop.signal }));
+    await read;
+    stop.abort();
 
-    const said = await failure(listModels(ANTHROPIC, { fetch: fake, signal: stop.signal }));
-
-    expect(said).toBe('listing the models was stopped');
+    expect(await listed).toBe('listing the models was stopped');
     expect(cancelled()).toBe(true);
   });
 

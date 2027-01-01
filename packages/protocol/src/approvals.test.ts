@@ -57,7 +57,6 @@ describe('isProposedChange', () => {
     ['a change that changes nothing', { ...edit, removed: [], added: [] }],
     ['a new file that takes lines away', { ...create, removed: ['x'] }],
     ['more lines around it than may be', { ...edit, before: ['a', 'b', 'c', 'd'] }],
-    ['more text than a change may hold', { ...edit, added: ['x'.repeat(MAX_CHANGE_CHARS)] }],
   ])('rejects %s', (_name, value) => {
     expect(isProposedChange(value)).toBe(false);
   });

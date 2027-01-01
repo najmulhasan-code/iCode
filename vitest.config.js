@@ -32,6 +32,9 @@ export default defineConfig({
           include: [BROWSER_TESTS],
           // All files share one browser. Some hold it up on purpose, and others count its frames.
           fileParallelism: false,
+          // A slow computer may need seconds for what is there at once on others.
+          testTimeout: 30_000,
+          expect: { poll: { timeout: 5_000 } },
           browser: {
             enabled: true,
             // Frames that are closed off run apart from the page, as they do in VS Code.

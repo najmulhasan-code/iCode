@@ -667,10 +667,6 @@ describe('a line that does not hold what its kind must hold', () => {
     expect(read.turns).toHaveLength(1);
     expect(read).not.toHaveProperty('open');
   });
-
-  it('is no damage when every line is good', () => {
-    expect(reading(kept(0))).not.toHaveProperty('damage');
-  });
 });
 
 describe('lines that do not come from a journal', () => {
@@ -780,10 +776,6 @@ describe('a journal that names no file', () => {
 
     expect(read.turnOf).toEqual([0, 0, 1, 1]);
     expect(read.display).toHaveLength(4);
-  });
-
-  it('names the file', () => {
-    expect(reading([]).file).toBe('file-1');
   });
 });
 

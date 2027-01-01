@@ -1408,7 +1408,7 @@ describe('a model that goes silent', () => {
   it('does not count the time a tool takes, nor a reply that keeps coming', async () => {
     const slow = tool('read_file', {
       run: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 120));
+        await new Promise((resolve) => setTimeout(resolve, 600));
         return { content: 'ok' };
       },
     });
@@ -1419,14 +1419,15 @@ describe('a model that goes silent', () => {
           return;
         }
         for (let piece = 0; piece < 6; piece += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await new Promise((resolve) => setTimeout(resolve, 100));
           yield { type: 'text', text: 'word ' };
         }
         yield ends('end', [{ kind: 'text', text: 'word word word word word word ' }]);
       },
     };
 
-    const outcome = await run(model, [slow], quick);
+    // The tool and the whole reply take longer than this, and each piece far less.
+    const outcome = await run(model, [slow], { bounds: { modelSilenceMs: 500 } });
 
     expect(outcome.end).toStrictEqual({ kind: 'reply', reason: 'end' });
   });
