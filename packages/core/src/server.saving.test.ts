@@ -71,6 +71,8 @@ describe('a conversation saved by the engine as it goes', () => {
     approvals = false,
     /** The kinds of drawings the client draws. It cannot draw a text that holds "bad". */
     drawings: readonly string[] = [],
+    /** The folders that are open in the window of the client. */
+    folders: readonly string[] = FOLDERS,
   ) {
     const root = again ?? (await mkdtemp(join(tmpdir(), 'icode-engine-saving-')));
     if (again === undefined) {
@@ -151,7 +153,7 @@ describe('a conversation saved by the engine as it goes', () => {
       params: {
         protocolVersion: PROTOCOL_VERSION,
         client: { name: 'test', version: '0' },
-        storage: { root, folders: FOLDERS },
+        storage: { root, folders },
         ...(rules === undefined ? {} : { workspace: { folders: [root] } }),
         ...(approvals ? { approvals } : {}),
         drawings,
@@ -837,5 +839,108 @@ describe('a conversation saved by the engine as it goes', () => {
     // The conversation ended with its chat.
     expect(gone).toMatchObject({ error: { code: -32006 } });
     expect(reopened).toMatchObject({ error: { code: -32013, data: { why: 'missing' } } });
+  });
+
+  /** A window with no folder open, on the storage of an earlier one when that is given. */
+  const withoutFolder = (replies: readonly ScriptedReply[], root?: string) =>
+    connect(replies, [], root, undefined, false, [], []);
+  const listedIn = async (client: Awaited<ReturnType<typeof connect>>, id: number) =>
+    ((await client.ask(id, 'chats/list')) as unknown as { result: { chats: object[] } }).result
+      .chats;
+  /** The files of the chats held with no folder open. */
+  const filesWithoutFolder = (root: string) => readdir(join(root, 'chats', 'no-folder'));
+
+  it('saves a chat held with no folder open, and lists, opens and deletes it in such a window', async () => {
+    const first = await withoutFolder([{ steps: [{ text: 'Hi.' }] }]);
+    const chatId = chatIn(await first.chat(3, 'Hello'));
+    await first.end();
+    const next = await withoutFolder([{ steps: [{ text: 'Yes.' }] }], first.root);
+    const listed = await listedIn(next, 10);
+    const opened = await next.ask(11, 'chats/open', { chatId });
+    const sent = await next.chat(12, 'Still there?', 'c2');
+    const files = await filesWithoutFolder(first.root);
+    const deleted = await next.ask(13, 'chats/delete', { chatId });
+    await next.end();
+
+    expect(listed).toMatchObject([{ chatId, title: 'Hello' }]);
+    expect(opened).toMatchObject({
+      result: { entries: [{ kind: 'user', text: 'Hello' }, { kind: 'reply' }] },
+    });
+    expect(sent).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect(files).toEqual([`${chatId}.jsonl`]);
+    expect(deleted).toMatchObject({ result: {} });
+    expect(await filesWithoutFolder(first.root)).toEqual([]);
+  });
+
+  it('keeps the chats held with no folder open and those of a project out of each other', async () => {
+    const without = await withoutFolder([{ steps: [{ text: 'Hi.' }] }]);
+    const project = await connect([{ steps: [{ text: 'Hi.' }] }], [], without.root);
+    const ofNone = chatIn(await without.chat(3, 'Of no folder'));
+    const ofProject = chatIn(await project.chat(3, 'Of the project'));
+    const lists = [await listedIn(without, 4), await listedIn(project, 4)];
+    // Not even by its name does one window reach a chat of the other.
+    const opened = [
+      await without.ask(5, 'chats/open', { chatId: ofProject }),
+      await project.ask(5, 'chats/open', { chatId: ofNone }),
+    ];
+    await without.ask(6, 'chats/delete', { chatId: ofProject });
+    await project.ask(6, 'chats/delete', { chatId: ofNone });
+    await without.end();
+    await project.end();
+
+    expect(lists).toMatchObject([[{ chatId: ofNone }], [{ chatId: ofProject }]]);
+    for (const answer of opened) {
+      expect(answer).toMatchObject({ error: { data: { why: 'missing' } } });
+    }
+    expect(await filesWithoutFolder(without.root)).toEqual([`${ofNone}.jsonl`]);
+    expect((await savedChat(without.root)).name).toBe(ofProject);
+  });
+
+  it('lets two windows with no folder open share the chats, and loses no reply when both write in one', async () => {
+    const hi = { steps: [{ text: 'Hi.' }] };
+    const one = await withoutFolder([hi, hi]);
+    const other = await withoutFolder([hi, hi], one.root);
+    // Each begins a chat in the same moment: two chats, listed in both windows.
+    const [mine, theirs] = (
+      await Promise.all([one.chat(3, 'First of one'), other.chat(3, 'First of the other')])
+    ).map(chatIn) as [string, string];
+    const ids = async (client: typeof one) =>
+      (await listedIn(client, 4)).map((chat) => (chat as { chatId: string }).chatId).sort();
+    expect(await ids(one)).toEqual([mine, theirs].sort());
+    expect(await ids(other)).toEqual([mine, theirs].sort());
+
+    // Both go on in the same chat in the same moment.
+    await other.ask(5, 'chats/open', { chatId: mine });
+    const answers = await Promise.all([
+      one.chat(6, 'Next of one'),
+      other.chat(6, 'Next of the other', 'c2'),
+    ]);
+    await one.end();
+    await other.end();
+    const group = await openChatGroup(one.root, []);
+    const read = await ChatFile.open(group, mine);
+    if (read.outcome !== 'done') {
+      throw new Error(`expected a saved chat, got ${read.outcome}`);
+    }
+    const replied = read.value.reading.turns
+      .filter(({ end }) => end?.outcome === 'reply')
+      .map(({ start }) => start.user);
+
+    expect(read.value.damage).toBeUndefined();
+    // Either window can come first, and the other is told that the chat was
+    // taken. What was answered as saved is there, whichever that is.
+    const saved = ['Next of one', 'Next of the other'].filter((_, index) => {
+      const answer = answers[index] as { result?: { notSaved?: string }; error?: object };
+      if (answer.error !== undefined) {
+        expect(answer).toMatchObject({ error: { code: -32017 } });
+        return false;
+      }
+      expect([undefined, 'taken']).toContain(answer.result?.notSaved);
+      return answer.result?.notSaved === undefined;
+    });
+    expect(replied).toEqual(expect.arrayContaining(['First of one', ...saved]));
+    expect((await filesWithoutFolder(one.root)).filter((name) => name.endsWith('.lock'))).toEqual(
+      [],
+    );
   });
 });

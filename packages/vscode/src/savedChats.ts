@@ -119,7 +119,7 @@ export function endedHereWords(commands: boolean, changes: boolean): string | un
 export function notSavedWords(reason: string): string {
   switch (reason) {
     case 'not-configured':
-      return 'This chat is not saved. Chats are saved when a folder is open.';
+      return 'This chat is not saved, because the files of this window are not on this computer.';
     case 'unavailable':
       return 'This chat is not saved, because the saved chats could not be opened.';
     case 'taken':

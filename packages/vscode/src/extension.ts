@@ -129,15 +129,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
     // Where the core keeps the chats and what it needs to put files back.
-    storage: async () => {
-      const folders = (vscode.workspace.workspaceFolders ?? [])
-        .filter((folder) => folder.uri.scheme === 'file')
-        .map((folder) => folder.uri.fsPath);
-      if (folders.length === 0) {
-        return undefined;
-      }
-      return storageConfig(process.env.ICODE_HOME, homedir(), folders, realpath);
-    },
+    storage: () =>
+      storageConfig(
+        process.env.ICODE_HOME,
+        homedir(),
+        (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
+        realpath,
+      ),
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>
       workspaceConfig(

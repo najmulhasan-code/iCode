@@ -30,6 +30,8 @@ export default defineConfig({
         test: {
           name: 'browser',
           include: [BROWSER_TESTS],
+          // All files share one browser. Some hold it up on purpose, and others count its frames.
+          fileParallelism: false,
           browser: {
             enabled: true,
             provider: playwright(),
