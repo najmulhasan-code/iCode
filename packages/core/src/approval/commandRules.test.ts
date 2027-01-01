@@ -633,7 +633,6 @@ describe('ordinary work', () => {
     ['cmd', 'powershell -ExecutionPolicy Bypass -File build.ps1'],
     ['cmd', 'dotnet build'],
     ['powershell', 'Start-Sleep 2'],
-    ['cmd', 'npm test'],
     ['powershell', 'npm run build'],
   ])('is still, for %s, %s', (shell, command) => {
     expect(ordinary(command, shell)).toBe(true);

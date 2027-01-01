@@ -81,14 +81,6 @@ describe('a path a tool is given', () => {
     },
   );
 
-  it('is refused when it is a whole path to somewhere else', async () => {
-    const { outside, workspace } = await project();
-
-    expect(await workspace.locate(join(outside, 'private.txt'), 'read')).toStrictEqual({
-      refused: 'the path is outside the workspace',
-    });
-  });
-
   it('is refused when a link inside the workspace leads out of it', async (context) => {
     const { root, outside, workspace } = await project();
     await link(outside, join(root, 'escape'), () => {

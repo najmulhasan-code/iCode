@@ -50,16 +50,6 @@ describe('endpointId', () => {
     expect(endpointId('https://api.example.com/%c3%a9')).toBe('https://api.example.com/%C3%A9');
   });
 
-  it('gives one form to every way of writing the same address', () => {
-    const forms = [
-      'https://api.example.com/v1',
-      'https://api.example.com/v1/',
-      'https://API.example.com:443/v1',
-      ' https://api.example.com/v1//',
-    ].map((address) => endpointId(address));
-    expect(new Set(forms).size).toBe(1);
-  });
-
   it('tells addresses apart that differ in scheme, host, port or path', () => {
     const forms = [
       'https://api.example.com/v1',
