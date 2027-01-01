@@ -16,11 +16,8 @@ import {
   CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
   isChatCloseParams,
-  CHAT_DELTA_METHOD,
   CHAT_DRAWINGS_METHOD,
   CHAT_DRAWN_METHOD,
-  CHAT_REDRAWN_METHOD,
-  CHAT_THINKING_METHOD,
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
   type ChatSavedParams,
@@ -34,10 +31,8 @@ import {
   type ChatApprovalParams,
   type ChatCommandApprovalParams,
   type ProposedCommand,
-  type ChatDeltaParams,
   type ChangedByTurn,
   type ChatSendResult,
-  type ChatThinkingParams,
   type ChatToolParams,
   type ConversationCreateResult,
   CoreErrorCode,
@@ -45,11 +40,7 @@ import {
   INITIALIZE_METHOD,
   type InitializeResult,
   LineDecoder,
-  MAX_LIVE_OUTPUT_CHARS,
   MAX_CHANGE_PATH,
-  MAX_WRITING_TAIL_CHARS,
-  MAX_TOOL_OUTPUT_CHARS,
-  MAX_TOOL_WORDS,
   type Message,
   type ModelRequestFailedData,
   type NotificationMessage,
@@ -58,12 +49,10 @@ import {
   type ProposedChange,
   ProtocolError,
   type RequestMessage,
-  type RequestTiming,
   SET_MODEL_METHOD,
   LIST_MODELS_METHOD,
   EFFORT_LEVELS_METHOD,
   type ChatDrawingsParams,
-  type ChatRedrawnParams,
   type Drawing,
   type DrawingKind,
   type DrawingProblem,
@@ -94,7 +83,6 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type LoopBounds,
-  type LoopEvent,
   type Tool,
   runTurn,
 } from './loop/agentLoop.js';
@@ -105,7 +93,7 @@ import { leadFor } from './context/shortening.js';
 import { Conversation, type Written, personsWords } from './context/conversation.js';
 import { takenBackNote } from './loop/keptMessages.js';
 import { doNextTool } from './loop/sentMessages.js';
-import { INTERNAL_FAILURE, type Redrawn, type ToolFact } from './chats/sessionRecords.js';
+import { INTERNAL_FAILURE } from './chats/sessionRecords.js';
 import { shownReason } from './providers/modelErrors.js';
 import {
   type ChatMessage,
@@ -113,7 +101,6 @@ import {
   type Model,
   ModelError,
   checkedUsage,
-  isCount,
 } from './providers/model.js';
 import { oneLine } from './tools/oneLine.js';
 import { isToolName } from './tools/tools.js';
@@ -128,6 +115,7 @@ import { changeRequests } from './changes/changeRequests.js';
 import { changedByTurn } from './changes/changedByTurn.js';
 import { turnKey } from './changes/turnChanges.js';
 import { providerRequests } from './providers/providerRequests.js';
+import { turnProgress } from './loop/turnProgress.js';
 
 /** The folder for snapshots of workspaces, inside the storage the client gave. */
 export const SNAPSHOT_FOLDER = 'snapshots';
@@ -196,14 +184,6 @@ export interface ServerOptions {
   readonly elapsed?: () => number;
   /** How long to wait for pending output after the client stops sending. */
   readonly shutdownTimeoutMs?: number;
-}
-
-/**
- * Words about a tool step as they are told to a client: on one line, and no
- * longer than they may be.
- */
-function toolWords(text: string | undefined): string | undefined {
-  return text === undefined ? undefined : oneLine(text, MAX_TOOL_WORDS);
 }
 
 function describe(error: unknown): string {
@@ -349,9 +329,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   const { limits, askLimits, contextAfter } = contextSizes(options.now ?? Date.now, log);
   const elapsed = options.elapsed ?? (() => performance.now());
 
-  /** Thinking blocks of later steps are numbered after those of earlier ones. */
-  const BLOCKS_PER_STEP = 4096;
-
   /**
    * Runs one turn of a conversation to its single answer. It never rejects.
    *
@@ -374,26 +351,15 @@ export async function serve(options: ServerOptions): Promise<void> {
     waitedMs: number,
     effort: Effort | undefined,
   ): Promise<void> => {
-    const started = elapsed();
-    // Rounded down, like a timer: a time is never told longer than it was.
-    const since = (from: number): number => Math.max(0, Math.floor(elapsed() - from));
-    // The model's thinking, block by block in the order it started. A block
-    // starts once and ends once; a step that does not fit is not passed on.
-    const blocks = new Map<number, { summary: string; from: number; elapsedMs?: number }>();
-    /** What was measured, with every block that is still open ended now. */
-    const timing = (): RequestTiming => {
-      const thinking = [...blocks.values()].map((block) => ({
-        summary: block.summary,
-        elapsedMs: block.elapsedMs ?? since(block.from),
-      }));
-      return {
-        elapsedMs: waitedMs + since(started),
-        ...(thinking.length === 0 ? {} : { thinking }),
-      };
-    };
     const controller = new AbortController();
     running.set(request.id, controller);
-    const cancelled = whenAborted(controller.signal);
+    const progress = turnProgress(request, connection, {
+      cancelled: whenAborted(controller.signal),
+      elapsed,
+      waitedMs,
+      log,
+    });
+    const { onEvent, callOf, facts, targets, timing } = progress;
     const sent = sentOf(conversation);
     sent.begin();
     /** Whether the turn has let go of what was sent into it. */
@@ -457,201 +423,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       saving.turn = controller;
     }
     const saver = saving?.saver;
-    /** The text the model wrote in its last reply so far, and the reply it belongs to. */
-    let written = { step: -1, text: '' };
-    /** What the person was shown of each tool request, for the step of its results. */
-    const facts = new Map<string, ToolFact>();
-    const targets = new Map<string, string>();
-    let rerouted = false;
-    // Read through a function: it is set from the listener, which the compiler does not follow.
-    const wasRerouted = (): boolean => rerouted;
-    /** The model that wrote the reply in place of the one asked for, when the provider named it. */
-    let stoodIn: string | undefined;
-    let leftOut = false;
     /** Whether a turn that failed is part of the conversation all the same. */
     let keptThoughFailed = false;
-    // A step that fits no block is left out, and that is said once: it
-    // means the adapter broke the rule about blocks.
-    const leaveOut = (): void => {
-      if (!leftOut) {
-        leftOut = true;
-        log('a step of the thinking fitted no open block and was left out');
-      }
-    };
-    /** The requests for tools of this turn, numbered in the order they are first told. */
-    const calls = new Map<string, number>();
-    const callOf = (key: string): number => {
-      const known = calls.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      calls.set(key, calls.size);
-      return calls.size - 1;
-    };
-    /** The drawings that the reply under way corrects, for its step. */
-    let redrawn: Redrawn[] = [];
-    /** The name each request was told by while the model wrote it. */
-    const writing = new Map<string, string>();
-    /** Passes on what the model writes and thinks, and the steps of its tools. */
-    const onEvent = async (told: LoopEvent): Promise<void> => {
-      if (told.type === 'tool-output') {
-        const params: ChatToolParams = {
-          requestId: request.id,
-          call: callOf(told.key),
-          step: 'output',
-          name: isToolName(told.name) ? told.name : 'unknown',
-          output: told.output.slice(-MAX_LIVE_OUTPUT_CHARS),
-        };
-        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
-        return;
-      }
-      if (told.type === 'redrawn') {
-        const { was, now, from, to } = told;
-        redrawn.push({ from, to });
-        const params: ChatRedrawnParams = { requestId: request.id, was, now };
-        await Promise.race([
-          send({ jsonrpc: '2.0', method: CHAT_REDRAWN_METHOD, params }),
-          cancelled,
-        ]);
-        return;
-      }
-      if (told.type !== 'model') {
-        const started = told.type === 'tool-started';
-        const asked = started ? told : told.invocation;
-        const about = {
-          requestId: request.id,
-          call: callOf(asked.key),
-          // A model can ask for a tool by any text. Only a name is passed on.
-          name: isToolName(asked.name) ? asked.name : 'unknown',
-        };
-        const words = toolWords(started ? told.target : told.summary);
-        if (started) {
-          if (words !== undefined) {
-            targets.set(asked.key, words);
-          }
-        } else {
-          const target = targets.get(asked.key);
-          facts.set(asked.key, {
-            key: asked.key,
-            name: about.name,
-            ...(target === undefined ? {} : { target }),
-            state: told.invocation.state,
-            ...(words === undefined ? {} : { summary: words }),
-            ...(told.output === undefined
-              ? {}
-              : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
-          });
-        }
-        const params: ChatToolParams = started
-          ? { ...about, step: 'start', ...(words === undefined ? {} : { target: words }) }
-          : {
-              ...about,
-              step: 'end',
-              state: told.invocation.state,
-              ...(words === undefined ? {} : { summary: words }),
-              ...(told.output === undefined
-                ? {}
-                : { output: told.output.slice(0, MAX_TOOL_OUTPUT_CHARS) }),
-            };
-        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
-        return;
-      }
-      const event = told.event;
-      // A new reply of the model: what an earlier one wrote is not its text.
-      if (told.step !== written.step) {
-        written = { step: told.step, text: '' };
-      }
-      if (event.type === 'text') {
-        written = { step: told.step, text: written.text + event.text };
-        const params: ChatDeltaParams = { requestId: request.id, text: event.text };
-        await Promise.race([
-          send({ jsonrpc: '2.0', method: CHAT_DELTA_METHOD, params }),
-          cancelled,
-        ]);
-      } else if (event.type === 'thinking') {
-        if (!isCount(event.block) || event.block >= BLOCKS_PER_STEP) {
-          leaveOut();
-          return;
-        }
-        // One number for each block of the whole turn, whichever step it is in.
-        const number = told.step * BLOCKS_PER_STEP + event.block;
-        const block = blocks.get(number);
-        const about = { requestId: request.id, block: number };
-        let params: ChatThinkingParams | undefined;
-        if (event.step === 'start') {
-          if (block === undefined) {
-            blocks.set(number, { summary: '', from: elapsed() });
-            params = { ...about, step: 'start' };
-          } else {
-            leaveOut();
-          }
-        } else if (block === undefined || block.elapsedMs !== undefined) {
-          leaveOut();
-        } else if (event.step === 'text') {
-          block.summary += event.text;
-          params = { ...about, step: 'text', text: event.text };
-        } else {
-          block.elapsedMs = since(block.from);
-          params = { ...about, step: 'end', elapsedMs: block.elapsedMs };
-        }
-        if (params !== undefined) {
-          await Promise.race([
-            send({ jsonrpc: '2.0', method: CHAT_THINKING_METHOD, params }),
-            cancelled,
-          ]);
-        }
-      } else if (event.type === 'tool') {
-        // A request is told while the model still writes it: that it was
-        // begun, then what its input tells so far. Its end is told by the
-        // loop, once it is known how the request went.
-        let params: ChatToolParams;
-        if (event.step === 'end') {
-          // Only a request that was written whole waits for its turn to run,
-          // and only one that was told before can be told as written.
-          const name = writing.get(event.key);
-          if (event.state !== 'valid' || name === undefined) {
-            return;
-          }
-          params = {
-            requestId: request.id,
-            call: callOf(event.key),
-            step: 'writing',
-            name,
-            written: true,
-          };
-        } else {
-          const name = isToolName(event.name) ? event.name : 'unknown';
-          writing.set(event.key, name);
-          const words = event.step === 'input' ? toolWords(event.target) : undefined;
-          const lines = event.step === 'input' && isCount(event.lines) ? event.lines : undefined;
-          // Lines of a file whose name is not known could be of any file.
-          const tail =
-            event.step === 'input' &&
-            words !== undefined &&
-            lines !== undefined &&
-            event.tail !== undefined &&
-            event.tail.length <= MAX_WRITING_TAIL_CHARS
-              ? event.tail
-              : undefined;
-          params = {
-            requestId: request.id,
-            call: callOf(event.key),
-            step: 'writing',
-            name,
-            ...(words === undefined ? {} : { target: words }),
-            ...(lines === undefined ? {} : { lines }),
-            ...(tail === undefined ? {} : { tail }),
-          };
-        }
-        await Promise.race([send({ jsonrpc: '2.0', method: CHAT_TOOL_METHOD, params }), cancelled]);
-      } else {
-        // The end of the reply.
-        rerouted ||= event.rerouted === true;
-        if (event.rerouted === true && event.model !== undefined) {
-          stoodIn = event.model;
-        }
-      }
-    };
     /** The replies and results this turn added so far, which hold the answers of the person in it. */
     const steps: ChatMessage[] = [];
     /** The commands of this turn for which the person's messages were read, by the key of their request. */
@@ -1009,10 +782,7 @@ export async function serve(options: ServerOptions): Promise<void> {
           : { drawings: { kinds: drawingKinds, check: checkDrawings } }),
         onMessage: (message: ChatMessage) => {
           steps.push(message);
-          const corrected = message.role === 'assistant' ? redrawn : [];
-          if (message.role === 'assistant') {
-            redrawn = [];
-          }
+          const corrected = message.role === 'assistant' ? progress.takeRedrawn() : [];
           if (saver === undefined) {
             return undefined;
           }
@@ -1024,15 +794,7 @@ export async function serve(options: ServerOptions): Promise<void> {
             return fact === undefined ? [] : [fact];
           });
           // A reply is saved with its own thinking: the blocks of its step.
-          const thought =
-            message.role === 'assistant'
-              ? [...blocks.entries()]
-                  .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
-                  .map(([, block]) => ({
-                    summary: block.summary,
-                    elapsedMs: block.elapsedMs ?? since(block.from),
-                  }))
-              : [];
+          const thought = message.role === 'assistant' ? progress.thinkingOfReply() : [];
           return saver.step(
             message,
             {
@@ -1067,7 +829,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       // adds nothing to it, so its counts say nothing about its size.
       const context =
         kept && end.kind === 'reply' && !controller.signal.aborted
-          ? contextAfter(end.reason, counts, model, wasRerouted())
+          ? contextAfter(end.reason, counts, model, progress.rerouted)
           : undefined;
       if (saver !== undefined) {
         const count = kept ? outcome.messages.length : 0;
@@ -1075,14 +837,14 @@ export async function serve(options: ServerOptions): Promise<void> {
         // The thinking went with the steps; the end keeps the time of the turn.
         const { elapsedMs } = timing();
         // Who wrote the reply, so that a switch of model is noticed after reopening.
-        const answered = stoodIn ?? who?.name;
+        const answered = progress.stoodIn ?? who?.name;
         // The text is that of the turn's last reply, also one that was declined or failed.
         const last: EndOfTurn =
           end.kind === 'failed' && !stoppedHere
             ? {
                 outcome: 'failed',
                 kind: end.error instanceof ModelError ? end.error.kind : INTERNAL_FAILURE,
-                text: written.text,
+                text: progress.text,
                 kept: count,
                 elapsedMs,
               }
@@ -1095,11 +857,11 @@ export async function serve(options: ServerOptions): Promise<void> {
                     : end.kind === 'reply'
                       ? end.reason
                       : 'cancelled',
-                text: written.text,
+                text: progress.text,
                 kept: count,
                 elapsedMs,
                 ...(answered === undefined ? {} : { model: answered }),
-                ...(wasRerouted() ? { rerouted: true as const } : {}),
+                ...(progress.rerouted ? { rerouted: true as const } : {}),
                 ...(context === undefined || stoppedHere ? {} : { context }),
               };
         await saver.finish(last);
@@ -1108,6 +870,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         tellNext(conversation, outcome.note);
       }
       // A reply another model took over was, at its end, written by that model.
+      const { stoodIn } = progress;
       const wrote = stoodIn === undefined ? who : { key: stoodIn, name: stoodIn };
       if (kept && wrote !== undefined) {
         repliedBy.set(conversation, wrote);
