@@ -1,0 +1,64 @@
+/* Icons that do something, and the words that say what. */
+
+.act-icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--talk-ink-2);
+}
+
+.act-icon:hover {
+  color: var(--talk-ink);
+}
+
+.act-icon.failed {
+  color: var(--line-bad);
+}
+
+.line-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* What an icon does, or what came of it. It takes no pointer: what lies under it can still be reached. */
+.act-icon::after {
+  content: attr(data-words);
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 5;
+  visibility: hidden;
+  width: max-content;
+  max-width: 240px;
+  padding: 3px 8px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--talk-rule));
+  border-radius: 4px;
+  color: var(--vscode-editorHoverWidget-foreground, var(--talk-ink));
+  background: var(--vscode-editorHoverWidget-background, var(--talk-ground));
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.act-icon:is(:hover, :focus-visible)::after {
+  visibility: visible;
+  transition: visibility 0s 0.4s;
+}
+
+.act-icon.said:is(:hover, :focus-visible)::after,
+.act-icon.failed::after {
+  visibility: visible;
+  transition: none;
+}

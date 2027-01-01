@@ -1,0 +1,65 @@
+/* An empty chat: the logo and what stands under it. */
+
+/* The colours of the brand: deep mint for light themes, mint for dark ones.
+   VS Code marks a high contrast light theme with vscode-high-contrast too. */
+
+.mark-arrow {
+  stroke: #0a9e6e;
+}
+
+.mark-dot {
+  fill: #0a9e6e;
+}
+
+.mark-stem {
+  fill: #0b0f14;
+}
+
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-arrow {
+  stroke: #19e3a2;
+}
+
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-dot {
+  fill: #19e3a2;
+}
+
+:where(.vscode-dark, .vscode-high-contrast:not(.vscode-high-contrast-light)) .mark-stem {
+  fill: #ffffff;
+}
+
+/*
+ * An empty chat. What it shows stands at a height of its own, so that it stays
+ * there while the message below it grows. Where there is less room, first the
+ * space above it gives way, then the logo, and never the button for a key.
+ */
+.welcome {
+  container: welcome / size;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  overflow-y: auto;
+  color: var(--vscode-descriptionForeground);
+}
+
+.welcome::before {
+  content: '';
+  flex: 0 1 38vh;
+  margin-bottom: -12px;
+}
+
+.welcome > * {
+  flex-shrink: 0;
+}
+
+/* The line and the button under it. */
+.welcome.asks {
+  min-height: calc(24px + 3.1em);
+}
+
+@container welcome (height < calc(68px + 3.1em)) {
+  .welcome.asks > .wordmark {
+    display: none;
+  }
+}

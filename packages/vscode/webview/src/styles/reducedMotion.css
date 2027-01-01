@@ -1,0 +1,20 @@
+/* Whoever asks for less motion gets none: things are where they end up. */
+@media (prefers-reduced-motion: reduce) {
+  .conversation * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .sheet {
+    transition: none !important;
+  }
+}
+
+.vscode-reduce-motion .sheet {
+  transition: none !important;
+}
+
+.vscode-reduce-motion .conversation * {
+  animation: none !important;
+  transition: none !important;
+}

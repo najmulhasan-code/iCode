@@ -1,0 +1,61 @@
+/* The sheet above the message box, and a line of it. */
+
+.sheet {
+  /*
+   * It lies in the room above the form around the message box, so a full height
+   * is that room. It takes up to 60% of the panel, or more for a larger text,
+   * which would else show one line of a list at a time.
+   */
+  --sheet-most: min(
+    calc(100% - 8px),
+    calc(var(--size-panel) * 360 / 14),
+    max(60vh, calc((var(--size-panel) - 14px) * 50))
+  );
+
+  position: fixed;
+  position-anchor: --message-form;
+  position-area: top;
+  justify-self: stretch;
+  max-height: var(--sheet-most);
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
+}
+
+:has(> .sheet) {
+  anchor-name: --message-form;
+}
+
+/*
+ * A list that is still asked for. One that is known comes in a moment, and is
+ * then the first thing seen. Else the sheet shows with the room for a list,
+ * so that it opens once and does not grow, also while other keys are asked.
+ */
+.sheet.roomy {
+  height: var(--sheet-most);
+}
+
+/* A list shorter than the room that was kept for it. */
+.sheet.seen {
+  interpolate-size: allow-keywords;
+  transition: height 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sheet.waits {
+  animation: sheet-shows 0s 200ms both;
+}
+
+@keyframes sheet-shows {
+  from {
+    opacity: 0;
+  }
+}
+
+.sheet-item:hover,
+.sheet-item:focus-visible {
+  background: var(--vscode-list-hoverBackground);
+  outline: none;
+}
+
+.sheet-item:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
