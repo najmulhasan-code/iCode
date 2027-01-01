@@ -9,7 +9,7 @@ import { serve } from './server.js';
 import { listModels } from './providers/modelList.js';
 import { RefusedLevels, ToldLevels } from './providers/effort.js';
 
-/** Writes to standard output and resolves once the text has been handed to the system. */
+/** Resolves once the text has been handed to the system. */
 function writeToStdout(text: string): Promise<void> {
   return new Promise((resolve, reject) => {
     process.stdout.write(text, (error) => {
@@ -32,7 +32,6 @@ function writeLog(text: string): void {
 const refusedLevels = new RefusedLevels();
 const toldLevels = new ToldLevels();
 
-/** Builds the adapter for the provider the client chose. */
 function createModel(params: SetModelParams): Model {
   if (params.model === undefined) {
     throw new ModelConfigError('No model is chosen. Choose one before you send a message.');

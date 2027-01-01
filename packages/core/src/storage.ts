@@ -20,7 +20,6 @@ export type StorageRefusal =
   /** The disk failed while the place was looked at or made. */
   | 'failed';
 
-/** Saved chats cannot be used with what was given. */
 export class StorageRefused extends Error {
   /**
    * @param why The reason, which names no path.

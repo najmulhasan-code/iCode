@@ -12,7 +12,6 @@ export const JOURNAL_FORMAT = 1;
 /** No line may be longer than this, its line feed included. A line is read into memory whole. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 
-/** The kinds of line of format 1. */
 export const JOURNAL_KINDS = [
   'header',
   'turn-start',
@@ -29,10 +28,8 @@ export const JOURNAL_KINDS = [
 
 export type JournalKind = (typeof JOURNAL_KINDS)[number];
 
-/** A line to be added: its kind and what it holds. */
 export type JournalLine = readonly [kind: JournalKind, body: Readonly<Record<string, unknown>>];
 
-/** One line of a journal: its place, its kind, and what it holds. */
 export interface JournalRecord {
   /** The place of the line in the file, counted from zero without gaps. */
   readonly seq: number;
@@ -71,11 +68,7 @@ const encoder = new TextEncoder();
 // Strict, and keeping a byte order mark as a character: nothing is dropped unseen.
 const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/**
- * The check value of a line: the first sixteen hexadecimal digits of the
- * SHA-256 of the check value of the line before, followed by the line's own
- * bytes without its check value. It chains every line to all lines before it.
- */
+/** It chains every line to all lines before it. What it covers stands at `encodeLine`. */
 function checkValue(previous: string, base: string): string {
   return createHash('sha256')
     .update(previous, 'utf8')
@@ -114,36 +107,29 @@ function own(body: Readonly<Record<string, unknown>>, key: string): unknown {
 }
 
 /**
- * A copy of a value as JSON keeps it, or nothing when JSON would not keep
- * it. The copy shares nothing with the value and cannot be changed, so what
- * is checked, what is written and what is given back are the same thing,
- * whatever the caller does with its own object meanwhile.
+ * A copy of a value as JSON keeps it, or nothing when JSON would not keep it.
+ * The copy shares nothing with the value and cannot be changed, so what is
+ * checked, what is written and what is given back are the same thing, whatever
+ * the caller does with its own object meanwhile.
  *
- * Kept: text, finite numbers, true, false, nothing, lists of such without
- * gaps, and plain objects of such, nested no deeper than `MAX_NESTING`.
- * Minus zero is kept as zero, which is how JSON writes it.
+ * Minus zero is kept as zero, which is how JSON writes it. A member of an
+ * object that is undefined, is not enumerable, or is named by a symbol is left
+ * out, as JSON leaves it out.
  *
- * Left out, as JSON leaves it out: a member of an object that is undefined,
- * is not enumerable, or is named by a symbol.
+ * Refused: a proxy; a date or any object or list of a class, also a plain one
+ * made in another realm; a number that is not finite; a gap or an undefined in
+ * a list; a list that holds anything beside its items, as the result of a
+ * search with a regular expression does; a member or an item that is computed
+ * when it is read; a function, which is also how an object would write itself
+ * to JSON in its own way; and anything nested deeper than `MAX_NESTING`, which
+ * a value that holds itself always is.
  *
- * Refused: a proxy; a date or any object or list of a class, also a plain
- * one made in another realm; a number that is not finite; a gap or an
- * undefined in a list; a list that holds anything beside its items, as the
- * result of a search with a regular expression does; a member or an item
- * that is computed when it is read; a function, which is also how an object
- * would write itself to JSON in its own way; and anything nested deeper
- * than the limit, which a value that holds itself always is.
- *
- * A caller that has any other value picks out what is to be kept.
- *
- * Nothing of the value is run. A proxy is refused before anything is asked
- * of it, since asking runs its handler, which could do anything, also to
- * the journal that is taking the copy. Members and items are taken from
- * their descriptions, and a computed one is refused unread. Every member
- * and item is defined as the copy's own, whatever its name, so nothing that
- * objects or lists inherit decides what the copy holds. A member named
- * `__proto__` is data like any other, and assigning it would change what
- * the copy inherits and lose the member.
+ * Nothing of the value is run. A proxy is refused before anything is asked of
+ * it, since asking runs its handler, which could do anything, also to the
+ * journal that is taking the copy. Every member and item is defined as the
+ * copy's own, whatever its name, so nothing that objects or lists inherit
+ * decides what the copy holds: assigning a member named `__proto__` would
+ * change what the copy inherits and lose the member.
  */
 export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unknown } | undefined {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -212,23 +198,22 @@ export function jsonSnapshot(value: unknown, depth = 0): { readonly value: unkno
 }
 
 /**
- * Whether a line may stand where it would, and the state after it. The
- * answer is a reason in words when it may not.
- *
- * The whole of it:
+ * Whether a line may stand where it would, and the state after it. The answer
+ * is a reason in words when it may not.
  *
  * - Lines are numbered from zero without gaps.
- * - The first line is the header, and no other line is one. It states the format.
- * - Turns are numbered from zero in the order they start, so no two turns
- *   share a number. A turn starts only when none is open, and ends only when
- *   it is the open one, so it ends once.
+ * - The first line is the header, and no other line is one. It states the
+ *   format.
+ * - Turns are numbered from zero in the order they start. A turn starts only
+ *   when none is open, and ends only when it is the open one, so it ends once.
  * - A step, and a line that says the conversation was made shorter for the
  *   model, stand inside the turn they belong to.
+ * - A note to tell with the next message (`pending`) stands between turns.
  * - A note, a line that says turns go as text, and a cut may stand anywhere
  *   after the header, also while a turn is open.
- * - A line that says saving stopped, and a line that seals the file, may
- *   stand anywhere after the header. Nothing follows either. A turn that was
- *   open then stays open in this file for good.
+ * - A line that says saving stopped, and a line that seals the file, may stand
+ *   anywhere after the header. Nothing follows either. A turn that was open
+ *   then stays open in this file for good.
  */
 export function advance(state: JournalState, record: JournalRecord): JournalState | string {
   const { seq, t, body } = record;
@@ -332,8 +317,8 @@ export function decodeLine(
   line: Uint8Array,
   previousSum: string,
 ): { record: JournalRecord; sum: string } | { record: undefined; sum: string } | string {
-  // The writer never writes one, and a decoder would drop it without a word,
-  // so bytes would be in the file that no check value covers.
+  // The writer never writes one. Without this it would only look like a check
+  // value that does not fit.
   if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) {
     return 'a line begins with a byte order mark';
   }

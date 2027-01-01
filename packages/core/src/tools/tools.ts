@@ -9,11 +9,9 @@ import type { MessagePart } from '../providers/model.js';
 // request. What a client is shown is a third thing, and never holds a block
 // that belongs to a provider.
 
-/** A tool a model may ask for. */
 export interface ToolDefinition {
   /** The name the model uses. Letters, digits and underscores. */
   readonly name: string;
-  /** What the tool does, for the model to read. */
   readonly description: string;
   /** A JSON Schema of the input the tool takes. */
   readonly inputSchema: Readonly<Record<string, unknown>>;
@@ -88,7 +86,6 @@ export const NOT_KNOWN_RESULT =
 
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
 
-/** Whether a name is one a tool may have. */
 export function isToolName(value: unknown): value is string {
   return typeof value === 'string' && NAME.test(value);
 }

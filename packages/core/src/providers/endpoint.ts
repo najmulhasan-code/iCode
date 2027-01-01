@@ -70,7 +70,6 @@ export function endpointId(address: string, what = 'the address of the API'): st
 export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com';
 export const OPENAI_ADDRESS = 'https://api.openai.com/v1';
 
-/** Whether a host is this computer itself. */
 function isThisComputer(host: string): boolean {
   return (
     // No name below it: who answers for such a name is the resolver's to say.

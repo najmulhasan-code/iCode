@@ -75,10 +75,7 @@ const GUARD = [
   'process.stdin.resume();',
 ].join('\n');
 
-/**
- * Starts the guard of a command's process, or nothing when it cannot be
- * started. Ending the guard, with `kill`, lets the command be.
- */
+/** Gives nothing when the guard cannot be started. Ending it, with `kill`, lets the command be. */
 export function startGuard(pid: number | undefined): ChildProcess | undefined {
   if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) {
     return undefined;

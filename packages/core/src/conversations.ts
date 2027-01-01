@@ -8,7 +8,7 @@ import type { ConversationTools } from './tools/toolSet.js';
  * while it is open.
  */
 export function openConversations(createConversationId: () => string) {
-  /** The conversations of this client. They live as long as the connection. */
+  /** They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   /** The tools of each conversation, made when it first needs them. */
   const toolsOf = new WeakMap<Conversation, ConversationTools>();
@@ -33,7 +33,6 @@ export function openConversations(createConversationId: () => string) {
     return sent;
   };
 
-  /** A name for a new conversation of this connection. */
   const newConversationId = (): string => {
     let conversationId = createConversationId();
     while (conversations.has(conversationId)) {

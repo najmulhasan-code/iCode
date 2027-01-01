@@ -61,11 +61,9 @@ export class SessionRecordError extends Error {
  * written under an earlier one.
  *
  * It does not hold all that shapes a request. How much a reply may hold,
- * whether the request is cached, and whether the model thinks come from how
- * the adapter is set up and from what the provider says the model can do,
- * and both are asked anew when a session is rebuilt. So a rebuilt
- * conversation gives the same messages, and the same request only under the
- * same setup. None of it is saved here, where a key could come along with it.
+ * whether the request is cached, and whether the model thinks are asked anew
+ * when a session is rebuilt. None of it is saved here, where a key could come
+ * along with it.
  */
 export interface RequestDescription {
   readonly adapter: string;
@@ -116,9 +114,9 @@ export interface Redrawn {
 
 /**
  * One message a turn added after the person's: a reply of the model, the
- * results of the tools that reply asked for, or a note of iCode that asks for
- * a correction. Written the moment it is
- * complete, so that a turn is on disk up to its last whole step.
+ * results of the tools that reply asked for, or a note of iCode that asks for a
+ * correction. Written the moment it is complete, so that a turn is on disk up
+ * to its last whole step.
  */
 export interface Step extends Timed {
   readonly turn: number;
@@ -133,7 +131,6 @@ export interface Step extends Timed {
   readonly redrawn?: readonly Redrawn[];
 }
 
-/** What the core measured for a turn, each part known or left out. */
 export interface Measured {
   readonly elapsedMs?: number;
   readonly thinking?: readonly ThinkingNote[];
@@ -146,14 +143,12 @@ export interface Measured {
  */
 export const INTERNAL_FAILURE = 'internal';
 
-/** Why nothing more was saved. */
 export const SAVING_STOPPED = ['setting', 'too-large', 'full', 'failed'] as const;
 /**
  * `setting`: the person turned saving off. `too-large`: a line, or the chat
- * with it, was larger than may be stored. `full`: the store had reached its
- * largest size. `failed`: a write was refused in any other way. A write that
- * fails leaves no line at all, since no line can be written after it: a file
- * may end without saying how.
+ * with it, was larger than may be stored. `full`: the disk is full. `failed`: a
+ * write was refused in any other way. After a failure of the disk no line can
+ * be written, so a file may end without saying how.
  */
 export type SavingStopped = (typeof SAVING_STOPPED)[number];
 
@@ -164,11 +159,11 @@ export type SavingStopped = (typeof SAVING_STOPPED)[number];
  */
 export type TurnEnd =
   /**
-   * The model answered. `text` is what was written to the person. The
-   * conversation keeps the turn exactly when `parts` is there: the reply as
-   * the model must get it back, in order, with the provider's blocks. A reply
-   * that was declined is never kept. One that was stopped is kept as its
-   * text alone, so that no unfinished block goes back.
+   * The model answered. `text` is what was written to the person. A turn
+   * without steps is kept exactly when `parts` is there: the reply as the model
+   * must get it back, in order, with the provider's blocks. A reply that was
+   * declined is never kept. One that was stopped is kept as its text alone, so
+   * that no unfinished block goes back.
    */
   | ({
       readonly turn: number;
@@ -234,7 +229,6 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Whether a value can be the time a request or a stretch of thinking took. */
 function isDuration(value: unknown): value is number {
   return isCount(value) && value <= MAX_ELAPSED_MS;
 }
@@ -264,7 +258,6 @@ function isWrittenEndpoint(value: string): boolean {
   }
 }
 
-/** Whether a text names a model, where one is named. */
 function isName(value: unknown): value is string {
   return typeof value === 'string' && value !== '';
 }
@@ -286,10 +279,9 @@ export function known<T extends Record<string, unknown>>(value: T): Known<T> {
 const NOT_THE_WRITTEN_FORM = 'an address is not written as an address is written';
 
 /**
- * The body as a journal will hold it: what the reader makes of what was
- * given, and nothing else. So a body holds exactly the members this format
- * knows, whatever else the given object carried, and nothing is written
- * that would make its file unreadable later.
+ * The body as a journal will hold it: what the reader makes of what was given,
+ * and nothing else. So nothing is written that would make its file unreadable
+ * later.
  */
 function checkedBody<T extends object>(
   given: unknown,
@@ -311,8 +303,6 @@ function checkedBody<T extends object>(
 }
 
 /**
- * The body of the line that starts a turn.
- *
  * @throws SessionRecordError when it would not be read back, or holds an
  *   address that is not in its one written form.
  */
@@ -321,8 +311,6 @@ export function turnStartBody(start: TurnStart): Readonly<Record<string, unknown
 }
 
 /**
- * The body of the line that ends a turn.
- *
  * @throws SessionRecordError when it would not be read back, or holds an
  *   address that is not in its one written form.
  */
@@ -333,8 +321,6 @@ export function turnEndBody(end: TurnEnd): Readonly<Record<string, unknown>> {
 }
 
 /**
- * The body of the line that holds one step of a turn.
- *
  * @throws SessionRecordError when it would not be read back, or holds an
  *   address that is not in its one written form.
  */
@@ -371,7 +357,6 @@ export function readShortened(
     : 'a shortening does not say what stands in place of the conversation';
 }
 
-/** The body of the line that keeps a note to tell the model with the next message. */
 export function pendingBody(text: string): Readonly<Record<string, unknown>> {
   if (text === '') {
     throw new SessionRecordError('a note to tell is empty');
@@ -409,7 +394,6 @@ function readRequest(value: unknown): RequestDescription | string {
   });
 }
 
-/** Reads the body of a line that starts a turn, or says why it is not one. */
 export function readTurnStart(body: Readonly<Record<string, unknown>>): TurnStart | string {
   if (!isCount(body.turn)) {
     return 'a turn starts without its number';
@@ -574,7 +558,6 @@ function readPart(value: unknown): MessagePart | string {
   return 'a part of a reply is of no known kind';
 }
 
-/** Whether a text can be words of a tool row, as the panel takes them. */
 function isToolWords(value: unknown): value is string | undefined {
   return (
     value === undefined ||
@@ -612,9 +595,8 @@ function readToolFact(value: unknown): ToolFact | string {
 }
 
 /**
- * Reads the body of a step, or says why it is not one. What a step holds on
- * its own is checked here; how it follows the steps before it is checked
- * where a session is read.
+ * What a step holds on its own is checked here; how it follows the steps before
+ * it is checked where a session is read.
  */
 export function readStep(body: Readonly<Record<string, unknown>>): Step | string {
   if (!isCount(body.turn) || !isCount(body.index)) {
@@ -777,7 +759,6 @@ function readCounts(
   return known({ usage, context });
 }
 
-/** Reads the parts of a kept reply, or says why they are not the parts of one. */
 function readParts(
   value: unknown,
   stopReason: StopReason,
@@ -814,7 +795,6 @@ function readParts(
   return parts;
 }
 
-/** Reads the body of a line that ends a turn, or says why it is not one. */
 export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | string {
   const { turn } = body;
   if (!isCount(turn)) {

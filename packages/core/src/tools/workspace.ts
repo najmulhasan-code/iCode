@@ -27,16 +27,13 @@ import { basename, dirname, join, posix, win32 } from 'node:path';
 // secret written inside an ordinary source file. And it is about the
 // built-in tools: a command the person approves runs as the person does.
 
-/** What a tool wants to do with a path. */
 export type Access = 'read' | 'write';
 
-/** A path a tool may use. */
 export interface Located {
   /** The path as the disk resolves it, with every link followed. */
   readonly real: string;
   /** The same path from the folder of the workspace it is in, with forward slashes. */
   readonly relative: string;
-  /** Whether something is there. */
   readonly exists: boolean;
   /** The folder of the workspace it is in, as the disk resolves it. */
   readonly root: string;
@@ -141,7 +138,6 @@ export interface Refused {
   readonly refused: string;
 }
 
-/** The longest path a tool is given. */
 const MAX_PATH_LENGTH = 4096;
 
 /**
@@ -198,7 +194,6 @@ export const SECRET_GLOBS: readonly string[] = [
 const DEVICE_NAME =
   /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
 
-/** Whether a file or folder name is one that usually holds secrets. */
 export function holdsSecrets(name: string): boolean {
   const lower = name.toLowerCase();
   return !NOT_SECRET.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
@@ -378,7 +373,6 @@ export class Workspace {
     return new Workspace(roots, given, own, path);
   }
 
-  /** Whether a path is in the folder of iCode's own files. */
   #ofICode(way: string): boolean {
     return this.#storage.some((folder) => liesIn(folder, way, this.#path));
   }

@@ -123,8 +123,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * which ends with the request on every way it ends. Until changes are set
  * up, the mode is the one that asks, and no file counts as unsaved. The
  * mode is one for the window. A switch from the page lets through what
- * waits only in the chat it shows; in every chat, an acceptance of the rest
- * of a turn ends with any switch. A question that waits is never answered
+ * waits only in the chat it shows. A question that waits is never answered
  * for the person, also while no page shows its chat.
  */
 export class ChatPanelController {
@@ -133,9 +132,7 @@ export class ChatPanelController {
   readonly #elapsed: () => number;
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
-  /** The pages that are open, by the way to them. */
   readonly #pages = new OpenPages();
-  /** The side view. */
   readonly #side: Place;
   /** The tabs whose page is open. */
   readonly #tabs = new Set<Place>();
@@ -597,32 +594,26 @@ export class ChatPanelController {
     this.#pages.broadcast(asked);
   }
 
-  /** The saved keys have changed, or are known for the first time. */
   setKeys(keys: KeysNote): void {
     this.#keyList.setKeys(keys);
   }
 
-  /** The saved keys could not be read. Those known from before stay as they are. */
   setKeysFailed(): void {
     this.#keyList.setKeysFailed();
   }
 
-  /** Shows the list of saved keys above the message box of the side view. */
   showKeys(): void {
     this.#keyList.showKeys();
   }
 
-  /** Shows the list of models above the message box. */
   showModels(models: ModelsNote): void {
     this.#choice.showModels(models);
   }
 
-  /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
     this.#choice.setAccess(access);
   }
 
-  /** Asks again which levels the model in use has. */
   refreshLevels(): void {
     this.#choice.refreshLevels();
   }
@@ -683,7 +674,6 @@ export class ChatPanelController {
     });
   }
 
-  /** What a chat is doing now. */
   #activityOf(record: ChatRecord): ChatActivity | undefined {
     const { running } = record;
     return running === undefined ? undefined : running.waiting() ? 'waiting' : 'working';
@@ -728,7 +718,6 @@ export class ChatPanelController {
     }
   }
 
-  /** Copies text for the page and tells it whether the copy succeeded. */
   #copy(port: PanelPort, id: number, text: string): void {
     const answer = (ok: boolean): void => {
       if (this.#pages.has(port)) {
@@ -1221,7 +1210,6 @@ export class ChatPanelController {
     return record;
   }
 
-  /** The line of the project rules of a chat, as the page is sent it. */
   #rulesOf(record: ChatRecord): { rules?: RulesLine } {
     const line = rulesLine(record.rules);
     return line === undefined ? {} : { rules: line };
@@ -1326,7 +1314,6 @@ export class ChatPanelController {
     pending.resolve();
   }
 
-  /** The page reports the unsent text of the chat it shows. */
   #handleDraft(page: PageState, message: Record<string, unknown>): void {
     const { chat, text, returned } = message;
     if (typeof chat === 'number' && chat === page.key && typeof text === 'string') {
@@ -1512,7 +1499,6 @@ export class ChatPanelController {
     const post = (message: PanelMessage): void => {
       this.#pages.postFor(record, message);
     };
-    /** Notes a step of a tool request in the reply. */
     const note = (step: ToolStep): void => {
       running.parts = withTool(running.parts, step);
       post({ type: 'tool', id, ...step });
@@ -1597,7 +1583,7 @@ export class ChatPanelController {
     let made: { changes?: ChangesNote } = {};
     let outcome: ChatOutcome;
     let lost = false;
-    /** The same, since the chat went on in another window. */
+    /** Set when it was lost because the chat went on in another window. */
     let wentOn: ChatWentOnError | undefined;
     try {
       let ended: ReplyEnd;

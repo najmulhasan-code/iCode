@@ -123,7 +123,6 @@ export interface TurnSides {
   readonly more: number;
 }
 
-/** What a turn did to a file. */
 export const changeOf = ({ before, after }: KeptSides): FileChange =>
   before.state === 'absent' ? 'new' : after.state === 'absent' ? 'deleted' : 'edited';
 
@@ -133,7 +132,6 @@ export const beforeOf = ({ before }: KeptSides): ReviewBefore =>
     ? { state: 'file', size: before.bytes.length, text: isText(before.bytes) }
     : before;
 
-/** The lines of one side, or why they are not given. */
 function linesOf(side: KeptSide): string[] | { readonly why: string } {
   if (side.state === 'absent') {
     return [];
@@ -154,7 +152,6 @@ function linesOf(side: KeptSide): string[] | { readonly why: string } {
   return wholeLines(new TextDecoder(encoding).decode(bytes));
 }
 
-/** The lines of a file before and after the turn, and those that stayed, or why they are not given. */
 function compared(file: KeptSides) {
   const [before, after] = [linesOf(file.before), linesOf(file.after)];
   if ('why' in before) {
@@ -174,13 +171,11 @@ function compared(file: KeptSides) {
       };
 }
 
-/** How many lines a turn changed in a file, when that is known. */
 export function countOf(file: KeptSides): LineCount | undefined {
   const found = compared(file);
   return 'why' in found ? undefined : found.count;
 }
 
-/** The lines a turn changed in a file, or why they are not given. */
 export function changedLinesOf(file: KeptSides): ChatTurnLinesResult | { readonly why: string } {
   const found = compared(file);
   if ('why' in found) {

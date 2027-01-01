@@ -167,7 +167,6 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
             store.setDraft(event.target.value);
           }}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-            // Enter sends. Shift and Enter starts a new line.
             const enter = enterKey({
               key: event.key,
               shiftKey: event.shiftKey,

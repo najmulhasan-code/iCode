@@ -35,7 +35,6 @@ import { MAX_TOOL_INPUT_BYTES, MAX_TOOL_REQUESTS, unpairedTools } from '../tools
 
 export interface OpenAIResponsesModelOptions {
   readonly apiKey: string;
-  /** Model id, as OpenAI names it. */
   readonly model: string;
   /** Address of the server. Defaults to the OpenAI API. */
   readonly baseURL?: string;
@@ -287,7 +286,6 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
                 if (call.bytes <= MAX_TOOL_INPUT_BYTES) {
                   call.rawInput += loose.delta;
                 }
-                // What the request works on, and how far its content is written.
                 const progress = call.watch?.grown(call.rawInput);
                 if (progress !== undefined) {
                   yield {

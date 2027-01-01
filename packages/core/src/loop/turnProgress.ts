@@ -21,10 +21,6 @@ import { isCount } from '../providers/model.js';
 import { oneLine } from '../tools/oneLine.js';
 import { isToolName } from '../tools/tools.js';
 
-/**
- * Words about a tool step as they are told to a client: on one line, and no
- * longer than they may be.
- */
 function toolWords(text: string | undefined): string | undefined {
   return text === undefined ? undefined : oneLine(text, MAX_TOOL_WORDS);
 }
@@ -103,7 +99,6 @@ export function turnProgress(
   let redrawn: Redrawn[] = [];
   /** The name each request was told by while the model wrote it. */
   const writing = new Map<string, string>();
-  /** Passes on what the model writes and thinks, and the steps of its tools. */
   const onEvent = async (told: LoopEvent): Promise<void> => {
     if (told.type === 'tool-output') {
       const params: ChatToolParams = {
@@ -260,7 +255,6 @@ export function turnProgress(
       }
     }
   };
-  /** The thinking of the reply under way. */
   const thinkingOfReply = () =>
     [...blocks.entries()]
       .filter(([number]) => Math.floor(number / BLOCKS_PER_STEP) === written.step)
@@ -268,7 +262,7 @@ export function turnProgress(
         summary: block.summary,
         elapsedMs: block.elapsedMs ?? since(block.from),
       }));
-  /** The drawings that the reply which just ended corrected. Those of the next one are counted anew. */
+  /** Those of the next reply are counted anew. */
   const takeRedrawn = (): Redrawn[] => {
     const corrected = redrawn;
     redrawn = [];
@@ -283,7 +277,6 @@ export function turnProgress(
     timing,
     thinkingOfReply,
     takeRedrawn,
-    /** The text of the last reply so far. */
     get text() {
       return written.text;
     },

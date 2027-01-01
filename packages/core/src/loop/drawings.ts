@@ -22,12 +22,10 @@ export function withoutBlocks(text: string, blocks: readonly CodeBlock[]): strin
   return (rest + text.slice(from)).trim();
 }
 
-/** A drawing that could not be drawn, with what the client said of it. */
 export interface NotDrawn extends Omit<DrawingProblem, 'drawing'> {
   readonly drawing: Drawing;
 }
 
-/** The most characters of a line that the model is reminded of. */
 const MOST_OF_LINE = 160;
 
 /**
@@ -40,7 +38,6 @@ function quoted(words: string, most: number): string | undefined {
   return line === undefined ? undefined : JSON.stringify(line);
 }
 
-/** One drawing that failed, in one line: which it is, where it is wrong, and what is wrong. */
 function described({ drawing, problem, line }: NotDrawn): string {
   const lines = drawing.text.split('\n');
   const first = quoted(lines.find((one) => one.trim() !== '') ?? '', MOST_OF_LINE);

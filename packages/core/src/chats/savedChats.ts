@@ -90,15 +90,12 @@ export function savedChatsOf(
     }
   };
 
-  /** The conversation of this connection that saves into a chat, with its name. */
   const conversationOfChat = (chatId: string): [string, Conversation] | undefined =>
     [...conversations].find(([, conversation]) => savers.get(conversation)?.saver.chat === chatId);
 
-  /** Fails a request about saved chats when none are kept. */
   const noChats = (request: RequestMessage): Promise<unknown> =>
     fail(request.id, CoreErrorCode.SavedChatsOff, 'no chats are saved on this connection');
 
-  /** Fails a request about a saved chat that could not be had, saying why in one word. */
   const unavailable = (request: RequestMessage, outcome: string): Promise<unknown> => {
     const why = ['missing', 'damaged', 'newer', 'too-large', 'held', 'busy'].includes(outcome)
       ? outcome
@@ -117,7 +114,6 @@ export function savedChatsOf(
     });
   };
 
-  /** Fails a request about a saved chat that is a conversation of this connection. */
   const inUse = (request: RequestMessage, conversationId: string): Promise<unknown> =>
     send({
       jsonrpc: '2.0',
@@ -261,11 +257,9 @@ export function savedChatsOf(
 
   return {
     openSavedChats,
-    /** The place, once it was looked at and can be used. */
     get place() {
       return chats;
     },
-    /** Why no chat is saved, when none is. */
     get off() {
       return chatsOff;
     },

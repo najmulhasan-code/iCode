@@ -51,7 +51,7 @@ const OPENAI_LEVELS: ReadonlyMap<string, readonly Effort[]> = new Map([
 const COMMON: readonly Effort[] = ['medium', 'high'];
 const COMMON_FROM = 5;
 
-/** The levels of a model of OpenAI. A dated copy of a model has those of the model. */
+/** A dated copy of a model has the levels of the model. */
 export function openaiLevels(model: string): readonly Effort[] {
   const known = OPENAI_LEVELS.get(model.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
   const [, version] = /^gpt-(\d+)/.exec(model) ?? [];
@@ -59,7 +59,6 @@ export function openaiLevels(model: string): readonly Effort[] {
   return known ?? (reasons ? COMMON : []);
 }
 
-/** What a service says of the levels of one of its models. */
 export interface Told {
   readonly levels: readonly Effort[];
   /** Whether it takes a level as `reasoning.effort`, and not as `reasoning_effort`. */
@@ -144,7 +143,6 @@ export class RefusedLevels {
     this.#refused.set(key, new Set([...(this.#refused.get(key) ?? []), ...levels]));
   }
 
-  /** The levels of a model without the refused ones. */
   without(address: string, model: string, levels: readonly Effort[]): readonly Effort[] {
     const refused = this.#refused.get(`${address}\n${model}`);
     return refused === undefined ? levels : levels.filter((level) => !refused.has(level));

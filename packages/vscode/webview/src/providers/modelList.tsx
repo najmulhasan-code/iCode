@@ -116,7 +116,6 @@ export function ModelList({
         one.place - other.place,
     )
     .map(({ line }) => line);
-  // A model is told apart by its id and the key it is of.
   const rows: readonly { id: string; mark: string; line?: ModelLine }[] = [
     ...found.map((line) => ({ id: line.id, mark: markOf(line), line })),
     // Only when nothing listed matches, and what is typed can be an id.
@@ -297,7 +296,6 @@ export function ModelList({
                 </span>
               ) : (
                 <>
-                  {/* A tick marks the model in use, as it marks the key in use. */}
                   <span className="flex w-4 shrink-0 justify-center self-center">
                     {row.line.inUse === true && <Icon name="check" />}
                   </span>

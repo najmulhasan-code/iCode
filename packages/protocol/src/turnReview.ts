@@ -35,7 +35,6 @@ const MAX_REVIEW_WHY = 1024;
 export const MAX_SHOWN_LINES = 2000;
 export const MAX_SHOWN_CHARS = 200_000;
 
-/** A plain file, with its size and whether it reads as text. */
 export interface ReviewedFile {
   readonly state: 'file';
   readonly size: number;
@@ -52,11 +51,9 @@ export type ReviewBefore =
 export type ReviewNow =
   ReviewedFile | { readonly state: 'absent' } | { readonly state: 'unsafe'; readonly why: string };
 
-/** What a turn did to a file. */
 const FILE_CHANGES = ['new', 'edited', 'deleted'] as const;
 export type FileChange = (typeof FILE_CHANGES)[number];
 
-/** How many lines a turn put into a file and took out of it. */
 export interface LineCount {
   readonly added: number;
   readonly removed: number;

@@ -151,7 +151,6 @@ export function echoAfterFallback(
   if (boundary === -1) {
     return [...blocks];
   }
-  // A server tool call and its result go back only as a pair.
   const head = blocks.slice(0, boundary);
   const called = new Set<string>();
   const answered = new Set<string>();

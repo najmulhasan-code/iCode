@@ -68,7 +68,6 @@ function placeRedrawn(
   return withoutBlocks(text, placed);
 }
 
-/** The later of two times, either of which may not be known. */
 function later(a: number | undefined, b: number | undefined): number | undefined {
   return a === undefined || b === undefined ? (a ?? b) : Math.max(a, b);
 }
@@ -83,7 +82,7 @@ export type DisplayEntry =
       readonly text: string;
       readonly stopReason?: StopReason;
     } & Measured)
-  /** A failure, by its kind. Whoever shows it finds the words, as for a failure that just happened. */
+  /** A failure, by its kind. Whoever shows it finds the words. */
   | {
       readonly kind: 'error';
       readonly turn: number;
@@ -145,7 +144,6 @@ export interface SessionReading {
   readonly shortening?: Shortening;
   /** The turns up to this one go to the model as their text only. */
   readonly textOnlyThrough?: number;
-  /** What a person is shown. */
   readonly display: readonly DisplayEntry[];
   /** Every turn as it was recorded, so that nothing recorded is out of reach. */
   readonly turns: readonly {
@@ -273,15 +271,14 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
     return keepSteps(start, answered, answered.length);
   };
 
-  /** Takes one line in, or says why it cannot be one of a session. */
   const take = ({ t, body }: JournalRecord): string | undefined => {
     if (t === 'header') {
       // The lines may come from anywhere, so the format is asked for here too.
       if (body.format !== JOURNAL_FORMAT) {
         return 'the header states another format than this code reads';
       }
-      // What else a header holds, such as what the file continues, belongs
-      // to the store that creates and lists files.
+      // What else a header holds, such as its title, belongs to the store that
+      // creates and lists files.
       if (typeof body.file !== 'string' || body.file === '') {
         return 'the header does not name its file';
       }

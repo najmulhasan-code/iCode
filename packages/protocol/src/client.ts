@@ -31,9 +31,7 @@ export interface SentRequest {
 }
 
 export interface ClientConnectionOptions {
-  /** Sends text to the other side. */
   readonly write: (text: string) => void;
-  /** Receives every notification from the other side. */
   readonly onNotification?: (notification: NotificationMessage) => void;
   /** Receives text from the other side that is not a valid message. */
   readonly onProtocolError?: (error: ProtocolError) => void;
@@ -64,7 +62,6 @@ export class ClientConnection {
     this.#options = options;
   }
 
-  /** Sends a request. Its answer arrives on the returned `response`. */
   send(method: string, params?: object): SentRequest {
     const id = this.#nextId;
     this.#nextId += 1;
@@ -100,7 +97,6 @@ export class ClientConnection {
     return this.#pending.has(id);
   }
 
-  /** Sends a request and waits for its result. */
   request(method: string, params?: object): Promise<unknown> {
     return this.send(method, params).response;
   }

@@ -30,12 +30,10 @@ export interface LocalServer {
   readonly needsKey?: true;
 }
 
-/** The address of the server on a port of this computer. */
 export function localAddress(port: number): string {
   return `http://127.0.0.1:${String(port)}/v1`;
 }
 
-/** The name of the server on a port. */
 export function localLabel(port: number): string {
   return LOCAL_PORTS.find((one) => one.port === port)?.name ?? `Local server, port ${String(port)}`;
 }
@@ -123,7 +121,6 @@ export async function askPort(port: number, ask: Ask): Promise<LocalServer | und
   }
 }
 
-/** Asks every usual port at once. */
 export async function findLocalServers(ask: Ask): Promise<LocalServer[]> {
   const found = await Promise.all(LOCAL_PORTS.map(({ port }) => askPort(port, ask)));
   return found.filter((one): one is LocalServer => one !== undefined);

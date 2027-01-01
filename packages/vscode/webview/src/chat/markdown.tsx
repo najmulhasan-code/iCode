@@ -70,7 +70,6 @@ export const ALLOWED_ELEMENTS = [
   'td',
   'sup',
   'sub',
-  // A blocked link becomes a plain span holding its text.
   'span',
 ] as const;
 

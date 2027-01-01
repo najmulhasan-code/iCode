@@ -9,7 +9,6 @@ import type { ToolNote } from '../../../src/chats/replyParts';
 /** The most characters of one line that are drawn: a file made by a program can be one long line. */
 const MAX_LINE_CHARS = 1000;
 
-/** One line of a file in a box. */
 export interface CodeLine {
   readonly kind: 'plain' | 'removed' | 'added';
   readonly text: string;

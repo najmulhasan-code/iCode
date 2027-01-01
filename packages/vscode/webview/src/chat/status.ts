@@ -84,7 +84,6 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'shorten_chat',
 ]);
 
-/** What goes on in a reply that is being written. */
 export function statusOf(
   parts: readonly ReplyPart[],
   thinking: readonly { readonly elapsedMs?: number | undefined }[],

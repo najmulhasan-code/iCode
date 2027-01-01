@@ -16,9 +16,9 @@ import {
 import { type SessionReading, readSession } from './rebuiltChat.js';
 import { StorageRefused, checkedRoot, inside, itself } from '../storage.js';
 
-// One saved chat is one file of lines, and the file is all there is of it.
-// This module names such a file, makes it, reads it and adds to it. It never
-// removes or changes a byte of it.
+// One saved chat is one file of lines, and the file is all there is of it. This
+// module names such a file, makes it, reads it and adds to it. It never removes
+// or changes a byte that was answered as saved.
 //
 // The order in the file decides what the chat is. Every line has a check
 // value over the line before it, so it fits after that one line only. The
@@ -47,7 +47,6 @@ import { StorageRefused, checkedRoot, inside, itself } from '../storage.js';
 export const CHATS_FOLDER = 'chats';
 /** The group of the chats that were held with no folder open. */
 const NO_FOLDER = 'no-folder';
-/** How the name of the file of a chat ends. */
 export const CHAT_FILE_END = '.jsonl';
 
 export const CHAT_FILE_LIMITS = {
@@ -60,13 +59,10 @@ export const CHAT_FILE_LIMITS = {
   endBytes: 1024 * 1024,
   /** The longest readable part of the name of a group, in characters. */
   groupName: 40,
-  /** The longest title kept in the first line. */
   title: 200,
-  /** How many names are tried for a new chat. */
   nameTries: 20,
 } as const;
 
-/** Ways something with the file of a chat is answered without its value. */
 export type ChatFileRefusal =
   /** There is no such file, or no longer. */
   | 'missing'
@@ -92,7 +88,6 @@ export type ChatFileRefusal =
 export type ChatFileOutcome<T> =
   { readonly outcome: 'done'; readonly value: T } | { readonly outcome: ChatFileRefusal };
 
-/** The place of the chats of one set of folders. */
 export interface ChatGroup {
   /** The folder that is given, in the form names are joined to. */
   readonly root: string;
@@ -102,7 +97,6 @@ export interface ChatGroup {
   readonly folders: readonly string[];
 }
 
-/** What a new chat begins with. */
 export interface ChatStart {
   readonly at: number;
   /** What the person wrote first. Its beginning is kept in the first line, for a list. */
@@ -134,7 +128,6 @@ export function codeOf(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-/** A failure of the disk, as what is answered. */
 export function refusalOf(error: unknown): ChatFileRefusal {
   const code = codeOf(error);
   if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -187,7 +180,6 @@ export function isChatName(name: string): boolean {
 }
 
 const chatsOf = (group: ChatGroup): string => inside(group.root, CHATS_FOLDER);
-/** The folder of a group. */
 export const folderOf = (group: ChatGroup): string => inside(chatsOf(group), group.name);
 const pathOf = (group: ChatGroup, name: string): string =>
   inside(folderOf(group), `${name}${CHAT_FILE_END}`);
@@ -290,11 +282,7 @@ export const TO_READ = constants.O_RDONLY | NO_LINK;
 /** Every write goes to the end of the file, so it can never go over what something else wrote. */
 const TO_ADD = constants.O_RDWR | constants.O_APPEND | NO_LINK;
 
-/**
- * Looks whether the folder of a group and those it is in are folders, and no links.
- *
- * @throws Error when one is not.
- */
+/** @throws Error when one of them is no folder, or a link to one. */
 export async function checkFolders(group: ChatGroup): Promise<void> {
   for (const folder of [itself(group.root), chatsOf(group), folderOf(group)]) {
     if (!(await isFolder(folder))) {
@@ -326,7 +314,6 @@ async function openChat(group: ChatGroup, path: string, flags: number): Promise<
   return handle;
 }
 
-/** Reads a file from a place in it up to the size it has now. */
 async function readFrom(handle: FileHandle, from: number, size: number): Promise<Uint8Array> {
   const bytes = new Uint8Array(size - from);
   let at = 0;
@@ -347,7 +334,6 @@ async function readFrom(handle: FileHandle, from: number, size: number): Promise
  */
 export type ChatTail = 'unfinished' | 'damaged';
 
-/** The lines that were found from some place in the file on. */
 interface Found {
   readonly records: readonly JournalRecord[];
   readonly sums: readonly string[];
@@ -582,7 +568,6 @@ export class ChatFile {
     return this.#content.records;
   }
 
-  /** The order state after the last line. */
   get state(): JournalState {
     return this.#content.state;
   }
@@ -600,7 +585,6 @@ export class ChatFile {
     return this.#tail;
   }
 
-  /** Where the last line of the chat ends in the file. */
   get bytes(): number {
     return this.#content.bytes;
   }
@@ -674,7 +658,6 @@ export class ChatFile {
     }
   }
 
-  /** Reads a chat whole and checks every line. */
   static async open(
     group: ChatGroup,
     name: string,
@@ -838,7 +821,6 @@ export class ChatFile {
     return full ? { outcome: 'full' } : { outcome: 'done', value: this };
   }
 
-  /** Nothing is written from here again. */
   #end(why: ChatFileRefusal): { readonly outcome: ChatFileRefusal } {
     this.#over = why;
     return { outcome: why };

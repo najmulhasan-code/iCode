@@ -18,7 +18,6 @@ export interface WrittenCall {
   rawInput: string;
   /** The bytes of the whole input, also where it is longer than is kept. */
   bytes: number;
-  /** Whether its start was told. */
   started: boolean;
   /** Says when its growing input has something new to tell, once its start was told. */
   watch?: InputWatch;

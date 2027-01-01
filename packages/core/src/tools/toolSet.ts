@@ -5,7 +5,6 @@ import type { Conversation } from '../context/conversation.js';
 import type { NestedRules, ProjectRules } from '../context/projectRules.js';
 import type { Tool } from '../loop/agentLoop.js';
 
-/** The tools of a connection. */
 export interface ToolSet {
   /** Their names, in the order they are offered. */
   readonly names: readonly string[];

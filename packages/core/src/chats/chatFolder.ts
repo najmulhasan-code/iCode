@@ -22,7 +22,6 @@ import { inside } from '../storage.js';
 // The chats of one group: which there are, and how one is deleted. The files
 // are all there is. Nothing beside them keeps a list, so none can be wrong.
 
-/** How many chats a page of the list has. */
 const PAGE = 100;
 /** How much of a chat is read for its title, which is in its first line. */
 const TITLE_BYTES = 16 * 1024;

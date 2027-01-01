@@ -14,7 +14,6 @@ const SYSTEM_INSTALLERS = new Set([
   ...['npx', 'pnpx', 'bunx', 'uvx', 'pipx'],
 ]);
 
-/** Commands of a program that fetch packages, by the program. */
 const INSTALLING: Readonly<Record<string, ReadonlySet<string>>> = {
   npm: new Set([
     ...['install', 'i', 'add', 'ci', 'update', 'upgrade', 'up', 'exec', 'x', 'create', 'init'],
@@ -72,7 +71,7 @@ const CODE_AS_TEXT: Readonly<Record<string, RegExp>> = {
   deno: /^eval$/,
 };
 
-/** Whether a plain command fetches packages: what they bring runs code that was never looked at. */
+/** What the packages bring runs code that was never looked at. */
 function installs(words: CommandWords): boolean {
   const whole = programName(words[0] ?? '');
   if (SYSTEM_INSTALLERS.has(whole)) {
@@ -104,7 +103,6 @@ function installs(words: CommandWords): boolean {
   return rest.some((word) => commands.has(word));
 }
 
-/** Whether a plain command is given its code as text, which cannot be read here. */
 function codeAsText(words: CommandWords): boolean {
   const name = programName(words[0] ?? '').replace(/[0-9.]+$/, '');
   const option = Object.hasOwn(CODE_AS_TEXT, name) ? CODE_AS_TEXT[name] : undefined;
@@ -143,7 +141,6 @@ const INTERPRETERS = new Set([
 /** Options with which a program tells of itself or runs the project's tests, and reads no code. */
 const TELLING = /^(-v|-V|--version|-h|--help|--test)$/;
 
-/** Files a shell runs as a script. */
 const SCRIPT = /\.(sh|bash|zsh|ksh|fish|ps1|cmd|bat)$/i;
 
 /** Commands of git that are ordinary work. Every other is asked about. */
@@ -167,7 +164,6 @@ function outside(piece: string, shell: CommandShell): boolean {
   );
 }
 
-/** Whether a word names a place outside the folder, or one on the network. */
 function reachesOut(word: string, shell: CommandShell): boolean {
   // A place may stand after an option in the same word, or among several words in one: `-o/etc/x`, `--out=/etc/x`.
   return word.split(/[=\s@,;'"]+/).some((piece) => {
@@ -176,7 +172,6 @@ function reachesOut(word: string, shell: CommandShell): boolean {
   });
 }
 
-/** Whether the words after `git` are ordinary work. */
 function ordinaryGit(rest: readonly string[]): boolean {
   if (dangerousGit(rest)) {
     return false;
@@ -206,7 +201,7 @@ function ordinaryGit(rest: readonly string[]): boolean {
   if (command === 'checkout') {
     return after[0] === '-b';
   }
-  // An option of `git grep` that opens the files it finds in a program.
+  // This option opens the files it finds in a program.
   if (command === 'grep') {
     return !after.some((word) => /^(-O|--open-files-in-pager)/.test(word));
   }
@@ -272,7 +267,6 @@ const EVERY_COMMAND = new Set(['mvn', 'mvnw', 'gradle', 'gradlew']);
 /** Options that hand a known program another program to run, or make it fetch. */
 const ASKED_OPTIONS = /^-{1,2}(exec|toolexec|config|install-types|eval)\b/i;
 
-/** Names of files that hold keys and passwords. */
 const SECRET =
   /(^|[\\/])(\.env(\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials(\.json)?)$|\.(pem|key|pfx|p12)$/i;
 

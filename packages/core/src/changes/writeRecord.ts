@@ -13,7 +13,6 @@
 /** Paths are told apart without case where the disk does so. */
 const FOLD_CASE = process.platform === 'win32' || process.platform === 'darwin';
 
-/** A real path as the record compares it. */
 export const writeKey = (real: string): string => (FOLD_CASE ? real.toLowerCase() : real);
 
 interface Span {
@@ -32,7 +31,6 @@ export interface WriteSpan {
   end(): void;
 }
 
-/** What other conversations wrote during a window. */
 export interface WrittenByOthers {
   /** The paths, by `writeKey`. */
   readonly paths: ReadonlySet<string>;

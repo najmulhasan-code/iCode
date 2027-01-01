@@ -20,7 +20,6 @@ const DANGEROUS = new Set([
   ...['gh', 'crontab', 'reg', 'schtasks'],
 ]);
 
-/** Commands of a program that are on the danger list, by the program. */
 const DANGEROUS_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   git: new Set(['push', 'reset', 'clean', 'rebase', 'filter-branch', 'restore', 'rm']),
   npm: new Set(['publish', 'unpublish', 'deprecate']),
@@ -75,12 +74,10 @@ function givesCommand(shell: string, option: string): boolean {
   return /^-[a-z]*c[a-z]*$/.test(option);
 }
 
-/** Whether a name is of a program whose every use is on the danger list. */
 function alwaysDangerous(name: string): boolean {
   return DANGEROUS.has(name) || name.startsWith('mkfs.');
 }
 
-/** Whether the words after `git` are on the danger list. */
 export function dangerousGit(rest: readonly string[]): boolean {
   // A setting given for one run can name another command, or a program, by a name of its own.
   if (rest.some((word) => /^alias\./i.test(word) || word.startsWith('--config-env'))) {
@@ -111,9 +108,8 @@ export function dangerousGit(rest: readonly string[]): boolean {
 }
 
 /**
- * Whether a plain command is on the danger list. Such a command is asked
- * about every time: allowed for good once, it would run unasked in every
- * later chat of the folder.
+ * Such a command is asked about every time: allowed for good once, it would run
+ * unasked in every later chat of the folder.
  */
 export function dangerous(words: CommandWords, nested = false): boolean {
   const word = words[0] ?? '';

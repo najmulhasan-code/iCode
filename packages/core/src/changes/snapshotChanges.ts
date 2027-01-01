@@ -73,7 +73,6 @@ import { type WriteRecord, writeKey } from './writeRecord.js';
 // A turn that changes nothing takes no snapshot. Kept for every turn that
 // changed something, up to a number of turns: then the oldest is let go.
 
-/** One folder of the workspace, and the store of its snapshots. */
 export interface SnapshotFolder {
   /** The folder as the disk resolves it. */
   readonly root: string;
@@ -93,7 +92,6 @@ export interface SnapshotFolder {
   >;
 }
 
-/** How many turns of a conversation are kept. */
 const MAX_KEPT_TURNS = 100;
 
 export const SNAPSHOT_WAITS = {
@@ -110,7 +108,6 @@ export const UNCERTAIN = 'it changed while a command ran, so the work of the per
 /** Said to the store of a path that is not the turn's, or was answered for before. Never told. */
 const NOT_ASKED = 'not asked';
 
-/** What is known of the turn that runs. */
 interface RunningTurn {
   readonly turn: string;
   /** Its number in the conversation, from 1. */
@@ -166,18 +163,12 @@ interface KeptTurn {
   /** For each folder, in their order. */
   readonly before: readonly Snapshot[];
   readonly after: readonly Snapshot[];
-  /** For each folder, the paths the turn changed. */
   readonly paths: readonly Set<string>[];
   readonly foreign: readonly Set<string>[];
-  /** Paths a command filled with something the snapshot from before has no copy of. */
   readonly unseen: readonly Set<string>[];
   readonly uncertain: readonly Set<string>[];
 }
 
-/**
- * The changes of the turns of one conversation that changed something in
- * the workspace, and the way to take each of them back.
- */
 export class SnapshotChanges implements ChangeRecorder {
   readonly #folders: readonly SnapshotFolder[];
   readonly #ledger: ReadLedger;
@@ -196,12 +187,11 @@ export class SnapshotChanges implements ChangeRecorder {
     Pick<KeptReply, 'turn' | 'number' | 'said'> & { readonly gap: 'command' | 'all' }
   >();
   /**
-   * Keeps the changes of a turn for which no snapshot was there in time:
-   * those of its tools that edit, in memory. A slow or failing store then costs what a command changed, and nothing
-   * else.
+   * Keeps the changes of a turn for which no snapshot was there in time: those
+   * of its tools that edit, in memory. A slow or failing store then costs what
+   * a command changed, and nothing else.
    */
   readonly #memory: TurnChanges;
-  /** How many turns have begun. */
   #count = 0;
 
   constructor(
@@ -220,7 +210,7 @@ export class SnapshotChanges implements ChangeRecorder {
   }
 
   /**
-   * Says that a turn begins. Nothing is taken yet.
+   * Takes no snapshot yet.
    *
    * @param said The message of the person it answers.
    */
@@ -304,7 +294,6 @@ export class SnapshotChanges implements ChangeRecorder {
     return running.mode === 'snapshots' ? before : undefined;
   }
 
-  /** A snapshot of every folder, in their order. */
   async #takeAll(): Promise<readonly Snapshot[]> {
     const taken: Snapshot[] = [];
     for (const { store } of this.#folders) {
@@ -668,13 +657,12 @@ export class SnapshotChanges implements ChangeRecorder {
     }
   }
 
-  /** What is kept of a turn, once the work after the turns that ended is over. */
+  /** Waits for the work after the turns that ended. */
   async #keptOf(turn: string): Promise<KeptTurn | undefined> {
     await this.#settling;
     return this.#kept.get(turn);
   }
 
-  /** The files kept of a turn. */
   #filesOf(kept: KeptTurn): KeptReply['files'] {
     return this.#folders.flatMap(({ folder }, at) =>
       [...(kept.paths[at] ?? [])].map((path) => ({
@@ -685,18 +673,15 @@ export class SnapshotChanges implements ChangeRecorder {
     );
   }
 
-  /** The files a turn changed, once it has ended. Nothing is changed. */
   async files(turn: string): Promise<KeptReply['files']> {
     const kept = await this.#keptOf(turn);
     return kept === undefined ? this.#memory.files(turn) : this.#filesOf(kept);
   }
 
   /**
-   * What the files of a turn that ended held before it and when it had
-   * ended, to be shown: by folder, and by path in each, up to the most one
-   * review names. Each path is looked up by its exact name. What a snapshot
-   * left out, or holds as no plain file, is unavailable, and never taken for
-   * absent. Nothing is changed.
+   * What the files of a turn that ended held before it and when it had ended,
+   * up to the most files one review names. What a snapshot left out, or holds
+   * as no plain file, is unavailable, and never taken for absent.
    *
    * @param only The one file that is asked for. Every file, when left out.
    */
@@ -775,7 +760,7 @@ export class SnapshotChanges implements ChangeRecorder {
     return sides;
   }
 
-  /** What is kept of the turns before the one that runs, the latest first. Nothing is changed. */
+  /** The latest first, without the turn that runs. */
   async replies(): Promise<readonly KeptReply[]> {
     await this.#settling;
     const kept: KeptReply[] = [
@@ -941,9 +926,9 @@ export class SnapshotChanges implements ChangeRecorder {
             if (!asSeen(asked, { folder, path }, holds === undefined ? undefined : hashOf(holds))) {
               return CHANGED_WHILE_ASKED;
             }
-            // Asked last, so that the person is only ever asked about a
-            // file that would be taken back on their word.
-            // A file that is gone holds nothing that could be lost.
+            // Asked last, so that the person is only ever asked about a file
+            // that would be taken back on their word. A file that is gone holds
+            // nothing that could be lost.
             if (
               holds !== undefined &&
               kept.uncertain[at]?.has(path) === true &&

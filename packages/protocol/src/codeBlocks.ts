@@ -1,7 +1,6 @@
 // The code blocks of a reply. The core finds the drawings of a reply in them,
 // and a client the place of one that is corrected, so both read them alike.
 
-/** A code block of a Markdown text. */
 export interface CodeBlock {
   /** The word after the opening fence, or an empty text. */
   readonly word: string;
