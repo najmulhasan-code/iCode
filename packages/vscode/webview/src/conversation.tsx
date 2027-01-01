@@ -27,20 +27,22 @@ import {
   partsOf,
   rowsOf,
 } from './replyRows';
-import { statusOf } from './status';
+import { type Status, endingOf, statusOf } from './status';
 import type { ChatState, ChatStore, Pending } from './store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
-import { cutShort, formatElapsed } from './timing';
+import { wantsStillness } from './motion';
+import { CLOCK_AFTER_MS, cutShort, formatElapsed } from './timing';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const { hold, ...follow } = useFollow(
+  const { hold, settle, ...follow } = useFollow(
     scroller,
     content,
     // Not for a reply that begins by itself: the person may be reading further up.
     state.pending === null || state.pending.id >= OWN_NUMBERS ? undefined : state.pending.id,
     state.sends,
+    state.chatKey,
   );
   const actions = useMemo(
     (): BoxActions => ({
@@ -48,8 +50,9 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
         store.openFile(path);
       },
       hold,
+      settle,
     }),
-    [store, hold],
+    [store, hold, settle],
   );
   // Once the outcome of a request is drawn, the view reports what it shows,
   // read from the page. It waits two frames, so that parts drawn after the
@@ -139,11 +142,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
             register={register}
           />
         ))}
-        {pending === null ? (
-          <Resting last={shown.findLast((entry) => entry.kind !== 'notice')} />
-        ) : (
-          <StatusLine key={pending.id} pending={pending} />
-        )}
+        {pending !== null && <StatusLine key={pending.id} pending={pending} />}
         {state.waiting.length > 0 && <Waiting items={state.waiting} store={store} />}
         {state.notSent !== null && <p className="waits-not">{state.notSent}</p>}
       </div>
@@ -154,11 +153,15 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
 /** How long what the person opened takes to be there, and a little more. */
 const OPENED_MS = 700;
 
+/** How long the page takes to glide up for a message that was sent. */
+const GLIDE_MS = 260;
+
 /**
  * Keeps the end of the conversation in sight while it grows, by whatever
  * grows in it, until the person moves up to read: from then on the page
  * stays where they put it. It follows again once they are back at the end,
- * or send a message.
+ * or send a message. For a message all that is in sight glides up as one to
+ * make room for it.
  */
 function useFollow(
   scroller: RefObject<HTMLDivElement | null>,
@@ -166,28 +169,59 @@ function useFollow(
   request: number | undefined,
   /** How many messages the person sent while a reply was written. */
   sends: number,
+  chat: number | null,
 ): {
   readonly onScroll: () => void;
   readonly onWheel: (event: { readonly deltaY: number; readonly target: EventTarget }) => void;
   /** What the person opens or shuts stays where it is, and the end is not followed for it. */
   readonly hold: () => void;
+  /**
+   * Something above what is in sight became smaller. Where the page now
+   * stands is taken as it is, never as the person moving up.
+   */
+  readonly settle: () => void;
 } {
   const following = useRef(true);
   const before = useRef(0);
   const holding = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Measured by what is in the page and not by how far it can be moved: while
+  // it glides, that is more.
+  const lastTop = useCallback(
+    (element: HTMLElement): number =>
+      Math.max(0, (content.current?.offsetHeight ?? 0) - element.clientHeight),
+    [content],
+  );
   const toEnd = useCallback((): void => {
     const element = scroller.current;
     if (element !== null && following.current) {
-      element.scrollTop = element.scrollHeight;
+      element.scrollTop = lastTop(element);
       before.current = element.scrollTop;
     }
-  }, [scroller]);
+  }, [scroller, lastTop]);
+  const last = useRef<{ request?: number | undefined; sends: number; chat?: number | null }>({
+    sends: 0,
+  });
   useLayoutEffect(() => {
-    if (request !== undefined || sends > 0) {
-      following.current = true;
-      toEnd();
+    const element = scroller.current;
+    const was = last.current;
+    last.current = { request, sends, chat };
+    const isNew = request !== undefined && request !== was.request;
+    if (element === null || !(isNew || sends > was.sends)) {
+      return;
     }
-  }, [request, sends, toEnd]);
+    const from = element.scrollTop;
+    following.current = true;
+    toEnd();
+    const by = element.scrollTop - from;
+    // A chat that was only opened stands at its end from the start, and from
+    // far up the page there is nothing in sight that could glide.
+    if (was.chat === chat && by > 0 && by < element.clientHeight && !wantsStillness()) {
+      content.current?.animate(
+        [{ transform: `translateY(${String(by)}px)` }, { transform: 'none' }],
+        { duration: GLIDE_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+      );
+    }
+  }, [request, sends, chat, toEnd, scroller, content]);
   useLayoutEffect(() => {
     toEnd();
     // Told before the page is painted, so the end never shows out of place.
@@ -207,19 +241,24 @@ function useFollow(
     clearTimeout(holding.current);
     holding.current = setTimeout(() => {
       const element = scroller.current;
-      if (element !== null && element.scrollHeight - element.scrollTop - element.clientHeight < 2) {
+      if (element !== null && lastTop(element) - element.scrollTop < 2) {
         following.current = true;
       }
     }, OPENED_MS);
-  }, [scroller]);
+  }, [scroller, lastTop]);
+  const settle = useCallback((): void => {
+    toEnd();
+    before.current = scroller.current?.scrollTop ?? 0;
+  }, [scroller, toEnd]);
   return {
     hold,
+    settle,
     onScroll: () => {
       const element = scroller.current;
       if (element === null) {
         return;
       }
-      const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+      const below = lastTop(element) - element.scrollTop;
       if (below < 2 || (below < 24 && element.scrollTop > before.current)) {
         following.current = true;
       } else if (element.scrollTop < before.current) {
@@ -305,14 +344,24 @@ function rowsOfTask(entries: readonly Shown[], facts: readonly BackgroundFacts[]
   });
 }
 
+/** Whether the cursor is in an element, or text in it is marked: taking it away would lose that. */
+function isHeld(element: Element): boolean {
+  const marked = getSelection();
+  return (
+    element.contains(document.activeElement) ||
+    (marked !== null && !marked.isCollapsed && marked.containsNode(element, true))
+  );
+}
+
 /** How long the work of a task takes to fold, and a little more. */
 const FOLDED_MS = 650;
 
 /**
  * One message of the person, the work it began, and what came of it. Once
- * the next one begins it folds: what the person wrote and the last words of
+ * the next one began it folds: what the person wrote and the last words of
  * the reply stay as they were written, and the work between them is a stripe
- * that opens it again.
+ * that opens it again. It folds only when it has left the page at the top, so
+ * that nothing in sight changes when a message is sent.
  */
 const TaskView = memo(
   function TaskView({
@@ -320,7 +369,7 @@ const TaskView = memo(
     first,
     facts: told,
     day,
-    past,
+    past: over,
     store,
     actions,
     register,
@@ -331,13 +380,21 @@ const TaskView = memo(
     facts: readonly string[];
     /** The day it began on, above the first task of that day. */
     day: string | undefined;
-    /** Another task came after it. */
+    /** Another task came after it, so it folds once it is out of sight. */
     past: boolean;
     store: ChatStore;
     actions: BoxActions;
     /** Receives the element that shows an entry's outcome. */
     register: (index: number, element: HTMLElement | null) => void;
   }): ReactNode {
+    const task = useRef<HTMLDivElement>(null);
+    const [folded, setFolded] = useState(over);
+    // A message that was taken back leaves this one the last again: it opens,
+    // and folds later only when it leaves the page once more.
+    if (!over && folded) {
+      setFolded(false);
+    }
+    const past = over && folded;
     const [open, setOpen] = useState(false);
     const shut = past && !open;
     // What is drawn while it happens comes in slowly. What was there already does not.
@@ -356,6 +413,39 @@ const TaskView = memo(
         clearTimeout(timer);
       };
     }, [shut]);
+    useEffect(() => {
+      const element = task.current;
+      if (!over || past || element === null) {
+        return undefined;
+      }
+      const root = element.closest('[role="log"]');
+      const sight = new IntersectionObserver(
+        ([seen]) => {
+          if (
+            seen?.isIntersecting === false &&
+            // A panel that is hidden has no size, and says nothing of what was seen.
+            (root?.clientHeight ?? 0) > 0 &&
+            !isHeld(element)
+          ) {
+            setFolded(true);
+            setDrawn(false);
+          }
+        },
+        // What is below the page counts as seen, so that only leaving at the top is told.
+        { root, rootMargin: '0px 0px 10000000px 0px' },
+      );
+      sight.observe(element);
+      return () => {
+        sight.disconnect();
+      };
+    }, [over, past]);
+    const wasPast = useRef(past);
+    useLayoutEffect(() => {
+      if (past && !wasPast.current) {
+        actions.settle();
+      }
+      wasPast.current = past;
+    }, [past, actions]);
     // Messages sent into the work move when it opens or folds, and the last
     // words would move with them. The page moves along, so they stay in place.
     const words = useRef<HTMLDivElement>(null);
@@ -434,7 +524,7 @@ const TaskView = memo(
       );
     };
     return (
-      <div className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
+      <div ref={task} className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
         {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
         {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
@@ -507,6 +597,9 @@ const TaskView = memo(
                 )}
                 {entries.map((entry, at) => {
                   const own = inside.filter((row) => row.entry === at);
+                  // The last words of a reply are the last of it: what it changed stands above them.
+                  const changesAt =
+                    !past && own.at(-1)?.row?.kind === 'text' ? own.length - 1 : own.length;
                   if (entry.kind !== 'reply' && entry.kind !== 'live') {
                     return own.map(draw);
                   }
@@ -515,23 +608,33 @@ const TaskView = memo(
                   return (
                     <div key={at}>
                       <div className="reply-rows">
-                        {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
+                        {/* Always drawn, so a reply that shows nothing is reported as such. */}
                         <div
                           ref={(element) => {
                             register(first + at, element);
                           }}
                         >
-                          {own.map(draw)}
+                          {/* One list, in which a row stays the same one when more comes after it. */}
+                          {own.map(draw).toSpliced(
+                            changesAt,
+                            0,
+                            entry.kind === 'reply' && entry.changes !== undefined && (
+                              <div key="changes" className="comes-in">
+                                <LineRow line="file">
+                                  <ChangedFiles
+                                    changes={entry.changes}
+                                    store={store}
+                                    actions={actions}
+                                  />
+                                </LineRow>
+                              </div>
+                            ),
+                          )}
                         </div>
                         {entry.kind === 'reply' && !past && entry.text !== '' && (
                           <CopyReply entry={entry} store={store} />
                         )}
                       </div>
-                      {entry.kind === 'reply' && entry.changes !== undefined && (
-                        <LineRow line="file">
-                          <ChangedFiles changes={entry.changes} store={store} actions={actions} />
-                        </LineRow>
-                      )}
                       {cut !== undefined && (
                         <LineRow line="talk">
                           <p className="notice">{cut}</p>
@@ -544,6 +647,7 @@ const TaskView = memo(
             )}
           </div>
         </div>
+        {!past && <Resting shown={entries} />}
       </div>
     );
   },
@@ -624,6 +728,7 @@ const ReplyRowView = memo(function ReplyRowView({
       {row.kind === 'text' && (
         <Words row={row} streaming={streaming} live={live} files={files} store={store} />
       )}
+      {row.kind === 'asked' && <Question text={row.text} />}
       {row.kind === 'answered' && (
         <>
           <Bubble text={row.text} />
@@ -654,14 +759,11 @@ function sameRow(
   if (Object.keys(rest).some((name) => rest[name] !== others[name])) {
     return false;
   }
-  if (a.kind === 'text' || a.kind === 'answered') {
-    return (
-      a.kind === b.kind &&
-      a.text === b.text &&
-      (a.kind === 'text'
-        ? a.question === (b as typeof a).question
-        : a.note === (b as typeof a).note)
-    );
+  if (a.kind === 'text' || a.kind === 'asked') {
+    return a.kind === b.kind && a.text === b.text;
+  }
+  if (a.kind === 'answered') {
+    return a.kind === b.kind && a.text === b.text && a.note === b.note;
   }
   const steps = (row: ReplyRow) =>
     row.kind === 'step'
@@ -682,10 +784,21 @@ function sameRow(
 }
 
 /**
- * Words of the model. A question comes last and is bold: it is the only bold
- * thing the page itself makes. It is drawn as plain text, in the model's own
- * words, and what it is about is in the box under it, from what would be done.
+ * What the person is asked, under the box of what it is about. It is the only
+ * bold thing the page itself makes, and is drawn as plain text: the words can
+ * be those of the model, and what would be done is in the box.
  */
+function Question({ text }: { text: string }): ReactNode {
+  return (
+    <p className="question" dir="auto">
+      <strong>
+        <Pieces pieces={linePieces(text)} />
+      </strong>
+    </p>
+  );
+}
+
+/** Words of the model. */
 function Words({
   row,
   streaming,
@@ -701,21 +814,12 @@ function Words({
 }): ReactNode {
   return (
     <div className="words">
-      {row.text !== '' && (
-        <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
-      )}
-      {row.question !== undefined && row.question !== '' && (
-        <p className="question" dir="auto">
-          <strong>
-            <Pieces pieces={linePieces(row.question)} />
-          </strong>
-        </p>
-      )}
+      <ReplyText text={row.text} streaming={streaming} live={live} files={files} store={store} />
     </div>
   );
 }
 
-/** The text of a reply, drawn again only when it has changed: turning Markdown into a page is the dearest part of it. */
+/** The text of a reply, drawn again only when it has changed, since turning Markdown into a page is slow. */
 const ReplyText = memo(function ReplyText({
   text,
   streaming,
@@ -740,8 +844,8 @@ const ReplyText = memo(function ReplyText({
       onOpenLink={(url) => {
         store.openLink(url);
       }}
-      onOpenFile={(path) => {
-        store.openFile(path);
+      onOpenFile={(path, line) => {
+        store.openFile(path, line);
       }}
     />
   );
@@ -899,9 +1003,6 @@ function AskBack({ id, named, store }: { id: number; named: string; store: ChatS
 
 // ---------------------------------------------------------------- the status
 
-/** How long one thing goes on before its time is shown: what ends sooner needs none. */
-export const CLOCK_AFTER_MS = 10_000;
-
 /** How long text may stand still before the status no longer says that it is written. */
 export const TEXT_PAUSE_MS = 1500;
 
@@ -941,10 +1042,14 @@ function StatusLine({ pending }: { pending: Pending }): ReactNode {
   return (
     <div className="status" aria-hidden="true">
       <Dot color={now.color} rests={now.rests} />
-      <div className={`status-words status-${now.rests ? 'rests' : now.color}`}>
-        {paused ? 'Thinking' : now.words}
-        {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
-      </div>
+      {now.asks === true ? (
+        <Question text={now.words} />
+      ) : (
+        <div className={`status-words status-${now.color}`}>
+          {paused ? 'Thinking' : now.words}
+          {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -966,23 +1071,31 @@ function Clock({ startedAt }: { startedAt: number }): ReactNode {
   );
 }
 
-/** The end of the line while nothing goes on. Only what did not end by itself is said. */
-function Resting({ last }: { last: Shown | undefined }): ReactNode {
-  const stopped =
-    last?.kind === 'error' ||
-    (last?.kind === 'reply' &&
-      (last.stopReason === 'cancelled' ||
-        last.stopReason === 'limit' ||
-        last.stopReason === 'max_tokens'));
+/**
+ * The end of the line of a task that is over, and how it went. It takes the
+ * place of the status and stays with the task when the next one begins. A
+ * screen reader hears it here, after the reply it is about.
+ */
+function Resting({ shown }: { shown: readonly Shown[] }): ReactNode {
+  const ending = endingOf(shown);
+  if (ending === undefined) {
+    return null;
+  }
+  const { words, took } = ending;
   return (
-    <div className="status">
+    <div
+      className={`status ends-${words === 'Done' ? 'well' : words === 'Failed' ? 'bad' : 'early'}`}
+    >
       <Dot color="answer" rests />
-      <div className="status-words status-rests">{stopped ? 'Stopped' : ''}</div>
+      <div className="status-words status-rests">
+        {words}
+        {took !== undefined && <span className="took">{` ${took}`}</span>}
+      </div>
     </div>
   );
 }
 
-function Dot({ color, rests }: { color: LineColor; rests: boolean }): ReactNode {
+function Dot({ color, rests }: { color: Status['color']; rests: boolean }): ReactNode {
   return (
     <div className="dot-place" aria-hidden="true">
       <div className={`dot ${rests ? 'rests' : `works status-${color}`}`} />

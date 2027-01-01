@@ -268,7 +268,7 @@ export interface LoopBounds {
   readonly maxCorrections: number;
 }
 
-export const DEFAULT_BOUNDS: LoopBounds = {
+const DEFAULT_BOUNDS: LoopBounds = {
   maxSteps: 60,
   maxParallel: 4,
   maxFailedSteps: 5,
@@ -894,7 +894,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       };
       // Only a reply that ended by waiting for tools has its requests acted on.
       if (reason !== 'tool_use') {
-        // A declined reply keeps nothing, as before.
+        // A declined reply keeps nothing.
         if (reason !== 'refusal') {
           await keepAsSaid();
         }
@@ -1534,15 +1534,4 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       };
     });
   }
-}
-
-/** Whether a failure of a turn is one of the model, with a kind a client can act on. */
-export function isModelFailure(error: unknown): error is ModelError {
-  return error instanceof ModelError;
-}
-
-/** The text of the last reply of a turn, for whoever shows only that. */
-export function lastReplyText(messages: readonly ChatMessage[]): string {
-  const last = messages.findLast((message) => message.role === 'assistant');
-  return last === undefined ? '' : messageText(last);
 }

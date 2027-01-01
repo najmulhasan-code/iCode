@@ -4,7 +4,7 @@
  * Batches are not part of the protocol. Each message is a single object.
  */
 
-export const JSONRPC_VERSION = '2.0';
+const JSONRPC_VERSION = '2.0';
 
 /**
  * Identifier that ties a response to its request. JSON-RPC permits null,

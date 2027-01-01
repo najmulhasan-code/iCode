@@ -27,7 +27,7 @@ export async function drawOwn(order: Order): Promise<Drawn> {
     show(parts);
     const only = own.length === 1 ? own[0] : undefined;
     return only instanceof SVGSVGElement
-      ? finishSvg(only, order, false, look.ground)
+      ? finishSvg(only, order, false, look.ground).drawn
       : finishPage(order);
   } finally {
     base.remove();

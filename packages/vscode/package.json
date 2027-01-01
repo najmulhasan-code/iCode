@@ -1,7 +1,7 @@
 {
   "name": "icode",
-  "displayName": "iCode",
-  "description": "An open-source coding agent for Visual Studio Code",
+  "displayName": "iCode: Open-Source Coding Agent",
+  "description": "iCode is an open-source coding agent. It runs in VS Code. It reads your code, edits files and runs commands, with your own API key or a model on your computer.",
   "version": "0.1.0",
   "private": true,
   "publisher": "najmulhasan-code",
@@ -23,6 +23,18 @@
     "AI",
     "Chat"
   ],
+  "keywords": [
+    "agent",
+    "ai",
+    "anthropic",
+    "assistant",
+    "chat",
+    "coding agent",
+    "llm",
+    "local models",
+    "open source",
+    "openai"
+  ],
   "main": "./dist/bundle/extension.js",
   "files": [
     "dist/bundle/**/*.js",
@@ -33,6 +45,7 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
+    "THIRD_PARTY_GRAMMARS.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "capabilities": {
@@ -203,8 +216,7 @@
     "mermaid": "12.4.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "streamdown": "2.8.1",
-    "three": "0.187.0"
+    "streamdown": "2.8.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",

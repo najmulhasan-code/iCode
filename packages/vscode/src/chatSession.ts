@@ -362,9 +362,7 @@ interface LineState {
   /** The run of the core its last message was sent to. */
   session?: CoreSession;
   sending: boolean;
-  /** Settles when the send that is running has ended. */
-  sendDone: Promise<void>;
-  /** Settles when the message of that send has left, or will not leave any more. */
+  /** Settles when the message of the send that is running has left, or will not leave any more. */
   sendLeft: Promise<void>;
   cancelRequested: boolean;
 }
@@ -373,7 +371,6 @@ const newLine = (conversation?: ConversationRef): LineState => ({
   conversation,
   active: undefined,
   sending: false,
-  sendDone: Promise.resolve(),
   sendLeft: Promise.resolve(),
   cancelRequested: false,
 });
@@ -404,9 +401,24 @@ export interface ChatLine {
   readonly conversation: ConversationRef | undefined;
   /** Whether a reply of this chat is being written. */
   readonly sending: boolean;
-  /** As `ChatSession.send`, in this chat. */
+  /**
+   * Sends one message and resolves when the reply has ended. A send that is
+   * cancelled before the message has left resolves with `cancelled`, and
+   * nothing is sent.
+   *
+   * @param onChange Decides what the core is answered about a change it
+   *   wants to make. Without it every change is refused. It is not told
+   *   when the reply ends: the caller ends its own waiting on every way
+   *   this method returns or throws.
+   * @param onCommand Decides the same about a command the core wants to
+   *   run. Without it every command is refused.
+   * @throws ChatError with a message for the person using the editor.
+   */
   send(text: string, ...rest: SendRest): Promise<ReplyEnd>;
-  /** Stops the reply of this chat, also before the message has left. */
+  /**
+   * Stops the reply of this chat. It also works before the message has left,
+   * while the key is read or the core is starting.
+   */
   cancel(): void;
   /**
    * Sends one more message into the reply that is being written. Gives its
@@ -430,7 +442,6 @@ export interface ChatLine {
  * Each chat is a `ChatLine`, which holds the id of its conversation in the
  * core. A core that had to be started again has lost the conversation, so
  * a message to it is refused. Only a new conversation can be begun there.
- * `send`, `cancel`, `setAside` and `resume` act on the chat the window shows.
  */
 export class ChatSession {
   readonly #dependencies: ChatSessionDependencies;
@@ -438,8 +449,6 @@ export class ChatSession {
   #applied: { readonly generation: number; readonly fingerprint: string } | undefined;
   /** The model is set and the message sent in one go, one chat after another. */
   #handing: Promise<unknown> = Promise.resolve();
-  /** The chat the window shows. */
-  #current: LineState = newLine();
   /** The chats whose reply is being written. */
   readonly #sendingLines = new Set<LineState>();
   /** The saved chats the engine's lists gave, and the engine run that gave them. */
@@ -449,7 +458,7 @@ export class ChatSession {
     this.#dependencies = dependencies;
   }
 
-  /** A chat of its own, beside the one the window shows: in a conversation, or one to begin. */
+  /** A chat of its own: in a conversation, or one to begin. */
   chat(conversation?: ConversationRef): ChatLine {
     return this.#lineOf(newLine(conversation));
   }
@@ -661,23 +670,6 @@ export class ChatSession {
     }
   }
 
-  /**
-   * Sends one message and resolves when the reply has ended. A send that is
-   * cancelled before the message has left resolves with `cancelled`, and
-   * nothing is sent.
-   *
-   * @param onChange Decides what the core is answered about a change it
-   *   wants to make. Without it every change is refused. It is not told
-   *   when the reply ends: the caller ends its own waiting on every way
-   *   this method returns or throws.
-   * @param onCommand Decides the same about a command the core wants to
-   *   run. Without it every command is refused.
-   * @throws ChatError with a message for the person using the editor.
-   */
-  send(text: string, ...rest: SendRest): Promise<ReplyEnd> {
-    return this.#sendOn(this.#current, text, rest);
-  }
-
   async #sendOn(
     line: LineState,
     text: string,
@@ -698,10 +690,6 @@ export class ChatSession {
     const clock = this.#dependencies.elapsed ?? (() => performance.now());
     const accepted = clock();
     let turn: TurnRef | undefined;
-    let ended!: () => void;
-    line.sendDone = new Promise((resolve) => {
-      ended = resolve;
-    });
     let left!: () => void;
     line.sendLeft = new Promise((resolve) => {
       left = resolve;
@@ -840,7 +828,6 @@ export class ChatSession {
       line.sending = false;
       this.#sendingLines.delete(line);
       left();
-      ended();
     }
   }
 
@@ -898,8 +885,7 @@ export class ChatSession {
   }
 
   /**
-   * Opens a saved chat as a conversation of the core, without making it the
-   * current one: `resume` does that.
+   * Opens a saved chat as a conversation of the core.
    *
    * @throws ChatError when the chat could not be opened.
    */
@@ -1016,40 +1002,6 @@ export class ChatSession {
     }
   }
 
-  /**
-   * Stops the reply that is being written, waits until its send has ended,
-   * and sets the current conversation aside. The next message begins a new
-   * conversation. Resolves with the conversation that was set aside, or
-   * undefined when none had begun.
-   */
-  async setAside(): Promise<ConversationRef | undefined> {
-    await this.#settle();
-    const current = this.#current.conversation;
-    this.#current = newLine();
-    return current;
-  }
-
-  /**
-   * Makes a conversation that was set aside the current one again, after
-   * stopping any reply. Nothing is sent to the model and the core is not
-   * asked. Whether the core still holds the conversation is checked when a
-   * message is sent, however the conversation was reached.
-   */
-  async resume(conversation: ConversationRef | undefined): Promise<void> {
-    await this.#settle();
-    this.#current = newLine(conversation);
-  }
-
-  /** Stops the running send of the chat the window shows, if any, and waits until it has ended. */
-  async #settle(): Promise<void> {
-    const line = this.#current;
-    this.#cancelLine(line);
-    await line.sendDone;
-    if (line.sending) {
-      throw new ChatError('A reply is still being written. Wait for it or stop it first.');
-    }
-  }
-
   /** Notes the chats a list of the engine gave. */
   #remember(session: CoreSession, listed: ChatsListResult): void {
     if (this.#listed?.generation !== session.generation) {
@@ -1079,15 +1031,6 @@ export class ChatSession {
       }
       after = listed.next;
     }
-  }
-
-  /**
-   * Stops the reply that is being written in the chat the window shows. It
-   * also works before the message has left, while the key is read or the
-   * core is starting.
-   */
-  cancel(): void {
-    this.#cancelLine(this.#current);
   }
 
   #cancelLine(line: LineState): void {

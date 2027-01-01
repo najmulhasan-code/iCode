@@ -44,50 +44,52 @@ const CHANGING = ['edit_file', 'create_file'];
 
 /**
  * How a task begins, so that the person sees at once where it goes. How it
- * is worked through is left to the model: told to make one change and check
- * it before the next, a model that plans well only took more steps.
+ * is worked through is left to the model: being told to check each change
+ * before the next only makes it take more steps.
  */
 export const SAY_FIRST =
   'When a task has several steps, say in one short sentence what you will do first, and start on it in the same reply.';
 
 /**
  * How a reply is written. The person may read only its first line, so that
- * line carries the answer. What follows is measured by what they cannot see:
- * asked for detail in general, a model tells the whole work a second time. A
- * failure is said all the same: its row folds away with the next message.
+ * line carries the answer. What follows holds what they cannot see for
+ * themselves, and does not repeat the work. A failure is said all the same:
+ * its row folds away with the next message.
  */
 export const REPLY =
   'Write as a capable colleague would in a chat. Begin with the answer itself, in one short sentence that stands on its own: what the person wanted to know, what you did and whether it worked, or what you must ask. After small work, add only what they need and cannot see: the chat shows the files you edited and the commands you ran, but not all that a command changed. Always say what failed, what is left undone and what they must decide, also when the chat shows it. Say more when the question calls for it. Claim only what you checked, and say what you did not check.';
+
+/** What the chat makes of every reply, whether it draws pictures or not. */
+const DRAWS_MARKDOWN =
+  'The chat draws Markdown, with tables, links and code blocks in colour. A link opens a web address, also one on this computer such as http://localhost:3000, or a file of the workspace by its path.';
 
 /**
  * What a chat that draws nothing makes of a reply. Without it a model that is
  * asked for a picture writes a diagram in a language the chat shows as code.
  */
-export const CHAT_DRAWS =
-  'The chat draws Markdown, with tables, links and code blocks in colour. It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.';
+export const CHAT_DRAWS = `${DRAWS_MARKDOWN} It does not draw images, formulas, HTML or a language for diagrams. Write in sentences, and use a list, a table or a small sketch of plain characters in a code block where that is easier to follow.`;
 
-/** How a drawing of each kind begins, and what it may hold. */
+/** How a drawing of each kind begins, and what it holds. */
 const DRAWN_AS: Readonly<Record<DrawingKind, string>> = {
-  mermaid: '```mermaid for any kind of diagram or chart of Mermaid',
-  picture: '```picture for one SVG, or HTML with CSS, that you write yourself',
+  mermaid: '```mermaid and holds what Mermaid can draw',
+  picture: '```picture and holds SVG, or HTML with CSS, that you write yourself',
 };
 
 /**
  * What the chat makes of a reply, for a client that draws these kinds. It
- * says what is possible and what holds for every picture. What to draw, and
- * how it looks, is for the model and the person to decide.
+ * says what is possible and what holds for every picture. Whether to draw,
+ * what, and how it looks is for the model and the person to decide.
  */
 export function chatDraws(kinds: readonly DrawingKind[]): string {
   return kinds.length === 0
     ? CHAT_DRAWS
     : [
-        'The chat draws Markdown, with tables, links and code blocks in colour, but no images, formulas or HTML.',
+        DRAWS_MARKDOWN,
         `It also draws pictures, each from a code block of its own that begins with ${kinds.map((kind) => DRAWN_AS[kind]).join(', or ')}.`,
-        'Nothing in them runs a script or loads a file.',
-        'Write in sentences, and draw where a picture explains better than words.',
-        'What you draw, how, and in which colours is your choice, and what the person says about it, you do.',
-        'A picture without colours of its own has those of the chat, in dark and in light. Where you colour an area, colour the text on it too, so that it can be read.',
-        'The chat is a narrow column, so let a picture grow downwards.',
+        'Images, formulas and HTML anywhere else are not drawn.',
+        'Whether to draw, what, how and in which colours is your choice, and what the person asks for comes first.',
+        'A picture can move by CSS, but no script runs in it, it loads no file, and nothing in it can be pressed.',
+        'The chat is a narrow column, in a dark or a light theme. What you give no colour has those of the theme, so where you colour an area, colour the text on it too.',
         ...(kinds.includes('mermaid')
           ? [
               'In Mermaid, put a label with brackets, slashes or other signs in double quotes, and write a double quote inside it as #quot;.',
@@ -199,31 +201,6 @@ async function openSnapshots(
 }
 
 /**
- * Folders a conversation works in: the person's own, or later a copy of
- * them. Each place keeps its own snapshots and its own record of who wrote
- * when, so that a command in one place never counts as a write in another.
- */
-export interface Place {
-  readonly workspace: Workspace;
-  readonly snapshots: readonly SnapshotFolder[] | undefined;
-  readonly writes: WriteRecord;
-  /** The whole output of its long commands, kept for the model to read, when commands are offered. */
-  readonly saved: SavedOutputs | undefined;
-}
-
-/** The tools the core brings, for the person's folders or for another place. */
-export interface BuiltinToolSet extends ToolSet {
-  /** The tools for one conversation, in the person's folders unless a place is given. */
-  forConversation(place?: Place): ConversationTools;
-  /**
-   * Opens a place by its folders, with snapshots as the tools were offered.
-   *
-   * @throws Error when the folders cannot be opened. The message names no path.
-   */
-  openPlace(folders: WorkspaceConfig['folders']): Promise<Place>;
-}
-
-/**
  * Opens the workspace and makes its tools. The tools that search need the
  * search program of the client; without one that is a file at a whole
  * path, they are left out and the rest is offered.
@@ -235,19 +212,16 @@ export async function openBuiltinTools(
   log: (text: string) => void = () => undefined,
   offer: ToolOffer = { changes: false },
   platform: string = process.platform,
-): Promise<BuiltinToolSet> {
-  const openPlace = async (folders: WorkspaceConfig['folders']): Promise<Place> => {
-    const workspace = await Workspace.open(folders);
-    const snapshots =
-      offer.changes && offer.snapshots !== undefined
-        ? await openSnapshots(workspace, offer.snapshots, log)
-        : undefined;
-    // Each place keeps its own: a conversation reads the outputs of its own folders only.
-    const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
-    return { workspace, snapshots, writes: new WriteRecord(), saved };
-  };
-  const home = await openPlace(config.folders);
-  const { workspace } = home;
+): Promise<ToolSet> {
+  const workspace = await Workspace.open(config.folders);
+  const snapshots =
+    offer.changes && offer.snapshots !== undefined
+      ? await openSnapshots(workspace, offer.snapshots, log)
+      : undefined;
+  // Who wrote in the folders when, of every conversation.
+  const writes = new WriteRecord();
+  // The whole output of long commands, kept for the model to read.
+  const saved = offer.changes && offer.commands === true ? new SavedOutputs() : undefined;
   let program: string | undefined;
   if (config.searchProgram !== undefined) {
     try {
@@ -263,12 +237,7 @@ export async function openBuiltinTools(
   }
   // The commands that keep running, of every conversation: the limit is the engine's.
   const background = new BackgroundCommands();
-  const forConversation = ({
-    workspace,
-    snapshots,
-    writes,
-    saved,
-  }: Place = home): ConversationTools => {
+  const forConversation = (): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
@@ -330,6 +299,5 @@ export async function openBuiltinTools(
     nested: (rules, conversation) => new NestedRules(workspace, rules, conversation),
     forConversation,
     close: () => background.stop(),
-    openPlace,
   };
 }

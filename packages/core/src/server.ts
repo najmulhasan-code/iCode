@@ -197,7 +197,7 @@ export interface ToolSet {
  * How long the answer to a turn waits to learn what the turn changed in
  * the files. When that takes longer, the answer says nothing of it.
  */
-export const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
+const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
 
 /** What of the tools a connection can use. */
 export interface ToolOffer {
@@ -282,7 +282,7 @@ export interface ServerOptions {
   readonly openChats?: (root: string) => Promise<SavedChatsStore>;
   /**
    * The tools a model may ask for, in the order they are offered. Without
-   * any, a turn is one reply of the model, as it always was.
+   * any, a turn is one reply of the model.
    */
   readonly tools?: readonly Tool[];
   /**
@@ -373,7 +373,7 @@ const WORKSPACE_HASH = /^[0-9a-f]{64}$/;
  * How long the connection is quiet, with nothing running, before the saved
  * chats are tidied: the space of deleted chats is freed then, when no one waits.
  */
-export const IDLE_TIDY_MS = 60_000;
+const IDLE_TIDY_MS = 60_000;
 
 /** What the core needs of the store of saved chats. Replaced in tests. */
 export type SavedChatsStore = SavingStore &

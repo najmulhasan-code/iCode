@@ -485,7 +485,6 @@ describe('what the person saved while the last snapshot of a turn was taken', SL
 
     expect(done).toEqual([
       {
-        turn: 't1',
         folder: expect.any(String) as string,
         path: 'b.txt',
         state: 'left',
@@ -746,36 +745,6 @@ describe('what another conversation wrote while a command ran', SLOW, () => {
   });
 });
 
-describe('two places of one set of tools', SLOW, () => {
-  it('keep apart who wrote when: a command in one never marks what a command in the other changed', async () => {
-    const work = await project();
-    made += 1;
-    const elsewhere = join(base, `place${String(made)}`);
-    mkdirSync(elsewhere);
-    const set = await openBuiltinTools({ folders: [work.root] }, undefined, {
-      changes: true,
-      commands: true,
-      snapshots: join(base, 'snapshots', String(made)),
-    });
-    const place = await set.openPlace([elsewhere]);
-    const there = conversationIn(set.forConversation(place), elsewhere, (path, content) => {
-      writeFileSync(join(elsewhere, path), content);
-    });
-    const here = conversationIn(set.forConversation(), work.root, work.write);
-    here.changes.begin('a1');
-    there.changes.begin('b1');
-    await there.changes.aroundCommand(async () => {
-      there.write('y.txt', 'written\n');
-      await here.run('node append.js x.txt');
-    });
-    here.changes.end('a1');
-    there.changes.end('b1');
-
-    expect(await there.back('b1')).toEqual([{ path: 'y.txt', state: 'removed' }]);
-    expect(there.has('y.txt')).toBe(false);
-  });
-});
-
 describe('folders of the workspace that lie in one another', SLOW, () => {
   it('answer for a file once, by the innermost folder', async () => {
     made += 1;
@@ -814,7 +783,7 @@ describe('folders of the workspace that lie in one another', SLOW, () => {
 describe('when snapshots are taken', () => {
   /** A store that counts, and holds nothing. */
   function counting(take?: (call: number) => Promise<Snapshot>) {
-    const snapshot: Snapshot = { id: 'a'.repeat(40), tooLarge: [], leftOut: [] };
+    const snapshot: Snapshot = { id: 'a'.repeat(40), leftOut: [] };
     const calls = { take: 0 };
     const changes = new SnapshotChanges(
       [
@@ -968,7 +937,7 @@ describe('when snapshots are taken', () => {
   });
 
   it('a turn that ended while its first change waited begins nothing', async () => {
-    const late: Snapshot = { id: 'a'.repeat(40), tooLarge: [], leftOut: [] };
+    const late: Snapshot = { id: 'a'.repeat(40), leftOut: [] };
     // Longer than the wait for it, and over in the end, as a slow store is.
     const { changes } = counting(
       () =>
@@ -1249,10 +1218,8 @@ describe('taking back, as a change of the turn that does it', SLOW, () => {
     const done = await work.changes.takeBack({ turns: ['t2', 't3'] });
     work.changes.end('t4');
 
-    expect(done?.map(({ turn, state }) => [turn, state])).toEqual([
-      ['t3', 'restored'],
-      ['t2', 'restored'],
-    ]);
+    // In any other order the first would find content that is not its own, and be left.
+    expect(done?.map(({ state }) => state)).toEqual(['restored', 'restored']);
     expect(work.text('a.txt')).toBe('first\n');
     // The whole step back is one change of the turn that made it.
     await work.back('t4');

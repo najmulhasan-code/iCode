@@ -47,6 +47,7 @@ import { STAYS } from './replyRows';
 import { statusOf } from './status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
 import { composerTakesFocus, enterKey, stopsReply } from './timing';
+import { questionOf } from './toolWords';
 
 /**
  * The full logo, "> iCode": the icon's i is the first letter of the name, so
@@ -270,14 +271,14 @@ function waitingWords({ waiting, pending, notSent }: ChatState): string {
   ].join('. ');
 }
 
-/** What the status line says while a request waits for the person, if one does. */
+/** What a screen reader says while a request needs a yes, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const call = askedAbout(parts);
   const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
-    const { question = 'Waiting for your answer:', command, background } = asked.command;
-    const words = [question, ...command.split(/\r?\n/)].map((line) =>
+    const { command, background } = asked.command;
+    const words = [questionOf(asked), ...command.split(/\r?\n/)].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
         .join(''),
@@ -287,7 +288,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.change === undefined) {
     return undefined;
   }
-  return `Wants to ${asked.name === 'create_file' ? 'create' : 'change'} ${asked.change.change.path}`;
+  return questionOf(asked, (path) => path);
 }
 
 /** The words of the step that goes on now, for a screen reader, or nothing between steps. */
@@ -833,9 +834,9 @@ function TextLine({
 }
 
 /**
- * The saved keys of the person. A click on one makes it the key in use in
- * this window. The page is told a name and a host of each, and never any
- * part of a key.
+ * The saved keys of the person. A tick takes the models of a key into the
+ * list of models; the model picked there decides which key is used. The page
+ * is told a name and a host of each, and never any part of a key.
  */
 function KeyList({
   keys,
@@ -1580,7 +1581,7 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   // When Stop was pressed: Send comes to its place once a message that waited is back in the box.
   const stopped = useRef(-Infinity);
   const placeholder = asking
-    ? 'Answer iCode'
+    ? 'Yes, no, or something else'
     : state.entries.length === 0
       ? 'What should iCode do?'
       : 'Reply to iCode';
@@ -2003,7 +2004,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                       {item.state === undefined
                         ? null
                         : item.state === 'waiting'
-                          ? ', waiting for you'
+                          ? ', has a question for you'
                           : ', working'}
                     </span>
                   </span>

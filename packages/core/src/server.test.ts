@@ -8,9 +8,9 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { createFixedModel } from './fixedModel.js';
 import type { Model } from './model.js';
 import { serve } from './server.js';
+import { createFixedModel } from './testing/fixedModel.js';
 
 const INFO = { name: 'test-core', version: '1.2.3' };
 const INITIALIZE = {
