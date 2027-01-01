@@ -9,10 +9,9 @@ import { constants, statSync } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 import type { Proposal, Tool, ToolOutcome } from '../loop/agentLoop.js';
+import { type CommandShell, commandLine } from '../approval/commandLine.js';
 import {
-  type CommandShell,
   type LookingLimits,
-  commandLine,
   decideCommand,
   pathsLookedAt,
   programOf,
