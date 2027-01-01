@@ -45,6 +45,15 @@ describe('the status of a reply', () => {
     expect(words([tool('run_command', { command: { ...command, question } })])).toBe(question);
   });
 
+  it('counts what follows while the question stands further up, under its own box', () => {
+    const command = { command: 'npm ci', waiting: true, always: false };
+    const later = (call: number) =>
+      tool('run_command', { call, draft: 'written', target: 'npm t' });
+    const asked = tool('run_command', { command });
+    expect(words([asked, later(1)])).toBe('Then 1 more step');
+    expect(words([asked, later(1), later(2)])).toBe('Then 2 more steps');
+  });
+
   it('rests while the person is asked, and not while their answer is read', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     expect(statusOf([tool('run_command', { command })], [])).toMatchObject({

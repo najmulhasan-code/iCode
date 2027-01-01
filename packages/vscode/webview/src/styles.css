@@ -953,10 +953,6 @@ body {
   overflow-wrap: anywhere;
 }
 
-.words > * + * {
-  margin-top: 10px;
-}
-
 .kept-words > * + .notice {
   margin-top: 10px;
 }
@@ -1117,6 +1113,7 @@ body {
 
 /* A question stands where its row will, once it is answered. */
 .status > .question {
+  flex: 1;
   align-self: flex-start;
 }
 

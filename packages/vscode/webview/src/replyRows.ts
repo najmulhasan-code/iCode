@@ -1,4 +1,5 @@
 import type { ChatEntry, ReplyPart, SentPart, ToolNote } from '../../src/panelProtocol';
+import { askedAbout } from './store';
 import {
   aboutOf,
   endedWell,
@@ -24,7 +25,10 @@ export type ReplyRow =
   | { readonly kind: 'reads'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'files'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'step'; readonly key: string; readonly step: Step }
-  /** The question of a request, once it is answered. Until then the end of the line asks it. */
+  /**
+   * The question of a request, once it is answered. Until then the end of the
+   * line asks it, unless the boxes of later requests stand between the two.
+   */
   | { readonly kind: 'asked'; readonly key: string; readonly text: string }
   /** What the person answered to the question of a request, or sent while the reply was written. */
   | {
@@ -70,6 +74,12 @@ function isShown(step: Step): boolean {
   );
 }
 
+/** How many requests with a box of their own come after this one. */
+export const stepsAfter = (parts: readonly ReplyPart[], call: number): number =>
+  parts
+    .slice(parts.findIndex((part) => part.kind === 'tool' && part.call === call) + 1)
+    .filter((part) => part.kind === 'tool' && !isKeeping(part) && isShown(part)).length;
+
 /** The rows of a reply, in the order things happened. `live`: it is still being written. */
 export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
   const rows: ReplyRow[] = [];
@@ -78,6 +88,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
   let space = '';
   // Something came between two pieces of text that has no row: they stay two.
   let apart = false;
+  const asked = live ? askedAbout(parts) : undefined;
   for (const part of parts) {
     const last = rows.at(-1);
     if (part.kind === 'text') {
@@ -129,9 +140,11 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         );
       }
     }
-    if (said !== undefined) {
-      // Under the box, where the end of the line asked it: nothing moves at the answer.
+    if (said !== undefined || (part.call === asked && stepsAfter(parts, asked) > 0)) {
+      // Under its box, where the end of the line asks it too: nothing moves at the answer.
       rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
+    }
+    if (said !== undefined) {
       rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
     }
   }

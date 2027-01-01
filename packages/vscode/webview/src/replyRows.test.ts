@@ -87,6 +87,22 @@ describe('the rows of a reply', () => {
     ]);
   });
 
+  it('ask under the box it is about when boxes of later requests follow', () => {
+    const command = { command: 'npm ci', waiting: true, always: false };
+    const [first, next] = [
+      tool(0, 'run_command', { command }),
+      tool(1, 'run_command', { draft: 'written', target: 'npm test' }),
+    ];
+    expect(inShort([first, next])).toEqual(['box 0', 'asked Can I run this command?', 'box 1']);
+    // The same row once it is answered, so it stays where it is.
+    const said = tool(0, 'run_command', { command: { ...command, waiting: false, said: 'yes' } });
+    const keys = (step: Step) => rowsOf([step, next], true).map(({ key }) => key);
+    expect(keys(said)).toEqual(['call 0', 'question 0', 'answer 0', 'call 1']);
+    expect(keys(first)).toEqual(['call 0', 'question 0', 'call 1']);
+    // A reply that ended asks no more.
+    expect(inShort([first, next], false)).toEqual(['box 0', 'box 1']);
+  });
+
   it('keep every row and its name while the reply grows', () => {
     const parts = [
       tool(0, 'read_file'),

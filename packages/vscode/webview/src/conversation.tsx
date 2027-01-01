@@ -807,9 +807,7 @@ function Words({
 }): ReactNode {
   return (
     <div className="words">
-      {row.text !== '' && (
-        <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
-      )}
+      <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
     </div>
   );
 }
@@ -1037,12 +1035,12 @@ function StatusLine({ pending }: { pending: Pending }): ReactNode {
   return (
     <div className="status" aria-hidden="true">
       <Dot color={now.color} rests={now.rests} />
-      {now.rests ? (
+      {now.asks === true ? (
         <Question text={now.words} />
       ) : (
         <div className={`status-words status-${now.color}`}>
           {paused ? 'Thinking' : now.words}
-          {since.at !== undefined && <Clock key={about} startedAt={since.at} />}
+          {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
         </div>
       )}
     </div>
