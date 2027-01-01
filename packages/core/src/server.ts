@@ -16,7 +16,6 @@ import {
   CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
   isChatCloseParams,
-  CHAT_DRAWINGS_METHOD,
   CHAT_DRAWN_METHOD,
   CHAT_SAVED_METHOD,
   CHAT_TOOL_METHOD,
@@ -52,11 +51,7 @@ import {
   SET_MODEL_METHOD,
   LIST_MODELS_METHOD,
   EFFORT_LEVELS_METHOD,
-  type ChatDrawingsParams,
-  type Drawing,
   type DrawingKind,
-  type DrawingProblem,
-  isChatDrawnParams,
   type ListModelsParams,
   type ListModelsResult,
   type SetModelParams,
@@ -116,16 +111,10 @@ import { changedByTurn } from './changes/changedByTurn.js';
 import { turnKey } from './changes/turnChanges.js';
 import { providerRequests } from './providers/providerRequests.js';
 import { turnProgress } from './loop/turnProgress.js';
+import { drawingChecks } from './loop/drawingChecks.js';
 
 /** The folder for snapshots of workspaces, inside the storage the client gave. */
 export const SNAPSHOT_FOLDER = 'snapshots';
-
-/**
- * How long a turn waits to learn whether its drawings came out. A client that
- * draws while the reply is written knows it at once: this is for one that has
- * the libraries to load first, or no longer answers.
- */
-export const DRAWINGS_WAIT_MS = 30_000;
 
 export interface ServerOptions {
   /** Text from the client, in chunks of any size. */
@@ -224,8 +213,7 @@ export async function serve(options: ServerOptions): Promise<void> {
   let adds = false;
   /** The kinds of drawings the client draws. */
   let drawingKinds: readonly DrawingKind[] = [];
-  /** The questions about drawings that wait for the client, each by its name. */
-  const drawingChecks = new Map<string, (problems: readonly DrawingProblem[]) => void>();
+  const { checkDrawings, takeDrawn } = drawingChecks(connection, options.drawingsWaitMs, log);
   /** Has the model told something with the next message, also when the chat is opened again. */
   const tellNext = (conversation: Conversation, note: string): void => {
     conversation.note(note);
@@ -629,34 +617,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       startsNow(asked);
       return { accept: true, said, ...when };
     };
-    /**
-     * Asks the client which of these drawings it could not draw. One that
-     * does not answer in time says nothing, and the turn ends as it is.
-     */
-    const checkDrawings = (
-      drawings: readonly Drawing[],
-      signal: AbortSignal,
-    ): Promise<readonly DrawingProblem[]> =>
-      new Promise((resolve) => {
-        const check = randomUUID();
-        const done = (problems: readonly DrawingProblem[]): void => {
-          drawingChecks.delete(check);
-          clearTimeout(timer);
-          signal.removeEventListener('abort', none);
-          resolve(problems);
-        };
-        const none = (): void => {
-          done([]);
-        };
-        const timer = setTimeout(() => {
-          log('the client did not say in time whether the drawings of a reply came out');
-          none();
-        }, options.drawingsWaitMs ?? DRAWINGS_WAIT_MS);
-        signal.addEventListener('abort', none, { once: true });
-        drawingChecks.set(check, done);
-        const params: ChatDrawingsParams = { requestId: request.id, check, drawings };
-        void send({ jsonrpc: '2.0', method: CHAT_DRAWINGS_METHOD, params });
-      });
     askLimits(model);
     let changes: ConversationTools['changes'];
     /** What every answer to the turn tells at its end: what it changed, and the chat it is saved in. */
@@ -779,7 +739,12 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(approvals ? { approve } : {}),
         ...(drawingKinds.length === 0
           ? {}
-          : { drawings: { kinds: drawingKinds, check: checkDrawings } }),
+          : {
+              drawings: {
+                kinds: drawingKinds,
+                check: (drawings, signal) => checkDrawings(request, drawings, signal),
+              },
+            }),
         onMessage: (message: ChatMessage) => {
           steps.push(message);
           const corrected = message.role === 'assistant' ? progress.takeRedrawn() : [];
@@ -1024,16 +989,6 @@ export async function serve(options: ServerOptions): Promise<void> {
             : // What the person wrote goes on with it. About a command, it is read first.
               { accept: false, ...(said === undefined ? {} : { said }) },
     );
-    void reply(request.id, {});
-  };
-
-  /** Takes what the client says of the drawings of a reply. An answer that comes late changes nothing. */
-  const takeDrawn = (request: RequestMessage): void => {
-    if (!isChatDrawnParams(request.params)) {
-      void fail(request.id, ErrorCode.InvalidParams, 'chat/drawn needs a check and its problems');
-      return;
-    }
-    drawingChecks.get(request.params.check)?.(request.params.problems);
     void reply(request.id, {});
   };
 
