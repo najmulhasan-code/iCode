@@ -15,7 +15,7 @@ export type SubmitResult = ChatOutcome & { readonly shown?: string };
 /** One open page of the chat panel. */
 export interface PanelPort {
   post(message: PanelMessage): void;
-  /** Whether the page is seen now. Without it, it is. */
+  /** Whether the page is seen now. Left out, it counts as seen. */
   visible?(): boolean;
   /** Loads the page again, for a page that stopped answering. */
   reload?(): void;
@@ -27,7 +27,6 @@ export interface PanelPort {
  */
 export interface PageState {
   readonly port: PanelPort;
-  /** The place the page is open in. */
   readonly place: Place;
   /** The chat the page has confirmed it shows. */
   key: number | undefined;
@@ -53,7 +52,6 @@ export interface PageState {
 export interface Place {
   /** The chat the place shows, or shows once a page is open there. */
   current: ChatRecord;
-  /** The page open there, if any. */
   page: PageState | undefined;
   readonly side: boolean;
 }
@@ -74,7 +72,6 @@ export class OpenPages extends Map<PanelPort, PageState> {
     return [...this.values()].find((page) => page.place.side);
   }
 
-  /** Posts a message to every open page. */
   broadcast(message: PanelMessage): void {
     for (const page of this.values()) {
       page.port.post(message);

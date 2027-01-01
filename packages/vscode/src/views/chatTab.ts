@@ -211,7 +211,6 @@ export class ChatTabs {
     return tab !== undefined;
   }
 
-  /** Writes the title of a tab again, as its chat is named now. */
   #retitle({ panel, loads }: ChatTab): void {
     const { chat } = loads;
     const title = chat === undefined ? 'New chat' : this.#titleOf(chat);
