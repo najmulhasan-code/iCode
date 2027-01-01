@@ -2,6 +2,7 @@ import type { MermaidConfig } from 'mermaid';
 import type { Look, Order } from '../messages';
 import { type Colour, asHex, mix, readColour } from './colour';
 import { LEAST_TEXT } from './size';
+import { isTalk } from './talk';
 
 /** The size of the text of a picture: a little smaller than the talk around it. */
 const TEXT = 13;
@@ -310,6 +311,32 @@ interface AllKinds extends MermaidConfig {
   readonly treemap: { readonly nodeWidth: number; readonly nodeHeight: number };
 }
 
+/** The least width of a side of a talk, and the room beside the words in it, in pixels. */
+const SIDE = 84;
+const BESIDE_WORDS = 22;
+
+/**
+ * How wide the sides of a talk have to be so that no word of their names is
+ * broken apart. Mermaid breaks a word that is wider than that.
+ */
+function sideFor(text: string, font: string, size: number): number {
+  const brush = document.createElement('canvas').getContext('2d');
+  if (brush === null) {
+    return SIDE;
+  }
+  // The names stand before the first colon of a line, with the arrow between them.
+  const words = text
+    .replace(/:.*$/gm, '')
+    .split(/[\s;]+|<br\s*\/?>|<{0,2}-{1,2}(?:>{1,2}|[x)])[+-]?/i)
+    .filter((word) => word.length <= LONGEST_WORD);
+  // Mermaid measures with both, and takes the wider.
+  const wide = ['sans-serif', font].flatMap((family) => {
+    brush.font = `${String(size)}px ${family}`;
+    return words.map((word) => brush.measureText(word).width);
+  });
+  return Math.ceil(wide.reduce((most, one) => Math.max(most, one + BESIDE_WORDS), SIDE));
+}
+
 /** The kinds that take the width there is, each with its own name for it. */
 function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKinds {
   const narrow = width < 400;
@@ -353,7 +380,7 @@ function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKi
     treemap: { nodeWidth: wide / 10, nodeHeight: Math.max(wide / 14, 26) },
     packet: { bitsPerRow: narrow ? 16 : 32, bitWidth: Math.floor(wide / (narrow ? 17 : 33)) },
     sequence: {
-      width: 84,
+      width: isTalk(text) ? sideFor(text, look.font, sizes.text) : SIDE,
       height: 36,
       actorMargin: 12 + own.apart,
       diagramMarginX: 8,

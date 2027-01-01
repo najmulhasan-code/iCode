@@ -269,7 +269,6 @@ body {
 /* A picture too wide to be read at the width of the panel moves sideways here. */
 .picture-view {
   overflow: auto hidden;
-  scrollbar-width: thin;
   mask-image: linear-gradient(
     to right,
     transparent,

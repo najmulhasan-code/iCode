@@ -285,6 +285,40 @@ describe('a picture in a reply', () => {
     FIRST_MS,
   );
 
+  it(
+    'keeps the points of a line with markers, and what is in a filter, while the rest moves',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>@keyframes grow{to{d:path("M0 0h9v9h-9")}}#one,#free{animation:grow 1ms forwards}</style>
+<svg viewBox="0 0 90 90">
+  <marker id="dot" overflow="visible"><circle r="2"/></marker>
+  <filter id="soft"><feGaussianBlur stdDeviation="1"><animate attributeName="stdDeviation" values="1;40" dur="1s"/></feGaussianBlur></filter>
+  <path id="one" d="M0 0h5" marker-mid="url(#dot)"/>
+  <path id="two" d="M0 0h5" marker-mid="url(#dot)"><animate attributeName="d" to="M0 0h9v9h-9" dur="1ms" fill="freeze"/></path>
+  <polyline points="0,0 5,5" marker-mid="url(#dot)"><animate attributeName="points" to="0,0 9,9 5,5" dur="1s"/></polyline>
+  <path id="free" d="M0 0h5"/>
+  <rect width="9" height="9" filter="url(#soft)"><animate attributeName="x" values="0;9" dur="1s"/></rect>
+</svg>`,
+        ),
+      });
+      const drawing = await opened();
+      const line = (id: string): string => {
+        const part = drawing.querySelector(`[id="${id}"]`);
+        return part === null ? '' : getComputedStyle(part).getPropertyValue('d');
+      };
+
+      await expect.poll(() => line('free')).toContain('9');
+      expect(line('one')).not.toContain('9');
+      expect(line('two')).not.toContain('9');
+      expect(
+        [...drawing.querySelectorAll('animate')].map((move) => move.getAttribute('attributeName')),
+      ).toEqual(['x']);
+    },
+    FIRST_MS,
+  );
+
   it.each([
     [
       'markers on thousands of points',
@@ -557,6 +591,43 @@ describe('a drawing that a library laid out', () => {
       expect(
         label && line && line.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'keeps the lines of a note inside its box, and breaks no name apart, in a narrow panel',
+    async () => {
+      await reply({
+        text: block(
+          'mermaid',
+          `sequenceDiagram
+  participant A as Browser
+  participant B as src/orders.js
+  participant C as src/database.js
+  A->>B: GET /orders
+  Note over B: Read the number,<br/>or take the newest one
+  B->>C: findOrder(number)
+  Note over C: Look for the order in the list of this year, and if it is not there<br/>in the archive
+  C-->>B: The order
+  Note over B: JSON.stringify(order)
+  B-->>A: The answer`,
+        ),
+        width: 240,
+      });
+      const drawing = await opened();
+      const words = [...drawing.querySelectorAll('text')].map(({ textContent }) => textContent);
+      const spilled = [...drawing.querySelectorAll('.noteText')].filter((line) => {
+        const box = line.closest('g')?.querySelector('rect.note')?.getBoundingClientRect();
+        const { left, right } = line.getBoundingClientRect();
+        return box === undefined || left < box.left || right > box.right;
+      });
+
+      expect(words).toEqual(
+        expect.arrayContaining(['src/orders.js', 'src/database.js', 'JSON.stringify(order)']),
+      );
+      expect(drawing.querySelectorAll('rect.note')).toHaveLength(3);
+      expect(spilled).toEqual([]);
     },
     FIRST_MS,
   );

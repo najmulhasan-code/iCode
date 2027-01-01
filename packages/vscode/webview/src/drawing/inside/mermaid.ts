@@ -6,6 +6,7 @@ import { turned } from './direction';
 import { type OwnLook, mermaidConfig, themeGround } from './mermaidLook';
 import { EMPTY, finishSvg } from './size';
 import { show } from './styles';
+import { roomForLines } from './talk';
 
 /** Whether the text sets this in its own configuration, at the top or in a directive. */
 function sets(text: string, name: string): string | undefined {
@@ -98,7 +99,8 @@ function roomBetween({ markup, width }: Drawn, room: number): number {
  * room for that. The narrowest is kept. A talk between a few sides gets the whole width instead.
  */
 export async function drawMermaid(order: Order): Promise<Drawn> {
-  const { look, text, width } = order;
+  const { look, width } = order;
+  const text = roomForLines(order.text);
   const base = document.createElement('style');
   base.textContent = baseStyles(look.font, look.ink, look.ground, look.dark);
   document.head.append(base);
