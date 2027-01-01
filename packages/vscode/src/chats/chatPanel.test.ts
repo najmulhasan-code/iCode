@@ -11,7 +11,8 @@ import {
   type StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { ChatPanelController, type PanelMessage, reviewOwner } from './chatPanel';
+import { ChatPanelController, type PanelMessage } from './chatPanel';
+import { reviewOwner } from '../changes/replyChanges';
 import type { ChatBackend, PanelActions, ShownChanges, WorkingCount } from './panelInterfaces';
 import type { PanelPort } from '../views/openPages';
 import {
