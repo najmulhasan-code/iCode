@@ -19,7 +19,6 @@ export interface PowerShell {
   readonly edition: 'core' | 'desktop';
 }
 
-/** bash or zsh, found at a whole path. */
 export interface PosixShell {
   readonly kind: 'posix';
   readonly path: string;
@@ -58,7 +57,6 @@ function whole(path: string): boolean {
 
 const found = new Map<string, ToolShell>();
 
-/** bash or zsh by the name of a whole path, or nothing. */
 function bashOrZsh(path: string | undefined): PosixShell['name'] | undefined {
   if (path === undefined || !posix.isAbsolute(path)) {
     return undefined;
@@ -180,7 +178,6 @@ export function posixArgs(shell: PosixShell, command: string): string[] {
     : ['--noprofile', '--norc', '-c', '--', command];
 }
 
-/** The program and arguments that run one command in a shell found here. */
 export function shellArgs(shell: PowerShell | PosixShell, command: string): string[] {
   return shell.kind === 'powershell' ? powerShellArgs(command) : posixArgs(shell, command);
 }

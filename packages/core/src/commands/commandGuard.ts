@@ -10,7 +10,6 @@ import { quietPipes } from './childPipes.js';
 // command ends, so that it never acts on a number that may name another
 // process by then.
 
-/** What the guard runs: it is given the number of the command's process. */
 const GUARD = [
   "const { execFileSync } = require('node:child_process');",
   'const pid = Number(process.argv[1]);',
@@ -33,10 +32,7 @@ const GUARD = [
   'process.stdin.resume();',
 ].join('\n');
 
-/**
- * Starts the guard of a command's process, or nothing when it cannot be
- * started. Ending the guard, with `kill`, lets the command be.
- */
+/** Gives nothing when the guard cannot be started. Ending it, with `kill`, lets the command be. */
 export function startGuard(pid: number | undefined): ChildProcess | undefined {
   if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) {
     return undefined;

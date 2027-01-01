@@ -12,28 +12,24 @@ import {
 // that conversation ends, and all of them end when the engine ends. They
 // have no time limit: only a stop, or their own end, ends them.
 
-/** The limits of the commands that keep running. */
 export const BACKGROUND = {
-  /** How many may run at once, in all conversations together. */
+  /** In all conversations together. */
   most: 5,
-  /** The most of what a command wrote and was not read yet that is kept, in bytes: the newest. */
+  /** What a command wrote and was not read yet: the newest of it is kept. */
   unreadBytes: 30_000,
 } as const;
 
-/** What a command needs to start in the background: no time limit and no signal of a turn. */
+/** It has no time limit and no signal of a turn. */
 export type BackgroundRun = Omit<CommandRun, 'timeoutMs' | 'signal' | 'onBytes' | 'onOutput'>;
 
-/** What a command wrote since it was last read, and how it stands. */
 export interface BackgroundRead {
-  /** Its end, once it has ended. */
   readonly result?: CommandResult;
-  /** What it wrote since it was last read, the newest part when it was more than is kept. */
+  /** What it wrote since it was last read: the newest part when it was more than is kept. */
   readonly text: string;
-  /** How many bytes it wrote since then that are left out, before `text`. */
+  /** How many bytes are left out, before `text`. */
   readonly skipped: number;
 }
 
-/** What it wrote that was not read yet: the newest of it, and how much of it was let go. */
 class Unread {
   #chunks: Buffer[] = [];
   #bytes = 0;
@@ -97,7 +93,6 @@ interface Entry {
   result: CommandResult | undefined;
 }
 
-/** The commands of one engine that keep running. */
 export class BackgroundCommands {
   readonly #start: (run: CommandRun) => RunningCommand;
   readonly #all = new Map<string, Entry>();
@@ -118,7 +113,6 @@ export class BackgroundCommands {
     this.#guard = guard;
   }
 
-  /** How many run now. */
   get running(): number {
     let count = 0;
     for (const entry of this.#all.values()) {
@@ -263,7 +257,6 @@ export interface ConversationBackground {
   stop(name: string): Promise<BackgroundRead | undefined>;
 }
 
-/** The commands of an engine, as the conversation of an owner sees them. */
 export function backgroundOf(all: BackgroundCommands, owner: object): ConversationBackground {
   return {
     start: (run, ended) => all.start(owner, run, ended),

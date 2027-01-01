@@ -10,7 +10,6 @@ import { join } from 'node:path';
 // engine ends. The model knows a file by a name, never by its path: a path
 // there would carry the person's name on the machine.
 
-/** The limits of the files kept. */
 export const SAVED_OUTPUT = {
   /** The most of one output that is kept, in bytes: what read_file reads at most. */
   maxBytes: 8 * 1024 * 1024,
@@ -23,20 +22,17 @@ export const SAVED_OUTPUT = {
   leftMs: 24 * 60 * 60 * 1000,
 } as const;
 
-/** The start of the name of a folder of kept outputs. */
 const FOLDER = 'icode-output-';
 
-/** How the model names a file kept. */
 const NAME = /^command-output:([1-9][0-9]{0,8})$/;
 
-/** A file kept: the name the model knows it by, its lines, and whether its end was left out. */
+/** The name the model knows it by, its lines, and whether its end was left out. */
 export interface SavedFile {
   readonly name: string;
   readonly lines: number;
   readonly cut: boolean;
 }
 
-/** The files kept of the commands of one engine. */
 export class SavedOutputs {
   readonly #parent: string;
   #folder: string | undefined;
@@ -56,12 +52,10 @@ export class SavedOutputs {
     return new SavingOutput(heldBytes, () => this.#next());
   }
 
-  /** The path of a file kept, by the name the model knows it by. */
   path(name: string): string | undefined {
     return NAME.test(name) ? this.#files.get(name) : undefined;
   }
 
-  /** Whether a text has the form of the name of a file kept. */
   static isName(text: string): boolean {
     return NAME.test(text);
   }
@@ -102,7 +96,6 @@ export class SavedOutputs {
   }
 }
 
-/** What one command writes, held until it passes a size, then written to a file. */
 export class SavingOutput {
   readonly #heldBytes: number;
   readonly #next: () => { name: string; path: string; keep: () => void };
