@@ -119,15 +119,15 @@ export function startsThings(names: readonly string[]): boolean {
   );
 }
 
-/**
- * Whether a path is guarded: under any name it has, from any folder of the
- * workspace it is in, and with the names of the folder itself.
- */
 /** The name of a file for a model: from the first folder of the workspace, or a whole path in another. */
 export function fileName(first: string, folder: string, path: string): string {
   return folder === first ? path : `${folder.replace(/[\\/]+$/, '').replaceAll('\\', '/')}/${path}`;
 }
 
+/**
+ * Whether a path is guarded: under any name it has, from any folder of the
+ * workspace it is in, and with the names of the folder itself.
+ */
 function guardedIn(folders: readonly string[], views: readonly (readonly string[])[]): boolean {
   const roots = folders.map((root) => root.split(/[\\/]/).filter((name) => name !== ''));
   return (
