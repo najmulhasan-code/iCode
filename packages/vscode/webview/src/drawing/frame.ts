@@ -35,12 +35,13 @@ export function framePage(parts: {
 }): string {
   const nonce = pageNonce();
   const { css, markup = '', script } = parts;
-  const scripts = script === undefined ? '' : ` script-src 'nonce-${nonce}';`;
+  // The frame that draws also makes images of its own pictures. One that only shows needs none.
+  const more = script === undefined ? '' : ` script-src 'nonce-${nonce}'; img-src data:;`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}';${scripts} base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}';${more} base-uri 'none'; form-action 'none'">
 <style nonce="${nonce}">${insideStyle(css)}</style>
 </head>
 <body>${markup}${script === undefined ? '' : `<script nonce="${nonce}">${script}</script>`}</body>

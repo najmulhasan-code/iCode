@@ -1,7 +1,7 @@
 import type { Answer, FileOrder, NotDrawn, Order, Result } from '../messages';
+import { makeFile } from './file';
 import { drawMermaid } from './mermaid';
 import { drawOwn } from './own';
-import { makeFile } from './paint/paint';
 import { problemOf } from './problem';
 import { styleThroughObjects } from './styles';
 

@@ -111,6 +111,12 @@ describe('a closed-off frame', () => {
     });
   });
 
+  it('lets in an image that holds its own content where it draws, and none where it shows', () => {
+    expect(framePage({ css: '', script: '' })).toContain(' img-src data:; ');
+    expect(framePage({ css: '' })).toContain("default-src 'none'");
+    expect(framePage({ css: '' })).not.toContain('img-src');
+  });
+
   it('is not taken for the extension when it sends the page a message', async () => {
     const { event } = await inFrame(`parent.postMessage({ type: 'show' }, '*')`);
 

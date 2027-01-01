@@ -1,4 +1,4 @@
-import { copyWithLook, holdStill, keepStyles, makePlain, ownMatrix } from './plain';
+import { copyWithLook, holdStill, keepStyles, ownMatrix, writeOutContent } from './standAlone';
 
 /**
  * Writes a picture as an SVG file that stands alone. Its look is worked out
@@ -106,6 +106,8 @@ function lookOf(part: SVGElement, outer: Element | null): () => void {
     look.set('transform', `matrix(${[a, b, c, d, e, f].map(String).join(' ')})`);
     look.set('transform-origin', undefined);
   }
+  const blend = styles.mixBlendMode;
+  const { isolation } = styles;
   return () => {
     for (const [name, value] of look) {
       if (value === undefined) {
@@ -114,15 +116,21 @@ function lookOf(part: SVGElement, outer: Element | null): () => void {
         part.setAttribute(name, value);
       }
     }
+    // These two have no attribute of their own.
+    if (blend !== 'normal') {
+      part.style.mixBlendMode = blend;
+    }
+    if (isolation !== 'auto') {
+      part.style.isolation = isolation;
+    }
   };
 }
 
-const TIDY = ['class', 'style', 'data-own', 'role', 'tabindex', 'aria-roledescription'];
-
-function tidy(root: Element): void {
+/** Takes away what only the page needs, and what `spent` names. */
+function tidy(root: Element, ...spent: string[]): void {
   for (const part of [root, ...root.querySelectorAll('*')]) {
     for (const { name } of [...part.attributes]) {
-      if (/^(on|data-|aria-)/i.test(name) || (TIDY.includes(name) && part instanceof SVGElement)) {
+      if (/^(on|data-|aria-|class$|role$|tabindex$)/i.test(name) || spent.includes(name)) {
         part.removeAttribute(name);
       }
     }
@@ -141,9 +149,6 @@ function pageAsPart(body: HTMLElement, width: number, height: number): SVGElemen
     const copy =
       original === body ? place : (original.cloneNode(false) as HTMLElement | SVGElement);
     keepStyles(original, copy);
-    if (copy instanceof HTMLElement && copy.style.backgroundImage.includes('url(')) {
-      copy.style.backgroundImage = 'none';
-    }
     return copy;
   });
   originals.forEach((original, at) => {
@@ -156,19 +161,21 @@ function pageAsPart(body: HTMLElement, width: number, height: number): SVGElemen
     }
   });
   dropUsual(styled);
-  for (const part of styled) {
-    part.removeAttribute('class');
-  }
   place.style.margin = '0';
   holder.append(place);
   return holder;
 }
 
-/** Leaves out every style that a plain element of its kind has anyway. */
+/**
+ * Leaves out every style that a plain element of its kind has anyway. The
+ * browser draws a field or a button of its own only while its ground and its
+ * border have no style written.
+ */
 function dropUsual(parts: readonly (HTMLElement | SVGElement)[]): void {
-  const usual = new Map<string, Map<string, string>>();
+  const usual = new Map<string, (name: string) => string>();
   const apart = document.createElement('div');
   apart.style.setProperty('all', 'initial', 'important');
+  apart.style.setProperty('color-scheme', getComputedStyle(document.body).colorScheme, 'important');
   document.body.append(apart);
   // No style of the picture may reach the plain elements.
   const sheets = [...document.styleSheets].filter((sheet) => !sheet.disabled);
@@ -176,19 +183,26 @@ function dropUsual(parts: readonly (HTMLElement | SVGElement)[]): void {
     sheet.disabled = true;
   }
   for (const part of parts) {
-    let known = usual.get(part.localName);
-    if (known === undefined) {
-      const plain = document.createElementNS(part.namespaceURI, part.localName);
-      apart.append(plain);
-      const styles = getComputedStyle(plain);
-      known = new Map([...styles].map((name) => [name, styles.getPropertyValue(name)]));
-      usual.set(part.localName, known);
-      plain.remove();
+    const plain = document.createElementNS(part.namespaceURI, part.localName);
+    for (const name of ['type', 'disabled']) {
+      if (part.hasAttribute(name)) {
+        plain.setAttribute(name, part.getAttribute(name) ?? '');
+      }
     }
+    const kind = plain.outerHTML;
+    const known = usual.get(kind) ?? lookIn(apart, plain);
+    usual.set(kind, known);
+    const ink = part.style.color;
     for (const name of [...part.style]) {
       const value = part.style.getPropertyValue(name);
-      // What is handed down has to be written: around this element it can be another one.
-      if (value === known.get(name) && !HANDED.test(name)) {
+      if (name === '-webkit-text-fill-color') {
+        // Said as a colour, it would reach the pale words of an empty field too.
+        part.style.setProperty(name, value === ink ? 'currentcolor' : value);
+      } else if (
+        // What is handed down has to be written: around this element it can be another one.
+        !HANDED.test(name) &&
+        (value === known(name) || (value === ink && known(name) === known('color')))
+      ) {
         part.style.removeProperty(name);
       }
     }
@@ -199,18 +213,34 @@ function dropUsual(parts: readonly (HTMLElement | SVGElement)[]): void {
   apart.remove();
 }
 
+/** Puts a plain element there, and gives what reads a style of it. */
+function lookIn(apart: Element, plain: Element): (name: string) => string {
+  apart.append(plain);
+  const styles = getComputedStyle(plain);
+  const known = new Map<string, string>();
+  return (name) => {
+    const value = known.get(name) ?? styles.getPropertyValue(name);
+    known.set(name, value);
+    return value;
+  };
+}
+
 const HANDED =
   /^(color|font|line-height|letter|word|text|white-space|visibility|list|direction|border-(collapse|spacing)|caption|empty|quotes|tab-size|fill|stroke|cursor|-webkit-text)/;
 
 /** The picture that lies on the page, as the text of an SVG file. */
-export function asFile(width: number, height: number, ground: string): string {
+export function asSvg(width: number, height: number, ground: string): string {
   const { body } = document;
+  // The page shows no image, wherever it came from, so the file has none either.
+  for (const image of body.querySelectorAll('image, feImage, img')) {
+    image.remove();
+  }
+  holdStill();
   const only = body.children.length === 1 ? body.firstElementChild : null;
   const file = document.createElementNS(SVG, 'svg');
   const paper = document.createElementNS(SVG, 'rect');
   paper.setAttribute('fill', ground);
   if (only instanceof SVGSVGElement) {
-    holdStill();
     const pages = [...only.querySelectorAll('foreignObject')].flatMap((holder) => {
       const copies = [...holder.children].map((part) => [part, copyWithLook(part)] as const);
       return copies.map(([part, copy]) => ({ part, copy }));
@@ -223,17 +253,18 @@ export function asFile(width: number, height: number, ground: string): string {
     );
     // All of it is read before any is written: a stylesheet can go by what is written on a part.
     const looks = parts.map((part) => lookOf(part, part === only ? null : part.parentElement));
+    tidy(only, 'style');
     for (const write of looks) {
       write();
     }
     for (const { part, copy } of pages) {
       part.replaceWith(copy);
+      tidy(copy);
       dropUsual([copy, ...copy.querySelectorAll<HTMLElement | SVGElement>('*')]);
     }
     for (const spent of only.querySelectorAll(`style, ${MOVEMENTS}`)) {
       spent.remove();
     }
-    tidy(only);
     for (const { name, value } of [...only.attributes]) {
       if (!/^(x|y|width|height|xmlns.*)$/.test(name)) {
         file.setAttribute(name, value);
@@ -245,7 +276,7 @@ export function asFile(width: number, height: number, ground: string): string {
     }
     file.append(paper, ...only.childNodes);
   } else {
-    makePlain();
+    writeOutContent();
     file.setAttribute('viewBox', `0 0 ${String(width)} ${String(height)}`);
     paper.setAttribute('width', '100%');
     paper.setAttribute('height', '100%');
@@ -258,5 +289,8 @@ export function asFile(width: number, height: number, ground: string): string {
   }
   file.setAttribute('width', String(width));
   file.setAttribute('height', String(height));
-  return new XMLSerializer().serializeToString(file);
+  // A letter that XML does not know would make the whole file unreadable.
+  return new XMLSerializer()
+    .serializeToString(file)
+    .replace(/[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '');
 }

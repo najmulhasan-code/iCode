@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cdp } from 'vitest/browser';
 import { isPlainSvg } from '../../../src/pictureFile';
 import '../styles.css';
 import { currentLook } from './look';
@@ -109,10 +110,78 @@ describe('the file of a picture', () => {
     }
   });
 
+  it('as png has what only a browser can paint', async () => {
+    const text = `<div style="height:100px;background:rgb(200, 0, 0);
+      mask-image:linear-gradient(90deg, #000 50%, transparent 50%)"></div>`;
+    const { at } = await seen(text, 'png');
+    expect(at(0.2, 0.5)).toEqual([200, 0, 0, 255]);
+    expect(at(0.8, 0.5)).toEqual(GROUND);
+  });
+
+  it('keeps colours that mix with what is below them', async () => {
+    const text = `<svg viewBox="0 0 200 100"><style>.m { mix-blend-mode: multiply }</style>
+      <rect width="200" height="100" fill="rgb(255, 255, 0)"/>
+      <rect class="m" width="200" height="100" fill="rgb(0, 255, 255)"/></svg>`;
+    for (const format of ['png', 'svg'] as const) {
+      const { at } = await seen(text, format);
+      expect(at(0.5, 0.5)).toEqual([0, 255, 0, 255]);
+    }
+  });
+
+  it('leaves a button to the browser, which draws it only while it has no border written', async () => {
+    const { file } = await seen('<p style="color:rgb(200, 0, 0)"><button>Go</button></p>', 'svg');
+    const button = /<button[^>]*>/.exec(typeof file === 'string' ? file : '')?.[0];
+    expect(button).toContain('font');
+    expect(button).not.toMatch(/border-(color|style|width|block|inline|top)|background-color/);
+  });
+
+  it('has no image in it that the page does not show either', async () => {
+    const red = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>')}`;
+    const text = `<div style='height:100px;background:url("${red}")'><img src='${red}'></div>`;
+    for (const format of ['png', 'svg'] as const) {
+      const { file, at } = await seen(text, format);
+      expect(at(0.5, 0.5)).toEqual(GROUND);
+      expect(typeof file === 'string' ? file : '').not.toContain('data:');
+    }
+  });
+
   it('is not made when it could not be like the picture, and says why', async () => {
-    const text = '<div style="mask-image:linear-gradient(#000, transparent)">Words</div>';
+    const text = '<style>p{counter-increment:n}p::before{content:counter(n)}</style><p>Words</p>';
     expect(await made(text, 'png')).toEqual({
-      notMade: 'it has a mask, which cannot be put into an image',
+      notMade: 'it has numbers that a stylesheet counts, which no file can hold',
     });
+  });
+});
+
+/** What is used here of the connection to the browser below the page. */
+interface BrowserSession {
+  send(command: 'Network.enable'): Promise<unknown>;
+  on(
+    event: 'Network.requestWillBeSent',
+    listen: (told: { request: { url: string } }) => void,
+  ): unknown;
+}
+
+describe('an SVG as an image, which is what the policy of the page lets in', () => {
+  it('runs no script and asks for nothing outside', async () => {
+    const asked: string[] = [];
+    const session = cdp() as unknown as BrowserSession;
+    await session.send('Network.enable');
+    session.on('Network.requestWillBeSent', ({ request }) => asked.push(request.url));
+    const at = 'https://outside.invalid/';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" onload="change()">
+<style>@import "${at}style.css"; rect { stroke: url(${at}a.svg#b) }</style>
+<rect id="r" width="20" height="20" fill="rgb(0, 200, 0)"/><image href="${at}image.png" width="9" height="9"/>
+<foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" src="${at}frame"/></foreignObject>
+<script>change(); function change() { document.getElementById('r').setAttribute('fill', 'red'); fetch('${at}script') }</script></svg>`;
+    const image = new Image();
+    image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    await image.decode();
+    // Shows that a request would be seen here.
+    await fetch(`${at}seen`).catch(() => undefined);
+    await expect.poll(() => asked.filter((url) => url.startsWith(at))).toEqual([`${at}seen`]);
+    const brush = document.createElement('canvas').getContext('2d');
+    brush?.drawImage(image, 0, 0);
+    expect([...(brush?.getImageData(15, 15, 1, 1).data ?? [])]).toEqual([0, 200, 0, 255]);
   });
 });
