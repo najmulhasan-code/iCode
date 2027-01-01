@@ -152,7 +152,7 @@ describe('a saved chat with a service that wants its thinking back', () => {
             stop.abort();
           }
         } else {
-          // What is kept beside the text is no news for the person.
+          // What is kept beside the text is not told to the person.
           throw new Error('nothing else is told');
         }
       },

@@ -9,8 +9,9 @@ const MADE = '\0frame-script:';
 const NO_ELK = '\0no-elk';
 
 /**
- * Leaves ELK out of Mermaid: its licence does not suit this package. A picture
- * that asks for one of its layouts is drawn with another one.
+ * Leaves ELK out of Mermaid, since it is under another kind of licence than
+ * this package. A picture that asks for one of its layouts is drawn with
+ * another one.
  */
 const withoutElk = {
   name: 'without-elk',

@@ -35,9 +35,9 @@ import { SHORTEN_STEP } from '../context/shortening.js';
 import { NOT_KNOWN_RESULT, type ToolRequest, toolRequestsOf } from '../tools/tools.js';
 
 // What the lines of a session's journal hold, in format 1, and how a session
-// is rebuilt from them. Two things are rebuilt, and they differ on purpose:
-// the conversation the model gets, which holds only the turns that were kept,
-// and what a person is shown, which holds every turn.
+// is rebuilt from them. Two things are rebuilt: the conversation the model
+// gets, which holds only the turns that were kept, and what a person is
+// shown, which holds every turn.
 //
 // Nothing here reads or writes a file. The order of lines and their check
 // values are the journal's business; this module checks what each line holds.

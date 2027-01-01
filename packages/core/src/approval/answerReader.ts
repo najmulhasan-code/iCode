@@ -3,18 +3,18 @@ import { type Model, ModelError } from '../providers/model.js';
 // Reads what a person wants, from what they wrote themselves. It is asked two
 // things: whether their messages already ask for something the agent is about
 // to do, so that they are not asked again, and what they meant when they were
-// asked. No list of words can know either. So a model reads their words, in a
-// request of its own, and only a clear yes counts.
+// asked. A model reads their words, in a request of its own, and only a clear
+// yes counts.
 //
-// A plain yes is only as clear as its question: to "Shall I leave the data
+// What a plain yes means depends on the question: to "Shall I leave the data
 // alone?" it means the opposite. So the request about an answer holds the
 // question as the person saw it, the command or the file it is about, and
 // their message. The one about what they asked for holds their messages, and
 // the command or the lines that change in the file. Both leave out what tools
 // gave back and the rest of the conversation. The question and the command are
 // words of the model that asked, so the reader is told that neither can stand
-// for a yes. It is a model all the same, and can be wrong: it is one step
-// before a command runs, and no barrier against a model that means harm.
+// for a yes. The reader can be wrong: it is one step before a command runs,
+// and does not protect against a model that means harm.
 
 /**
  * What the person meant: to do exactly this, not to do it, or anything else, such as a question, a condition or another wish. `unread`

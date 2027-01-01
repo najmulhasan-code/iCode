@@ -70,7 +70,7 @@ export async function tryPainting(drawn: Drawn, { font, ink, dark }: Look): Prom
   const css = [NO_NESTING, baseStyles(font, ink, drawn.ground, dark), drawn.css];
   const image = await imageOf(body, [...css, moves ? ALL_IN_SIGHT : ''].join('\n'), drawn);
   const longest = moves ? LONGEST_MOVING : LONGEST;
-  // A computer that is busy for a moment is no reason to leave a picture out.
+  // A slow picture is painted twice: a computer that is busy for a moment slows one painting.
   if (paintingTime(image, drawn) > longest && paintingTime(image, drawn) > longest) {
     throw new Error(
       'it takes too long to paint: use fewer or smaller blurs, filters and masks, and fewer markers and copies',

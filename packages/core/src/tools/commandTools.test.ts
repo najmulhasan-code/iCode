@@ -624,7 +624,7 @@ describe('what a command sees of the environment', () => {
       PYTHONUTF8: '1',
       AI_AGENT: 'icode',
     });
-    // On Windows no pager is named that may not be there, and a name in another case does not stand beside ours.
+    // On Windows no pager is named that may not be there, and a name that differs only in case is replaced.
     const windows = commandEnv({ Path: 'C:\\bin', git_pager: 'less', PAGER: 'more' }, 'win32');
     expect(windows).toEqual({ Path: 'C:\\bin', PAGER: 'more', ...quietSettings('win32') });
     expect(Object.keys(windows).filter((name) => name.toUpperCase() === 'GIT_PAGER')).toEqual([

@@ -15,8 +15,8 @@ function sent(posted: readonly unknown[], since: number): unknown[] {
   return posted.slice(since).filter((one) => (one as { type?: unknown }).type !== 'keysOpened');
 }
 
-// These tests run in a real browser. They press real keys, move a real
-// pointer and read the real focus, which a simulated page can only imitate.
+// These tests run in a real browser, with real key presses, pointer moves and
+// focus.
 
 beforeAll(() => {
   // What VS Code gives the page: its size and the few variables that decide sizes.

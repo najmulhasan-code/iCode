@@ -2,11 +2,11 @@ import { statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import type { CommandShell } from '../approval/commandRules.js';
 
-// The shell a command runs in. On Windows: PowerShell, the shell Windows
-// gives a person today, when it is found; the Windows command shell
-// (cmd.exe) when it is not. On macOS and Linux: the person's own shell when
-// it is bash or zsh, else bash, else the system's sh. Never with the
-// person's startup files: their settings must not change what a command does.
+// The shell a command runs in. On Windows: PowerShell when it is found, else
+// the Windows command shell (cmd.exe). On macOS and Linux: the person's own
+// shell when it is bash or zsh, else bash, else the system's sh. Never with
+// the person's startup files: their settings must not change what a command
+// does.
 //
 // Each program is found at a whole path, never by its name alone: Windows
 // looks for a bare name in the folder a program starts in before anywhere
@@ -140,9 +140,9 @@ const SETUP =
  * failed, whatever code the program gave: this passes the program's own
  * code on, and 0 or 1 after a command of PowerShell itself. A program that
  * wrote to its errors under `2>&1` leaves a failure behind without failing
- * itself: its own code, 0, is passed on. One gap stays: when a command of
- * PowerShell fails after a program that failed, the program's code is
- * passed on, which still tells a failure.
+ * itself: its own code, 0, is passed on. When a command of PowerShell fails
+ * after a program that failed, the program's code is passed on, which still
+ * tells a failure.
  */
 const END =
   "if ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } elseif ($Error.Count -gt 0 -and $Error[0].FullyQualifiedErrorId -eq 'NativeCommandError') { exit 0 } else { exit 1 }";

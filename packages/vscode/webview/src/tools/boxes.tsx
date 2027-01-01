@@ -66,7 +66,7 @@ export interface BoxActions {
 
 // ------------------------------------------------------------- parts of a box
 
-/** The name of a file. A click opens it, which is a shortcut and never needed. */
+/** The name of a file. A click opens it. */
 function FileLink({
   path,
   shown,

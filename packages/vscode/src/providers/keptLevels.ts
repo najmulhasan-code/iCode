@@ -11,7 +11,7 @@ export interface LevelStorage {
  * How much each model is asked to think, as the person chose it. A level
  * belongs to a model at an address, so the same model elsewhere has its
  * own. It is kept on this computer and never in a workspace: a project a
- * person opens must not choose what their messages cost.
+ * person opens must not choose how much the model thinks for them.
  *
  * A window reads the level of a model once and holds it. The storage is
  * shared with the other windows, and a level picked in one of them must not

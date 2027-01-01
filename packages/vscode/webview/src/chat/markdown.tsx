@@ -21,8 +21,7 @@ import { Scene } from '../drawing/scene/scene';
 import { fileOfLink, validateLink } from '../../../src/links/links';
 
 /**
- * How a model's Markdown is turned into the page. The rules come from the
- * independent security review of 27 November 2026:
+ * How a model's Markdown is turned into the page:
  *
  * - Raw HTML is never rendered: the plugin that would read it is left out,
  *   so any HTML in a reply is shown as text.
