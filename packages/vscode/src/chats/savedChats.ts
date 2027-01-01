@@ -1,5 +1,5 @@
 import type { PastEntry, PastSentState } from '@icode/protocol';
-import { failureWords } from './chatSession';
+import { failureWords } from './chatErrors';
 import { type ChatEntry, type ReplyPart, type SentPart, textOf, usedTools } from '../panelProtocol';
 
 /** Why saving stopped, in words that finish "Nothing after this was saved, because". */

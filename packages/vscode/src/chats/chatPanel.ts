@@ -36,8 +36,8 @@ import {
   ChatWentOnError,
   ConversationLostError,
   SavedChatInUseError,
-  type ReplyEnd,
-} from './chatSession';
+} from './chatErrors';
+import type { ReplyEnd } from './chatSession';
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { rulesLine } from './rulesLine';

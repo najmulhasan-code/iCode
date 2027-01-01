@@ -1,6 +1,7 @@
 import type { ChangedByTurn, ChatTurnReviewResult } from '@icode/protocol';
 import type { ChatRecord } from '../chats/chatRecord';
-import { ChatError, type TurnRef } from '../chats/chatSession';
+import { ChatError } from '../chats/chatErrors';
+import type { TurnRef } from '../chats/chatSession';
 import type { ChangeSettings, ChatBackend, PanelActions } from '../chats/panelInterfaces';
 import type { ChangedLines, ChangesNote } from '../panelProtocol';
 import type { OpenPages, PageState } from '../views/openPages';
