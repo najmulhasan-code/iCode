@@ -34,6 +34,11 @@ export function emptyLastGroup<Group extends ColumnGroup>(
   return last?.tabs.length === 0 ? last : undefined;
 }
 
+/** Whether a tab of a chat is still in any group of the window. */
+export function holdsChat(groups: readonly ColumnGroup[], viewType: string): boolean {
+  return groups.some((group) => group.tabs.some((tab) => isChatTab(tab, viewType)));
+}
+
 /**
  * Whether the group in front may be locked for a chat tab: only when it is
  * the group of that tab and holds nothing but chats. The lock acts on the

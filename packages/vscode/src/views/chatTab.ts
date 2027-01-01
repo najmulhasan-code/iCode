@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { emptyLastGroup, mayLock } from './chatColumn';
+import { emptyLastGroup, holdsChat, mayLock } from './chatColumn';
 import type { ChatPanelController } from '../chats/chatPanel';
 import type { PanelPort } from './openPages';
 import { renderChatHtml } from './chatView';
@@ -25,9 +25,11 @@ interface ChatTab {
  *
  * The tabs open in a column of their own, at the right of the files: an
  * editor group made for them and locked, so a file opened later goes to a
- * group of files and never among the chats. The group is locked once, when
- * it is made. A tab the person moves elsewhere stays where they put it, and
- * nothing is locked or unlocked for it.
+ * group of files and never among the chats. The group is locked when it is
+ * made, and unlocked when its last chat has left it empty: the window keeps
+ * its only group, and a file would else open beside an empty column. A tab
+ * the person moves elsewhere stays where they put it, and nothing is locked
+ * for it.
  */
 export class ChatTabs {
   /** How the type of every chat tab ends. */
@@ -122,29 +124,64 @@ export class ChatTabs {
     }
   }
 
+  /**
+   * Unlocks the group the last chat has left, when it is there and empty. The
+   * command acts on the group in front, which an only group always is. With
+   * several groups the window closes an empty one by itself.
+   */
+  async #unlockEmpty(): Promise<void> {
+    if (this.#tabs.size > 0) {
+      return;
+    }
+    const gone = (): boolean => !holdsChat(vscode.window.tabGroups.all, ChatTabs.viewType);
+    if ((await this.#until(gone, [])) && vscode.window.tabGroups.activeTabGroup.tabs.length === 0) {
+      await vscode.commands.executeCommand('workbench.action.unlockEditorGroup');
+    }
+  }
+
   /** Waits, for a bounded time, until the group in front is that of a tab and holds only chats. */
   #inFront(panel: vscode.WebviewPanel): Promise<boolean> {
+    return this.#until(
+      () => mayLock(vscode.window.tabGroups.activeTabGroup, panel, ChatTabs.viewType),
+      [panel.onDidChangeViewState],
+      panel.onDidDispose,
+    );
+  }
+
+  /**
+   * Waits, for a bounded time, until something holds of the groups of the
+   * window, which tells the extension of them a moment late. Gives whether it
+   * came to hold.
+   */
+  #until(
+    holds: () => boolean,
+    changes: readonly vscode.Event<unknown>[],
+    never?: vscode.Event<void>,
+  ): Promise<boolean> {
     return new Promise((resolve) => {
-      const end = (front: boolean): void => {
+      const end = (held: boolean): void => {
         clearTimeout(timer);
         for (const listener of listeners) {
           listener.dispose();
         }
-        resolve(front);
+        resolve(held);
       };
       const check = (): void => {
-        if (mayLock(vscode.window.tabGroups.activeTabGroup, panel, ChatTabs.viewType)) {
+        if (holds()) {
           end(true);
         }
       };
-      const listeners = [
-        panel.onDidChangeViewState(check),
-        vscode.window.tabGroups.onDidChangeTabs(check),
-        vscode.window.tabGroups.onDidChangeTabGroups(check),
-        panel.onDidDispose(() => {
-          end(false);
-        }),
-      ];
+      const { onDidChangeTabs, onDidChangeTabGroups } = vscode.window.tabGroups;
+      const listeners = [onDidChangeTabs, onDidChangeTabGroups, ...changes].map((event) =>
+        event(check),
+      );
+      if (never !== undefined) {
+        listeners.push(
+          never(() => {
+            end(false);
+          }),
+        );
+      }
       const timer = setTimeout(() => {
         end(false);
       }, FRONT_WAIT);
@@ -199,6 +236,7 @@ export class ChatTabs {
     panel.onDidDispose(() => {
       this.#tabs.delete(tab);
       loads.dispose();
+      void this.#inTurn(() => this.#unlockEmpty());
     });
     loads.load();
     return tab;
