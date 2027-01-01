@@ -724,6 +724,23 @@ describe('a finished task', () => {
     await expect.poll(() => document.querySelector('.task .box')).toBeNull();
   });
 
+  it('keeps the lines of the message above it when it folds, in a narrow panel too', async () => {
+    const { store } = await open();
+    const asked = { kind: 'user', text: 'Some words that fill a few lines. '.repeat(6) };
+    const size = () => {
+      const { width, height } =
+        document.querySelector('.bubble-words')?.getBoundingClientRect() ?? {};
+      return [width, height];
+    };
+    show(store, [asked, reply('It works now.', work)]);
+    await expect.element(page.getByText('I look first.')).toBeVisible();
+    const before = size();
+
+    show(store, [asked, reply('It works now.', work), { kind: 'user', text: 'second' }], 10);
+    await expect.element(stripe()).toBeVisible();
+    expect(size()).toEqual(before);
+  });
+
   it('glides up as one when a message is sent, and folds the task before only out of sight', async () => {
     const { store, box } = await open();
     const lines = Array.from({ length: 40 }, (_, at) => `Line ${String(at)}.`).join('\n\n');

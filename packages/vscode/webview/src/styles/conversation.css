@@ -283,8 +283,9 @@
   justify-content: flex-end;
 }
 
+/* As far from the left as beside the line, so that its words keep their lines when the task folds. */
 .bubble-row.past {
-  padding-bottom: 8px;
+  padding: 0 0 8px 26px;
 }
 
 .bubble {
