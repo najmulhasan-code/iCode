@@ -209,9 +209,8 @@ export class ProviderChoice {
    * Asks again which levels the model in use has: when the key or the model
    * changes, with a message, whose level hangs on what the provider says of
    * the model by then, and after its reply, during which a model can refuse
-   * one. An
-   * answer that a later question overtook is dropped, and one that does not
-   * know leaves what was known.
+   * one. An answer that a later question overtook is dropped, and one that
+   * does not know leaves what was known.
    */
   refreshLevels(): void {
     if (this.#chat.effortLevels === undefined) {
