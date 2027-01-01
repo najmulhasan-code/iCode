@@ -1,11 +1,19 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { EFFORT_LEVELS } from '@icode/protocol';
-import { ONLY_HIGH, RefusedLevels, levelCheck } from './effort.js';
 import {
-  type ChatMessage,
+  DEFAULT_MAX_TOKENS,
+  type EffortPlan,
+  adaptiveSupport,
+  effortLevels,
+  effortPlan,
+} from './anthropicEffort.js';
+import { plain, toModelError } from './anthropicErrors.js';
+import { ADAPTER, toAnthropicMessages, toParts } from './anthropicMessages.js';
+import { type WrittenCall, writtenRequest } from './anthropicToolCalls.js';
+import { RefusedLevels, levelCheck } from './effort.js';
+import {
   type Effort,
-  type MessagePart,
   type Model,
   ModelError,
   type ModelErrorKind,
@@ -17,8 +25,6 @@ import {
   checkedLimits,
   checkedUsage,
   isCount,
-  messageText,
-  sourceOf,
 } from './model.js';
 import {
   ANTHROPIC_ADDRESS,
@@ -26,16 +32,7 @@ import {
   apartFromEnvironment,
   requestAddress,
 } from './endpoint.js';
-import {
-  MAX_KEPT_TOOL_REQUESTS,
-  MAX_TOOL_INPUT_BYTES,
-  type ToolDefinition,
-  type ToolRequest,
-  completedToolRequest,
-  incompleteToolRequest,
-  unpairedTools,
-} from '../tools/tools.js';
-import { kindForStatus } from './modelErrors.js';
+import { MAX_KEPT_TOOL_REQUESTS, MAX_TOOL_INPUT_BYTES, unpairedTools } from '../tools/tools.js';
 import { InputWatch } from './toolInputProgress.js';
 
 export interface AnthropicModelOptions {
@@ -66,17 +63,11 @@ export interface AnthropicModelOptions {
   readonly refusedLevels?: RefusedLevels;
 }
 
-/** Streaming has no response timeout to fit under, so the reply gets room. */
-const DEFAULT_MAX_TOKENS = 64_000;
-
 /**
  * Lets the API continue a request on another model when its safety system
  * declines it.
  */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
-
-/** The name this adapter puts on the provider blocks it keeps. */
-const ADAPTER = 'anthropic';
 
 /**
  * Models that check that the history before each replayed thinking block is
@@ -106,12 +97,6 @@ const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
 
 /** The API's wording when a replayed thinking block no longer matches its conversation. */
 const PREFIX_MISMATCH = /bound to a different conversation/i;
-
-/**
- * The API's wording when the input alone is longer than the model accepts. It
- * answers with status 400 and no code of its own for this case.
- */
-const TOO_LONG = /prompt is too long/i;
 
 /**
  * A refused request whose reason names the effort, or the field it is sent
@@ -149,69 +134,8 @@ type Described =
     }
   | { readonly error: ModelError };
 
-/**
- * What a person's choice of effort becomes for one model: one of its named
- * levels, a budget of thinking tokens for High on a model that has no
- * levels, or nothing at all.
- */
-export type EffortPlan =
-  | { readonly kind: 'levels'; readonly levels: readonly Effort[] }
-  | { readonly kind: 'budget'; readonly budget: number }
-  | { readonly kind: 'none' };
-
 /** Asks the API to let thinking go on between tool calls, on a model with a thinking budget. */
 const INTERLEAVED_BETA = 'interleaved-thinking-2025-05-14';
-
-/** The most thinking a budget asks for, and the least the API accepts. */
-const MOST_BUDGET = 16_000;
-const LEAST_BUDGET = 1_024;
-
-/** Reads one value along a path from an answer whose shape is not trusted. */
-function readPath(info: unknown, keys: readonly string[]): unknown {
-  let value: unknown = info;
-  for (const key of keys) {
-    if (typeof value !== 'object' || value === null) {
-      return undefined;
-    }
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value;
-}
-
-/**
- * The effort plan of a model, from what the provider says about it. The
- * levels it says the model takes, when it takes any. Else a budget for High when it says the model takes thinking with a budget, and its output
- * ceiling leaves room for one: half of what a reply may hold, at most
- * 16,000 and at least the 1,024 the API asks for. Else nothing.
- */
-export function effortPlan(info: unknown, maxTokens: number): EffortPlan {
-  const says = (...keys: string[]): boolean => readPath(info, ['capabilities', ...keys]) === true;
-  const levels = says('effort', 'supported')
-    ? EFFORT_LEVELS.filter((level) => says('effort', level, 'supported'))
-    : [];
-  if (levels.length > 0) {
-    return { kind: 'levels', levels };
-  }
-  const ceiling = readPath(info, ['max_tokens']);
-  if (
-    says('thinking', 'types', 'enabled', 'supported') &&
-    typeof ceiling === 'number' &&
-    Number.isSafeInteger(ceiling) &&
-    ceiling > 0
-  ) {
-    const budget = Math.min(MOST_BUDGET, Math.floor(Math.min(maxTokens, ceiling) / 2));
-    if (budget >= LEAST_BUDGET) {
-      return { kind: 'budget', budget };
-    }
-  }
-  return { kind: 'none' };
-}
-
-/** The levels a person can choose for a model, from what the provider says about it. */
-export function effortLevels(info: unknown, maxTokens = DEFAULT_MAX_TOKENS): readonly Effort[] {
-  const plan = effortPlan(info, maxTokens);
-  return plan.kind === 'levels' ? plan.levels : plan.kind === 'budget' ? ONLY_HIGH : [];
-}
 
 /**
  * Models that accept adaptive thinking but have thinking off unless a request
@@ -225,12 +149,6 @@ const THINKING_OFF_BY_DEFAULT = [
   'claude-opus-4-6',
   'claude-sonnet-4-6',
 ];
-
-/** Reads one yes or no from an answer whose shape is not trusted. */
-function adaptiveSupport(info: unknown): boolean | undefined {
-  const value = readPath(info, ['capabilities', 'thinking', 'types', 'adaptive', 'supported']);
-  return typeof value === 'boolean' ? value : undefined;
-}
 
 /**
  * The address the Anthropic API is asked at, in its one written form: the
@@ -827,222 +745,6 @@ function toUsage(counted: Counted): ModelUsage | undefined {
   });
 }
 
-/** A tool request as it arrives, piece by piece. */
-interface WrittenCall {
-  readonly key: string;
-  readonly providerId: string;
-  readonly name: string;
-  rawInput: string;
-  /** Whether the model finished writing it. */
-  whole: boolean;
-  /** Says when its growing input has something new to tell. */
-  readonly watch: InputWatch;
-}
-
-/** A tool request as far as it was written. */
-function writtenRequest(call: WrittenCall, offered: readonly ToolDefinition[]): ToolRequest {
-  const { key, providerId, name, rawInput } = call;
-  if (!call.whole) {
-    return incompleteToolRequest({ key, providerId, name, rawInput });
-  }
-  return completedToolRequest({ key, providerId, name, rawInput }, offered);
-}
-
-/** What the API takes as the id of a tool request. */
-const TOOL_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
-/**
- * Gives every tool request of a conversation an id of its own towards this
- * API. A request keeps the id its provider gave it when that has the form
- * this API takes and no other request has it. Otherwise it gets one made
- * from a digest of its key, which two different keys do not share.
- */
-function toolIds(): (request: ToolRequest) => string {
-  const used = new Set<string>();
-  return (request) => {
-    const own = request.providerId;
-    let id = own !== undefined && TOOL_ID.test(own) && !used.has(own) ? own : undefined;
-    for (let attempt = 0; id === undefined; attempt += 1) {
-      const made = `icode_${createHash('sha256')
-        .update(`${String(attempt)}\n${request.key}`)
-        .digest('hex')
-        .slice(0, 32)}`;
-      id = used.has(made) ? undefined : made;
-    }
-    used.add(id);
-    return id;
-  };
-}
-
-/**
- * The parts of a reply, in order, each block kept exactly as received with the
- * model that wrote it. Two kinds of block could never be sent back, so they
- * are not kept: a thinking block without its signature, which was cut off
- * before it was finished, and a text block with nothing but white space,
- * which the API rejects in a request.
- */
-function toParts(
-  blocks: readonly Anthropic.Beta.BetaContentBlock[],
-  endpoint: string,
-  writer: ReadonlyMap<number, string>,
-  calls: ReadonlyMap<number, WrittenCall> = new Map(),
-  offered: readonly ToolDefinition[] = [],
-): MessagePart[] {
-  const parts: MessagePart[] = [];
-  // After a switch to another model, what the first model asked for is not
-  // acted on: only the requests after the last switch are requests.
-  const lastSwitch = blocks.findLastIndex((block) => block.type === 'fallback');
-  blocks.forEach((block, index) => {
-    if (block.type === 'thinking' && block.signature === '') {
-      return;
-    }
-    if (block.type === 'text' && block.text.trim() === '') {
-      return;
-    }
-    const source = { adapter: ADAPTER, endpoint, model: writer.get(index), block };
-    const call = calls.get(index);
-    if (block.type === 'tool_use' && call !== undefined && index > lastSwitch) {
-      parts.push({ kind: 'tool-request', request: writtenRequest(call, offered), source });
-      return;
-    }
-    parts.push(
-      block.type === 'text'
-        ? { kind: 'text', text: block.text, source }
-        : { kind: 'provider', source },
-    );
-  });
-  return parts;
-}
-
-/**
- * The history as the Messages API takes it. A user message is its text. A
- * reply is its kept blocks, unchanged, when they came from this adapter at
- * this address; text from anywhere else goes as plain text, and other
- * providers' blocks are left out.
- */
-function toAnthropicMessages(
-  messages: readonly ChatMessage[],
-  endpoint: string,
-): Anthropic.Beta.BetaMessageParam[] {
-  /** The id each tool request has in this request, by its key. */
-  const ids = new Map<string, string>();
-  const made = toolIds();
-  const own = new Set<string>();
-  return messages.map((message) => {
-    if (message.role === 'user') {
-      const results = message.parts.flatMap((part) =>
-        part.kind === 'tool-result' ? [part.result] : [],
-      );
-      if (results.length === 0) {
-        return { role: 'user', content: messageText(message) };
-      }
-      const text = messageText(message);
-      // The results first, each naming its request, and then what the
-      // person wrote, as the API asks.
-      return {
-        role: 'user',
-        content: [
-          ...results.map((result) => ({
-            type: 'tool_result' as const,
-            tool_use_id: ids.get(result.requestKey) ?? '',
-            content: result.content,
-            ...(result.failed ? { is_error: true } : {}),
-          })),
-          ...(text === '' ? [] : [{ type: 'text' as const, text }]),
-        ],
-      };
-    }
-    const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
-    for (const part of message.parts) {
-      const source = sourceOf(part);
-      const mine = source?.adapter === ADAPTER && source.endpoint === endpoint;
-      if (part.kind === 'tool-request') {
-        const id = mine ? (source.block as Anthropic.Beta.BetaToolUseBlock).id : made(part.request);
-        // A block of this API goes back unchanged, so its id cannot be
-        // altered. Two with one id cannot both be answered, and are refused.
-        if (mine) {
-          if (own.has(id)) {
-            throw new Error('the conversation cannot be sent: two tool requests have one id');
-          }
-          own.add(id);
-        }
-        ids.set(part.request.key, id);
-        blocks.push(
-          mine
-            ? (source.block as Anthropic.Beta.BetaContentBlockParam)
-            : {
-                type: 'tool_use',
-                id,
-                name: part.request.name,
-                // What another provider's model wrote badly has no input
-                // this API would take. Its result says what was wrong.
-                input: part.request.state === 'valid' ? part.request.input : {},
-              },
-        );
-      } else if (mine) {
-        blocks.push(source.block as Anthropic.Beta.BetaContentBlockParam);
-      } else if (part.kind === 'text') {
-        blocks.push({ type: 'text', text: part.text });
-      }
-    }
-    return { role: 'assistant', content: echoAfterFallback(blocks) };
-  });
-}
-
-/** Block kinds that go back from before a fallback marker. */
-const KEPT_BEFORE_FALLBACK = new Set(['text', 'fallback']);
-
-/** The results of server tool calls that this code knows. */
-const SERVER_TOOL_RESULTS = new Set([
-  'web_search_tool_result',
-  'web_fetch_tool_result',
-  'advisor_tool_result',
-  'code_execution_tool_result',
-  'bash_code_execution_tool_result',
-  'text_editor_code_execution_tool_result',
-  'tool_search_tool_result',
-]);
-
-/**
- * Applies the provider's rule for sending back a reply in which another model
- * took over: before the last fallback marker, only text, the markers, and
- * server tool calls with their results go back; thinking, tool calls,
- * connector text, unpaired server tool calls and unknown kinds are left out.
- * The marker stays where it was. Everything after it goes back unchanged.
- * This shapes what is sent each time, the same way, and never the history.
- */
-export function echoAfterFallback(
-  blocks: readonly Anthropic.Beta.BetaContentBlockParam[],
-): Anthropic.Beta.BetaContentBlockParam[] {
-  const boundary = blocks.map((block) => block.type).lastIndexOf('fallback');
-  if (boundary === -1) {
-    return [...blocks];
-  }
-  // A server tool call and its result go back only as a pair.
-  const head = blocks.slice(0, boundary);
-  const called = new Set<string>();
-  const answered = new Set<string>();
-  for (const block of head) {
-    if (block.type === 'server_tool_use') {
-      called.add(block.id);
-    } else if (SERVER_TOOL_RESULTS.has(block.type) && 'tool_use_id' in block) {
-      answered.add(block.tool_use_id);
-    }
-  }
-  const before = head.filter((block) => {
-    if (KEPT_BEFORE_FALLBACK.has(block.type)) {
-      return true;
-    }
-    if (block.type === 'server_tool_use') {
-      return answered.has(block.id);
-    }
-    return (
-      SERVER_TOOL_RESULTS.has(block.type) && 'tool_use_id' in block && called.has(block.tool_use_id)
-    );
-  });
-  return [...before, ...blocks.slice(boundary)];
-}
-
 /** Logs the blocks the API reports it dropped. Only their place and reason, never content. */
 function logDroppedBlocks(reply: Anthropic.Beta.BetaMessage, log: (text: string) => void): void {
   const reported: unknown = (reply as { input_transformations?: unknown }).input_transformations;
@@ -1081,68 +783,9 @@ function toStopReason(
     case null:
     default:
       // No tools were offered, or no context management is requested, so
-      // these cannot be a normal end of a reply. A value this code does not know is treated the
-      // same way.
-      // The reason is the server's text and is left out of the message.
+      // these cannot be a normal end of a reply. A value this code does not
+      // know is treated the same way. The reason is the server's text and is
+      // left out of the message.
       throw new ModelError('unexpected', 'the reply ended with an unexpected stop reason');
   }
-}
-
-/** Error types the API names in a response body or in an error event of a stream. */
-const KIND_BY_ERROR_TYPE: ReadonlyMap<string, ModelErrorKind> = new Map([
-  ['authentication_error', 'authentication'],
-  ['permission_error', 'permission'],
-  ['billing_error', 'permission'],
-  ['not_found_error', 'not_found'],
-  ['invalid_request_error', 'invalid_request'],
-  ['request_too_large', 'invalid_request'],
-  ['rate_limit_error', 'rate_limit'],
-  ['overloaded_error', 'overloaded'],
-  ['api_error', 'overloaded'],
-  ['timeout_error', 'connection'],
-]);
-
-/** A value from outside, if it is text of the expected plain shape, else `unknown`. */
-function plain(value: unknown, shape: RegExp): string {
-  return typeof value === 'string' && shape.test(value) ? value : 'unknown';
-}
-
-/**
- * Turns a failure into a ModelError. The kind comes from the error type the
- * API named when there is one, because an error inside an open stream has no
- * HTTP status, and from the status otherwise.
- *
- * The message is written here from the status, the error type and the request
- * id, and never from the provider's own text. A request carries replies with
- * private provider blocks, and a provider or the SDK may echo part of a
- * request or a reply in an error. The message is written to the log. The
- * request id finds the full error in the provider's console.
- */
-function toModelError(error: unknown): ModelError {
-  if (error instanceof ModelError) {
-    return error;
-  }
-  // The connection classes extend APIError, so they are checked before it.
-  if (error instanceof Anthropic.APIConnectionError) {
-    return new ModelError('connection', 'the API could not be reached');
-  }
-  if (error instanceof Anthropic.APIError) {
-    const rawStatus: unknown = error.status;
-    const status = typeof rawStatus === 'number' ? rawStatus : undefined;
-    const rawType: unknown = error.type;
-    const named = typeof rawType === 'string' ? KIND_BY_ERROR_TYPE.get(rawType) : undefined;
-    const tooLong =
-      status === 400 && rawType === 'invalid_request_error' && TOO_LONG.test(error.message);
-    const kind = tooLong
-      ? 'context_overflow'
-      : (named ?? (status === undefined ? 'unexpected' : kindForStatus(status)));
-    const type = plain(rawType, /^[a-z_]{1,60}$/);
-    const requestId = plain(error.requestID, /^[A-Za-z0-9_-]{1,80}$/);
-    return new ModelError(
-      kind,
-      `the API answered with status ${status === undefined ? 'unknown' : String(status)}, error type ${type}, request id ${requestId}`,
-      status,
-    );
-  }
-  return new ModelError('unexpected', 'the reply could not be read');
 }

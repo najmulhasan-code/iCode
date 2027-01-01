@@ -1,13 +1,7 @@
 import { type IncomingHttpHeaders, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  anthropicEndpoint,
-  createAnthropicModel,
-  echoAfterFallback,
-  effortLevels,
-  effortPlan,
-} from './anthropic.js';
+import { anthropicEndpoint, createAnthropicModel } from './anthropic.js';
 import { PROTOCOL_VERSION } from '@icode/protocol';
 import {
   type ChatMessage,
@@ -794,57 +788,6 @@ describe('the effort the person chose', () => {
 
     expect(api.requests[0]?.body).not.toHaveProperty('output_config');
     expect(api.requests[0]?.body).not.toHaveProperty('thinking');
-  });
-});
-
-describe('the effort plan of a model', () => {
-  const budgetOnly = (ceiling: unknown) => ({
-    max_tokens: ceiling,
-    capabilities: { thinking: { types: { enabled: { supported: true } } } },
-  });
-
-  it.each<[string, unknown, number, object]>([
-    ['half of the smaller limit', 20_000, 64_000, { kind: 'budget', budget: 10_000 }],
-    ['at most 16,000', 128_000, 64_000, { kind: 'budget', budget: 16_000 }],
-    ['the request limit when it is smaller', 128_000, 4_000, { kind: 'budget', budget: 2_000 }],
-    ['the least the API takes', 2_048, 64_000, { kind: 'budget', budget: 1_024 }],
-    ['none below the least', 2_047, 64_000, { kind: 'none' }],
-    ['none with no ceiling', null, 64_000, { kind: 'none' }],
-    ['none with a ceiling that is not a whole number', 3_000.5, 64_000, { kind: 'none' }],
-  ])('gives a budget of %s', (_name, ceiling, maxTokens, plan) => {
-    expect(effortPlan(budgetOnly(ceiling), maxTokens)).toEqual(plan);
-  });
-
-  const yes = { supported: true };
-  it.each<[string, unknown, readonly string[]]>([
-    [
-      'all five, in their order',
-      { supported: true, max: yes, xhigh: yes, high: yes, medium: yes, low: yes },
-      ['low', 'medium', 'high', 'xhigh', 'max'],
-    ],
-    [
-      'only those that are said to be supported',
-      { supported: true, low: yes, high: { supported: false }, xhigh: null, max: { supported: 1 } },
-      ['low'],
-    ],
-    ['none of a name that is not known', { supported: true, highest: yes }, []],
-    ['none when effort is not supported', { supported: false, high: yes }, []],
-    ['none when that is not said', { high: yes }, []],
-    ['none of a text', 'high', []],
-    ['none of null', null, []],
-  ])('reads %s', (_name, effort, levels) => {
-    expect(effortLevels({ capabilities: { effort } })).toEqual(levels);
-  });
-
-  it('is none when nothing is said of what the model can do, and prefers levels to a budget', () => {
-    expect(effortLevels({ capabilities: null })).toEqual([]);
-    expect(effortLevels(null)).toEqual([]);
-    const thinking = { types: { enabled: yes } };
-    const effort = { supported: true, low: yes };
-    expect(effortPlan({ max_tokens: 64_000, capabilities: { effort, thinking } }, 64_000)).toEqual({
-      kind: 'levels',
-      levels: ['low'],
-    });
   });
 });
 
@@ -1822,44 +1765,6 @@ describe('the thinking of a model', () => {
 
     expect(api.requests[0]?.body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(api.requests[1]?.body).not.toHaveProperty('thinking');
-  });
-});
-
-describe('echoAfterFallback', () => {
-  it('leaves everything as it is when no other model took over', () => {
-    const blocks = [
-      { type: 'thinking' as const, thinking: '', signature: 's' },
-      { type: 'text' as const, text: 'x' },
-    ];
-    expect(echoAfterFallback(blocks)).toEqual(blocks);
-  });
-
-  it('keeps text, paired server tool calls and the marker before the last fallback, and all after it', () => {
-    const marker = { type: 'fallback', from: { model: 'a' }, to: { model: 'b' } };
-    const blocks = [
-      { type: 'thinking', thinking: '', signature: 's1' },
-      { type: 'redacted_thinking', data: 'r' },
-      { type: 'text', text: 'before' },
-      { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: {} },
-      { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [] },
-      { type: 'server_tool_use', id: 'srv_2', name: 'web_search', input: {} },
-      { type: 'tool_use', id: 'tu_1', name: 'x', input: {} },
-      { type: 'connector_text', text: 'hidden' },
-      { type: 'web_search_tool_result', tool_use_id: 'srv_gone', content: [] },
-      { type: 'unknown_tool_result', tool_use_id: 'srv_1', content: [] },
-      marker,
-      { type: 'thinking', thinking: '', signature: 's2' },
-      { type: 'text', text: 'after' },
-    ] as unknown as Parameters<typeof echoAfterFallback>[0];
-
-    expect(echoAfterFallback(blocks).map((block) => block.type)).toEqual([
-      'text',
-      'server_tool_use',
-      'web_search_tool_result',
-      'fallback',
-      'thinking',
-      'text',
-    ]);
   });
 });
 
