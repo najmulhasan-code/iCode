@@ -12,6 +12,7 @@ import {
 } from '@icode/protocol';
 import { ChatFile, codeOf, openChatGroup, refusalOf } from './chatFile.js';
 import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chatFolder.js';
+import { readImage } from './chatImages.js';
 import { ChatLocks } from './chatLock.js';
 import { type ChatPlace, ChatSaver } from './chatSaving.js';
 import { pastEntries } from './savedChatsView.js';
@@ -49,10 +50,12 @@ export function savedChatsOf(
     }
     let held = savers.get(conversation);
     if (held === undefined) {
+      const { group } = chats;
       const made: { saver: ChatSaver; turn?: AbortController } = {
         saver: new ChatSaver({
           ...chats,
           ...opened,
+          imageData: (id) => conversation.images.dataOf(id),
           // The chat is another window's now: what this one does for it stops.
           onTaken: () => {
             log('another window went on with a chat');
@@ -61,6 +64,10 @@ export function savedChatsOf(
         }),
       };
       savers.set(conversation, made);
+      conversation.images.read = async (id) => {
+        const { chat } = made.saver;
+        return chat === undefined ? undefined : readImage(group, chat, id);
+      };
       held = made;
     }
     return held;

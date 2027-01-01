@@ -12,6 +12,7 @@ import { takenBackNote } from './loop/keptMessages.js';
 import { ModelError, type ModelRequest, messageText } from './providers/model.js';
 import { SentMessages } from './loop/sentMessages.js';
 import { serve } from './server.js';
+import { picture } from './testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 /** Something a test waits for, and lets happen. */
@@ -142,7 +143,8 @@ function connect(
     received,
     send,
     chat: (text: string) => send('chat/send', { conversationId: 'c1', text }),
-    add: (text: string) => answer(send('chat/add', { conversationId: 'c1', text })),
+    add: (text: string, images?: readonly { data: string }[]) =>
+      answer(send('chat/add', { conversationId: 'c1', text, images })),
     take: async (message: number) =>
       (await answer(send('chat/take', { conversationId: 'c1', message }))).result?.taken,
     stop: (id: number) => {
@@ -188,6 +190,22 @@ describe('messages sent while a reply is written', () => {
       { kind: 'text', text: 'and round it down', sent: 2 },
     ]);
     expect(client.told()).toEqual(['1 read', '2 read']);
+    await client.end();
+  });
+
+  it('are given with their images', async () => {
+    const read = slow();
+    const client = connect([READ, DONE], [read.tool]);
+    const turn = client.chat('Add a discount.');
+    await read.begun;
+    await client.add('', [{ data: picture('one').toString('base64') }]);
+    read.finish();
+    await client.answer(turn);
+
+    expect(client.given()).toMatchObject([
+      { kind: 'tool-result' },
+      { kind: 'text', text: '', sent: 1, images: [{ type: 'image/png', width: 800 }] },
+    ]);
     await client.end();
   });
 

@@ -416,7 +416,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
       if (stopped()) {
         return;
       }
-      const messages = toAnthropicMessages(request.messages, endpoint);
+      const messages = toAnthropicMessages(request.messages, endpoint, request.imageData);
       let servedBy: string | undefined;
       let rerouted = false;
       // As the API counts them: `input` leaves out what the cache served or

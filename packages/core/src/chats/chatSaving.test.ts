@@ -1,13 +1,15 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
 import { deleteChat } from './chatFolder.js';
+import { readImage } from './chatImages.js';
 import { ChatLocks } from './chatLock.js';
 import { ChatSaver, type ChatSaverOptions, TAKEN_OVER } from './chatSaving.js';
 import { Conversation } from '../context/conversation.js';
 import { type ChatMessage, textMessage } from '../providers/model.js';
+import { picture, pictureRef } from '../testing/pictures.js';
 import type { ToolRequest } from '../tools/tools.js';
 
 // Real files in a folder of the test. `full` is how many more bytes the disk
@@ -224,6 +226,29 @@ describe('a full disk', () => {
       asks,
       answers,
     ]);
+  });
+
+  it('does not save a message whose image does not arrive, and says why', async () => {
+    const image = pictureRef('one');
+    const imageData = () => picture('one').toString('base64');
+    const saver = aWindow({ imageData });
+    await oneTurn(saver);
+    disk.left = 10;
+    await saver.begin({ user: 'look', images: [image], request: REQUEST });
+    const chat = await read(saver.chat);
+
+    expect(saver.stopped).toBe('full');
+    expect(chat.reading.display.filter(({ kind }) => kind === 'user')).toHaveLength(1);
+    expect(await readImage(group, chat.name, image.id)).toBeUndefined();
+
+    // A chat that would begin with it is not made, and leaves nothing.
+    const other = aWindow({ imageData });
+    const files = await readdir(join(root, 'chats', group.name));
+    disk.left = 10;
+    await other.begin({ user: 'look', images: [image], request: REQUEST });
+    expect(other.stopped).toBe('full');
+    expect(other.chat).toBeUndefined();
+    expect(await readdir(join(root, 'chats', group.name))).toEqual(files);
   });
 
   it('leaves the chat as it was when nothing more of it arrives, and the turn goes on', async () => {

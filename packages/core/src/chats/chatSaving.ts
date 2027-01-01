@@ -1,6 +1,9 @@
-import { ChatFile, type ChatGroup } from './chatFile.js';
+import type { ImageRef } from '@icode/protocol';
+import { ChatFile, type ChatGroup, refusalOf } from './chatFile.js';
+import { deleteImages, saveImage } from './chatImages.js';
 import type { ChatLock, ChatLocks } from './chatLock.js';
 import type { JournalLine } from './journal.js';
+import { imagesIn } from '../images/images.js';
 import type { ChatMessage } from '../providers/model.js';
 import {
   type SavingStopped,
@@ -17,6 +20,9 @@ import {
 // Saves one conversation into the file of its chat as it goes: each turn when
 // it starts, each message of the turn as it is added, the end of the turn, and
 // the notes told between turns.
+//
+// The images of a message are saved before the line that names them, and one that
+// is not stored is a write that is not stored.
 //
 // Writes go one at a time, in order. A write that is not stored stops saving
 // for good: the chat then says why with a last line, written with the end of
@@ -71,6 +77,8 @@ export interface ChatSaverOptions extends ChatPlace {
    * message takes it from that window all the same.
    */
   readonly toldHeld?: boolean;
+  /** Gives the bytes of an image of the conversation, as base64. */
+  readonly imageData?: (id: string) => string | undefined;
   readonly now?: () => number;
 }
 
@@ -91,6 +99,7 @@ export class ChatSaver {
   readonly #place: ChatPlace;
   readonly #onTaken: (() => void) | undefined;
   readonly #now: () => number;
+  readonly #imageData: (id: string) => string | undefined;
   #file: ChatFile | undefined;
   /** Held while a turn runs. Nothing when the disk gave none: the chat file is whole without it. */
   #lock: ChatLock | undefined;
@@ -117,6 +126,7 @@ export class ChatSaver {
     this.#onTaken = options.onTaken;
     this.#evenHeld = options.toldHeld ?? false;
     this.#now = options.now ?? Date.now;
+    this.#imageData = options.imageData ?? (() => undefined);
     const from = options.from;
     if (from !== undefined) {
       const { reading, damage, newer } = from;
@@ -179,9 +189,10 @@ export class ChatSaver {
         ...this.#waiting.splice(0).map(pending),
         ['turn-start', body],
       ];
+      const images = start.images ?? [];
       const stored = await (this.#file === undefined
-        ? this.#make(start.user, lines)
-        : this.#go(lines));
+        ? this.#make(start.user, lines, images)
+        : this.#go(lines, images));
       if (stored === 'done') {
         this.#theirs = undefined;
         this.#turns += 1;
@@ -193,12 +204,22 @@ export class ChatSaver {
   }
 
   async #make(
-    title: string,
+    words: string,
     lines: readonly JournalLine[],
+    images: readonly ImageRef[],
   ): Promise<'done' | 'taken' | SavingStopped> {
     const { group, locks } = this.#place;
-    const made = await ChatFile.create(group, { at: this.#now(), title, lines });
+    let named: string | undefined;
+    const before = async (name: string): Promise<void> => {
+      named = name;
+      await this.#saveImages(name, images);
+    };
+    const title = words.trim() === '' ? 'Image' : words;
+    const made = await ChatFile.create(group, { at: this.#now(), title, lines, before });
     if (made.outcome !== 'done') {
+      if (named !== undefined) {
+        await deleteImages(group, named).catch(() => undefined);
+      }
       return reasonOf(made.outcome);
     }
     this.#file = made.value;
@@ -208,13 +229,26 @@ export class ChatSaver {
   }
 
   /** Goes on in the chat, which this window takes first. */
-  async #go(lines: readonly JournalLine[]): Promise<'done' | 'taken' | SavingStopped> {
+  async #go(
+    lines: readonly JournalLine[],
+    images: readonly ImageRef[],
+  ): Promise<'done' | 'taken' | SavingStopped> {
     if (!(await this.#takeLock(this.#evenHeld))) {
       this.#take();
       return 'taken';
     }
     this.#evenHeld = false;
-    return this.#write(lines);
+    return this.#write(lines, images);
+  }
+
+  /** @throws Error of the file system when one of them is not saved. */
+  async #saveImages(chat: string, images: readonly ImageRef[]): Promise<void> {
+    for (const { id } of images) {
+      const data = this.#imageData(id);
+      if (data !== undefined) {
+        await saveImage(this.#place.group, chat, id, Buffer.from(data, 'base64'));
+      }
+    }
   }
 
   /** Takes the lock of the chat. Says no when another window has it. */
@@ -256,10 +290,10 @@ export class ChatSaver {
         return;
       }
       const notes = this.#notesSince(memory);
-      const stored = await this.#write([
-        ['step', body],
-        ...notes.map(([key, value]): JournalLine => ['note', { key, value }]),
-      ]);
+      const stored = await this.#write(
+        [['step', body], ...notes.map(([key, value]): JournalLine => ['note', { key, value }])],
+        imagesIn([message]),
+      );
       if (stored === 'done') {
         open.steps += 1;
         for (const [key, value] of notes) {
@@ -400,7 +434,10 @@ export class ChatSaver {
     return run;
   }
 
-  async #write(lines: readonly JournalLine[]): Promise<'done' | 'taken' | SavingStopped> {
+  async #write(
+    lines: readonly JournalLine[],
+    images: readonly ImageRef[] = [],
+  ): Promise<'done' | 'taken' | SavingStopped> {
     const file = this.#file;
     if (file === undefined) {
       return 'failed';
@@ -408,6 +445,11 @@ export class ChatSaver {
     if (this.#lock?.mine() === false) {
       this.#take();
       return 'taken';
+    }
+    try {
+      await this.#saveImages(file.name, images);
+    } catch (error) {
+      return reasonOf(refusalOf(error));
     }
     let stored = await file.append(lines);
     if (stored.outcome === 'busy') {

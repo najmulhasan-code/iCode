@@ -16,6 +16,7 @@ import {
   isChatName,
   refusalOf,
 } from './chatFile.js';
+import { deleteImages } from './chatImages.js';
 import { CHAT_LOCK_END, type ChatLocks } from './chatLock.js';
 import { inside } from '../storage.js';
 
@@ -121,7 +122,9 @@ export async function listChats(
 }
 
 /**
- * Deletes a chat for good. One that is gone already is answered as deleted.
+ * Deletes a chat for good, and its images after it: what is left when that fails
+ * is no chat, and never a chat without its images. One that is gone already is
+ * answered as deleted.
  * One that another window writes in is left as it is.
  */
 export async function deleteChat(
@@ -135,7 +138,7 @@ export async function deleteChat(
   const path = inside(folderOf(group), `${name}${CHAT_FILE_END}`);
   try {
     await checkFolders(group);
-    // What is removed below is this one file, and never a folder.
+    // What is removed below is this one file and the images beside it.
     if (!(await lstat(path)).isFile()) {
       return 'failed';
     }
@@ -153,6 +156,7 @@ export async function deleteChat(
       // tried again only together with `recursive`.
       await rm(path, { recursive: true, maxRetries: 5, retryDelay: 50 });
       await forceFolder(folderOf(group));
+      await deleteImages(group, name);
     } finally {
       if (taken.outcome === 'done') {
         taken.value.letGo();
@@ -160,6 +164,11 @@ export async function deleteChat(
     }
     return 'done';
   } catch (error) {
-    return isMissing(error) ? 'done' : refusalOf(error);
+    if (isMissing(error)) {
+      // Its images can have stayed when it was deleted before.
+      await deleteImages(group, name).catch(() => undefined);
+      return 'done';
+    }
+    return refusalOf(error);
   }
 }

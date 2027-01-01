@@ -6,6 +6,8 @@ import {
   CHAT_TAKE_METHOD,
   type AddedState,
   type ChatAddResult,
+  type ChatImageResult,
+  type ImageRef,
   type ChatAddedParams,
   type ChatTakeResult,
   isChatAddParams,
@@ -15,7 +17,9 @@ import {
   CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
   isChatCloseParams,
+  isChatImageParams,
   CHAT_DRAWN_METHOD,
+  CHAT_IMAGE_METHOD,
   CHAT_SAVED_METHOD,
   type ChatSavedParams,
   CHAT_SEND_METHOD,
@@ -70,6 +74,7 @@ import { leadFor } from './context/shortening.js';
 import { Conversation } from './context/conversation.js';
 import { takenBackNote } from './loop/keptMessages.js';
 import { doNextTool } from './loop/sentMessages.js';
+import { modelWithImages } from './images/modelWithImages.js';
 import { INTERNAL_FAILURE } from './chats/sessionRecords.js';
 import { shownReason } from './providers/modelErrors.js';
 import {
@@ -312,6 +317,7 @@ export async function serve(options: ServerOptions): Promise<void> {
   const chat = async (
     request: RequestMessage,
     text: string,
+    images: readonly ImageRef[],
     model: Model,
     conversation: Conversation,
     waitedMs: number,
@@ -380,15 +386,18 @@ export async function serve(options: ServerOptions): Promise<void> {
     const who = whoIs.get(model);
     const before = repliedBy.get(conversation);
     const switched = who !== undefined && before !== undefined && before.key !== who.key;
-    const turn = conversation.begin(text, [
-      ...rulesNotes,
-      ...(switched ? [switchNote(before, who)] : []),
-    ]);
+    const turn = conversation.begin(
+      text,
+      [...rulesNotes, ...(switched ? [switchNote(before, who)] : [])],
+      images,
+    );
     const saving = saverOf(conversation);
     if (saving !== undefined) {
       saving.turn = controller;
     }
     const saver = saving?.saver;
+    /** What the provider refused in this turn. */
+    const refused = { images: false };
     /** Whether a turn that failed is part of the conversation all the same. */
     let keptThoughFailed = false;
     /** The replies and results this turn added so far, which hold the answers of the person in it. */
@@ -442,6 +451,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       // Saved before the model is asked: a turn never acts unrecorded.
       await saver?.begin({
         user: text,
+        ...(images.length === 0 ? {} : { images }),
         request: described.get(model) ?? { adapter: 'given', builder: 1 },
         ...(turn.told.notes.length === 0 ? {} : { notes: turn.told.notes }),
         ...(turn.told.pending === 0 ? {} : { pending: turn.told.pending }),
@@ -474,7 +484,13 @@ export async function serve(options: ServerOptions): Promise<void> {
         await send({ jsonrpc: '2.0', method: CHAT_SAVED_METHOD, params });
       }
       const outcome = await runTurn({
-        model,
+        model: modelWithImages(model, conversation.images, {
+          who: who?.key ?? '',
+          memory: conversation.memory,
+          onRefused: () => {
+            refused.images = true;
+          },
+        }),
         tools:
           adds && own.tools.length > 0
             ? [...own.tools, doNextTool(sent, (number, state) => void tellAdded(number, state))]
@@ -610,6 +626,7 @@ export async function serve(options: ServerOptions): Promise<void> {
                 elapsedMs,
                 ...(answered === undefined ? {} : { model: answered }),
                 ...(progress.rerouted ? { rerouted: true as const } : {}),
+                ...(refused.images ? { imagesRefused: true as const } : {}),
                 ...(context === undefined || stoppedHere ? {} : { context }),
               };
         await saver.finish(last);
@@ -641,6 +658,7 @@ export async function serve(options: ServerOptions): Promise<void> {
         ...(stopReason === 'limit' && end.kind === 'bound' ? { limit: end.bound } : {}),
         ...timing(),
         ...(counts === undefined ? {} : { usage: counts }),
+        ...(refused.images ? { imagesRefused: true as const } : {}),
         ...(await told()),
       };
       if (context !== undefined && stopReason !== 'cancelled') {
@@ -751,13 +769,40 @@ export async function serve(options: ServerOptions): Promise<void> {
       void fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
       return;
     }
-    const message = sentOf(conversation).add(request.params.text);
+    const images = conversation.images.take(request.params.images ?? []);
+    if (typeof images === 'string') {
+      void fail(request.id, ErrorCode.InvalidParams, images);
+      return;
+    }
+    const message = sentOf(conversation).add(request.params.text, images);
     if (message === undefined) {
       void fail(request.id, CoreErrorCode.NotWorking, 'no reply is being written');
       return;
     }
     const result: ChatAddResult = { message };
     void reply(request.id, result);
+  };
+
+  /** Gives an image of a conversation to be shown. */
+  const showImage = async (request: RequestMessage): Promise<void> => {
+    if (!isChatImageParams(request.params)) {
+      await fail(
+        request.id,
+        ErrorCode.InvalidParams,
+        'chat/image needs a conversation and an image',
+      );
+      return;
+    }
+    const { conversationId, image } = request.params;
+    const conversation = conversations.get(conversationId);
+    if (conversation === undefined) {
+      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
+      return;
+    }
+    await conversation.images.load([{ id: image }]);
+    const data = conversation.images.dataOf(image);
+    const result: ChatImageResult = data === undefined ? {} : { data };
+    await reply(request.id, result);
   };
 
   /** Takes out a message that was not read, or that is kept as next. */
@@ -859,8 +904,8 @@ export async function serve(options: ServerOptions): Promise<void> {
       takeMessage(request);
       return;
     }
-    if (request.method === CHAT_CLOSE_METHOD) {
-      const task = close(request)
+    if (request.method === CHAT_CLOSE_METHOD || request.method === CHAT_IMAGE_METHOD) {
+      const task = (request.method === CHAT_CLOSE_METHOD ? close : showImage)(request)
         .catch((error: unknown) => {
           closeConnection(error);
         })
@@ -916,10 +961,16 @@ export async function serve(options: ServerOptions): Promise<void> {
       );
       return;
     }
+    const images = conversation.images.take(request.params.images ?? []);
+    if (typeof images === 'string') {
+      void fail(request.id, ErrorCode.InvalidParams, images);
+      return;
+    }
     // A request keeps the model it started with, even if another is chosen meanwhile.
     const task = chat(
       request,
       request.params.text,
+      images,
       model,
       conversation,
       readWaitedMs(request.params),

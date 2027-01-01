@@ -240,6 +240,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       const history = toChatMessages(
         request.messages,
         refusesReplay ? undefined : { endpoint: baseURL, model: options.model, account },
+        request.imageData,
       );
       let sendsReplay = history.some(carriesReplay);
       try {
@@ -317,7 +318,7 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               droppedLevel = level;
               level = undefined;
             } else {
-              messages = toChatMessages(request.messages, undefined);
+              messages = toChatMessages(request.messages, undefined, request.imageData);
               sendsReplay = false;
               droppedReplay = true;
               refusedWith = failure.kind;

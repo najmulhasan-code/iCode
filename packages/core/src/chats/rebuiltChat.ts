@@ -1,4 +1,10 @@
-import { type ContextSize, type StopReason, codeBlocks, withBlockReplaced } from '@icode/protocol';
+import {
+  type ContextSize,
+  type ImageRef,
+  type StopReason,
+  codeBlocks,
+  withBlockReplaced,
+} from '@icode/protocol';
 import { type Shortening, userMessage } from '../context/conversation.js';
 import { SHORTEN_STEP } from '../context/shortening.js';
 import { withoutBlocks } from '../loop/drawings.js';
@@ -74,7 +80,12 @@ function later(a: number | undefined, b: number | undefined): number | undefined
 
 /** One thing a session shows, in order. Every turn is shown, kept or not. */
 export type DisplayEntry =
-  | ({ readonly kind: 'user'; readonly turn: number; readonly text: string } & Timed)
+  | ({
+      readonly kind: 'user';
+      readonly turn: number;
+      readonly text: string;
+      readonly images?: readonly ImageRef[];
+    } & Timed)
   /** What the model wrote. Without a stop reason it is what was written before the turn broke off. */
   | ({
       readonly kind: 'reply';
@@ -95,12 +106,13 @@ export type DisplayEntry =
    * open in the file this one continues, whose writer may still be running
    * it. `open`: the turn has no end in this file, and the file does not say
    * why. Its writer may be running it now, or may have stopped without a
-   * word; whoever knows which says so.
+   * word; whoever knows which says so. `images-refused`: the provider refused
+   * images, and the reply before was written without them.
    */
   | {
       readonly kind: 'notice';
       readonly turn: number;
-      readonly notice: 'interrupted' | 'outcome-unknown' | 'open';
+      readonly notice: 'interrupted' | 'outcome-unknown' | 'open' | 'images-refused';
       /** How long the turn had run, when the line that ended it says. */
       readonly elapsedMs?: number;
     }
@@ -116,6 +128,7 @@ export type DisplayEntry =
       readonly kind: 'sent';
       readonly turn: number;
       readonly text: string;
+      readonly images?: readonly ImageRef[];
       /** What became of it, when the model kept it as a job of its own. */
       readonly state?: KeptState;
     }
@@ -234,7 +247,12 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       messages.pop();
       turnOf.pop();
     }
-    const user = userMessage(start.joins === true ? before : undefined, notes, start.user);
+    const user = userMessage(
+      start.joins === true ? before : undefined,
+      notes,
+      start.user,
+      start.images,
+    );
     for (const message of [user, ...added]) {
       messages.push(message);
       turnOf.push(start.turn);
@@ -291,7 +309,13 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       open = start;
       turns.push({ start, steps: [] });
       display.push(
-        known({ kind: 'user' as const, turn: start.turn, text: start.user, at: start.at }),
+        known({
+          kind: 'user' as const,
+          turn: start.turn,
+          text: start.user,
+          images: start.images,
+          at: start.at,
+        }),
       );
       lastAt = later(lastAt, start.at);
     } else if (t === 'turn-end') {
@@ -304,7 +328,6 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
         return 'a turn ends that did not start';
       }
       last.end = ended;
-      const user = open.user;
       const started = open;
       open = undefined;
       const { steps } = last;
@@ -363,7 +386,10 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
             if (messages.at(-1)?.role === 'user') {
               return 'a turn does not join the results before it';
             }
-            messages.push(textMessage('user', user), { role: 'assistant', parts: ended.parts });
+            messages.push(userMessage(undefined, [], started.user, started.images), {
+              role: 'assistant',
+              parts: ended.parts,
+            });
             turnOf.push(ended.turn, ended.turn);
           }
           display.push(
@@ -404,6 +430,9 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
                 }),
           );
         }
+      }
+      if (ended.outcome === 'reply' && ended.imagesRefused === true) {
+        display.push({ kind: 'notice', turn: ended.turn, notice: 'images-refused' });
       }
       // An old size is never kept past a turn that gave none: the model or
       // its limit may have changed since it was counted.
@@ -492,7 +521,14 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
       for (const part of step.message.parts) {
         if (part.kind === 'text' && part.sent !== undefined) {
           sentAt.set(part, display.length);
-          display.push({ kind: 'sent', turn: step.turn, text: part.text });
+          display.push(
+            known({
+              kind: 'sent' as const,
+              turn: step.turn,
+              text: part.text,
+              images: part.images,
+            }),
+          );
         }
       }
     } else if (t === 'shortened') {
