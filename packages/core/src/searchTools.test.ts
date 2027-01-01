@@ -382,6 +382,41 @@ describe.skipIf(program === undefined)('list_files', { timeout: 30_000 }, () => 
     });
   });
 
+  it('leaves out the files of iCode itself, whatever is asked and wherever it starts', async () => {
+    const { root } = await project({
+      'work/a.ts': 'const alpha = 1;\n',
+      'work/[own] {x}/chats/talk.jsonl': 'alpha\n',
+      'work/[own] {x}/chats.db': 'alpha\n',
+      'work/[own] {x} notes/b.ts': 'const alpha = 2;\n',
+    });
+    const workspace = await Workspace.open([root], undefined, join(root, 'work', '[own] {x}'));
+    const signal = new AbortController().signal;
+    const list = listFilesTool(workspace, program ?? 'rg');
+    const search = searchTextTool(workspace, program ?? 'rg');
+
+    for (const path of [undefined, 'work']) {
+      for (const pattern of [undefined, '**', '*.jsonl', '**/chats/**', '*.ts']) {
+        const at = path === undefined ? {} : { path };
+        const names = await list.run(
+          { ...at, ...(pattern === undefined ? {} : { pattern }) },
+          signal,
+        );
+        const lines = await search.run(
+          { ...at, pattern: 'alpha', ...(pattern === undefined ? {} : { glob: pattern }) },
+          signal,
+        );
+        for (const { content } of [names, lines]) {
+          expect(content, pattern).not.toMatch(/talk|chats/);
+          if (pattern !== '*.jsonl' && pattern !== '**/chats/**') {
+            expect(content, pattern).toContain('work/a.ts');
+            expect(content, pattern).toContain('work/[own] {x} notes/b.ts');
+          }
+        }
+      }
+    }
+    expect(await list.run({ path: 'work/[own] {x}' }, signal)).toMatchObject({ failed: true });
+  });
+
   it('narrows by a pattern and by a folder', async () => {
     const { files } = await project(FILES);
 

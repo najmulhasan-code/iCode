@@ -19,6 +19,7 @@ import {
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { putInPlace } from './editTools.js';
+import { asOnDisk } from './workspace.js';
 
 // Snapshots of a folder, so that what a turn changed in it can be found
 // and put back, whoever made the change: a tool that edits, or a command.
@@ -240,23 +241,12 @@ function goneIds(changes: readonly RawChange[]): ReadonlySet<string> {
  * resolved, and the rest is taken as written.
  */
 export async function liesIn(folder: string, place: string): Promise<boolean> {
-  let there = place;
-  const rest: string[] = [];
-  let real: string | undefined;
-  while (real === undefined) {
-    try {
-      real = await realpath(there);
-    } catch {
-      const up = dirname(there);
-      if (up === there) {
-        // Nothing of the way is there: nothing can be said, so nothing is made.
-        return true;
-      }
-      rest.unshift(relative(up, there));
-      there = up;
-    }
+  const real = await asOnDisk(place);
+  if (real === undefined) {
+    // Nothing of the way is there: nothing can be said, so nothing is made.
+    return true;
   }
-  const between = relative(await realpath(folder), join(real, ...rest));
+  const between = relative(await realpath(folder), real);
   const outside = between === '..' || between.startsWith(`..${sep}`) || isAbsolute(between);
   return between === '' || !outside;
 }
