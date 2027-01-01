@@ -14,7 +14,7 @@ export interface Status {
    */
   readonly about: string;
   readonly words: string;
-  readonly color: LineColor;
+  readonly color: Exclude<LineColor, 'command' | 'bad'>;
   /** Nothing moves: the person is asked, or the work is over. */
   readonly rests: boolean;
 }
@@ -72,6 +72,18 @@ const VERB_ALONE: ReadonlySet<string> = new Set([
   'shorten_chat',
 ]);
 
+/** What a request that waits for a yes would do, with the file by the name it is given. */
+export function deedOf(step: Step, nameOf: (path: string) => string = fileName): string {
+  if (step.name === 'undo_changes') {
+    return 'put these files back';
+  }
+  if (step.change === undefined) {
+    return 'run this command';
+  }
+  const verb = step.name === 'create_file' ? 'write' : 'edit';
+  return `${verb} ${nameOf(step.change.change.path)}`;
+}
+
 /** What goes on in a reply that is being written. */
 export function statusOf(
   parts: readonly ReplyPart[],
@@ -79,10 +91,13 @@ export function statusOf(
   /** The command a request about one in the background names by its number. */
   commandOf: (call: number) => string | undefined = () => undefined,
 ): Status {
-  if (askedAbout(parts) !== undefined) {
-    return { about: 'asked', words: 'Waiting for you', color: 'answer', rests: true };
-  }
   const steps = parts.filter((part) => part.kind === 'tool').filter((step) => !isKeeping(step));
+  const call = askedAbout(parts);
+  if (call !== undefined) {
+    const asked = steps.find((one) => one.call === call);
+    const words = `Waiting for your OK${asked === undefined ? '' : ` to ${deedOf(asked)}`}`;
+    return { about: 'asked', words, color: 'answer', rests: true };
+  }
   const step =
     steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
     steps.findLast((one) => one.state === undefined && one.draft === 'written');

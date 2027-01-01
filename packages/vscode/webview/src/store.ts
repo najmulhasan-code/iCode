@@ -727,12 +727,6 @@ export class ChatStore {
     this.#post({ type: 'renameKey', id, name });
   }
 
-  /** The person chose the saved key to use in this window. */
-  useKey(id: string): void {
-    this.closeKeys();
-    this.#post({ type: 'useKey', id });
-  }
-
   /** The person asked to remove a saved key. The editor asks once more before it does. */
   removeKey(id: string): void {
     this.closeKeys();
@@ -866,9 +860,9 @@ export class ChatStore {
     this.#post({ type: 'openRules', index });
   }
 
-  /** Asks the extension to open a file named in the chat. The extension checks the path. */
-  openFile(path: string): void {
-    this.#post({ type: 'openFile', path });
+  /** Asks the extension to open a file named in the chat, at a line when one is given. The extension checks the path. */
+  openFile(path: string, line?: number): void {
+    this.#post({ type: 'openFile', path, ...(line === undefined ? {} : { line }) });
   }
 
   /**

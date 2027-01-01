@@ -16,15 +16,15 @@ import { keptLines, shownLines, wholeLines } from './lineDiff.js';
 // now, looked at by the same rules that guard taking a turn back.
 
 /** How many bytes from the start of a file decide whether it reads as text. */
-export const TEXT_PROBE_BYTES = 8 * 1024;
+const TEXT_PROBE_BYTES = 8 * 1024;
 
 /** The most bytes one review reads in all, of what files held before and after the turn. */
 export const MAX_REVIEW_BYTES = 64 * 1024 * 1024;
 
 export const NOT_A_FILE = 'it is not a plain file';
-export const THROUGH_A_LINK = 'it is reached through a link or something that is not a folder';
-export const OUTSIDE = 'it lies outside its folder';
-export const NOT_LOOKED_AT = 'it cannot be looked at';
+const THROUGH_A_LINK = 'it is reached through a link or something that is not a folder';
+const OUTSIDE = 'it lies outside its folder';
+const NOT_LOOKED_AT = 'it cannot be looked at';
 
 /**
  * Whether bytes read as text: they start with a byte order mark of UTF-8

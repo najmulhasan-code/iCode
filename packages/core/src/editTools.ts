@@ -13,7 +13,7 @@ import type { Workspace } from './workspace.js';
 // new content in its place in one step, so that a file is never left half
 // written and nothing is written over that was not seen.
 
-/** The limits of the tools that change files. Provisional until they are measured on real tasks. */
+/** The limits of the tools that change files. */
 export const EDIT_LIMITS = {
   /** The most bytes of the text to replace and of its replacement together. */
   maxTextBytes: 64 * 1024,

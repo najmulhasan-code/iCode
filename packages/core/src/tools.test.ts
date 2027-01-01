@@ -16,7 +16,6 @@ import {
   completedToolRequest,
   incompleteToolRequest,
   isToolName,
-  shownParts,
   toolRequestsOf,
   toolRequestsProblem,
   unpairedTools,
@@ -170,50 +169,6 @@ describe('the tool requests of a reply', () => {
   });
 });
 
-describe('what a client may be given of a message', () => {
-  it('holds text, tool requests and results, and nothing that belongs to a provider', () => {
-    const parts: MessagePart[] = [
-      { kind: 'text', text: 'Looking.', source: BLOCK },
-      { kind: 'provider', source: BLOCK },
-      {
-        kind: 'tool-request',
-        request: { ...valid('a'), providerId: 'toolu_secret', rawInput: '{"raw":"text"}' },
-        source: BLOCK,
-      },
-      {
-        kind: 'tool-request',
-        request: {
-          key: 'b',
-          name: 'nope',
-          rawInput: '{',
-          state: 'invalid',
-          problem: 'the input is not valid JSON',
-        },
-      },
-      { kind: 'tool-result', result: { requestKey: 'a', content: '1: x', failed: false } },
-    ];
-
-    const shown = shownParts(parts);
-
-    expect(shown).toStrictEqual([
-      { kind: 'text', text: 'Looking.' },
-      { kind: 'tool-request', key: 'a', name: 'read_file', state: 'valid', input: {} },
-      {
-        kind: 'tool-request',
-        key: 'b',
-        name: 'nope',
-        state: 'invalid',
-        problem: 'the input is not valid JSON',
-      },
-      { kind: 'tool-result', requestKey: 'a', content: '1: x', failed: false },
-    ]);
-    const sent = JSON.stringify(shown);
-    for (const hidden of ['secret-signature', 'toolu_secret', 'api.example', '{\\"raw\\"']) {
-      expect(sent).not.toContain(hidden);
-    }
-  });
-});
-
 describe('the pairing of tool requests and results', () => {
   const user = textMessage('user', 'Read it.');
   const done = textMessage('assistant', 'Done.');
@@ -280,7 +235,7 @@ describe('the pairing of tool requests and results', () => {
 });
 
 describe('what is kept of a tool request', () => {
-  it('cannot be changed through the request, nor through what a client was given', () => {
+  it('cannot be changed through the request', () => {
     const request = completedToolRequest(
       call({ rawInput: '{"nested":{"path":"a.ts"},"list":[{"x":1}]}' }),
       OFFERED,
@@ -298,11 +253,6 @@ describe('what is kept of a tool request', () => {
       list.push({ x: 2 });
     }).toThrow(TypeError);
 
-    const shown = shownParts([{ kind: 'tool-request', request }])[0];
-    const given = (shown?.kind === 'tool-request' ? shown.input : undefined) as {
-      nested: { path: string };
-    };
-    given.nested.path = 'changed by a client';
     expect(nested.path).toBe('a.ts');
   });
 });

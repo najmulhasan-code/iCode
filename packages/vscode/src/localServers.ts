@@ -5,7 +5,7 @@
 // a server only when it answers with such a list.
 
 /** The ports such servers listen on unless told otherwise, with the name a port tells for sure. */
-export const LOCAL_PORTS: readonly { readonly port: number; readonly name?: string }[] = [
+const LOCAL_PORTS: readonly { readonly port: number; readonly name?: string }[] = [
   { port: 11434, name: 'Ollama' },
   { port: 1234, name: 'LM Studio' },
   // Used by vLLM, llama.cpp and many other programs, so not named.

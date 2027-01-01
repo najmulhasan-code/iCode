@@ -63,7 +63,7 @@ export function onTheList(question: CommandQuestion, list: readonly AllowedComma
  * the person lets work go on unasked. One that keeps running never is,
  * whatever the engine says of it.
  */
-export function ordinaryWork(question: CommandQuestion): boolean {
+function ordinaryWork(question: CommandQuestion): boolean {
   return question.command.ordinary === true && question.command.background !== true;
 }
 

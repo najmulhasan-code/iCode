@@ -62,13 +62,7 @@ export interface ThinkingNote {
 }
 
 /** How much a model can be asked to think, the least first. Each model has some of these or none. */
-export const LEVELS = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const satisfies readonly EffortLevel[];
+const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[];
 export type Level = EffortLevel;
 
 export function isLevel(value: unknown): value is Level {
@@ -555,7 +549,6 @@ export type ModelsNote =
     }
   | { readonly state: 'failed'; readonly words: string };
 
-/** The bounds the core keeps for a list: how many models, and how long an id or a name. */
 /** The most models of one list. The models of several saved keys are listed together. */
 export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
