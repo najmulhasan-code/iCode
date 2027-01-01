@@ -1,10 +1,8 @@
 import {
   type AddedState,
   type ChangedByTurn,
-  type ChatTurnLinesResult,
   type ChatTurnReviewResult,
   type ChatsListResult,
-  type ChatsOpenResult,
   type Drawing,
   type DrawingProblem,
   isChatDrawnParams,
@@ -16,9 +14,8 @@ import {
   type ChangeQuestion,
   TurnChangeDecisions,
 } from '../approval/changeDecisions';
-import { chatListItems } from './chatList';
+import { type ChatSummary, chatListItems } from './chatList';
 import {
-  type AllowedCommand,
   type CommandQuestion,
   partsToAllow,
   partWords,
@@ -31,12 +28,9 @@ import {
   type ChangedLines,
   type ChangesNote,
   KEY_PROVIDERS,
-  type KeyProvider,
   type KeysNote,
-  type Level,
   type ModelAccess,
   OLD_KEY_PLACES,
-  type OldKeyPlace,
   type ModelsNote,
   OWN_NUMBERS,
   type ReturnedText,
@@ -46,7 +40,6 @@ import {
   type ChatActivity,
   type PanelMessage,
   type PictureAsked,
-  type PickedModel,
   type ReplyPart,
   type RulesLine,
   type RunningNote,
@@ -64,26 +57,24 @@ import {
   withoutDrafts,
   wordsOf,
 } from '../panelProtocol';
-import { KEY_PLACES, type KeyPlace, MAX_ADDRESS } from '../keys/keyRules';
+import { KEY_PLACES, MAX_ADDRESS } from '../keys/keyRules';
 
 /** The longest key or address a page may pass on. What is longer is no key and no address. */
 const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
-  type ChatLine,
   ChatWentOnError,
   ConversationLostError,
-  type ConversationRef,
   SavedChatInUseError,
   type ReplyEnd,
   type ThinkingStep,
   type TurnRef,
 } from './chatSession';
 import { validateLink } from '../links/links';
-import type { SaveEnd } from '../drawing/pictureFile';
 import { withRedrawn } from '../drawing/redrawn';
 import { folderNames, planReview } from '../changes/reviewPlan';
 import { rulesLine } from './rulesLine';
+import type { ChangeSettings, ChatBackend, PanelActions } from './panelInterfaces';
 import {
   type ChatOutcome,
   OpenPages,
@@ -107,62 +98,6 @@ import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './s
 
 export type { ChatEntry, ChatListItem, PanelMessage } from '../panelProtocol';
 
-/** The part of a chat session the panel uses. */
-export interface ChatBackend {
-  /**
-   * A chat of its own, which writes its replies beside those of the other
-   * chats: in a conversation of the engine, or one its first message begins.
-   */
-  chat(conversation?: ConversationRef): ChatLine;
-  /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
-  listSaved?(): Promise<ChatsListResult | undefined>;
-  /** The levels of the model in use, or nothing when they are not known. Never rejects. */
-  effortLevels?(): Promise<readonly Level[] | undefined>;
-  /** Deletes a saved chat. */
-  deleteSaved?(chatId: string): Promise<void>;
-  /** Opens a saved chat as a conversation of the engine, without making it the current one. */
-  openSaved?(
-    chatId: string,
-  ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
-  /** Lets the engine go of a conversation; its saved chat stays. */
-  close?(conversation: ConversationRef): Promise<void>;
-  /** Which files a turn changed, by how many lines, and what is there now. */
-  review?(turn: TurnRef): Promise<ChatTurnReviewResult>;
-  /** What one file of a turn held before it. */
-  turnFile?(turn: TurnRef, root: string, path: string): Promise<Uint8Array>;
-  /** Which lines a turn changed in one of its files. */
-  turnLines?(turn: TurnRef, root: string, path: string): Promise<ChatTurnLinesResult>;
-}
-
-/** A chat as the chat list shows it. */
-export interface ChatSummary {
-  readonly key: number;
-  /** The first message, or the unsent text when nothing was sent. */
-  readonly text: string;
-  /** When it was last used, in milliseconds since 1970. */
-  readonly lastUsed: number;
-  readonly current: boolean;
-  /** Nothing was sent in it: it holds only unsent text. */
-  readonly notSent: boolean;
-  /** iCode's engine has lost its history, so it can be read but not continued. */
-  readonly lost: boolean;
-  /**
-   * Another window is in it: `working`, it writes a reply in it; `taken`,
-   * it took this window's chat over.
-   */
-  readonly elsewhere?: 'working' | 'taken';
-  /** A saved chat, not the current one, that may be deleted. */
-  readonly deletable?: boolean;
-  /** Set while a reply of the chat is being written, or waits for the person. */
-  readonly state?: ChatActivity;
-}
-
-/** How many chats of the window are writing a reply, and how many of them wait for the person. */
-export interface WorkingCount {
-  readonly working: number;
-  readonly waiting: number;
-}
-
 /** What starting a new chat did. `empty`: the current chat was empty, so nothing changed. */
 export type NewChatResult = 'started' | 'empty';
 
@@ -171,89 +106,6 @@ export type OpenResult = 'opened' | 'current' | 'gone' | 'elsewhere';
 
 /** The most text a page may ask to copy at once. */
 const MAX_COPY_LENGTH = 1_000_000;
-
-/** What the controller may do in the editor on the page's behalf. */
-export interface PanelActions {
-  /** Puts text on the clipboard. Rejects when it could not. */
-  copy(text: string): Promise<void>;
-  /** Saves a file made of a picture where the person says. It looks at what the page sent. */
-  savePicture?(message: Record<string, unknown>): Promise<SaveEnd>;
-  /** Opens a picture large. It looks at what the page sent. */
-  openPicture?(message: Record<string, unknown>): void;
-  /** Opens a web or mail address that has passed the link check. */
-  openLink(url: string): void;
-  /** Opens a file of the workspace in the editor: a folder as the engine was given it, and the path from it. */
-  openFile?(root: string, path: string): void;
-  /** Opens a file by its name in a chat, at a line when one is given: a path from the first folder of the workspace, or a whole one. */
-  openNamed?(path: string, line?: number): void;
-  /** Tells the person something they should know, beside the chat. */
-  say?(message: string): void;
-  /** Shows files side by side in the editor: each before a reply, and now. */
-  showChanges?(shown: ShownChanges): Promise<void>;
-  /** Lets go of the earlier files shown of a reply: none is read from then on. */
-  endReviews?(owner: string): void;
-  /** Brings forward the place of a page, or the side view when no page is named. */
-  reveal?(port: PanelPort | undefined): void;
-  /** Tells how many chats write a reply now, whenever that changes, so it can be shown outside the page. */
-  working?(count: WorkingCount): void;
-  /**
-   * What the list of saved keys above the message box asks for. A page
-   * names a saved key only by its id. A new key comes from the form of the
-   * page as it was typed, and is passed on without being kept here.
-   */
-  keys?: {
-    /**
-     * The person saved a key they typed, with the place they chose for one
-     * that is not recognised and the address of a server. All of it is
-     * checked again by what saves it.
-     */
-    save(key: string, place?: KeyPlace, address?: string, name?: string): void;
-    /** The person gave a saved key another name. It is checked by what keeps it. */
-    rename(id: string, name: string): void;
-    /** The person asked to remove a saved key. */
-    remove(id: string): void;
-    /** The person said where a key of an earlier version belongs. */
-    keepOld(provider: KeyProvider, place: OldKeyPlace, address?: string): void;
-    /** The person asked to remove a key of an earlier version. */
-    removeOld(provider: KeyProvider): void;
-    /** The person asked to use a key found in the environment, by its variable. */
-    useFound?(variable: string, place: string): void;
-    /** The person asked to use a model server found on this computer, by its port. */
-    useLocal?(port: number): void;
-    /** The person opened the list of keys. */
-    opened?(): void;
-    /** The person took the models of a saved key into the list of models, or left them out. */
-    show?(id: string, shown: boolean): void;
-  };
-  /** What the list of models above the message box asks for. */
-  models?: {
-    /** The person opened the list in the page, which already says that it is asked for. */
-    open(): void;
-    /** The person picked a model of the list, or typed a name. */
-    pick(name: string, choice: PickedModel): void;
-    /** The person left the list. */
-    close(): void;
-  };
-}
-
-/** What is shown side by side in the editor of the files a reply changed. */
-export interface ShownChanges {
-  readonly title: string;
-  /** The reply, as `reviewOwner` names it. */
-  readonly owner: string;
-  readonly files: readonly {
-    readonly root: string;
-    readonly path: string;
-    readonly name: string;
-    /** What it held before the reply, when it was there. */
-    readonly before:
-      { readonly size: number; readonly read: () => Promise<Uint8Array> } | undefined;
-    /** Whether it is there now. */
-    readonly now: boolean;
-  }[];
-  /** Told when a file could not be shown after all, with a line for the person. */
-  readonly failed: (line: string) => void;
-}
 
 /** The name the earlier files of one reply are known by, which no other reply's have. */
 export function reviewOwner(turn: TurnRef): string {
@@ -294,25 +146,6 @@ function isLastSeen(value: unknown): value is LastSeen {
 export interface LastSeenStore {
   readonly read: () => unknown;
   readonly keep: (seen: LastSeen) => void;
-}
-
-/** What the controller needs to decide about changes to the person's files. */
-export interface ChangeSettings {
-  /** The mode the person has chosen, read once when the controller is made. */
-  readonly mode: () => ChangeMode;
-  /** Keeps a mode the person chose in the panel. */
-  readonly keepMode: (mode: ChangeMode) => void;
-  /** Whether a file is open in the editor with changes that are not saved. */
-  readonly unsaved: (root: string, path: string) => boolean;
-  /**
-   * The commands the person allowed to run without a question, for each
-   * folder, and the way to add to them. Without it every command that does
-   * more than look is asked about.
-   */
-  readonly commands?: {
-    readonly allowed: (root: string) => readonly AllowedCommand[];
-    readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
-  };
 }
 
 /** How long a page has to confirm a switch before it is loaded again. */

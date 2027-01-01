@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { type ChatBackend, ChatPanelController, type PanelMessage } from '../chats/chatPanel';
+import { ChatPanelController, type PanelMessage } from '../chats/chatPanel';
+import type { ChatBackend } from '../chats/panelInterfaces';
 import { PageLoads } from './pageLoads';
 
 /** A backend whose sends never end, which is all these tests need. */

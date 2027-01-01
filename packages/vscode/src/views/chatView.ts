@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ChatPanelController, WorkingCount } from '../chats/chatPanel';
+import type { ChatPanelController } from '../chats/chatPanel';
+import type { WorkingCount } from '../chats/panelInterfaces';
 import { PageLoads } from './pageLoads';
 
 /**
