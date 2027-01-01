@@ -4,14 +4,12 @@ import type { Look } from '../messages';
 import { type Failure, type LiveScene, startScene } from './live';
 import type { Still, View } from './messages';
 import { type Seat, endStuck, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
-import { pngOf } from './still';
+import { canvasOf, pngOf } from './still';
 
 /** A scene that is out of view for this long is ended. Its picture stays. */
 const AWAY_MS = 20_000;
 /** How many answers prove that a scene goes on. */
 const PROOF = 3;
-/** How often a scene starts again when it is not found which one was stuck. */
-const MOST_STARTS = 3;
 /** The longest code that is run, in characters. */
 export const LONGEST_CODE = 100_000;
 
@@ -72,18 +70,14 @@ export class SceneRunner {
       this.#begin();
     },
     giveUp: () => {
-      void this.#stop();
+      void this.#stop(true);
     },
-    leave: (found) => {
+    leave: () => {
       this.#live?.end();
       this.#coming?.end();
       this.#live = undefined;
       this.#coming = undefined;
-      this.#starts = found ? 0 : this.#starts + 1;
-      this.#show({
-        ...stateBefore(this.#code),
-        ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
-      });
+      this.#show(stateBefore(this.#code));
     },
   };
   readonly #elsewhere = ({ target }: Event): void => {
@@ -102,7 +96,6 @@ export class SceneRunner {
   #first: ReturnType<typeof setTimeout> | undefined;
   #ended = false;
   #lost = false;
-  #starts = 0;
 
   constructor(place: HTMLElement, code: string, look: Look, tell: (state: SceneState) => void) {
     this.#place = place;
@@ -123,7 +116,9 @@ export class SceneRunner {
       // It was passed over before its turn came.
       leaveSeat(this.#seat);
     } else {
-      this.#away = setTimeout(this.#seat.giveUp, AWAY_MS);
+      this.#away = setTimeout(() => {
+        void this.#stop(false);
+      }, AWAY_MS);
     }
   }
 
@@ -162,8 +157,10 @@ export class SceneRunner {
     if (still !== undefined) {
       pictures.delete(this.#code);
       pictures.set(this.#code, still);
-      for (const old of [...pictures.keys()].slice(0, -PICTURES)) {
-        pictures.delete(old);
+      for (const [code, old] of [...pictures].slice(0, -PICTURES)) {
+        pictures.delete(code);
+        // A scene that ended long ago still has it. On the page it is painted by now.
+        old.pixels = new ArrayBuffer(0);
       }
     }
     return still;
@@ -175,14 +172,15 @@ export class SceneRunner {
    */
   save(): Promise<ArrayBuffer | undefined> {
     const { still } = this.#state;
-    return (
-      this.#live?.save() ??
-      (still === undefined ? Promise.resolve(undefined) : pngOf(still, this.#look.ground))
-    );
+    if (this.#live !== undefined || still === undefined) {
+      return this.#live?.save() ?? Promise.resolve(undefined);
+    }
+    return pngOf(this.#place.querySelector('canvas') ?? canvasOf(still), this.#look.ground);
   }
 
   end(): void {
     this.#ended = true;
+    this.#inView = false;
     clearTimeout(this.#away);
     clearTimeout(this.#first);
     this.#endFrames();
@@ -226,10 +224,6 @@ export class SceneRunner {
   }
 
   #begin(): void {
-    if (this.#state.failure?.type === 'stuck') {
-      leaveSeat(this.#seat);
-      return;
-    }
     this.#coming?.end();
     const order = {
       code: this.#code,
@@ -319,21 +313,28 @@ export class SceneRunner {
     }
   }
 
-  async #stop(): Promise<void> {
+  /** Ends the scene and leaves its picture. One that no other needs the room of goes on when it is seen again. */
+  async #stop(makesRoom: boolean): Promise<void> {
     const live = this.#live;
+    const wasAway = !this.#inView;
     let still: Still | undefined;
     // On a busy computer a picture can be late. Without any, nothing would be left to see,
     // so it is asked for again.
     for (let asked = 0; still === undefined && asked < MOST_ASKED; asked += 1) {
-      still = (await this.#picture()) ?? stateBefore(this.#code).still;
-      if (this.#ended || this.#live !== live) {
+      still = await this.#picture();
+      if (this.#ended || this.#live !== live || (this.#inView && !makesRoom)) {
         return;
       }
+      // By the second time, one that is silent because it is stuck was found.
+      still ??= asked > 0 ? stateBefore(this.#code).still : undefined;
     }
     this.#endFrames();
     this.#view = still?.view ?? this.#view;
     const shown = still ?? this.#state.still;
     const { failure } = this.#state;
     this.#show({ running: false, ...(shown && { still: shown }), ...(failure && { failure }) });
+    if (wasAway && this.#inView) {
+      this.wake();
+    }
   }
 }

@@ -34,25 +34,35 @@ const FINE = 2;
 
 export interface Labels {
   readonly make: (words: string | number, wish?: { color?: string; size?: number }) => Sprite;
-  /** Gives the labels their size for a view of this height in pixels. */
-  readonly fit: (camera: Camera, height: number) => void;
+  /** Gives the labels in a scene their size for a view of this height in pixels. */
+  readonly fit: (scene: Object3D, camera: Camera, height: number) => void;
   /** Makes the words smaller, as far as they can be read, when some cover others in this view. */
-  readonly apart: (camera: Camera, width: number, height: number) => void;
+  readonly apart: (scene: Object3D, camera: Camera, width: number, height: number) => void;
   /** How much of the width and the height of the view a label takes. */
   readonly share: (label: Object3D) => readonly [number, number];
-  readonly words: () => readonly string[];
+  readonly words: (scene: Object3D) => readonly string[];
+}
+
+interface Label {
+  readonly words: string;
+  readonly size: number;
+  readonly across: number;
+  readonly high: number;
 }
 
 export function labelsFor(look: Look): Labels {
-  const all = new Map<
-    Object3D,
-    {
-      readonly words: string;
-      readonly size: number;
-      readonly across: number;
-      readonly high: number;
-    }
-  >();
+  // A label that the code took out of its scene and forgot is not held here either.
+  const all = new WeakMap<Object3D, Label>();
+  const labelsIn = (scene: Object3D): readonly (readonly [Object3D, Label])[] => {
+    const found: (readonly [Object3D, Label])[] = [];
+    scene.traverse((object) => {
+      const label = all.get(object);
+      if (label !== undefined) {
+        found.push([object, label]);
+      }
+    });
+    return found;
+  };
   /** What the sizes of all words are multiplied with, unless one would be too small by that. */
   let smaller = 1;
   const scaleOf = (size: number): number => Math.max(smaller, Math.min(1, LEAST / size));
@@ -112,18 +122,18 @@ export function labelsFor(look: Look): Labels {
       });
       return sprite;
     },
-    fit(camera, height) {
+    fit(scene, camera, height) {
       const perPixel = 2 / (height * (camera.projectionMatrix.elements[5] ?? 1));
       const around = new Vector3();
-      for (const [sprite, { size, across, high }] of all) {
+      for (const [sprite, { size, across, high }] of labelsIn(scene)) {
         const parent: Object3D | null = sprite.parent;
         // What a label belongs to can be scaled. The words are not.
         const scale = (parent === null ? 1 : parent.getWorldScale(around).y) / scaleOf(size);
         sprite.scale.set((across * perPixel) / scale, (high * perPixel) / scale, 1);
       }
     },
-    apart(camera, width, height) {
-      const shown = [...all].filter(([{ parent }]) => parent !== null);
+    apart(scene, camera, width, height) {
+      const shown = labelsIn(scene);
       if (shown.length > MOST_APART) {
         return;
       }
@@ -165,6 +175,6 @@ export function labelsFor(look: Look): Labels {
       const { across = 0, high = 0 } = all.get(label) ?? {};
       return [across / window.innerWidth, high / window.innerHeight];
     },
-    words: () => [...new Set([...all.values()].map(({ words }) => words))],
+    words: (scene) => [...new Set(labelsIn(scene).map(([, { words }]) => words))],
   };
 }

@@ -140,6 +140,7 @@ if (start !== undefined) {
   };
 
   port.onmessage = ({ data: told }: MessageEvent<Told>) => {
+    const made = setting;
     switch (told.type) {
       case 'start':
         show(told);
@@ -151,19 +152,21 @@ if (start !== undefined) {
         say({ type: 'alive' });
         break;
       case 'picture':
-        if (setting !== undefined) {
-          const still = setting.picture();
+        made?.onceSized(() => {
+          const still = made.picture();
           say({ type: 'picture', still }, [still.pixels]);
-        }
+        });
         break;
       case 'save':
-        void setting?.save().then(
-          (png) => {
-            say({ type: 'saved', png }, [png]);
-          },
-          // Without an answer, the page knows that there is none.
-          () => undefined,
-        );
+        made?.onceSized(() => {
+          void made.save().then(
+            (png) => {
+              say({ type: 'saved', png }, [png]);
+            },
+            // Without an answer, the page knows that there is none.
+            () => undefined,
+          );
+        });
         break;
     }
   };

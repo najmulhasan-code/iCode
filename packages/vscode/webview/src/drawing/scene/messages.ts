@@ -39,7 +39,8 @@ export interface Mistake {
 export interface Still {
   readonly width: number;
   readonly height: number;
-  readonly pixels: ArrayBuffer;
+  /** Empty once the page has let go of them. What is painted stays. */
+  pixels: ArrayBuffer;
   readonly view: View;
 }
 

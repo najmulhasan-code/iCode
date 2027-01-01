@@ -24,7 +24,7 @@ function scene(name: string, log: string[], inView = true): Seat {
       log.push(`${name} gives up`);
       seats.leaveSeat(seat);
     },
-    leave: (found) => log.push(`${name} leaves${found ? ', not to blame' : ''}`),
+    leave: () => log.push(`${name} leaves`),
   };
   return seat;
 }
@@ -81,14 +81,12 @@ describe('the scenes that run', () => {
     await vi.runAllTimersAsync();
     expect(log.slice(2)).toEqual(['a starts']);
     expect(seats.hasToProve()).toBe(true);
-    // The others are silent as well while the one that starts is stuck.
-    expect(seats.isStuck(b)).toBe(false);
     expect(seats.isStuck(a)).toBe(true);
     seats.leaveSeat(a);
     seats.started(b);
     log.length = 0;
     seats.endStuck();
-    expect(log).toEqual(['b leaves, not to blame']);
+    expect(log).toEqual(['b leaves']);
   });
 
   it('all start again when one that runs may hold up the one that starts', () => {
@@ -97,6 +95,43 @@ describe('the scenes that run', () => {
     seats.takeSeat(scene('b', log));
     expect(seats.isStuck(a)).toBe(false);
     expect(log.slice(-2)).toEqual(['a leaves', 'b leaves']);
+  });
+
+  it('start again with the one that started last, which is never blamed while others run', async () => {
+    const log: string[] = [];
+    const [a, b] = run(['a', 'b'], log) as [Seat, Seat];
+    seats.isStuck(a);
+    await vi.runAllTimersAsync();
+    seats.started(a);
+    log.length = 0;
+    expect(seats.isStuck(b)).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(log).toEqual(['a leaves', 'b leaves', 'b starts']);
+  });
+
+  it('run one at a time when none was found in three tries, until the stuck one is', async () => {
+    const log: string[] = [];
+    const [a, b] = run(['a', 'b'], log) as [Seat, Seat];
+    for (let tries = 0; tries < 3; tries += 1) {
+      log.length = 0;
+      expect(seats.isStuck(a)).toBe(false);
+      await vi.runAllTimersAsync();
+      seats.started(a);
+      seats.started(b);
+    }
+    expect(log).toEqual(['a leaves', 'b leaves', 'a starts', 'a gives up', 'b starts']);
+
+    // Who is asked for runs, and the other one leaves before that.
+    seats.takeSeat(a);
+    seats.started(a);
+    expect(log.slice(5)).toEqual(['b gives up', 'a starts']);
+    expect(seats.isStuck(a)).toBe(true);
+    seats.leaveSeat(a);
+    seats.endStuck();
+    await vi.runAllTimersAsync();
+    seats.started(b);
+    run(['c', 'd'], log);
+    expect(log.slice(7)).toEqual(['b starts', 'c starts', 'd starts']);
   });
 
   it('are waited for by who wants to know what came of them', async () => {

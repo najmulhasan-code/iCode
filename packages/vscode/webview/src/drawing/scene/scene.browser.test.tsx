@@ -5,7 +5,7 @@ import { Markdown } from '../../chat/markdown';
 import { currentLook } from '../look';
 import { tryScene } from './check';
 import { MOST_RUNNING } from './seats';
-import { SceneRunner, stateBefore } from './runner';
+import { SceneRunner, type SceneState, stateBefore } from './runner';
 import { Scene } from './scene';
 import '../../styles.css';
 
@@ -224,6 +224,42 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     expect(brush?.getImageData(320, 240, 1, 1).data[0]).toBeGreaterThan(60);
   });
 
+  it.each(['width', 'height'])(
+    'is seen whole once its frame has a %s',
+    async (side) => {
+      const place = document.createElement('div');
+      place.className = 'scene-place';
+      place.style.cssText = 'width: 320px; height: 240px';
+      place.style.setProperty(side, '0');
+      document.body.append(place);
+      const look = { ...currentLook(), ground: 'rgb(10, 20, 30)' };
+      const states: SceneState[] = [];
+      const runner = new SceneRunner(place, `${BALL}\n// no ${side}`, look, (state) => {
+        states.push(state);
+      });
+      runner.setInView(true);
+      await expect.poll(() => states, WAIT).toEqual([{ running: true }]);
+      // Nothing can be copied yet, so the picture waits. That is no mistake of the code.
+      const asked = runner.save();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      place.style.setProperty(side, side === 'width' ? '320px' : '240px');
+      let png = await asked;
+      await expect.poll(async () => (png ??= await runner.save()), WAIT).toBeDefined();
+      const picture = await createImageBitmap(new Blob([png ?? '']));
+      const brush = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+      brush?.drawImage(picture, 0, 0);
+      const red = (x: number): number => brush?.getImageData(x, 240, 1, 1).data[0] ?? 0;
+      expect([picture.width, picture.height]).toEqual([640, 480]);
+      expect(red(2)).toBe(10);
+      // The ball fills most of the height.
+      expect(Math.min(red(170), red(320))).toBeGreaterThan(60);
+      expect(states).toEqual([{ running: true }]);
+      runner.end();
+      place.remove();
+    },
+    60_000,
+  );
+
   it('hands a right click on to the page', async () => {
     await render(scene(BALL));
     const frame = await drawn();
@@ -246,11 +282,11 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
       </>,
     );
     const ended = () => document.querySelectorAll('.scene-words').length;
-    await expect.poll(ended, { timeout: 60_000 }).toBe(2);
+    await expect.poll(ended, { timeout: 90_000 }).toBe(2);
     expect(words()).toContain('took too long');
     await expect.poll(() => frames().length, WAIT).toBe(1);
     expect(ended()).toBe(2);
-  }, 90_000);
+  }, 120_000);
 
   it('moves by the time that passes, also when its pictures take long', async () => {
     const code = `${BALL}

@@ -7,14 +7,16 @@ import { type FrameKeeper, endProcess, keepFrames, othersAtWork } from '../proce
  * one after the other, so a reply with many of them does not slow the chat.
  */
 export const MOST_RUNNING = 4;
+/** How often all may start again without the stuck one being found, before they run one at a time. */
+const MOST_TRIES = 3;
 
 export interface Seat {
   readonly inView: () => boolean;
   readonly start: () => void;
   /** Its scene has to make room for another one, and leaves its picture. */
   readonly giveUp: () => void;
-  /** Its scene goes at once, to start again. `found` says that another one was the stuck one. */
-  readonly leave: (found: boolean) => void;
+  /** Its scene goes at once, to start again. */
+  readonly leave: () => void;
 }
 
 /** Those that run, the one that came last at the end. */
@@ -26,11 +28,27 @@ let starting: Seat | undefined;
 /** Whether no scene may start, since the frames are leaving. */
 let closed = false;
 let provesAll = false;
+/** How often it was not known which scene is stuck, since one was last found. */
+let tries = 0;
+/** The one that is more likely stuck than the others. It starts first, so that it is alone. */
+let suspect: Seat | undefined;
+/** Those that left so that another one is alone. They start again once the stuck one is found. */
+const rested = new Set<Seat>();
 /** Those who wait until every scene that is wanted has started. */
 let quiet: (() => void)[] = [];
 
 function startNext(): void {
   if (starting !== undefined || closed) {
+    return;
+  }
+  const [first] = waiting;
+  const before = taken.filter((one) => one !== first);
+  if (tries >= MOST_TRIES && first !== undefined && before.length > 0) {
+    // It is alone as soon as the last of them has left.
+    for (const one of before.filter((one) => !going.has(one))) {
+      going.add(one);
+      one.giveUp();
+    }
     return;
   }
   starting = waiting.shift();
@@ -45,6 +63,8 @@ function startNext(): void {
   const next = starting;
   const others = taken.filter((one) => one !== next);
   taken = [...others, next];
+  going.delete(next);
+  rested.delete(next);
   const staying = others.filter((one) => !going.has(one));
   const leaves = staying.find((one) => !one.inView()) ?? staying[0];
   if (leaves !== undefined && staying.length >= MOST_RUNNING) {
@@ -72,8 +92,14 @@ export function started(seat: Seat): void {
 export function leaveSeat(seat: Seat): void {
   waiting = waiting.filter((one) => one !== seat);
   taken = taken.filter((one) => one !== seat);
-  going.delete(seat);
-  started(seat);
+  rested.delete(seat);
+  if (going.delete(seat) && tries >= MOST_TRIES) {
+    rested.add(seat);
+  }
+  if (starting === seat) {
+    starting = undefined;
+  }
+  startNext();
 }
 
 /** Resolves when no scene starts or waits to start. */
@@ -92,32 +118,30 @@ export function hasToProve(): boolean {
 /**
  * A scene does not answer. All of them are silent when one of them is stuck,
  * or the frame that draws pictures is. So it is known which one only when it
- * is alone, or the one that starts. If not, the picture is tried first, then
- * all start again one by one, and each has to prove itself.
+ * is alone. If not, the picture is tried first, then all start again one by
+ * one, and each has to prove itself. One that is stuck only later passes that,
+ * so after a few times they run one at a time until it is found.
  *
  * @returns Whether this one is stuck.
  */
 export function isStuck(seat: Seat): boolean {
-  const others = othersAtWork(keeper);
-  if (!others && (starting === seat || (starting === undefined && taken.length === 1))) {
+  if (taken.every((one) => one === seat) && !othersAtWork(keeper)) {
     return true;
   }
-  // Without a proof, the one that starts may only be held up by one that runs.
-  if (others || starting === undefined || !provesAll) {
-    provesAll = true;
-    endProcess();
-  }
+  suspect = provesAll ? starting : undefined;
+  provesAll = true;
+  tries += 1;
+  endProcess();
   return false;
 }
 
-/** Whether the frames leave because of a scene that is known to be stuck. */
-let found = false;
-
-/** Ends the process after a stuck scene was ended, and tells the others that it was found. */
+/** Ends the process after a stuck scene was ended. The others start again. */
 export function endStuck(): void {
-  found = true;
+  tries = 0;
+  suspect = undefined;
+  waiting.push(...[...rested].filter((seat) => seat.inView()));
+  rested.clear();
   endProcess();
-  found = false;
 }
 
 let back: Seat[] = [];
@@ -125,10 +149,10 @@ const keeper: FrameKeeper = {
   atWork: () => taken.length > 0,
   leave: () => {
     closed = true;
-    back = [...taken, ...waiting];
+    back = [...new Set([...(suspect === undefined ? [] : [suspect]), ...taken, ...waiting])];
     waiting = [];
     for (const seat of taken) {
-      seat.leave(found);
+      seat.leave();
     }
     taken = [];
     going.clear();
