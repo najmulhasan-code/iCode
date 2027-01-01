@@ -11,7 +11,7 @@ import {
   isChatsOpenParams,
 } from '@icode/protocol';
 import { ChatFile, codeOf, openChatGroup, refusalOf } from './chatFile.js';
-import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chatFolder.js';
+import { ChatList, deleteChat as deleteChatFile } from './chatFolder.js';
 import { ChatLocks } from './chatLock.js';
 import { type ChatPlace, ChatSaver } from './chatSaving.js';
 import { pastEntries } from './savedChatsView.js';
@@ -31,7 +31,7 @@ export function savedChatsOf(
   log: (text: string) => void,
 ) {
   /** Where the chats of this connection are saved, once that place was looked at. */
-  let chats: ChatPlace | undefined;
+  let chats: (ChatPlace & { readonly list: ChatList }) | undefined;
   /** Why no chat is saved on this connection, when none is: no storage was given, or it failed. */
   let chatsOff: 'not-configured' | 'unavailable' = 'not-configured';
   /** What saves each conversation, and the turn it stops when the chat is taken over. */
@@ -77,7 +77,8 @@ export function savedChatsOf(
     }
     try {
       const group = await openChatGroup(storage.root, storage.folders);
-      chats = { group, locks: new ChatLocks() };
+      const locks = new ChatLocks();
+      chats = { group, locks, list: new ChatList(group, locks) };
       return { state: 'on' };
     } catch (error) {
       const refused = error instanceof StorageRefused ? error : undefined;
@@ -136,7 +137,7 @@ export function savedChatsOf(
     }
     let result: ChatsListResult;
     try {
-      result = await listChatFiles(chats.group, chats.locks, request.params?.after);
+      result = await chats.list.page(request.params?.after);
     } catch (error) {
       // Only the code: the message of a failure of the disk holds a path.
       log(`the saved chats could not be listed: ${codeOf(error) ?? 'no code'}`);

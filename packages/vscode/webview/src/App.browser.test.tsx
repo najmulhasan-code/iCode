@@ -1888,6 +1888,140 @@ describe('deleting a saved chat from the list', () => {
   });
 });
 
+describe('the chosen row of a list in a high contrast theme', () => {
+  it('has the line that theme marks what is active with', async () => {
+    // Such a theme gives this line, and no ground for the chosen row.
+    document.body.className = 'vscode-high-contrast';
+    document.body.style.setProperty('--vscode-contrastActiveBorder', 'rgb(243, 133, 24)');
+    onTestFinished(() => {
+      document.body.className = '';
+      document.body.style.removeProperty('--vscode-contrastActiveBorder');
+    });
+    const { store } = await open();
+    store.receive({
+      type: 'history',
+      items: [1, 2].map((key) => ({ key, title: `chat ${String(key)}`, description: 'now' })),
+    });
+    const lines = () =>
+      page
+        .getByRole('option')
+        .elements()
+        .map((one) => getComputedStyle(one).outline);
+
+    await userEvent.keyboard('{ArrowDown}');
+    await expect
+      .poll(lines)
+      .toEqual([
+        expect.stringContaining('none'),
+        expect.stringMatching(/^rgb\(243, 133, 24\) solid 1px/),
+      ]);
+  });
+});
+
+describe('a list of thousands of chats', () => {
+  const chats = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, at) => ({
+      key: 1000 + from + at,
+      title: `chat number ${String(from + at)}`,
+      description: '1 day ago',
+      deletable: true as const,
+    }));
+  const option = (at: number) =>
+    page.getByRole('option', { name: new RegExp(`^chat number ${String(at)} `) });
+  const options = () => page.getByRole('option').elements();
+  const search = () => page.getByRole('combobox', { name: 'Search chats' });
+  const frame = () => page.getByRole('listbox').element().parentElement ?? document.body;
+
+  it('has every chat at its place, and only those in view on the page', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'history', items: chats(0, 10_000) });
+    await expect.element(option(0)).toBeVisible();
+    expect(options().length).toBeLessThan(100);
+
+    frame().scrollTop = frame().scrollHeight;
+    await expect.element(option(9999)).toBeVisible();
+    expect(options().length).toBeLessThan(100);
+    await expect.element(option(9999)).toHaveAttribute('aria-posinset', '10000');
+    await expect.element(option(9999)).toHaveAttribute('aria-setsize', '10000');
+    // The rows follow each other without a gap, and none lies over another.
+    const places = options()
+      .map((one) => one.getBoundingClientRect())
+      .filter((box) => box.top >= 0);
+    for (const [at, box] of places.slice(1).entries()) {
+      expect(Math.abs(box.top - (places[at]?.bottom ?? 0))).toBeLessThan(0.1);
+    }
+    await option(9998).click();
+    expect(posted.at(-1)).toEqual({ type: 'open', key: 10_998 });
+  });
+
+  it('is gone through and searched with the keyboard, to the last one', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'history', items: chats(0, 10_000) });
+    await expect.element(search()).toHaveFocus();
+
+    // Up from the first row leads to the last.
+    await userEvent.keyboard('{ArrowUp}');
+    await expect.element(option(9999)).toBeVisible();
+    await expect.element(search()).toHaveAttribute('aria-activedescendant', 'history-item-10999');
+    await userEvent.keyboard('number 765');
+    await expect.element(option(7650)).toBeVisible();
+    expect(options()).toHaveLength(11);
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    expect(posted.at(-1)).toEqual({ type: 'open', key: 8650 });
+  });
+
+  it('keeps the rows in view, the highlight and the search while older chats come', async () => {
+    const { store } = await open();
+    store.receive({ type: 'history', items: chats(0, 100), more: 'coming' });
+    await expect.element(option(0)).toHaveAttribute('aria-setsize', '-1');
+    frame().scrollTop = 2000;
+    await expect.element(option(40)).toBeVisible();
+    const top = () => option(40).element().getBoundingClientRect().top;
+    const before = top();
+
+    store.receive({ type: 'olderChats', items: chats(100, 200), more: 'coming' });
+    await expect.poll(() => frame().scrollHeight).toBeGreaterThan(10_000);
+    expect(top()).toBe(before);
+    expect(frame().scrollTop).toBe(2000);
+
+    await search().fill('number 27');
+    await expect.poll(() => options().length).toBe(1);
+    await search().fill('number 273');
+    await expect.element(page.getByText('Looking for chats…')).toBeVisible();
+    // A chat that was given before is not listed twice.
+    store.receive({ type: 'olderChats', items: chats(199, 300) });
+    await expect.element(option(273)).toHaveAttribute('aria-selected', 'true');
+    expect(options()).toHaveLength(1);
+    await expect.element(page.getByText('Looking for chats…')).not.toBeInTheDocument();
+  });
+
+  it('keeps what it has when older chats cannot be read, and says so', async () => {
+    const { store } = await open();
+    store.receive({ type: 'history', items: chats(0, 100), more: 'coming' });
+    store.receive({ type: 'olderChats', items: [], more: 'failed' });
+
+    await expect
+      .element(page.getByText(/^Some chats could not be read/))
+      .toHaveAttribute('role', 'status');
+    await expect.element(option(0)).toBeVisible();
+  });
+
+  it('keeps the row that asks whether to delete its chat, with the focus, when it is scrolled away', async () => {
+    const { store, posted } = await open();
+    store.receive({ type: 'history', items: chats(0, 1000) });
+    await option(1).getByRole('button', { name: 'Delete chat' }).click();
+    const cancel = page.getByRole('button', { name: 'Cancel' });
+    await expect.element(cancel).toHaveFocus();
+
+    frame().scrollTop = 30_000;
+    await expect.element(option(571)).toBeVisible();
+    await expect.element(cancel).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(search()).toHaveFocus();
+    expect(posted.filter((message) => message.type === 'deleteChat')).toEqual([]);
+  });
+});
+
 describe('the key button above the panel', () => {
   it('always opens something: that the keys are read, that they could not be, or the keys', async () => {
     const { store } = await open();
