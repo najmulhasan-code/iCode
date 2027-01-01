@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -26,8 +27,9 @@ import { WriteRecord } from './writeRecord.js';
 // By its real name, as the workspace gives it: the folder for temporary files can be a link.
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'icode-turn-')));
 // Snapshots in a folder of their own: tidying looks at the folder above them.
-afterAll(() => {
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+afterAll(async () => {
+  // Without holding up the process: a folder of Windows is free once the last program in it has ended.
+  await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Each call of the git program takes a while, most of all on Windows.
