@@ -3,10 +3,11 @@ import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
 import { QUIET_AFTER_MS } from './boxes';
-import { CLOCK_AFTER_MS, TEXT_PAUSE_MS } from './conversation';
+import { TEXT_PAUSE_MS } from './conversation';
 import { STAYS } from './replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
+import { CLOCK_AFTER_MS } from './timing';
 
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {
@@ -210,7 +211,7 @@ const textsOf = (selector: string): string[] =>
 const heads = (): string[] => textsOf('.box-head');
 
 /** What the status says. It is for the eye: a screen reader is told by a part of its own. */
-const status = (): string => textsOf('.status-words')[0] ?? '';
+const status = (): string => textsOf('.status-words').at(-1) ?? '';
 
 /** The lines of code in sight, without their signs. */
 const codeLines = (): string[] => {
@@ -680,6 +681,8 @@ describe('a finished task', () => {
     expect(place().height).toBe(start.height);
     expect(document.querySelector('.task.past')).toBeNull();
     expect(task?.clientHeight ?? 0).toBeGreaterThanOrEqual(height);
+    // That it is done stays with it, and the status of the next stands under that.
+    expect(textsOf('.status-words')).toEqual(['Done', 'Reading your message']);
 
     // The next reply pushes it off the page: then it folds, and what is read stays where it is.
     const { id } = store.getState().pending ?? {};
@@ -882,6 +885,131 @@ describe('the conversation', () => {
 });
 
 describe('the end of the conversation', () => {
+  const steps = [step(0, 'create_file', 'src/a.ts'), { kind: 'text', text: 'It is made.' }];
+  const changes = { files: 2, named: ['src/a.ts', 'src/b.ts'] };
+
+  it('leaves the words in sight as they are when more comes after them', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'text', id, text: 'I will run them.' });
+    await expect.element(page.getByText('I will run them.')).toBeVisible();
+    const words = document.querySelector('.words');
+    store.receive({
+      type: 'tool',
+      id,
+      call: 0,
+      step: 'start',
+      name: 'run_command',
+      target: 'npm test',
+    });
+    await expect.element(page.getByRole('group', { name: 'Command' })).toBeVisible();
+    // Made anew, they would vanish and come in once more.
+    expect(document.querySelector('.words')).toBe(words);
+  });
+
+  it('is the last words of the reply, under what it changed, and then that it is done', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const ended = { stopReason: 'end', elapsedMs: 134_000, parts: steps, changes };
+    store.receive({ type: 'end', id, ...ended });
+    const end = () => document.querySelector('[role="log"]')?.textContent ?? '';
+    await expect.poll(end).toMatch(/Changed 2 files.*It is made\.Done in 2m 14s$/);
+
+    // Without last words, what it changed is the last thing.
+    show(store, [
+      { kind: 'user', text: 'make it' },
+      { kind: 'reply', text: '', stopReason: 'end', parts: steps.slice(0, 1), changes },
+    ]);
+    await expect.poll(end).toMatch(/src\/b\.tsDone$/);
+  });
+
+  it('makes room for what was changed in small steps where all of a chat is in sight', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    store.receive({ type: 'text', id, text: 'It is made.' });
+    const words = page.getByText('It is made.');
+    await expect.element(words).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const top = () => words.element().getBoundingClientRect().top;
+    const tops = [top()];
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps.slice(1), changes });
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise(requestAnimationFrame);
+      tops.push(top());
+    }
+    expect(tops.every((at, frame) => at >= (tops[frame - 1] ?? at) - 0.5)).toBe(true);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect((tops.at(-1) ?? 0) - (tops[0] ?? 0)).toBeGreaterThan(40);
+  });
+
+  it('is told to a screen reader once, with the conversation', async () => {
+    const { exchange } = await open();
+    await exchange('hello');
+    const log = page.getByRole('log');
+    await expect.element(log).toHaveAttribute('aria-busy', 'false');
+    const done = page.getByText('Done', { exact: true });
+    expect(done.elements()).toHaveLength(1);
+    expect(done.element().closest('[aria-hidden="true"]')).toBeNull();
+    expect(log.element().contains(done.element())).toBe(true);
+  });
+
+  it.each([
+    ['followed', 0],
+    ['read further up in the last words', 300],
+    ['read above what was changed', 1400],
+  ])(
+    'leaves the words that are read in their place when what was changed comes in: %s',
+    async (_, up) => {
+      const { ask, store } = await open();
+      const id = await ask('make it');
+      const line = (name: string, at: number) => `${name} line ${String(at)}.`;
+      const long = (name: string) =>
+        Array.from({ length: 40 }, (__, at) => line(name, at)).join('\n\n');
+      const make = { type: 'tool', id, call: 0, name: 'create_file', target: 'src/a.ts' } as const;
+      store.receive({ type: 'text', id, text: long('First') });
+      store.receive({ ...make, step: 'start' });
+      store.receive({ ...make, step: 'end', state: 'succeeded' });
+      store.receive({ type: 'text', id, text: long('Last') });
+      await expect.element(page.getByText(line('Last', 39))).toBeInTheDocument();
+      const log = page.getByRole('log').element();
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      // The page has come to rest after the message.
+      await expect.poll(() => log.getAnimations({ subtree: true }).length).toBe(1);
+      if (up > 0) {
+        log.scrollTop -= up;
+        await frame();
+        await frame();
+      }
+      const { top, bottom } = log.getBoundingClientRect();
+      const lines = () => [...log.querySelectorAll('.words p')];
+      const read = lines().find((one) => {
+        const at = one.getBoundingClientRect();
+        return at.top > top && at.bottom < bottom;
+      })?.textContent;
+      // Found by what it says: the words of a reply are drawn anew once it has ended.
+      const place = (): number =>
+        lines()
+          .find((one) => one.textContent === read)
+          ?.getBoundingClientRect().top ?? NaN;
+      const before = place();
+      const parts = [
+        { kind: 'text', text: long('First') },
+        step(0, 'create_file', 'src/a.ts'),
+        { kind: 'text', text: long('Last') },
+      ];
+      store.receive({ type: 'end', id, stopReason: 'end', parts, changes });
+      const places: number[] = [];
+      for (const from = performance.now(); performance.now() - from < 700;) {
+        await frame();
+        // Once the frame is painted: within it the page is still put right.
+        await new Promise((resolve) => setTimeout(resolve));
+        places.push(place() - before);
+      }
+      await expect.element(page.getByText('Changed')).toBeInTheDocument();
+      expect(places.filter((moved) => !(Math.abs(moved) < 1.5))).toEqual([]);
+    },
+  );
+
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
     const { ask, store, box } = await open();
     const more = (id: number): void => {
@@ -1002,7 +1130,7 @@ describe('the Stop button', () => {
     await expect.poll(status).toBe('Typing');
 
     store.receive({ type: 'end', id, stopReason: 'end' });
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
   });
 
   it('is under a status with a clock once one thing has taken a while', async () => {
@@ -1353,7 +1481,7 @@ describe('the cursor when a reply ends', () => {
     store.receive({ type: 'text', id, text: 'Second reply.' });
     store.receive({ type: 'end', id, stopReason: 'end', elapsedMs: 3_000 });
 
-    await expect.poll(status).toBe('');
+    await expect.poll(status).toBe('Done');
     await expect.element(copy.first()).toHaveFocus();
   });
 
@@ -2878,7 +3006,7 @@ describe('a question about a command', () => {
     parts: ['npm ci', 'npm test'],
   });
 
-  it('shows the command alone when the model gave no words, and makes up none', async () => {
+  it('is asked in plain words when the model gave none', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...command({ command: 'npm test', always: false }) });
@@ -2886,20 +3014,19 @@ describe('a question about a command', () => {
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm test');
-    expect(document.querySelector('.question')).toBeNull();
+    expect(textsOf('.question')).toEqual(['Can I run this command?']);
     await expect
       .element(page.getByRole('status').first())
-      .toHaveTextContent('Waiting for your OK to run this command: npm test');
+      .toHaveTextContent('Can I run this command? npm test');
   });
 
-  it('is asked in words with the whole command under it, and has no buttons', async () => {
+  it('is asked in words with the whole command over it, and has no buttons', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     store.receive({ type: 'tool', id, ...allowable });
 
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
     expect(textsOf('.question strong')).toEqual(['Shall I run the tests?']);
-    expect(status()).toBe('Waiting for your OK to run this command');
     await expect
       .element(page.getByRole('group', { name: 'Command' }))
       .toHaveTextContent('npm ci && npm test');
@@ -2956,7 +3083,7 @@ describe('a question about a command', () => {
     await expect.element(page.getByText('Shall I run the tests?', { exact: true })).toBeVisible();
   });
 
-  it('shows the words of the model as plain text, and the real command in a box of the page under them', async () => {
+  it('shows the words of the model as plain text, and the real command in a box of the page over them', async () => {
     const { ask, store } = await open();
     const id = await ask('Call the API');
     // The words try to pass for a box with another command, and hide a character.
@@ -2970,12 +3097,12 @@ describe('a question about a command', () => {
     const line = document.querySelector('.question');
     expect(line?.textContent).toBe('`npm test` <pre>npm test</pre> **OK?**U+200B');
     expect(line?.querySelector('pre, code')).toBeNull();
-    // The words come first, and the box of the page under them, once. A block
+    // The box of the page comes first, once, and the words under it. A block
     // of code in the reply is no such box and has no such name.
     expect(document.querySelectorAll('.box')).toHaveLength(1);
     const [box] = document.querySelectorAll('.box');
-    const under = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
-    expect(under & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const over = box === undefined ? 0 : (line?.compareDocumentPosition(box) ?? 0);
+    expect(over & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0);
     expect(page.getByRole('group', { name: 'Command' }).elements()).toHaveLength(1);
   });
 
@@ -2997,7 +3124,7 @@ describe('a question about a command', () => {
     expect(document.querySelector('.box')).toBe(box);
   });
 
-  it('has one box, in its place between the question and the answer, from the question to its end', async () => {
+  it('has one box, with the question and the answer under it, from the question to its end', async () => {
     const { ask, store } = await open();
     const id = await ask('Run the tests');
     const read = { type: 'tool', id, call: 0, name: 'read_file' } as const;
@@ -3012,15 +3139,19 @@ describe('a question about a command', () => {
     const all = (...more: string[]) => [
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm test',
+      'Shall I run the tests?',
       ...more,
     ];
 
     store.receive(asks);
     await expect.poll(order).toEqual(all());
+    const place = () => document.querySelector('.question strong')?.getBoundingClientRect().top;
+    const asked = place();
     store.receive({ ...asks, waiting: false, said: 'go', reading: true });
     await expect.poll(order).toEqual(all('go'));
+    // It stays where it was read.
+    expect(place()).toEqual(asked);
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
     await expect.poll(status).toBe('Running npm ci && npm test');
@@ -3032,8 +3163,8 @@ describe('a question about a command', () => {
     expect(order()).toEqual([
       'Run the tests',
       'Read a.ts',
-      'Shall I run the tests?',
       '$npm ci && npm testpassed',
+      'Shall I run the tests?',
       'go',
     ]);
   });

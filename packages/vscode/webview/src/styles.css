@@ -730,9 +730,9 @@ body {
   }
 }
 
-/* Where the end of the line stood while it was the last. */
-.task.over {
-  padding-bottom: calc(var(--row-small) + 6px);
+/* Room under the end of the line, before what comes next. */
+.task:not(.past):has(+ .task) {
+  padding-bottom: 20px;
 }
 
 /* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
@@ -765,11 +765,12 @@ body {
 }
 
 .work > .line-row:first-child > .line > span,
-.past .work > div:first-child > div:first-child > div > .line-row:first-child > .line > span {
+.past .work > div:first-child > div:first-child > div > .line-row:first-child > .line > span,
+.past .work > div:first-child > div:first-child > div > .comes-in:first-child .line > span {
   border-radius: 3px 3px 0 0;
 }
 
-.past .work > div:last-child > .line-row:last-child > .line > span,
+.past .work > div:last-child > div:last-child > div > .comes-in:last-child .line > span,
 .past .work > div:last-child > div:last-child > div > .line-row:last-child > .line > span {
   border-radius: 0 0 3px 3px;
 }
@@ -785,8 +786,12 @@ body {
   animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* What the person sent comes with the page as it glides up. */
-.rises .work > .line-row:first-child > .line-body {
+/*
+ * What the person sent comes with the page as it glides up. A question that
+ * was answered was in sight already, at this very place.
+ */
+.rises .work > .line-row:first-child > .line-body,
+.rises .line-body:has(> .question) {
   animation: none;
 }
 
@@ -848,6 +853,27 @@ body {
 
 .roll.open > div {
   overflow-clip-margin: 6px;
+}
+
+/* What comes in above words that are being read opens slowly, so that the eye can follow them. */
+.comes-in {
+  overflow: clip;
+  interpolate-size: allow-keywords;
+}
+
+.rises .comes-in {
+  animation: opens 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.rises .comes-in .line-body {
+  animation: none;
+}
+
+@keyframes opens {
+  from {
+    height: 0;
+    opacity: 0;
+  }
 }
 
 /* ----------------------------------------------------------- a folded task */
@@ -949,16 +975,14 @@ body {
   overflow-wrap: anywhere;
 }
 
-.words > * + * {
-  margin-top: 10px;
-}
-
 .kept-words > * + .notice {
   margin-top: 10px;
 }
 
-/* Its direction never reaches the box under it. */
+/* Its direction never reaches what is beside it. */
 .question {
+  min-width: 0;
+  overflow-wrap: anywhere;
   unicode-bidi: isolate;
 }
 
@@ -1109,6 +1133,12 @@ body {
   min-height: 24px;
 }
 
+/* A question stands where its row will, once it is answered. */
+.status > .question {
+  flex: 1;
+  align-self: flex-start;
+}
+
 /* At the first line of the words, where the line above it ends. */
 .dot-place {
   display: flex;
@@ -1133,6 +1163,19 @@ body {
 .dot.rests {
   color: var(--talk-ink);
   background: var(--talk-ground);
+}
+
+/* A reply that ended by itself closes the line. One that did not leaves it open. */
+.ends-well > .dot-place > .dot {
+  background: currentcolor;
+}
+
+.ends-bad > .dot-place > .dot {
+  color: var(--line-bad);
+}
+
+.ends-bad > .status-words {
+  color: var(--word-bad);
 }
 
 @keyframes beat {
@@ -1170,8 +1213,14 @@ body {
   color: var(--word-memory);
 }
 
-.clock {
+.clock,
+.took {
   font-variant-numeric: tabular-nums;
+}
+
+.took {
+  color: var(--talk-quiet);
+  font-weight: 400;
 }
 
 /* -------------------------------------------------------------- the boxes */

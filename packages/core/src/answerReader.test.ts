@@ -151,7 +151,7 @@ describe('the reading of an answer about a command', () => {
     expect(model.asked[0]?.system).toContain('asked about a change to a file');
   });
 
-  it('says that there was no question when the person saw the command alone', async () => {
+  it('says that there was no question when the model gave none', async () => {
     const model = says('yes');
     await readAnswer(model, { command: 'npm ci', background: false, said: 'ok' }, live());
     const part = model.asked[0]?.messages[0]?.parts[0];
