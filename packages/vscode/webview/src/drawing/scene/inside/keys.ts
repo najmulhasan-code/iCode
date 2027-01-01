@@ -65,8 +65,11 @@ export function listen(
       canvas.focus();
     }
   });
-  canvas.addEventListener('keydown', (event) => {
-    const act = keys[event.key];
+  // The browser can send keys here while nothing in the frame has the focus. The
+  // body then gets them. What the scene itself put on the page keeps its own keys.
+  window.addEventListener('keydown', (event) => {
+    const ours = event.target === canvas || event.target === document.body;
+    const act = ours ? keys[event.key] : undefined;
     if (act !== undefined && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       act();

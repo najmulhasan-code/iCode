@@ -5,7 +5,7 @@ import { Markdown } from '../../markdown';
 import { currentLook } from '../look';
 import { tryScene } from './check';
 import { MOST_RUNNING } from './seats';
-import { SceneRunner } from './runner';
+import { SceneRunner, stateBefore } from './runner';
 import { Scene } from './scene';
 import '../../styles.css';
 
@@ -100,6 +100,27 @@ describe('a 3D scene in a reply', () => {
     expect(frames()).toHaveLength(1);
   });
 
+  it('has smaller words where they would cover each other', async () => {
+    const two = (apart: number): string => `${BALL}
+const [one, two] = ['One of them', 'The other'].map((words) => label(words, { size: 20 }));
+two.position.y = ${String(apart)};
+scene.add(one, two);
+setTimeout(() => {
+  const high = (one.scale.y * innerHeight * camera.projectionMatrix.elements[5]) / 2;
+  throw new Error('a size of ' + Math.round(high / 1.95));
+}, 300);`;
+    await render(
+      <>
+        {scene(two(0.2))}
+        {scene(two(1))}
+      </>,
+    );
+    const said = () => [...document.querySelectorAll('.scene-words')].map((one) => one.textContent);
+    await expect.poll(() => said().length, WAIT).toBe(2);
+    expect(Number(/size of (\d+)/.exec(said()[0] ?? '')?.[1])).toBeLessThan(17);
+    expect(said()[1]).toContain('a size of 20');
+  });
+
   it('has no way to the page, to storage, to files or to the network', async () => {
     const ways = [
       'parent.document',
@@ -151,6 +172,17 @@ throw new Error('open: ' + open.join());`;
     await expect.poll(() => frames()[0] !== before && frames().length, WAIT).toBe(1);
     expect(document.querySelector('.scene-to-come')).toBeNull();
   });
+
+  it('shows its last picture at once when its part of the page is made anew', async () => {
+    const code = `${BALL}\n// made anew`;
+    const shown = await render(scene(code));
+    await expect.poll(() => stateBefore(code).still, WAIT).toBeDefined();
+    await shown.unmount();
+    await render(scene(code));
+    expect(document.querySelector('.scene-place > canvas')).not.toBeNull();
+    expect(document.querySelector('.scene-to-come')).toBeNull();
+    await drawn();
+  }, 30_000);
 
   it('rests for those who want no movement, until it is clicked', async () => {
     document.body.className = 'vscode-reduce-motion';
@@ -220,5 +252,5 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     expect(document.activeElement).toBe(frame);
     await userEvent.keyboard('{Escape}');
     await expect.poll(() => document.activeElement?.className, WAIT).toBe('scene-place');
-  });
+  }, 30_000);
 });

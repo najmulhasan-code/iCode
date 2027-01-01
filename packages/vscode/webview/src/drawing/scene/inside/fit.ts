@@ -117,12 +117,15 @@ export function contentOf(
     upTo.push((upTo.at(-1)?.clone() ?? new Box3()).union(box));
   }
   let count = parts.length;
+  // What only has words in it or on it is no floor and no sky.
+  const firstShape = parts.findIndex(({ object }) => !isLabel(object));
   while (count > 1) {
     const largest = parts[count - 1];
     const rest = upTo[count - 2];
     if (
       largest === undefined ||
       rest === undefined ||
+      firstShape >= count - 1 ||
       largest.reach < reachOf(rest) * (largest.flat ? FLOOR : SKY)
     ) {
       break;

@@ -18,6 +18,7 @@ declare module 'three' {
     crossVectors(a: Vector3, b: Vector3): this;
     normalize(): this;
     applyMatrix4(matrix: Matrix4): this;
+    project(camera: Camera): this;
     fromBufferAttribute(from: Points, at: number): this;
     dot(other: Vector3): number;
     length(): number;
@@ -89,6 +90,7 @@ declare module 'three' {
     environmentIntensity: number;
   }
   export class Camera extends Object3D {
+    updateMatrixWorld(): void;
     near: number;
     far: number;
     zoom: number;

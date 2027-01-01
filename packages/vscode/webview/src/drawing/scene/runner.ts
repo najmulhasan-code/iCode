@@ -33,6 +33,22 @@ export function nameOf(code: string): string {
   return remark === '' ? '3D scene' : `3D scene: ${remark.slice(0, 200)}`;
 }
 
+/**
+ * The last picture of each code that ran. A reply that folds away out of sight
+ * makes its parts of the page anew, and its scene goes on from there.
+ */
+const pictures = new Map<string, Still>();
+/** How many are kept. One takes about a megabyte. */
+const PICTURES = 12;
+/** When the first one is taken. Just after the start, the graphics card still has work to do. */
+const FIRST_PICTURE_MS = 3_000;
+
+/** What there is to see of a scene before it runs. */
+export function stateBefore(code: string): SceneState {
+  const still = pictures.get(code);
+  return { running: false, ...(still && { still }) };
+}
+
 /** What came of the code of each scene that ran: how it failed, or nothing when it did not. */
 const outcomes = new Map<string, Failure | undefined>();
 const REMEMBERED = 50;
@@ -65,22 +81,21 @@ export class SceneRunner {
       this.#live = undefined;
       this.#coming = undefined;
       this.#starts += 1;
-      const { still } = this.#state;
       this.#show({
-        running: false,
-        ...(still && { still }),
+        ...stateBefore(this.#code),
         ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
       });
     },
   };
   #look: Look;
-  #state: SceneState = { running: false };
+  #state: SceneState;
   #live: LiveScene | undefined;
   /** The one that takes its place once it is drawn. */
   #coming: LiveScene | undefined;
   #view: View | undefined;
   #inView = false;
   #away: ReturnType<typeof setTimeout> | undefined;
+  #first: ReturnType<typeof setTimeout> | undefined;
   #ended = false;
   #lost = false;
   #starts = 0;
@@ -90,6 +105,8 @@ export class SceneRunner {
     this.#code = code;
     this.#look = look;
     this.#tell = tell;
+    this.#state = stateBefore(code);
+    this.#view = this.#state.still?.view;
   }
 
   setInView(inView: boolean): void {
@@ -131,6 +148,23 @@ export class SceneRunner {
     }
   }
 
+  /** Keeps the picture of now, for when the scene is made anew. */
+  remember(): void {
+    void this.#picture();
+  }
+
+  async #picture(): Promise<Still | undefined> {
+    const still = await this.#live?.picture();
+    if (still !== undefined) {
+      pictures.delete(this.#code);
+      pictures.set(this.#code, still);
+      for (const old of [...pictures.keys()].slice(0, -PICTURES)) {
+        pictures.delete(old);
+      }
+    }
+    return still;
+  }
+
   /** The scene as it is shown now, as a PNG, or undefined when it does not run. */
   save(): Promise<ArrayBuffer | undefined> {
     return this.#live?.save() ?? Promise.resolve(undefined);
@@ -139,6 +173,7 @@ export class SceneRunner {
   end(): void {
     this.#ended = true;
     clearTimeout(this.#away);
+    clearTimeout(this.#first);
     this.#endFrames();
   }
 
@@ -193,6 +228,10 @@ export class SceneRunner {
         }
         coming.show(this.#inView);
         this.#show({ running: true });
+        clearTimeout(this.#first);
+        this.#first = setTimeout(() => {
+          this.remember();
+        }, FIRST_PICTURE_MS);
         if (!hasToProve()) {
           started(this.#seat);
         }
@@ -243,7 +282,7 @@ export class SceneRunner {
   }
 
   async #restart(): Promise<void> {
-    this.#view = (await this.#live?.picture())?.view ?? this.#view;
+    this.#view = (await this.#picture())?.view ?? this.#view;
     if (!this.#ended) {
       takeSeat(this.#seat);
     }
@@ -251,7 +290,7 @@ export class SceneRunner {
 
   async #stop(): Promise<void> {
     const live = this.#live;
-    const still = await live?.picture();
+    const still = await this.#picture();
     if (this.#ended || this.#live !== live) {
       return;
     }

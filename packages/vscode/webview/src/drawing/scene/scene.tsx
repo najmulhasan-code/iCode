@@ -9,7 +9,7 @@ import {
 import { currentLook, watchLook } from '../look';
 import type { Failure } from './live';
 import type { Still } from './messages';
-import { SceneRunner, type SceneState, nameOf } from './runner';
+import { SceneRunner, type SceneState, nameOf, stateBefore } from './runner';
 
 /** What went wrong, for the person who reads the chat. */
 function wordsFor(failure: Failure): string {
@@ -70,7 +70,7 @@ function OneScene({ code, whole, live, otherwise }: SceneProps): ReactNode {
   const runner = useRef<SceneRunner>(undefined);
   const look = useSyncExternalStore(watchLook, currentLook);
   const newest = useRef(look);
-  const [state, setState] = useState<SceneState>({ running: false });
+  const [state, setState] = useState<SceneState>(() => stateBefore(code));
   useEffect(() => {
     newest.current = look;
     runner.current?.setLook(look);
@@ -106,6 +106,10 @@ function OneScene({ code, whole, live, otherwise }: SceneProps): ReactNode {
           ref={place}
           tabIndex={running ? -1 : 0}
           onPointerEnter={wake}
+          // By then the person may have turned it.
+          onPointerLeave={() => {
+            runner.current?.remember();
+          }}
           onFocus={wake}
         >
           {!running && still !== undefined && <Picture still={still} name={nameOf(code)} />}

@@ -281,6 +281,7 @@ export function makeSetting(
         seen.camera.updateProjectionMatrix();
         controls.update();
       }
+      labels.apart(seen.camera, window.innerWidth, window.innerHeight);
       // What the code drew before had another view and other lights.
       drewItself = false;
       return true;
