@@ -8,3 +8,5 @@ export * from './initialize.js';
 export * from './messages.js';
 export * from './modelConfig.js';
 export * from './savedChats.js';
+// By name, so that isTurnFile and isTurnFiles stay inside the package.
+export { MAX_CHANGE_PATH, MAX_UNDONE_FILES, type TurnFile, isPathFromFolder } from './turnFiles.js';

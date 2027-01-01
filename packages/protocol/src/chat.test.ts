@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_CHANGE_CHARS,
-  MAX_CHANGE_PATH,
   MAX_LIVE_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   MAX_WRITING_TAIL_CHARS,
   MAX_RULE_FILES,
   MAX_NAMED_FILES,
-  MAX_UNDONE_FILES,
   isChatApprovalParams,
   isChatCommandApprovalParams,
   wholeCommand,
@@ -31,6 +29,7 @@ import {
   readEffort,
   readWaitedMs,
 } from './chat.js';
+import { MAX_CHANGE_PATH, MAX_UNDONE_FILES } from './turnFiles.js';
 
 describe('isChatSavedParams', () => {
   it('takes a request id and the id of a saved chat, and nothing else', () => {

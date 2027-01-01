@@ -1,5 +1,14 @@
 import type { RequestId } from './messages.js';
 import { type EffortLevel, isEffortLevel } from './modelConfig.js';
+import {
+  MAX_CHANGE_PATH,
+  MAX_UNDONE_FILES,
+  type TurnFile,
+  isPathFromFolder,
+  isTurnFile,
+  isTurnFiles,
+} from './turnFiles.js';
+import { isCount, isRecord } from './valueChecks.js';
 
 /** Request: start a new, empty conversation. The core answers with its id. */
 export const CONVERSATION_CREATE_METHOD = 'conversation/create';
@@ -720,20 +729,8 @@ export interface ChatCloseParams {
   readonly conversationId: string;
 }
 
-/** A file of the workspace, named as the engine names it. */
-export interface TurnFile {
-  /** The folder of the workspace the file is in, as the client gave it. */
-  readonly root: string;
-  /** The path of the file from that folder, with forward slashes. */
-  readonly path: string;
-}
-
 export interface CancelParams {
   readonly id: RequestId;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function isChatSendParams(value: unknown): value is ChatSendParams {
@@ -824,22 +821,6 @@ function isLines(value: unknown): value is string[] {
     }
   }
   return true;
-}
-
-/** The most characters of the folder and of the path of a change. */
-export const MAX_CHANGE_PATH = 4096;
-
-/** Whether a text is a path from a folder: forward slashes, no way up or out, no drive. */
-export function isPathFromFolder(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value !== '' &&
-    value.length <= MAX_CHANGE_PATH &&
-    !/[\r\n\0\\]/.test(value) &&
-    !value.startsWith('/') &&
-    !/^[A-Za-z]:/.test(value) &&
-    value.split('/').every((name) => name !== '' && name !== '.' && name !== '..')
-  );
 }
 
 export function isProposedChange(value: unknown): value is ProposedChange {
@@ -1037,33 +1018,6 @@ export function isChatCloseParams(value: unknown): value is ChatCloseParams {
   return isRecord(value) && typeof value.conversationId === 'string' && value.conversationId !== '';
 }
 
-/** The most files of a turn that are kept, so that they can be put back. */
-export const MAX_UNDONE_FILES = 10_000;
-
-function isTurnFile(value: unknown): value is TurnFile {
-  return (
-    isRecord(value) &&
-    typeof value.root === 'string' &&
-    value.root !== '' &&
-    value.root.length <= MAX_CHANGE_PATH &&
-    isPathFromFolder(value.path)
-  );
-}
-
-/** Whether a value is a list of files of a turn, of a length that is allowed. */
-function isTurnFiles(value: unknown): value is readonly TurnFile[] {
-  if (!Array.isArray(value) || value.length > MAX_UNDONE_FILES) {
-    return false;
-  }
-  // Walked one by one: a gap in the list is then met as what is no file.
-  for (const file of value as unknown[]) {
-    if (!isTurnFile(file)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /** The most rule files one answer names: one for each folder of the workspace. */
 export const MAX_RULE_FILES = 1000;
 
@@ -1080,10 +1034,6 @@ export function isRulesInUse(value: unknown): value is RulesInUse {
     (value.cut === undefined || value.cut === true) &&
     (value.changed === undefined || value.changed === true)
   );
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 /** The most files one answer of `chat/turnReview` names. */
