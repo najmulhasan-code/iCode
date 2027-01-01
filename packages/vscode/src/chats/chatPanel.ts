@@ -7,19 +7,7 @@ import {
   MAX_CHAT_TITLE,
   type SavedChatItem,
 } from '@icode/protocol';
-import {
-  type ChangeDecision,
-  type ChangeQuestion,
-  TurnChangeDecisions,
-} from '../approval/changeDecisions';
 import { type ChatSummary, chatListItems } from './chatList';
-import {
-  type CommandQuestion,
-  partsToAllow,
-  partWords,
-  TurnCommandDecisions,
-  type CommandDecision,
-} from '../approval/commandDecisions';
 import {
   CHANGE_MODES,
   type ChangeMode,
@@ -55,6 +43,7 @@ import {
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { rulesLine } from './rulesLine';
+import { replyQuestions } from '../approval/replyQuestions';
 import { ReplyChanges, reviewOwner } from '../changes/replyChanges';
 import { type LastSeenStore, ProviderChoice } from '../providers/providerChoice';
 import { KeyList } from '../keys/keyList';
@@ -1523,116 +1512,19 @@ export class ChatPanelController {
     const post = (message: PanelMessage): void => {
       this.#pages.postFor(record, message);
     };
-    // The changes the person is asked about now, by tool request.
-    const asked = new Map<
-      number,
-      { readonly question: ChangeQuestion; readonly give: (answer: unknown) => void }
-    >();
-    // The commands the person is asked about now, by tool request.
-    const askedCommands = new Map<
-      number,
-      { readonly question: CommandQuestion; readonly give: (answer: unknown) => void }
-    >();
-    /** Whether a change was shown as one that waits. */
-    const shown = new Set<number>();
-    let over = false;
-    /** Says that a request is about to run: the engine reads first whether the person asked for it. */
-    const noteSoon = ({ call, name }: ChangeQuestion | CommandQuestion): void => {
-      const step: ToolStep = { call, step: 'soon', name };
+    /** Notes a step of a tool request in the reply. */
+    const note = (step: ToolStep): void => {
       running.parts = withTool(running.parts, step);
       post({ type: 'tool', id, ...step });
     };
-    const noteChange = (question: ChangeQuestion, waiting: boolean, said?: string): void => {
-      const step: ToolStep = {
-        call: question.call,
-        step: 'change',
-        name: question.name,
-        change: question.change,
-        waiting,
-        ...(said === undefined ? {} : { said, reading: true }),
-      };
-      running.parts = withTool(running.parts, step);
-      post({ type: 'tool', id, ...step });
-      this.#tellActivity(record);
-    };
-    const decisions = new TurnChangeDecisions({
+    const questions = replyQuestions({
       mode: () => this.#mode,
-      unsaved: (root, path) => this.#changes?.unsaved(root, path) ?? false,
-      showPerson: (question, answer) => {
-        // One tool request makes one change, and is asked about once.
-        if (asked.has(question.call)) {
-          throw new Error('a change of this tool request waits already');
-        }
-        asked.set(question.call, { question, give: answer });
-        shown.add(question.call);
-        noteChange(question, true);
-        return () => {
-          asked.delete(question.call);
-          noteChange(question, false);
-        };
+      changes: this.#changes,
+      note,
+      asksChanged: () => {
+        this.#tellActivity(record);
       },
     });
-    const onChange = async (question: ChangeQuestion): Promise<ChangeDecision> => {
-      const decision = await decisions.decide(question);
-      if (decision === 'read') {
-        noteSoon(question);
-      }
-      // A change that was answered without the person is shown as well.
-      if (decision !== 'read' && !shown.has(question.call) && !over) {
-        noteChange(question, false);
-      }
-      return decision;
-    };
-    const noteCommand = (question: CommandQuestion, waiting: boolean, said?: string): void => {
-      const allowing = partsToAllow(question) ?? [];
-      const step: ToolStep = {
-        call: question.call,
-        step: 'command',
-        name: question.name,
-        command: question.command.command,
-        waiting,
-        always: allowing.length > 0,
-        ...(question.command.question === undefined ? {} : { question: question.command.question }),
-        // The engine has their words read before anything runs.
-        ...(said === undefined ? {} : { reading: true }),
-        ...(question.command.background === true ? { background: true } : {}),
-        ...(allowing.length === 0 ? {} : { parts: allowing.map(partWords) }),
-        ...(said === undefined ? {} : { said }),
-      };
-      running.parts = withTool(running.parts, step);
-      post({ type: 'tool', id, ...step });
-      this.#tellActivity(record);
-    };
-    const commandDecisions = new TurnCommandDecisions({
-      allowed: (root) => this.#changes?.commands?.allowed(root) ?? [],
-      allow: (root, allowed) => this.#changes?.commands?.allow(root, allowed),
-      unasked: () => this.#mode === 'auto',
-      unsaved: (root, path) => this.#changes?.unsaved(root, path) ?? false,
-      showPerson: (question, answer) => {
-        // One tool request runs one command, and is asked about once.
-        if (askedCommands.has(question.call) || asked.has(question.call)) {
-          throw new Error('this tool request waits already');
-        }
-        askedCommands.set(question.call, { question, give: answer });
-        noteCommand(question, true);
-        return () => {
-          askedCommands.delete(question.call);
-          noteCommand(question, false);
-        };
-      },
-    });
-    const onCommand = async (question: CommandQuestion): Promise<CommandDecision> => {
-      const decision = await commandDecisions.decide(question);
-      if (decision === 'read') {
-        noteSoon(question);
-      }
-      return decision;
-    };
-    const end = (): void => {
-      over = true;
-      decisions.end();
-      commandDecisions.end();
-    };
     /** What was asked of the engine about messages the person sent, and has no answer yet. */
     const open = new Set<Promise<void>>();
     /** The messages the engine took for this reply, by its numbers for them. */
@@ -1681,31 +1573,11 @@ export class ChatPanelController {
       started,
       parts: [],
       blocks: new Map(),
-      waiting: () => asked.size > 0 || askedCommands.size > 0,
-      say: (call, said) => {
-        const command = askedCommands.get(call);
-        const change = asked.get(call);
-        if (said === '') {
-          return false;
-        }
-        // Whether it is a yes is for the engine to have read. Their message
-        // is shown as theirs, with what it answered.
-        if (command !== undefined) {
-          askedCommands.delete(call);
-          command.give({ typed: said });
-          noteCommand(command.question, false, said);
-        } else if (change !== undefined) {
-          asked.delete(call);
-          change.give({ typed: said });
-          noteChange(change.question, false, said);
-        }
-        return command !== undefined || change !== undefined;
-      },
-      asking: () => [...askedCommands.keys(), ...asked.keys()][0],
-      modeChanged: () => {
-        decisions.modeChanged();
-      },
-      end,
+      waiting: questions.waiting,
+      say: questions.say,
+      asking: questions.asking,
+      modeChanged: questions.modeChanged,
+      end: questions.end,
     };
     record.running = running;
     this.#tellActivity(record);
@@ -1796,12 +1668,9 @@ export class ChatPanelController {
             post({ type: 'text', id, text: piece });
           },
           onThinking,
-          (step) => {
-            running.parts = withTool(running.parts, step);
-            post({ type: 'tool', id, ...step });
-          },
-          onChange,
-          onCommand,
+          note,
+          questions.onChange,
+          questions.onCommand,
           (chatId) => {
             // Known from the start of the turn, so the list shows the chat once.
             record.savedId = chatId;
@@ -1818,7 +1687,7 @@ export class ChatPanelController {
         );
       } finally {
         // On every way the request ends, no change waits any longer.
-        end();
+        questions.end();
         // The engine answers what it was asked about the messages sent
         // meanwhile. Only then is it known which of them it had read.
         while (open.size > 0) {
