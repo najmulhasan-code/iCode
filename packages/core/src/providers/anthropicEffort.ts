@@ -63,13 +63,12 @@ export function effortPlan(info: unknown, maxTokens: number): EffortPlan {
   return { kind: 'none' };
 }
 
-/** The levels a person can choose for a model, from what the provider says about it. */
 export function effortLevels(info: unknown, maxTokens = DEFAULT_MAX_TOKENS): readonly Effort[] {
   const plan = effortPlan(info, maxTokens);
   return plan.kind === 'levels' ? plan.levels : plan.kind === 'budget' ? ONLY_HIGH : [];
 }
 
-/** Reads one yes or no from an answer whose shape is not trusted. */
+/** Nothing when the provider does not say, or says it in an unexpected shape. */
 export function adaptiveSupport(info: unknown): boolean | undefined {
   const value = readPath(info, ['capabilities', 'thinking', 'types', 'adaptive', 'supported']);
   return typeof value === 'boolean' ? value : undefined;

@@ -49,7 +49,6 @@ const KINDS_WITH_REASON: ReadonlySet<string> = new Set([
   'not_found',
   'permission',
 ]);
-/** The most of a provider's wording that is passed on. */
 const MAX_REASON = 300;
 
 /**

@@ -15,9 +15,7 @@ export interface WrittenCall {
   readonly providerId: string;
   readonly name: string;
   rawInput: string;
-  /** Whether the model finished writing it. */
   whole: boolean;
-  /** Says when its growing input has something new to tell. */
   readonly watch: InputWatch;
 }
 

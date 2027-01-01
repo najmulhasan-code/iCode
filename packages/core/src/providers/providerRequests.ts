@@ -77,7 +77,6 @@ export function providerRequests(
     await reply(request.id, result);
   };
 
-  /** The list of models that is being asked for, when one is. */
   let listing: AbortController | undefined;
   const listModels = async (request: RequestMessage): Promise<void> => {
     if (options.listModels === undefined) {
@@ -128,7 +127,6 @@ export function providerRequests(
   };
 
   return {
-    /** The model in use, when there is one. */
     get model() {
       return model;
     },
