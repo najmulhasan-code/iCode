@@ -28,16 +28,21 @@ const PLAIN = /^[A-Za-z0-9_\-./:=@+,]$/;
 /** What a quoted stretch may hold besides: a space, and marks of plain writing. */
 const QUOTED = /^[A-Za-z0-9_\-./:=@+, #?*[\]{}()<>;|&']$/;
 
+/** The plain commands a command line is made of, in order. */
+export interface CommandLine {
+  readonly parts: readonly CommandWords[];
+  /** The places of the parts that are handed what the part before them wrote. */
+  readonly piped: ReadonlySet<number>;
+}
+
 /**
  * The plain commands a command line is made of, in order, or undefined when
  * it cannot be read with certainty. The parts are joined by `&&`, `||` and
  * `|`, by `;` in a POSIX shell or PowerShell, and by `&` in the Windows shell.
  */
-export function commandParts(
-  command: string,
-  shell: CommandShell,
-): readonly CommandWords[] | undefined {
+export function commandLine(command: string, shell: CommandShell): CommandLine | undefined {
   const parts: string[][] = [];
+  const piped = new Set<number>();
   let words: string[] = [];
   let word: string | undefined;
   const endWord = (): void => {
@@ -94,6 +99,9 @@ export function commandParts(
       if (!endPart()) {
         return undefined;
       }
+      if (char === '|') {
+        piped.add(parts.length);
+      }
     } else if (
       // In PowerShell an at sign passes on the values of a variable.
       (PLAIN.test(char) && !(shell === 'powershell' && char === '@')) ||
@@ -119,7 +127,7 @@ export function commandParts(
   if (shell === 'posix' && parts.some((part) => part.some((one) => one.startsWith('=')))) {
     return undefined;
   }
-  return parts;
+  return { parts, piped };
 }
 
 /** Whether a word ends at a place in a PowerShell command: at its end, a gap, or a joining sign. */
@@ -366,6 +374,34 @@ export function lookedAt(
   return [...paths, ...rest];
 }
 
+/** Commands of PowerShell that hand on files, which a search after them then opens. */
+const LISTING = new Set(['get-childitem', 'gci', 'ls', 'dir']);
+
+/** Commands of PowerShell that take the paths to read from what is piped to them. */
+const TAKES_PATHS = new Set([...LISTING, 'get-content', 'gc', 'cat', 'type']);
+
+/**
+ * Whether a part of a PowerShell command that names no path is handed the
+ * paths it reads by the parts before it, so that they cannot be told from
+ * how the command is written. A search takes text as well: it opens files
+ * only when a listing stands before it.
+ */
+function handedPaths({ parts, piped }: CommandLine, at: number): boolean {
+  if (!piped.has(at)) {
+    return false;
+  }
+  const name = first(parts[at] ?? []);
+  if (name !== 'select-string' && name !== 'sls') {
+    return TAKES_PATHS.has(name);
+  }
+  for (let before = at; piped.has(before); before -= 1) {
+    if (LISTING.has(first(parts[before - 1] ?? []))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The most folders a path of one command is judged from. */
 const MOST_FOLDERS = 16;
 
@@ -376,13 +412,16 @@ const MOST_FOLDERS = 16;
  * parts after it run all the same when they are joined by `;` or `||`.
  */
 export function pathsLookedAt(
-  parts: readonly CommandWords[],
+  line: CommandLine,
   shell: CommandShell,
   programs: ProgramTrust = () => true,
 ): readonly (readonly string[] | undefined)[] {
   let folders: readonly string[] = [''];
-  return parts.map((part) => {
+  return line.parts.map((part, at) => {
     const paths = lookedAt(part, shell, programs);
+    if (shell === 'powershell' && paths?.length === 0 && handedPaths(line, at)) {
+      return undefined;
+    }
     // Past a few moves the folders to judge from grow too many: the parts after them are asked about.
     if (paths === undefined || folders.length > MOST_FOLDERS) {
       return undefined;
@@ -991,11 +1030,12 @@ export function decideCommand(
   allowed: readonly CommandWords[],
   limits: LookingLimits = { readable: () => true, programs: () => true },
 ): CommandDecision {
-  const parts = commandParts(command, shell);
-  if (parts === undefined) {
+  const line = commandLine(command, shell);
+  if (line === undefined) {
     return { decision: 'ask', ordinary: false };
   }
-  const read = pathsLookedAt(parts, shell, limits.programs);
+  const { parts } = line;
+  const read = pathsLookedAt(line, shell, limits.programs);
   const toAllow: CommandWords[] = [];
   let looking = true;
   let ordinary = true;

@@ -12,7 +12,7 @@ import type { Proposal, Tool, ToolOutcome } from './agentLoop.js';
 import {
   type CommandShell,
   type LookingLimits,
-  commandParts,
+  commandLine,
   decideCommand,
   pathsLookedAt,
   programOf,
@@ -192,11 +192,11 @@ async function lookingLimits(
   workspace: LookingPlace,
   env: NodeJS.ProcessEnv,
 ): Promise<LookingLimits> {
-  const parts = commandParts(command, shell) ?? [];
+  const line = commandLine(command, shell) ?? { parts: [], piped: new Set<number>() };
   const search = Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1] ?? '';
   const roots = (workspace.folders ?? [{ root: workspace.root }]).map(({ root }) => root);
   const trusted = new Set<string>();
-  for (const name of new Set(parts.map((part) => programOf(part, shell)))) {
+  for (const name of new Set(line.parts.map((part) => programOf(part, shell)))) {
     const found = name === undefined ? undefined : await foundAt(name, search);
     if (
       name !== undefined &&
@@ -210,7 +210,7 @@ async function lookingLimits(
     }
   }
   const programs = (name: string): boolean => trusted.has(name);
-  const paths = [...new Set(pathsLookedAt(parts, shell, programs).flatMap((one) => one ?? []))];
+  const paths = [...new Set(pathsLookedAt(line, shell, programs).flatMap((one) => one ?? []))];
   const locate = workspace.locate?.bind(workspace);
   if (locate === undefined || paths.length > MOST_PATHS) {
     return { readable: () => false, programs };
