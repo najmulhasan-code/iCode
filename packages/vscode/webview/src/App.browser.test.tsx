@@ -1183,7 +1183,7 @@ describe('a picture that comes into a reply', () => {
     id = await ask('second');
     let grew = false;
     const watcher = new MutationObserver(() => {
-      grew ||= (pictures()[1]?.parentElement?.getAnimations().length ?? 0) > 0;
+      grew ||= (pictures()[1]?.closest('.picture')?.getAnimations().length ?? 0) > 0;
     });
     watcher.observe(log, { childList: true, subtree: true });
     store.receive({ type: 'text', id, text: `${drawing(6)}\n\nThe end.` });
