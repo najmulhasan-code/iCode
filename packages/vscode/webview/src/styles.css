@@ -339,7 +339,11 @@ body {
   white-space: pre;
 }
 
-/* The frame that draws. It has to be laid out to measure text, but is never seen nor painted. */
+/*
+ * The frame that draws. It has to be laid out to measure text, but is never
+ * seen. It is clear and not hidden: a hidden frame that runs apart from the
+ * page is not told when its width changes.
+ */
 .workroom {
   position: fixed;
   top: 0;
@@ -348,7 +352,8 @@ body {
   height: 600px;
   max-width: none;
   border: 0;
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------ controls */
