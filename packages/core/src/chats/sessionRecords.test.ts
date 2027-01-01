@@ -14,17 +14,15 @@ import {
   sourceOf,
   textMessage,
 } from '../providers/model.js';
+import { type SessionReading, messagesForRequest, readSession } from './rebuiltChat.js';
 import {
   INTERNAL_FAILURE,
   type Redrawn,
   type RequestDescription,
   type Step,
   SessionRecordError,
-  type SessionReading,
   type TurnEnd,
   type TurnStart,
-  messagesForRequest,
-  readSession,
   readStep,
   readTurnEnd,
   readTurnStart,

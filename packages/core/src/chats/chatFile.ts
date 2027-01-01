@@ -13,7 +13,7 @@ import {
   encodeLine,
   jsonSnapshot,
 } from './journal.js';
-import { type SessionReading, readSession } from './sessionRecords.js';
+import { type SessionReading, readSession } from './rebuiltChat.js';
 import { StorageRefused, checkedRoot, inside, itself } from '../storage.js';
 
 // One saved chat is one file of lines, and the file is all there is of it.

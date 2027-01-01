@@ -141,8 +141,8 @@ import {
   type Redrawn,
   type RequestDescription,
   type ToolFact,
-  messagesForRequest,
 } from './chats/sessionRecords.js';
+import { messagesForRequest } from './chats/rebuiltChat.js';
 import { ModelListError } from './providers/modelList.js';
 import { shownReason } from './providers/modelErrors.js';
 import type { FileName, KeptReply, TurnChanges } from './changes/turnChanges.js';

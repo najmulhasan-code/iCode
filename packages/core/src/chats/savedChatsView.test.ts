@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatFile } from './chatFile.js';
+import type { DisplayEntry, SessionReading } from './rebuiltChat.js';
 import { pastEntries } from './savedChatsView.js';
-import { type DisplayEntry, type SessionReading, type TurnStart } from './sessionRecords.js';
+import type { TurnStart } from './sessionRecords.js';
 
 /** A chat that shows these entries, and ends in the way that is given. */
 const chat = (
