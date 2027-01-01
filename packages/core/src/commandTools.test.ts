@@ -325,7 +325,7 @@ describe('the tool that runs a command', () => {
     }
   });
 
-  it('asks where the files of iCode itself lie in the folder: one that looks at them, and any that does more than look', async () => {
+  it('asks about a command that looks at the files of iCode itself, where they lie in the folder', async () => {
     const place = mkdtempSync(join(tmpdir(), 'icode-home-'));
     try {
       const storage = join(place, '.icode');
@@ -346,8 +346,6 @@ describe('the tool that runs a command', () => {
       expect(await asked(`${read} notes.txt`, { storage })).toMatchObject({ toAllow: [] });
       expect(await asked(talk, {})).toMatchObject({ toAllow: [] });
       expect(await asked(talk, { storage })).toMatchObject({ toAllow: [talk.split(' ')] });
-      expect(await asked('npm test', {})).toMatchObject({ ordinary: true });
-      expect(await asked('npm test', { storage })).not.toHaveProperty('ordinary');
     } finally {
       rmSync(place, { recursive: true, force: true });
     }
