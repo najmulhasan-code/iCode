@@ -208,17 +208,81 @@ body {
   outline-offset: 1px;
 }
 
-/* The word that copies a code block sits over its corner, and shows on hover. */
+/* The icon that copies a code block sits over its corner, and shows on hover. */
 .icode-code {
   position: relative;
 }
 
 .icode-code > .copy-button {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  border-radius: 4px;
+  top: 6px;
+  right: 6px;
   background: var(--talk-code);
+}
+
+/* ------------------------------------------- icons that do something */
+
+.act-icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--talk-ink-2);
+}
+
+.act-icon:hover {
+  color: var(--talk-ink);
+}
+
+.act-icon.failed {
+  color: var(--line-bad);
+}
+
+.line-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* What an icon does, or what came of it. It takes no pointer: what lies under it can still be reached. */
+.act-icon::after {
+  content: attr(data-words);
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 5;
+  visibility: hidden;
+  width: max-content;
+  max-width: 240px;
+  padding: 3px 8px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--talk-rule));
+  border-radius: 4px;
+  color: var(--vscode-editorHoverWidget-foreground, var(--talk-ink));
+  background: var(--vscode-editorHoverWidget-background, var(--talk-ground));
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.act-icon:is(:hover, :focus-visible)::after {
+  visibility: visible;
+  transition: visibility 0s 0.4s;
+}
+
+.act-icon.said:is(:hover, :focus-visible)::after,
+.act-icon.failed::after {
+  visibility: visible;
+  transition: none;
 }
 
 /* ------------------------------------------------------------ pictures */
@@ -236,6 +300,114 @@ body {
 .picture-view:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
+}
+
+.picture-view.opens {
+  cursor: zoom-in;
+}
+
+.picture-tools-around {
+  position: relative;
+}
+
+/* On a ground of its own, so that the icons are clear on every picture. */
+.picture-tools {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  padding: 1px;
+  border: 1px solid var(--talk-rule);
+  border-radius: 6px;
+  background: var(--talk-ground);
+  opacity: 0;
+}
+
+.picture-tools-around:is(:hover, :focus-within) > .picture-tools,
+.picture-tools:has(.said),
+.vscode-context-menu-visible .picture-tools-around:hover > .picture-tools {
+  opacity: 1;
+}
+
+/* A reason is long: it starts at the edge of all the icons, so that a narrow chat does not cut it. */
+.picture-tools .act-icon.failed {
+  position: static;
+}
+
+.picture-tools .act-icon:hover {
+  background: var(--talk-code);
+}
+
+/* Without a pointer that can rest on a picture, the icons are always there. */
+@media (hover: none) {
+  .picture-tools {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------- a picture in a tab of its own */
+
+#root:has(> .picture-tools-around > .large-stage) {
+  height: 100vh;
+}
+
+#root > .picture-tools-around:has(> .large-stage) {
+  height: 100%;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+/* Nothing is read under them here, so the icons stay. */
+.large-stage + .picture-tools {
+  top: 12px;
+  right: 12px;
+  opacity: 1;
+}
+
+.large-stage {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.large-stage.moving {
+  cursor: grabbing;
+}
+
+.large-stage:focus-visible {
+  outline: none;
+}
+
+/* Over the picture, which would cover an outline. */
+.large-stage:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--vscode-focusBorder);
+  pointer-events: none;
+}
+
+.large-picture {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.large-picture > iframe {
+  display: block;
+  max-width: none;
+  border: 0;
+  pointer-events: none;
+}
+
+.large-words {
+  padding: 24px;
+  font-size: 13px;
 }
 
 /* Nothing in a picture can be pressed, so the wheel and the pointer belong to the chat. */
@@ -693,6 +865,7 @@ body {
   :is(
     .box:not(.quiet),
     .bubble,
+    .picture-tools,
     .icode-markdown [data-streamdown='code-block'],
     .icode-markdown [data-streamdown='table-wrapper']
   ) {
@@ -726,8 +899,8 @@ body {
   outline-offset: 1px;
 }
 
-/* A word that shows more, opens a file or copies. It looks like the text around it. */
-.conversation :is(.more, .file-link, .copy-button) {
+/* A word that shows more or opens a file. It looks like the text around it. */
+.conversation :is(.more, .file-link) {
   font: inherit;
   color: inherit;
   text-align: left;
@@ -1003,28 +1176,22 @@ body {
 .copy-reply {
   position: absolute;
   right: 0;
-  bottom: 0;
-  height: 18px;
-  line-height: 18px;
+  bottom: -3px;
+  height: 24px;
 }
 
 .kept > .copy-reply {
-  bottom: -20px;
+  bottom: -23px;
 }
 
-.copy-button::after {
-  content: attr(data-word);
+/* A reply ends where the box for the next message begins, so its words stand above it. */
+.copy-reply > .copy-button::after {
+  top: auto;
+  bottom: calc(100% + 3px);
 }
 
 .conversation .copy-button {
-  padding: 0 4px;
-  color: var(--talk-ink-3);
-  font-size: 12px;
   opacity: 0;
-}
-
-.conversation .copy-button:hover {
-  color: var(--talk-ink);
 }
 
 :is(.reply-rows, .kept, .icode-code):is(:hover, :focus-within) > .copy-button,

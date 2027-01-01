@@ -1274,19 +1274,37 @@ describe('the cursor when a reply ends', () => {
     await expect.element(copy.first()).toHaveFocus();
   });
 
-  it('finds the word that copies a reply, which shows only on hover and on focus', async () => {
-    const { exchange, posted } = await open();
+  it('finds the icon that copies a reply, which shows only on hover and on focus', async () => {
+    const { exchange, posted, store } = await open();
     await exchange('first');
     const copy = page.getByRole('button', { name: 'Copy reply' });
     const seen = (): string => getComputedStyle(copy.element()).opacity;
     expect(seen()).toBe('0');
-    expect(getComputedStyle(copy.element(), '::after').content).toBe('"Copy"');
+    // Its words are drawn beside it, and are no part of the text of the reply.
+    expect(getComputedStyle(copy.element(), '::after').content).toBe('"Copy reply"');
+    expect(copy.element().textContent).toBe('');
     await focus(copy);
     await expect.poll(seen).toBe('1');
     await userEvent.keyboard('{Enter}');
     expect(posted).toContainEqual(
       expect.objectContaining({ type: 'copy', text: 'Reply to first.' }) as unknown,
     );
+
+    const { id } = posted.findLast(({ type }) => type === 'copy') as unknown as { id: number };
+    store.receive({ type: 'copied', id, ok: true });
+    await expect.element(page.getByRole('button', { name: 'Copied' })).toHaveFocus();
+  });
+
+  it('is told when a reply could not be copied', async () => {
+    const { exchange, posted, store } = await open();
+    await exchange('first');
+    await focus(page.getByRole('button', { name: 'Copy reply' }));
+    await userEvent.keyboard('{Enter}');
+    const { id } = posted.findLast(({ type }) => type === 'copy') as unknown as { id: number };
+    store.receive({ type: 'copied', id, ok: false });
+    const failed = page.getByRole('button', { name: 'Could not copy' });
+    await expect.element(failed).toBeVisible();
+    expect(getComputedStyle(failed.element(), '::after').visibility).toBe('visible');
   });
 
   it('comes back to the text box when nothing else holds it', async () => {
