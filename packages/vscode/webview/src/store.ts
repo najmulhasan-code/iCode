@@ -1,9 +1,13 @@
 import {
+  type ChangedLines,
+  type ChangesNote,
+  isChangedLines,
+  isChangesNote,
+} from '../../src/changes/shownChanges';
+import {
   CHAT_ACTIVITIES,
   CHANGE_MODES,
   type ChangeMode,
-  type ChangedLines,
-  type ChangesNote,
   type ChatEntry,
   type ChatListItem,
   type ContextState,
@@ -14,8 +18,6 @@ import {
   OWN_NUMBERS,
   type PickedModel,
   type OldKeyPlace,
-  isChangedLines,
-  isChangesNote,
   isKeysNote,
   isLevel,
   isLevels,

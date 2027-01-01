@@ -1,10 +1,10 @@
 import { type ReactNode, useId, useState, useSyncExternalStore } from 'react';
-import type { ChangedFile, ChangedLines, ChangesNote } from '../../../src/panelProtocol';
 import type { BoxActions } from './boxes';
 import { Pieces } from './boxes';
 import { linePieces } from './diffLines';
 import { type ChatStore, linesKey } from '../store';
 import { fileName } from './toolWords';
+import type { ChangedFile, ChangedLines, ChangesNote } from '../../../src/changes/shownChanges';
 
 /** The most changed lines that open in the chat. A longer change opens in the editor. */
 const LINES_IN_PLACE = 20;

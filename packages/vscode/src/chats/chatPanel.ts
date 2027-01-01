@@ -8,10 +8,10 @@ import {
   type SavedChatItem,
 } from '@icode/protocol';
 import { type ChatSummary, chatListItems } from './chatList';
+import type { ChangesNote } from '../changes/shownChanges';
 import {
   CHANGE_MODES,
   type ChangeMode,
-  type ChangesNote,
   type KeysNote,
   type ModelAccess,
   type ModelsNote,

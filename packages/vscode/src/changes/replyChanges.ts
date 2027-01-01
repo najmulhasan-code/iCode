@@ -2,9 +2,9 @@ import type { ChangedByTurn, ChatTurnReviewResult } from '@icode/protocol';
 import type { ChatRecord } from '../chats/chatRecord';
 import { ChatError, type TurnRef } from '../chats/chatSession';
 import type { ChangeSettings, ChatBackend, PanelActions } from '../chats/panelInterfaces';
-import type { ChangedLines, ChangesNote } from '../panelProtocol';
 import type { OpenPages, PageState } from '../views/openPages';
 import { folderNames, planReview } from './reviewPlan';
+import type { ChangedLines, ChangesNote } from './shownChanges';
 
 /** The name the earlier files of one reply are known by, which no other reply's have. */
 export function reviewOwner(turn: TurnRef): string {
