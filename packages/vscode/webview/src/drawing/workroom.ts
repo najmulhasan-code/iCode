@@ -37,7 +37,6 @@ export const DRAW_MS = 8_000;
 const FILE_MS = 20_000;
 /** How long a frame without orders stays. */
 const IDLE_MS = 60_000;
-/** How many pictures are remembered. */
 const REMEMBERED = 200;
 
 /** Runs the text it is sent, once, and hands it the port that came with it. */

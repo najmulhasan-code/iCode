@@ -43,7 +43,6 @@ export interface Setting {
   /** Called once the code has run: whether it listens for clicks. */
   readonly hearsClicks: () => boolean;
   readonly controls: () => OrbitControls;
-  /** The words of all labels. */
   readonly words: () => readonly string[];
   readonly turn: (seconds: number, resting: boolean) => boolean;
   /** Draws, unless the code has just done so itself. */

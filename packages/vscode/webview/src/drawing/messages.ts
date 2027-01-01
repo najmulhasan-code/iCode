@@ -32,7 +32,6 @@ export interface Look {
 /** The drawings that become a still picture. A scene runs in a frame of its own. */
 export type PictureKind = Exclude<DrawingKind, 'scene'>;
 
-/** One picture to draw. */
 export interface Order {
   readonly id: number;
   readonly kind: PictureKind;
@@ -76,10 +75,8 @@ export interface NotDrawn {
   readonly textIsFine?: true;
 }
 
-/** What comes of an order. */
 export type Result = { readonly drawn: Drawn } | { readonly notDrawn: NotDrawn };
 
-/** The answer to an order. */
 export interface Answer {
   readonly id: number;
   readonly result: Result;
@@ -177,7 +174,6 @@ export function isPng(bytes: Uint8Array): boolean {
   return PNG_START.every((byte, at) => bytes[at] === byte);
 }
 
-/** What comes of an order for a file. */
 export type MadeFile = { readonly file: ArrayBuffer | string } | { readonly notMade: string };
 
 /** Reads the answer to an order for a file, or gives undefined when it is not one. */

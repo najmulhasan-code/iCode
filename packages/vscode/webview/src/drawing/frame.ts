@@ -37,7 +37,6 @@ export const COPIED_INTO_FORM = 'data-in-form';
 export const FORMS = 'mask,pattern,clipPath,marker,filter';
 export const NO_NESTING = `@layer{:is(${FORMS}) *,[${COPIED_INTO_FORM}],[${COPIED_INTO_FORM}] *{mask:none!important;filter:none!important;clip-path:none!important;marker:none!important}}`;
 
-/** The document of a frame. */
 export function framePage(parts: {
   readonly css: string;
   readonly markup?: string;
