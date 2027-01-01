@@ -1732,6 +1732,48 @@ describe('the chat list in the panel', () => {
     expect(await controller.open(oldest?.key ?? -1)).toBe('opened');
   });
 
+  it('keeps its order and times when chats are only looked at, and moves one that is written in', async () => {
+    const context = await setup();
+    const { controller, port, clock, saved, sends } = context;
+    const at = clock.now;
+    saved.list = savedAs('a', 'b', 'c').map((chat, place) => ({
+      ...chat,
+      lastAt: at - (place + 1) * 1000,
+    }));
+    await controller.refreshSaved();
+    const keyOf = (text: string) =>
+      controller.chats().find((chat) => chat.text === text)?.key ?? -1;
+    const order = () => controller.chats().map((chat) => [chat.text, chat.lastUsed]);
+    const before = order();
+    for (const { chatId, title } of saved.list) {
+      saved.entries.set(chatId, [{ kind: 'user', text: title }]);
+    }
+
+    clock.now += 60_000;
+    for (const text of ['c', 'b', 'a', 'b', 'c']) {
+      expect(await controller.open(keyOf(text))).toBe('opened');
+    }
+    expect(order()).toEqual(before);
+
+    port.send(1, 'and now?');
+    sends.at(-1)?.end('end');
+    await settle();
+    expect(order()).toEqual([['c', clock.now], ...before.slice(0, 2)]);
+  });
+
+  it('takes what another window wrote in a chat since for its time', async () => {
+    const { controller, clock, saved } = await setup();
+    saved.list = savedAs('a');
+    saved.entries.set(saved.list[0]?.chatId ?? '', [
+      { kind: 'user', text: 'a', at: 900 },
+      { kind: 'user', text: 'from there', at: clock.now - 5 },
+    ]);
+    await controller.refreshSaved();
+
+    await controller.open(controller.chats()[0]?.key ?? -1);
+    expect(controller.chats()[0]?.lastUsed).toBe(clock.now - 5);
+  });
+
   it('has a chat of this window among the saved ones of its time', async () => {
     const context = await setup();
     const { controller, port, clock, saved } = context;

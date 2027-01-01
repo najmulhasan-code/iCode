@@ -852,7 +852,6 @@ export class ChatPanelController {
       this.#actions?.reveal?.(other.page?.port);
       return 'elsewhere';
     }
-    target.lastUsed = this.#now();
     place.current = target;
     if (page !== undefined && place.page === page) {
       await this.#show(page, target, false);
@@ -888,6 +887,7 @@ export class ChatPanelController {
     }
     const { conversation, opened } = found;
     const before = this.#records.get(key);
+    const lastSent = opened.entries.findLast((entry) => entry.kind === 'user');
     const record: ChatRecord = {
       key,
       entries: chatEntriesOf(opened.entries),
@@ -898,7 +898,8 @@ export class ChatPanelController {
       sent: [],
       lastSent: 0,
       done: Promise.resolve(),
-      lastUsed: this.#now(),
+      // Opening a chat does not count. What another window wrote in it since does.
+      lastUsed: Math.max(this.#saved.get(key)?.lastAt ?? before?.lastUsed ?? 0, lastSent?.at ?? 0),
       lost: false,
       context: opened.context === undefined ? undefined : { kind: 'known', ...opened.context },
       changed: new Map(),
