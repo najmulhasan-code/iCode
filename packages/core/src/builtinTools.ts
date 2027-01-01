@@ -175,7 +175,7 @@ export async function openBuiltinTools(
   offer: ToolOffer = { changes: false },
   platform: string = process.platform,
 ): Promise<ToolSet> {
-  const workspace = await Workspace.open(config.folders);
+  const workspace = await Workspace.open(config.folders, undefined, offer.storage);
   const snapshots =
     offer.changes && offer.snapshots !== undefined
       ? await openSnapshots(workspace, offer.snapshots, log)

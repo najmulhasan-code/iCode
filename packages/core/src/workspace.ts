@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
+import { basename, dirname, join, posix, win32 } from 'node:path';
 
 // Where a built-in tool may reach. Every path a model gives goes through
 // here before a tool touches the disk, and what this refuses no tool does.
@@ -17,6 +17,11 @@ import { posix, win32 } from 'node:path';
 // not read through a link with a harmless name. Where the folders of a
 // workspace lie inside one another, a path is judged from each of them, and
 // what one of them refuses is refused.
+//
+// The folder where iCode keeps its own files, the saved chats among them, is
+// kept from tools by its place, whatever it is called. It lies in the
+// workspace when a person opens their home folder, and a tool that reached it
+// could read the chats of every project, or change what a chat says.
 //
 // This protects files that can be recognised by name. It does not find a
 // secret written inside an ordinary source file. And it is about the
@@ -245,9 +250,43 @@ function keptFrom(names: readonly string[], access: Access): string | undefined 
   return undefined;
 }
 
+/** Whether a path is a folder or in it. */
+function isWithin(folder: string, way: string, path: typeof posix): boolean {
+  const relative = path.relative(folder, way);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+/** The same, whatever the case of the letters, which some disks do not tell apart. */
+const liesIn = (folder: string, way: string, path: typeof posix): boolean =>
+  isWithin(folder.toLowerCase(), way.toLowerCase(), path);
+
+/** Why a path in the folder of iCode's own files is not used. */
+const OF_ICODE = { refused: 'the path is in the folder where iCode keeps its own files' };
+
 function codeOf(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : undefined;
+}
+
+/**
+ * A path as the disk resolves it. Of one that is not there yet, the part that
+ * is there is resolved, and the rest is added to that. Nothing when no part
+ * of it is there.
+ */
+export async function asOnDisk(path: string): Promise<string | undefined> {
+  const rest: string[] = [];
+  for (let there = path; ;) {
+    try {
+      return join(await realpath(there), ...rest);
+    } catch {
+      const up = dirname(there);
+      if (up === there) {
+        return undefined;
+      }
+      rest.unshift(basename(there));
+      there = up;
+    }
+  }
 }
 
 export class Workspace {
@@ -255,6 +294,8 @@ export class Workspace {
   readonly #roots: readonly string[];
   /** The same folders as they were given, which can be links to those above. */
   readonly #given: readonly string[];
+  /** The folder of iCode's own files, as it was given and as the disk resolves it. */
+  readonly #storage: readonly string[];
   readonly #path: typeof posix;
 
   /** The first folder of the workspace, as the disk resolves it: where a relative path starts. */
@@ -267,9 +308,15 @@ export class Workspace {
     return this.#roots.map((root, at) => ({ root, folder: this.#given[at] ?? root }));
   }
 
-  private constructor(roots: readonly string[], given: readonly string[], path: typeof posix) {
+  private constructor(
+    roots: readonly string[],
+    given: readonly string[],
+    storage: readonly string[],
+    path: typeof posix,
+  ) {
     this.#roots = roots;
     this.#given = given;
+    this.#storage = storage;
     this.#path = path;
   }
 
@@ -281,12 +328,21 @@ export class Workspace {
    * or `.git`, is no workspace: opened as one, what is in it would lose
    * the name it is kept by.
    *
+   * @param storage The folder where iCode keeps its own files, as a whole path. It need not be there yet.
    * @throws Error when no folder is given, one is not a folder, or one is kept from tools. The message names no path.
    */
-  static async open(folders: readonly string[], platform = process.platform): Promise<Workspace> {
+  static async open(
+    folders: readonly string[],
+    platform = process.platform,
+    storage?: string,
+  ): Promise<Workspace> {
     const path = platform === 'win32' ? win32 : posix;
     if (folders.length === 0) {
       throw new Error('a workspace needs a folder');
+    }
+    const own: string[] = [];
+    if (storage !== undefined && path.isAbsolute(storage)) {
+      own.push(path.resolve(storage), (await asOnDisk(storage)) ?? path.resolve(storage));
     }
     const roots: string[] = [];
     const given: string[] = [];
@@ -305,9 +361,13 @@ export class Workspace {
       }
       const written = path.resolve(folder);
       for (const way of [real, written]) {
-        const kept = way
-          .split(/[\\/]/)
-          .some((name) => name.toLowerCase() === '.git' || SECRET_FOLDERS.has(name.toLowerCase()));
+        const kept =
+          own.some((folder) => liesIn(folder, way, path)) ||
+          way
+            .split(/[\\/]/)
+            .some(
+              (name) => name.toLowerCase() === '.git' || SECRET_FOLDERS.has(name.toLowerCase()),
+            );
         if (kept) {
           throw new Error('a folder of the workspace is one that is kept from tools');
         }
@@ -315,20 +375,39 @@ export class Workspace {
       roots.push(real);
       given.push(written);
     }
-    return new Workspace(roots, given, path);
+    return new Workspace(roots, given, own, path);
+  }
+
+  /** Whether a path is in the folder of iCode's own files. */
+  #ofICode(way: string): boolean {
+    return this.#storage.some((folder) => liesIn(folder, way, this.#path));
+  }
+
+  /**
+   * Where in a folder the files of iCode's own are: the path from there, with
+   * forward slashes, or nothing when they are somewhere else. For what walks
+   * through a folder without asking about each path, and must leave them out.
+   *
+   * @param root A folder of the workspace, as the disk resolves it.
+   */
+  storageIn(root: string): string | undefined {
+    const path = this.#path;
+    const real = this.#storage.at(-1);
+    if (real === undefined || !liesIn(root, real, path)) {
+      return undefined;
+    }
+    const way = isWithin(root, real, path)
+      ? path.relative(root, real)
+      : path.relative(root.toLowerCase(), real.toLowerCase());
+    return way.split(path.sep).join('/');
   }
 
   /** Every one of some folders that a path is in, with the path from it, in the order of the folders. */
   #within(folders: readonly string[], way: string): { root: string; relative: string }[] {
     const found: { root: string; relative: string }[] = [];
     for (const root of folders) {
-      const relative = this.#path.relative(root, way);
-      if (
-        relative !== '..' &&
-        !relative.startsWith(`..${this.#path.sep}`) &&
-        !this.#path.isAbsolute(relative)
-      ) {
-        found.push({ root, relative });
+      if (isWithin(root, way, this.#path)) {
+        found.push({ root, relative: this.#path.relative(root, way) });
       }
     }
     return found;
@@ -367,6 +446,10 @@ export class Workspace {
     if (path === win32 && /^[\\/]{2}/.test(given)) {
       return { refused: 'the path has a form that is not used' };
     }
+    // Before the disk is looked at, so that the answer does not tell what is there.
+    if (!outsideAsWritten && this.#ofICode(written)) {
+      return OF_ICODE;
+    }
     // As the disk resolves it. For something that is not there yet, the
     // folder it would be in is resolved, and the name is added to that.
     let real: string;
@@ -402,6 +485,9 @@ export class Workspace {
       return outsideAsWritten
         ? OUTSIDE
         : { refused: 'the path leads outside the workspace through a link' };
+    }
+    if (this.#ofICode(real)) {
+      return OF_ICODE;
     }
     const split = (relative: string): string[] =>
       relative.split(path.sep).filter((name) => name !== '');

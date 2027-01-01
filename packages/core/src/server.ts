@@ -206,6 +206,11 @@ export interface ToolOffer {
    * path, when the client gave a storage that can be used.
    */
   readonly snapshots?: string;
+  /**
+   * The folder where iCode keeps its own files, as the client gave it: no
+   * tool reaches it. Also when the saved chats in it could not be opened.
+   */
+  readonly storage?: string;
 }
 
 /** The tools of one conversation, and what they keep of its turns. */
@@ -611,6 +616,9 @@ export async function serve(options: ServerOptions): Promise<void> {
           {
             changes: request.params.approvals === true,
             commands: request.params.approvals === true && request.params.commands === true,
+            ...(typeof request.params.storage?.root === 'string'
+              ? { storage: request.params.storage.root }
+              : {}),
             // Beside the saved chats, and only where those could be opened:
             // the storage is then one that was checked.
             ...(savedChats.state === 'on' && request.params.storage !== undefined

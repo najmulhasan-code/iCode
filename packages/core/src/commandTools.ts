@@ -154,7 +154,8 @@ export function commandEnv(
 const MOST_PATHS = 32;
 
 /** What the limits of the commands that only look need of a workspace. */
-type LookingPlace = Pick<Workspace, 'root'> & Partial<Pick<Workspace, 'locate' | 'folders'>>;
+type LookingPlace = Pick<Workspace, 'root'> &
+  Partial<Pick<Workspace, 'locate' | 'folders' | 'storageIn'>>;
 
 /**
  * Where the search path finds a program first, as the disk resolves it, or
@@ -553,7 +554,11 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           ? {}
           : { toAllow: toAllow.map((part) => [...part]) }),
         // Ordinary work: a client whose person lets work go on unasked runs it without a question.
-        ...(decided.decision === 'ask' && decided.ordinary && input.ask_first !== true
+        // Not where the files of iCode's own lie below: a copy of the folder would hold every chat.
+        ...(decided.decision === 'ask' &&
+        decided.ordinary &&
+        input.ask_first !== true &&
+        workspace.storageIn?.(workspace.root) === undefined
           ? { ordinary: true }
           : {}),
         ...question,

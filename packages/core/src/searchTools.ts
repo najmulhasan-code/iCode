@@ -85,6 +85,16 @@ const LEFT_OUT = ['!**/.git', '!**/.git/**', ...SECRET_GLOBS.map((glob) => `!${g
 );
 
 /**
+ * The same for the files of iCode's own, when they lie in the folder the
+ * program is run in. They are named by their place. A character that means
+ * something in a pattern becomes one that fits any single character.
+ */
+function storageOut(workspace: Workspace, root: string): string[] {
+  const place = workspace.storageIn(root)?.replace(/[\\*?[\]{}]/g, '?');
+  return place === undefined ? [] : ['--glob', `!/${place}`, '--glob', `!/${place}/**`];
+}
+
+/**
  * The ignore files of a folder count also where it is no repository, and
  * the patterns above match whatever the case of a name, as the names of
  * files do on some systems.
@@ -390,6 +400,7 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
         '--max-columns-preview',
         ...(typeof input.glob === 'string' ? ['--glob', input.glob] : []),
         ...LEFT_OUT,
+        ...storageOut(workspace, start.root),
         ...(input.literal === true ? ['--fixed-strings'] : []),
         ...(input.ignore_case === true ? ['--ignore-case'] : []),
         ...(context > 0 ? [`--context=${String(context)}`] : []),
@@ -485,6 +496,7 @@ export function listFilesTool(workspace: Workspace, program: string): Tool {
         '--sortr=modified',
         ...(typeof input.pattern === 'string' ? ['--glob', input.pattern] : []),
         ...LEFT_OUT,
+        ...storageOut(workspace, start.root),
         '--',
         start.at,
       ];

@@ -72,7 +72,7 @@ export type ChatFileRefusal =
   | 'missing'
   /** The file has no readable first line, so it is no chat. */
   | 'empty'
-  /** A newer iCode made it. */
+  /** A newer iCode made it, or added to it. */
   | 'newer'
   /** A line or the chat would be, or is, larger than is allowed. */
   | 'too-large'
@@ -393,6 +393,9 @@ function findLines(
       line.length < MAX_LINE_BYTES
         ? decodeLine(line, state.sum)
         : 'a line is longer than a line may be';
+    if (typeof read !== 'string' && read.record === undefined) {
+      return found(undefined, true);
+    }
     const after = typeof read === 'string' ? read : advance(state, read.record);
     if (typeof read !== 'string' && typeof after !== 'string') {
       if (state.next === 0 && Number(read.record.body.format) > JOURNAL_FORMAT) {
@@ -724,7 +727,12 @@ export class ChatFile {
     let begun = false;
     try {
       const before = await this.#since(handle);
-      if (before === undefined || before.sums.length > 0 || before.damage !== undefined) {
+      if (
+        before === undefined ||
+        before.sums.length > 0 ||
+        before.newer ||
+        before.damage !== undefined
+      ) {
         return this.#end('conflict');
       }
       // Several lines always begin with a line feed. Should the beginning of
@@ -786,7 +794,8 @@ export class ChatFile {
     const sums = found?.sums ?? [];
     const own = lines.findIndex((_line, at) => sums[at] !== whole.sums[first + at]);
     const arrived = own === -1 ? lines.length : own;
-    if (found === undefined || (arrived < lines.length && (sums.length > arrived || !full))) {
+    const others = sums.length > arrived || found?.newer === true;
+    if (found === undefined || (arrived < lines.length && (others || !full))) {
       return this.#end('conflict');
     }
     if (arrived > 0) {
