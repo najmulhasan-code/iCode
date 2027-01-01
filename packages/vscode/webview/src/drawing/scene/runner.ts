@@ -39,6 +39,8 @@ const pictures = new Map<string, Still>();
 const PICTURES = 12;
 /** When the first one is taken. Just after the start, the graphics card still has work to do. */
 const FIRST_PICTURE_MS = 3_000;
+/** How often a scene that has to end is asked for its picture, when there is none yet. */
+const MOST_ASKED = 4;
 
 /** What there is to see of a scene before it runs. */
 export function stateBefore(code: string): SceneState {
@@ -319,9 +321,14 @@ export class SceneRunner {
 
   async #stop(): Promise<void> {
     const live = this.#live;
-    const still = await this.#picture();
-    if (this.#ended || this.#live !== live) {
-      return;
+    let still: Still | undefined;
+    // On a busy computer a picture can be late. Without any, nothing would be left to see,
+    // so it is asked for again.
+    for (let asked = 0; still === undefined && asked < MOST_ASKED; asked += 1) {
+      still = (await this.#picture()) ?? stateBefore(this.#code).still;
+      if (this.#ended || this.#live !== live) {
+        return;
+      }
     }
     this.#endFrames();
     this.#view = still?.view ?? this.#view;
