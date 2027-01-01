@@ -332,7 +332,7 @@ const SUM_SUFFIX = /,"sum":"([0-9a-f]{16})"\}$/;
  * before. The answer is the record with its check value, or a reason in
  * words why this is not a line of the journal.
  */
-function decodeLine(
+export function decodeLine(
   line: Uint8Array,
   previousSum: string,
 ): { record: JournalRecord; sum: string } | string {
