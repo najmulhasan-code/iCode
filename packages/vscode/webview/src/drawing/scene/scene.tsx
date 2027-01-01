@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { pictureName } from '../../../../src/pictureName';
+import { pictureName } from '../../../../src/drawing/pictureName';
 import { currentLook, watchLook } from '../look';
 import { type Offer, PictureTools } from '../tools';
 import { PictureWays } from '../ways';

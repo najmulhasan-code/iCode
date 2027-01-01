@@ -1,6 +1,6 @@
 import { type ReactNode, use, useEffect, useEffectEvent, useState } from 'react';
 import type { PictureAct } from '../../../src/panelProtocol';
-import { ActIcon, type Act, type Ended, useAct } from '../copy';
+import { ActIcon, type Act, type Ended, useAct } from '../controls/copy';
 import type { MadeFile, PictureFormat } from './messages';
 import { PictureWays, hearMenu } from './ways';
 

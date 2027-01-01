@@ -2,12 +2,12 @@ import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
-import { QUIET_AFTER_MS } from './boxes';
-import { TEXT_PAUSE_MS } from './conversation';
-import { STAYS } from './replyRows';
+import { QUIET_AFTER_MS } from './tools/boxes';
+import { TEXT_PAUSE_MS } from './chat/conversation';
+import { STAYS } from './chat/replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
-import { CLOCK_AFTER_MS } from './timing';
+import { CLOCK_AFTER_MS } from './chat/timing';
 
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {

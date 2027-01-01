@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { Markdown } from '../markdown';
+import { Markdown } from '../chat/markdown';
 import '../styles.css';
 import { LargeView } from './large';
 import { type SavedFile, PictureWays, chosenInMenu } from './ways';

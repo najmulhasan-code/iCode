@@ -13,5 +13,5 @@
     "sourceMap": false,
     "noEmit": true
   },
-  "include": ["src", "grammars.d.mts", "../src/links.ts", "../src/panelProtocol.ts"]
+  "include": ["src", "grammars.d.mts", "../src/links/links.ts", "../src/panelProtocol.ts"]
 }

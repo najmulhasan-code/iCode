@@ -11,9 +11,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { pictureName } from '../../../src/pictureName';
+import { pictureName } from '../../../src/drawing/pictureName';
 import { baseStyles, framePage } from './frame';
-import { wantsStillness } from '../motion';
+import { wantsStillness } from '../display/motion';
 import { currentLook, watchLook } from './look';
 import type { Drawn, Look, PictureKind, Result } from './messages';
 import { framesAreGone, watchFrames } from './process';

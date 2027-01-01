@@ -1,5 +1,5 @@
-import { remarkOf } from '../../../../src/pictureName';
-import { wantsStillness } from '../../motion';
+import { remarkOf } from '../../../../src/drawing/pictureName';
+import { wantsStillness } from '../../display/motion';
 import type { Look } from '../messages';
 import { type Failure, type LiveScene, startScene } from './live';
 import type { Still, View } from './messages';

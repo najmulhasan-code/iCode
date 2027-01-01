@@ -37,18 +37,18 @@ import {
   keyWords,
   nameProblem,
   writtenAddress,
-} from '../../src/keyRules';
-import { BACKGROUND_HINT } from './boxes';
-import { Icon, IconButton } from './controls';
-import { Thread } from './conversation';
-import { linePieces } from './diffLines';
+} from '../../src/keys/keyRules';
+import { BACKGROUND_HINT } from './tools/boxes';
+import { Icon, IconButton } from './controls/controls';
+import { Thread } from './chat/conversation';
+import { linePieces } from './tools/diffLines';
 import { PictureWays } from './drawing/ways';
-import { ContextMeter } from './meter';
-import { STAYS } from './replyRows';
-import { statusOf } from './status';
+import { ContextMeter } from './controls/meter';
+import { STAYS } from './chat/replyRows';
+import { statusOf } from './chat/status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
-import { composerTakesFocus, enterKey, stopsReply } from './timing';
-import { questionOf } from './toolWords';
+import { composerTakesFocus, enterKey, stopsReply } from './chat/timing';
+import { questionOf } from './tools/toolWords';
 
 /**
  * The full logo, "> iCode": the icon's i is the first letter of the name, so

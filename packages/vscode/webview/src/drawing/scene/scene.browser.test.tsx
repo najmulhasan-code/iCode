@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import { Markdown } from '../../markdown';
+import { Markdown } from '../../chat/markdown';
 import { currentLook } from '../look';
 import { tryScene } from './check';
 import { MOST_RUNNING } from './seats';

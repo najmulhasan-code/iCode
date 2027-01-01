@@ -4,8 +4,8 @@ import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as vscode from 'vscode';
-import { keptSecret } from './accountSecret';
-import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
+import { keptSecret } from './keys/accountSecret';
+import { ChatSession, ConversationLostError, type ReplyEnd } from './chats/chatSession';
 import {
   ChatPanelController,
   type ChatSummary,
@@ -13,38 +13,38 @@ import {
   type OpenResult,
   type SubmitResult,
   type WorkingCount,
-} from './chatPanel';
-import { ChatTabs } from './chatTab';
+} from './chats/chatPanel';
+import { ChatTabs } from './views/chatTab';
 import type { Level } from './panelProtocol';
-import { ChatViewProvider } from './chatView';
-import { latestOnly, saveKey } from './apiKeyFlow';
-import type { KeyPlace } from './keyRules';
-import { Connections, hostOf, ownAddress } from './connections';
-import { KeyActions, oneAtATime } from './keyActions';
-import { CoreProcess } from './coreProcess';
+import { ChatViewProvider } from './views/chatView';
+import { latestOnly, saveKey } from './keys/apiKeyFlow';
+import type { KeyPlace } from './keys/keyRules';
+import { Connections, hostOf, ownAddress } from './keys/connections';
+import { KeyActions, oneAtATime } from './keys/keyActions';
+import { CoreProcess } from './core/coreProcess';
 import {
   isKnownModels,
   listModelsVia,
   ModelChoice,
   type ModelSource,
   modelLabel,
-} from './modelPicker';
+} from './providers/modelPicker';
 import {
   keepAllowedCommands,
   keepChangeMode,
   readAllowedCommands,
   readChangeMode,
   readModelSettings,
-} from './settings';
-import { KeptLevels } from './keptLevels';
-import { REVIEW_SCHEME, ReviewFiles } from './reviewFiles';
-import { isOpenUnsaved } from './unsavedFiles';
-import { findSearchProgram, workspaceConfig } from './workspaceConfig';
-import { storageConfig } from './storageConfig';
-import { type Ask, type LocalServer, askPort, findLocalServers } from './localServers';
-import { namedFile } from './namedFile';
-import { pictureSaver } from './pictureSaver';
-import { PictureTabs, readLargePicture } from './pictureTab';
+} from './core/settings';
+import { KeptLevels } from './providers/keptLevels';
+import { REVIEW_SCHEME, ReviewFiles } from './changes/reviewFiles';
+import { isOpenUnsaved } from './changes/unsavedFiles';
+import { findSearchProgram, workspaceConfig } from './core/workspaceConfig';
+import { storageConfig } from './core/storageConfig';
+import { type Ask, type LocalServer, askPort, findLocalServers } from './providers/localServers';
+import { namedFile } from './links/namedFile';
+import { pictureSaver } from './drawing/pictureSaver';
+import { PictureTabs, readLargePicture } from './drawing/pictureTab';
 
 /** Where the model and its levels the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';

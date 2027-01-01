@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cdp } from 'vitest/browser';
-import { isPlainSvg } from '../../../src/pictureFile';
+import { isPlainSvg } from '../../../src/drawing/pictureFile';
 import '../styles.css';
 import { currentLook } from './look';
 import type { MadeFile, PictureFormat } from './messages';
