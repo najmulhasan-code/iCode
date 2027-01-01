@@ -1,37 +1,7 @@
-/**
- * Saved chats in the form a client shows them: a row of the list, and the
- * past turns of an opened chat grouped the way the page draws a turn.
- */
+/** The past turns of an opened chat, grouped the way the page draws a turn. */
 
-import {
-  MAX_CHAT_TITLE,
-  type PastEntry,
-  type PastPart,
-  type SavedChatItem,
-  type StopReason,
-  type ThinkingNote,
-} from '@icode/protocol';
-import type { ListedChat } from './chatStore.js';
-import type { DisplayEntry } from './sessionRecords.js';
-
-/** A count or a time the list gives, unchecked, as one the protocol takes. */
-function wholeOrZero(value: number): number {
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-}
-
-/** One saved chat as a list shows it. */
-export function chatItem(listed: ListedChat): SavedChatItem {
-  // One line, as a row shows it, and never cut inside a character.
-  const words = (listed.first ?? '').replace(/\s+/g, ' ').trim();
-  const cut = words.slice(0, MAX_CHAT_TITLE);
-  return {
-    chatId: listed.chat,
-    title: /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut,
-    turns: wholeOrZero(listed.turns),
-    lastAt: wholeOrZero(listed.lastAt),
-    ...(listed.open ? { open: true as const } : {}),
-  };
-}
+import type { PastEntry, PastPart, StopReason, ThinkingNote } from '@icode/protocol';
+import type { ChatFile } from './chatFile.js';
 
 /** A reply of a past turn while its parts are gathered. */
 interface Gathering {
@@ -47,8 +17,14 @@ interface Gathering {
  * then one reply that holds, in the order they came, the text of each of
  * the model's replies and the tools they asked for. A failure or a notice
  * follows where it happened.
+ *
+ * @param elsewhere Whether another window is answering in the chat now. When
+ *   none is, a turn without an end broke off.
  */
-export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
+export function pastEntries(
+  { reading, damage, newer, tail }: Pick<ChatFile, 'reading' | 'damage' | 'newer' | 'tail'>,
+  elsewhere: boolean,
+): PastEntry[] {
   const entries: PastEntry[] = [];
   let turn: number | undefined;
   let reply: Gathering | undefined;
@@ -62,7 +38,7 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
     }
     return reply;
   };
-  for (const entry of display) {
+  for (const entry of reading.display) {
     if (entry.turn !== turn) {
       turn = entry.turn;
       reply = undefined;
@@ -74,7 +50,7 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
         entries.push({
           kind: 'user',
           text: entry.text,
-          ...(entry.at === undefined || wholeOrZero(entry.at) === 0 ? {} : { at: entry.at }),
+          ...(entry.at === undefined || entry.at === 0 ? {} : { at: entry.at }),
         });
         break;
       case 'reply': {
@@ -128,13 +104,29 @@ export function pastEntries(display: readonly DisplayEntry[]): PastEntry[] {
         break;
       case 'notice':
         reply = undefined;
+        if (entry.notice === 'open' && (newer || damage !== undefined)) {
+          // Its end may be among what cannot be read, which is said below.
+          break;
+        }
         entries.push(
           entry.notice === 'not-saved'
             ? { kind: 'notice', notice: entry.notice, why: entry.why }
-            : { kind: 'notice', notice: entry.notice },
+            : {
+                kind: 'notice',
+                notice: entry.notice === 'open' && !elsewhere ? 'interrupted' : entry.notice,
+              },
         );
         break;
     }
+  }
+  // A line of which only a part arrived is mostly the next step of a turn that
+  // broke off, or is arriving now. After a turn that ended it was what the
+  // person wrote next, and nothing else tells that it is missing.
+  const lost = tail === 'unfinished' && reading.open === undefined && !elsewhere;
+  if (newer || damage !== undefined) {
+    entries.push({ kind: 'notice', notice: newer ? 'newer' : 'damaged' });
+  } else if (tail === 'damaged' || lost) {
+    entries.push({ kind: 'notice', notice: 'last-damaged' });
   }
   return entries;
 }

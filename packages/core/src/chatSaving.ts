@@ -1,16 +1,6 @@
-/**
- * Saves one conversation into the store of saved chats as it goes: each
- * turn when it starts, each message of the turn as it is added, the end of
- * the turn, and the notes told between turns.
- *
- * Writes go one at a time, in order, each from the state the one before
- * gave. A write that is not stored stops saving for good: the chat then
- * says why with a last line, written with the end of the turn or between
- * turns, and the conversation goes on in memory only. A chat that another
- * window took over is left to it: nothing more is written here.
- */
-
-import { type ChatOutcome, ChatStore, type CheckedChat } from './chatStore.js';
+import { ChatFile, type ChatGroup } from './chatFile.js';
+import type { ChatLock, ChatLocks } from './chatLock.js';
+import type { JournalLine } from './journal.js';
 import type { ChatMessage } from './model.js';
 import {
   type SavingStopped,
@@ -24,25 +14,37 @@ import {
   turnStartBody,
 } from './sessionRecords.js';
 
-/** What the saver needs of the store. Replaced in tests. */
-export type SavingStore = Pick<
-  ChatStore,
-  | 'createChat'
-  | 'reserveTurn'
-  | 'takeOver'
-  | 'appendStep'
-  | 'appendShortening'
-  | 'finishTurn'
-  | 'writeBetween'
-  | 'presence'
->;
+// Saves one conversation into the file of its chat as it goes: each turn when
+// it starts, each message of the turn as it is added, the end of the turn, and
+// the notes told between turns.
+//
+// Writes go one at a time, in order. A write that is not stored stops saving
+// for good: the chat then says why with a last line, written with the end of
+// the turn, and the conversation goes on in memory only. A chat that another
+// window went on with is left to it: nothing more is written here.
+//
+// While a turn runs this window holds the lock of the chat, so that another
+// one sees that it is being answered.
+
+/** Where chats are saved, and the locks of this window. */
+export interface ChatPlace {
+  readonly group: ChatGroup;
+  readonly locks: ChatLocks;
+}
 
 /**
  * - `saving`: every write so far was stored.
  * - `stopped`: a write was not stored, and nothing more is saved.
- * - `taken`: another window took the chat over, and writes it from now on.
+ * - `taken`: another window went on with the chat or deleted it, so what this
+ *   window holds of it is no longer the chat.
  */
 export type SavingState = 'saving' | 'stopped' | 'taken';
+
+/**
+ * Why nothing more is saved. `damaged`: a line before the end of the chat is
+ * not as it was written. `newer`: a newer iCode went on with the chat.
+ */
+export type NotSaving = SavingStopped | 'damaged' | 'newer';
 
 /** What a tool that changes something is told when the chat is no longer this window's. */
 export const TAKEN_OVER = 'the chat was taken over in another window';
@@ -60,21 +62,20 @@ export type StartOfTurn = Omit<TurnStart, 'turn' | 'at'>;
 /** A step as the engine knows it: the saver adds the turn, its place and the time. */
 export type StepOfTurn = Omit<Step, 'turn' | 'index' | 'at' | 'message'>;
 
-export interface ChatSaverOptions {
-  readonly store: SavingStore;
-  /** The workspace, as the extension names it. */
-  readonly workspace: string;
-  /** Told once when another window takes the chat over, so that the turn can be stopped. */
+export interface ChatSaverOptions extends ChatPlace {
+  /** Told once when another window goes on with the chat, so that the turn can be stopped. */
   readonly onTaken?: () => void;
+  /** A saved chat to go on saving into. Without it a chat is made with the first turn. */
+  readonly from?: ChatFile;
   /**
-   * A saved chat to go on saving into, as it was read and checked. Without
-   * it a chat is made with the first turn.
+   * The person was told that another window answers in the chat: the next
+   * message takes it from that window all the same.
    */
-  readonly from?: CheckedChat;
+  readonly toldHeld?: boolean;
   readonly now?: () => number;
 }
 
-/** How long a write waits before it asks a busy store again. */
+/** How long a write waits before it asks for a busy file again. */
 const BUSY_WAIT_MS = 250;
 
 /** The refusal of a write, as the reason the chat gives for no longer being saved. */
@@ -82,14 +83,24 @@ function reasonOf(outcome: string): SavingStopped {
   return outcome === 'too-large' ? 'too-large' : outcome === 'full' ? 'full' : 'failed';
 }
 
+/** The end of a turn that broke off. */
+const interrupted = (turn: number): JournalLine => [
+  'turn-end',
+  turnEndBody({ turn, outcome: 'interrupted', why: 'core-stopped' }),
+];
+
+const pending = (note: string): JournalLine => ['pending', pendingBody(note)];
+
 export class ChatSaver {
-  readonly #store: SavingStore;
-  readonly #workspace: string;
+  readonly #place: ChatPlace;
   readonly #onTaken: (() => void) | undefined;
   readonly #now: () => number;
-  #chat: CheckedChat | undefined;
+  #file: ChatFile | undefined;
+  /** Held while a turn runs. Nothing when the disk gave none: the chat file is whole without it. */
+  #lock: ChatLock | undefined;
+  #evenHeld: boolean;
   #state: SavingState = 'saving';
-  #why: SavingStopped | undefined;
+  #why: NotSaving | undefined;
   /** How many turns were started in the chat. */
   #turns = 0;
   /** The open turn: its number, how many steps it wrote, and why saving stopped in it. */
@@ -97,37 +108,34 @@ export class ChatSaver {
   /** What the adapters remembered, as the chat holds it. */
   #remembered = new Map<string, string>();
   /** Notes to tell that came while no write between turns could be made. */
-  #waiting: string[] = [];
-  /**
-   * Set when a write's outcome stayed unknown: it may have been stored,
-   * so a later conflict is this saver's own stale state, not a takeover.
-   */
-  #unsettled = false;
+  readonly #waiting: string[] = [];
   /** The writes, one after the other. */
   #queue: Promise<unknown> = Promise.resolve();
   /**
-   * The number of a turn the chat holds open from another engine, as it
-   * was read. The first turn here ends it as interrupted in the same write.
+   * The number of a turn the chat holds open, as it was read: the window that
+   * ran it is gone, or the person goes on in spite of it. The first turn here
+   * ends it as interrupted in the same write.
    */
   #theirs: number | undefined;
 
   constructor(options: ChatSaverOptions) {
-    this.#store = options.store;
-    this.#workspace = options.workspace;
+    this.#place = options;
     this.#onTaken = options.onTaken;
+    this.#evenHeld = options.toldHeld ?? false;
     this.#now = options.now ?? Date.now;
     const from = options.from;
     if (from !== undefined) {
-      const { reading } = from;
-      this.#chat = from;
+      const { reading, damage, newer } = from;
+      this.#file = from;
       // Turns are numbered in the chat from 0, the open one included.
       this.#turns = reading.turns.length;
       this.#remembered = new Map(reading.memory);
-      this.#theirs = from.token === null ? reading.open?.turn : undefined;
-      if (reading.end?.kind === 'stopped') {
+      this.#theirs = reading.open?.turn;
+      if (newer || damage !== undefined) {
+        this.#stop(newer ? 'newer' : 'damaged');
+      } else if (reading.end?.kind === 'stopped') {
         // Nothing after that line was saved: the chat is not known to its end.
-        this.#state = 'stopped';
-        this.#why = reading.end.why;
+        this.#stop(reading.end.why);
       }
     }
   }
@@ -137,19 +145,19 @@ export class ChatSaver {
   }
 
   /** Why saving stopped, once it did. */
-  get stopped(): SavingStopped | undefined {
+  get stopped(): NotSaving | undefined {
     return this.#why;
   }
 
-  /** The id of the chat, once it was made. */
+  /** The name of the chat, once it was made. */
   get chat(): string | undefined {
-    return this.#chat?.identity.chat;
+    return this.#file?.name;
   }
 
   /**
    * Starts a turn. The chat is made with the first turn, so that a
    * conversation in which nothing was said leaves none. The provider may be
-   * asked once this has settled, whatever its outcome.
+   * asked once this has settled, unless the chat is `taken` then.
    */
   begin(start: StartOfTurn): Promise<void> {
     return this.#next(async () => {
@@ -171,42 +179,66 @@ export class ChatSaver {
         this.#stop('failed');
         return;
       }
-      if (this.#chat === undefined) {
-        const made = await this.#store.createChat(this.#workspace, this.#now());
-        if (made.outcome !== 'done') {
-          // Nothing was made, so there is nothing to say it in.
-          this.#stop(reasonOf(made.outcome));
-          return;
-        }
-        this.#chat = made.value;
-      }
-      // Notes that waited are written first: the turn says it tells them.
-      if (!(await this.#flush())) {
-        return;
-      }
       const theirs = this.#theirs;
-      const stored = await this.#write((chat, op) =>
-        theirs === undefined
-          ? this.#store.reserveTurn(chat, body, op)
-          : this.#store.takeOver(
-              chat,
-              turnEndBody({ turn: theirs, outcome: 'interrupted', why: 'core-stopped' }),
-              body,
-              op,
-            ),
-      );
+      const lines: readonly JournalLine[] = [
+        ...(theirs === undefined ? [] : [interrupted(theirs)]),
+        // Notes that waited come first: the turn says that it tells them.
+        ...this.#waiting.splice(0).map(pending),
+        ['turn-start', body],
+      ];
+      const stored = await (this.#file === undefined
+        ? this.#make(start.user, lines)
+        : this.#go(lines));
       if (stored === 'done') {
         this.#theirs = undefined;
         this.#turns += 1;
         this.#open = { turn, steps: 0 };
-      } else if (stored !== 'taken' && theirs !== undefined) {
-        // Nothing is written between turns while another engine's turn is
-        // open: saving stops without a word, and the turn goes on in memory.
-        this.#stop(stored);
       } else if (stored !== 'taken') {
         await this.#sayStopped(stored);
       }
     });
+  }
+
+  /** Makes the chat with its first turn. */
+  async #make(
+    title: string,
+    lines: readonly JournalLine[],
+  ): Promise<'done' | 'taken' | SavingStopped> {
+    const { group, locks } = this.#place;
+    const made = await ChatFile.create(group, { at: this.#now(), title, lines });
+    if (made.outcome !== 'done') {
+      return reasonOf(made.outcome);
+    }
+    this.#file = made.value;
+    const taken = await locks.take(group, made.value.name);
+    this.#lock = taken.outcome === 'done' ? taken.value : undefined;
+    return 'done';
+  }
+
+  /** Goes on in the chat, which this window takes first. */
+  async #go(lines: readonly JournalLine[]): Promise<'done' | 'taken' | SavingStopped> {
+    if (!(await this.#takeLock(this.#evenHeld))) {
+      this.#take();
+      return 'taken';
+    }
+    this.#evenHeld = false;
+    return this.#write(lines);
+  }
+
+  /** Takes the lock of the chat. Says no when another window has it. */
+  async #takeLock(evenHeld: boolean): Promise<boolean> {
+    const name = this.#file?.name;
+    if (this.#lock !== undefined || name === undefined) {
+      return true;
+    }
+    const taken = await this.#place.locks.take(this.#place.group, name, { evenHeld });
+    this.#lock = taken.outcome === 'done' ? taken.value : undefined;
+    return taken.outcome !== 'held';
+  }
+
+  #letGo(): void {
+    this.#lock?.letGo();
+    this.#lock = undefined;
   }
 
   /**
@@ -232,14 +264,10 @@ export class ChatSaver {
         return;
       }
       const notes = this.#notesSince(memory);
-      const stored = await this.#write((chat, op) =>
-        this.#store.appendStep(
-          chat,
-          body,
-          notes.map(([key, value]) => ({ key, value })),
-          op,
-        ),
-      );
+      const stored = await this.#write([
+        ['step', body],
+        ...notes.map(([key, value]): JournalLine => ['note', { key, value }]),
+      ]);
       if (stored === 'done') {
         open.steps += 1;
         for (const [key, value] of notes) {
@@ -250,7 +278,7 @@ export class ChatSaver {
           }
         }
       } else if (stored !== 'taken') {
-        // Said with the end of the turn: the one write a full store still takes.
+        // Said with the end of the turn: the one write a full chat still takes.
         open.stopped = stored;
       }
     });
@@ -263,8 +291,7 @@ export class ChatSaver {
       if (this.#state !== 'saving' || open === undefined || open.stopped !== undefined) {
         return;
       }
-      const body = shortenedBody(open.turn, lead);
-      const stored = await this.#write((chat, op) => this.#store.appendShortening(chat, body, op));
+      const stored = await this.#write([['shortened', shortenedBody(open.turn, lead)]]);
       if (stored !== 'done' && stored !== 'taken') {
         open.stopped = stored;
       }
@@ -281,12 +308,7 @@ export class ChatSaver {
     if (this.#state === 'taken') {
       return TAKEN_OVER;
     }
-    const chat = this.#chat;
-    if (this.#state !== 'saving' || this.#open === undefined || chat === undefined) {
-      return undefined;
-    }
-    const asked = await this.#store.presence(chat);
-    if (asked.outcome === 'done' && !asked.value.held) {
+    if (this.#lock?.mine() === false) {
       this.#take();
       return TAKEN_OVER;
     }
@@ -313,31 +335,23 @@ export class ChatSaver {
           stopped = 'failed';
         }
         if (body !== undefined) {
-          const ending = body;
-          const stored = await this.#write((chat, op) => this.#store.finishTurn(chat, ending, op));
-          if (stored === 'done') {
-            await this.#flush();
+          const stored = await this.#write([['turn-end', body]]);
+          if (stored === 'taken') {
             return;
           }
-          if (stored === 'taken') {
+          if (stored === 'done') {
+            await this.#flush();
+            this.#letGo();
             return;
           }
           stopped = stored;
         }
       }
       // The short end, which always fits, says that the turn was not saved and why.
-      const why = stopped ?? 'failed';
-      const short = turnEndBody({ turn: open.turn, outcome: 'not-saved', why });
-      await this.#write((chat, op) => this.#store.finishTurn(chat, short, op, { why }));
-      this.#stop(why);
+      await this.#sayStopped(stopped ?? 'failed');
     });
   }
 
-  /**
-   * Keeps a note to tell with the next message. Written between turns: one
-   * that comes while a turn runs, or before the chat is made, waits until
-   * the turn has ended or the next one begins.
-   */
   /** Resolves once the writes asked for so far have ended, however they ended. */
   settled(): Promise<void> {
     return this.#queue.then(
@@ -346,45 +360,41 @@ export class ChatSaver {
     );
   }
 
+  /**
+   * Keeps a note to tell with the next message. Written between turns: one
+   * that comes while a turn runs, before the chat is made, or while another
+   * window writes in it, waits until the turn has ended or the next begins.
+   */
   between(note: string): Promise<void> {
     this.#waiting.push(note);
     return this.#next(async () => {
-      await this.#flush();
+      if (this.#canFlush() && (await this.#takeLock(false))) {
+        await this.#flush();
+        this.#letGo();
+      }
     });
   }
 
-  /**
-   * Writes the notes that wait, when no turn is open. Says whether saving
-   * goes on.
-   */
-  async #flush(): Promise<boolean> {
-    if (this.#state !== 'saving') {
-      return false;
-    }
-    if (
-      this.#waiting.length === 0 ||
-      this.#chat === undefined ||
-      this.#open !== undefined ||
-      // A turn of another engine is open: notes wait until it is taken over.
-      this.#theirs !== undefined
-    ) {
-      return true;
-    }
-    const notes = this.#waiting.splice(0);
-    const stored = await this.#write((chat, op) =>
-      this.#store.writeBetween(
-        chat,
-        notes.map((note) => ['pending', pendingBody(note)] as const),
-        op,
-      ),
+  /** Whether notes wait that can be written now: between turns, in a chat that is there. */
+  #canFlush(): boolean {
+    return (
+      this.#state === 'saving' &&
+      this.#waiting.length > 0 &&
+      this.#file !== undefined &&
+      this.#open === undefined &&
+      this.#theirs === undefined
     );
-    if (stored === 'done') {
-      return true;
+  }
+
+  /** Writes the notes that wait, when they can be written. */
+  async #flush(): Promise<void> {
+    if (!this.#canFlush()) {
+      return;
     }
-    if (stored !== 'taken') {
+    const stored = await this.#write(this.#waiting.splice(0).map(pending));
+    if (stored !== 'done' && stored !== 'taken') {
       await this.#sayStopped(stored);
     }
-    return false;
   }
 
   /** Runs work after every write before it, and never rejects. */
@@ -399,56 +409,61 @@ export class ChatSaver {
     return run;
   }
 
-  /**
-   * Makes one write, asked again once under the same name when its outcome
-   * is not known or the store was busy: a repeat is answered from the
-   * store's receipt and is never done twice.
-   */
-  async #write(
-    write: (chat: CheckedChat, op: string) => Promise<ChatOutcome<CheckedChat>>,
-  ): Promise<'done' | 'taken' | SavingStopped> {
-    const chat = this.#chat;
-    if (chat === undefined) {
+  /** Makes one write. It is tried once more when another program held the file. */
+  async #write(lines: readonly JournalLine[]): Promise<'done' | 'taken' | SavingStopped> {
+    const file = this.#file;
+    if (file === undefined) {
       return 'failed';
     }
-    const op = ChatStore.newOperation();
-    let stored = await write(chat, op);
-    if (stored.outcome === 'unknown' || stored.outcome === 'busy') {
-      // A busy store is given a moment: asked again at once, it is busy still.
-      if (stored.outcome === 'busy') {
-        await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS));
-      }
-      stored = await write(chat, op);
+    if (this.#lock?.mine() === false) {
+      this.#take();
+      return 'taken';
+    }
+    let stored = await file.append(lines);
+    if (stored.outcome === 'busy') {
+      // Given a moment: asked again at once, it is busy still.
+      await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS));
+      stored = await file.append(lines);
     }
     if (stored.outcome === 'done') {
-      this.#chat = stored.value;
       return 'done';
     }
-    if (stored.outcome === 'unknown') {
-      this.#unsettled = true;
-      return 'failed';
-    }
-    if (stored.outcome === 'deleted' || (stored.outcome === 'conflict' && !this.#unsettled)) {
+    if (stored.outcome === 'conflict' || stored.outcome === 'missing') {
       this.#take();
       return 'taken';
     }
     return reasonOf(stored.outcome);
   }
 
-  /** Says, between turns, that saving stopped, and stops. */
+  /**
+   * Says with the last lines of the chat that saving stopped, and stops. Of
+   * lines that were written together some can have arrived: the turn that is
+   * open in the file is the one to end.
+   */
   async #sayStopped(why: SavingStopped): Promise<void> {
-    await this.#write((chat, op) => this.#store.writeBetween(chat, [['stopped', { why }]], op));
+    const open = this.#file?.state.openTurn;
+    await this.#write([
+      ...(open === undefined
+        ? []
+        : [
+            open === this.#theirs
+              ? interrupted(open)
+              : (['turn-end', turnEndBody({ turn: open, outcome: 'not-saved', why })] as const),
+          ]),
+      ['stopped', { why }],
+    ]);
     this.#stop(why);
   }
 
-  #stop(why: SavingStopped): void {
-    // A chat another window holds stays told as such.
-    if (this.#state === 'taken') {
+  #stop(why: NotSaving): void {
+    // A chat another window went on with stays told as such.
+    if (this.#state !== 'saving') {
       return;
     }
     this.#state = 'stopped';
     this.#why = why;
     this.#open = undefined;
+    this.#letGo();
   }
 
   #take(): void {
@@ -457,6 +472,7 @@ export class ChatSaver {
     }
     this.#state = 'taken';
     this.#open = undefined;
+    this.#letGo();
     this.#onTaken?.();
   }
 
