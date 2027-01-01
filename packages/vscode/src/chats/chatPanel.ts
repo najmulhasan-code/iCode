@@ -43,8 +43,6 @@ import {
   type RunningNote,
   type ThinkingNote,
   type ToolStep,
-  isLevel,
-  isLevels,
   isPageNumber,
   textOf,
   usedTools,
@@ -68,6 +66,7 @@ import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { folderNames, planReview } from '../changes/reviewPlan';
 import { rulesLine } from './rulesLine';
+import { type LastSeenStore, ProviderChoice } from '../providers/providerChoice';
 import { KeyList } from '../keys/keyList';
 import { DisplayReports } from '../views/displayReports';
 import type { ChangeSettings, ChatBackend, PanelActions } from './panelInterfaces';
@@ -106,42 +105,6 @@ const MAX_COPY_LENGTH = 1_000_000;
 /** The name the earlier files of one reply are known by, which no other reply's have. */
 export function reviewOwner(turn: TurnRef): string {
   return JSON.stringify([turn.generation, turn.conversationId, turn.requestId]);
-}
-
-/**
- * What the controls under the message box last showed: the model in use, the
- * level chosen for it and the levels it has. Kept between starts, so that a
- * page shows them all at once when it opens, before the engine is asked
- * again. It holds names only, never a key.
- */
-export interface LastSeen {
-  readonly access: ModelAccess;
-}
-
-/** Whether a value read back from storage is a {@link LastSeen}. */
-function isLastSeen(value: unknown): value is LastSeen {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const { access } = value as Record<string, unknown>;
-  if (typeof access !== 'object' || access === null) {
-    return false;
-  }
-  const { provider, hasKey, model, id, level, levels } = access as Record<string, unknown>;
-  return (
-    typeof provider === 'string' &&
-    typeof hasKey === 'boolean' &&
-    (model === undefined || typeof model === 'string') &&
-    (id === undefined || typeof id === 'string') &&
-    (level === undefined || isLevel(level)) &&
-    (levels === undefined || isLevels(levels))
-  );
-}
-
-/** Where {@link LastSeen} is kept between starts. */
-export interface LastSeenStore {
-  readonly read: () => unknown;
-  readonly keep: (seen: LastSeen) => void;
 }
 
 /** How long a page has to confirm a switch before it is loaded again. */
@@ -236,18 +199,9 @@ export class ChatPanelController {
   /** The size of text in chats, in pixels, once it was told. */
   #textSize: number | undefined;
   readonly #reports: DisplayReports;
-  #access: ModelAccess | undefined;
-  readonly #lastSeen: LastSeenStore | undefined;
-  /** Counts the questions about the levels: only the latest answer is kept. */
-  #levelsAsked = 0;
-  /** The levels were to be asked while no page was open: they are asked when one opens. */
-  #levelsWanted = false;
   #destination: string | undefined;
   readonly #keyList: KeyList;
-  /** The list of models that is open, as it was shown last. */
-  #models: ModelsNote | undefined;
-  /** The page the list of models is shown in. */
-  #modelsPage: PageState | undefined;
+  readonly #choice: ProviderChoice;
 
   readonly #records = new Map<number, ChatRecord>();
   #nextKey = 1;
@@ -299,21 +253,13 @@ export class ChatPanelController {
     this.#changes = options.changes;
     this.#keyList = new KeyList(this.#pages, options.actions);
     this.#mode = options.changes?.mode() ?? 'ask';
-    this.#lastSeen = options.lastSeen;
-    // Shown at once to the first page; what is true now follows when it is known.
-    const seen = options.lastSeen?.read();
-    if (isLastSeen(seen)) {
-      const { provider, hasKey, model, modelNeeded, id, level, levels } = seen.access;
-      this.#access = {
-        provider,
-        hasKey,
-        ...(model === undefined ? {} : { model }),
-        ...(modelNeeded === true ? { modelNeeded } : {}),
-        ...(id === undefined ? {} : { id }),
-        ...(level === undefined ? {} : { level }),
-        ...(levels === undefined ? {} : { levels }),
-      };
-    }
+    this.#choice = new ProviderChoice(
+      this.#pages,
+      chat,
+      this.#keyList,
+      options.actions,
+      options.lastSeen,
+    );
     this.#side = { current: this.#create(), page: undefined, side: true };
   }
 
@@ -394,25 +340,13 @@ export class ChatPanelController {
     if (this.#textSize !== undefined) {
       port.post({ type: 'textSize', px: this.#textSize });
     }
-    if (this.#levelsWanted) {
-      this.refreshLevels();
-    }
+    this.#choice.askWantedLevels();
     if (!place.side) {
       port.post({ type: 'inTab' });
     }
-    if (this.#access !== undefined) {
-      port.post({ type: 'access', access: this.#access });
-    }
+    this.#choice.showAccessTo(page);
     this.#keyList.showTo(page);
-    if (this.#models !== undefined && place.side && this.#modelsPage === undefined) {
-      // A page opens the list on the note that it is asked for, and takes
-      // what came of it only while the list is open.
-      this.#modelsPage = page;
-      port.post({ type: 'models', models: { state: 'loading' } });
-      if (this.#models.state !== 'loading') {
-        port.post({ type: 'models', models: this.#models });
-      }
-    }
+    this.#choice.showListTo(page);
     void this.#serialize(async () => {
       // The side view lets go of a chat that moves to the tab, while the tab is open.
       const side = this.#side;
@@ -471,13 +405,7 @@ export class ChatPanelController {
       }
       return;
     }
-    if (this.#modelsPage === page) {
-      // The page that showed a list, or had asked for one, is gone, and
-      // nobody can pick from it.
-      this.#models = undefined;
-      this.#modelsPage = undefined;
-      this.#actions?.models?.close();
-    }
+    this.#choice.leave(page);
     this.#pages.delete(page.port);
     page.place.page = undefined;
     if (!page.place.side) {
@@ -618,39 +546,12 @@ export class ChatPanelController {
         this.#changes?.keepMode(mode);
         this.#switchMode(mode, page.key === undefined ? undefined : this.#records.get(page.key));
       }
-    } else if (message.type === 'models') {
-      this.#showModelsIn(page);
-      this.#actions?.models?.open();
-      // What the levels of the model in use are can be known by now.
-      this.refreshLevels();
-    } else if (message.type === 'pickModel' && typeof message.id === 'string') {
-      const { key, level } = message;
-      // The list stays open to show the levels of the model that was picked.
-      const stay = message.stay === true;
-      // Only a key the page was told of is named by a page.
-      const known = typeof key === 'string' && this.#keyList.has(key);
-      this.#showModelsIn(page);
-      if (!stay) {
-        this.#models = undefined;
-        this.#modelsPage = undefined;
-      }
-      if (key === undefined || known) {
-        this.#actions?.models?.pick(message.id, {
-          ...(known ? { key } : {}),
-          ...(level === 'default' || isLevel(level) ? { level } : {}),
-          ...(stay ? { stay } : {}),
-        });
-      } else if (!stay) {
-        // The page has closed its list. A key that is gone names no model.
-        this.#actions?.models?.close();
-      }
-    } else if (message.type === 'modelsClosed') {
-      // Not from a page whose list gave way to the one of another page.
-      if (this.#modelsPage === undefined || this.#modelsPage === page) {
-        this.#models = undefined;
-        this.#modelsPage = undefined;
-        this.#actions?.models?.close();
-      }
+    } else if (
+      message.type === 'models' ||
+      message.type === 'pickModel' ||
+      message.type === 'modelsClosed'
+    ) {
+      this.#choice.handle(page, message);
     } else if (message.type === 'send') {
       this.#handleSend(page, message);
     } else if (message.type === 'answer') {
@@ -758,78 +659,19 @@ export class ChatPanelController {
     this.#keyList.showKeys();
   }
 
-  /**
-   * Shows the list of models above the message box. It is kept until the
-   * person picks from it or leaves it, in the page that asked for it, or in
-   * the side view when a command asked; a page of the side view that opens
-   * meanwhile is shown it too.
-   */
+  /** Shows the list of models above the message box. */
   showModels(models: ModelsNote): void {
-    this.#models = models;
-    this.#modelsPage ??= this.#side.page;
-    this.#modelsPage?.port.post({ type: 'models', models });
-  }
-
-  /** The list of models is in one page at a time: another page that shows it closes it. */
-  #showModelsIn(page: PageState): void {
-    if (this.#modelsPage !== undefined && this.#modelsPage !== page) {
-      this.#modelsPage.port.post({ type: 'modelsClosed' });
-    }
-    this.#modelsPage = page;
+    this.#choice.showModels(models);
   }
 
   /** Whether a model can be reached has changed, or is known for the first time. */
   setAccess(access: ModelAccess): void {
-    const before = this.#access;
-    // The levels are the engine's to say. Another model does not have those of the one before.
-    const levels =
-      before?.provider === access.provider && before.id === access.id ? before.levels : undefined;
-    // An answer about the levels of the model before is no longer wanted.
-    this.#levelsAsked += 1;
-    this.#tellAccess({ ...access, ...(levels === undefined ? {} : { levels }) });
-    // Another key or model may have other levels.
-    this.refreshLevels();
+    this.#choice.setAccess(access);
   }
 
-  /** Tells every page what the controls under the message box show. */
-  #tellAccess(access: ModelAccess): void {
-    this.#access = access;
-    this.#pages.broadcast({ type: 'access', access });
-    // Kept for the next start.
-    this.#lastSeen?.keep({ access });
-  }
-
-  /**
-   * Asks again which levels the model in use has: when the key or the model
-   * changes, with a message, whose level hangs on what the provider says of
-   * the model by then, and after its reply, during which a model can refuse
-   * one. An
-   * answer that a later question overtook is dropped, and one that does not
-   * know leaves what was known.
-   */
+  /** Asks again which levels the model in use has. */
   refreshLevels(): void {
-    if (this.#chat.effortLevels === undefined) {
-      return;
-    }
-    // Asking starts the engine: never while nobody looks at a chat.
-    if (this.#pages.size === 0) {
-      this.#levelsWanted = true;
-      return;
-    }
-    this.#levelsWanted = false;
-    this.#levelsAsked += 1;
-    const asked = this.#levelsAsked;
-    void this.#chat.effortLevels().then((levels) => {
-      const access = this.#access;
-      if (
-        asked === this.#levelsAsked &&
-        access !== undefined &&
-        levels !== undefined &&
-        levels.join() !== access.levels?.join()
-      ) {
-        this.#tellAccess({ ...access, levels });
-      }
-    });
+    this.#choice.refreshLevels();
   }
 
   /**
