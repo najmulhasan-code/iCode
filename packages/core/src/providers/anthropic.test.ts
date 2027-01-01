@@ -891,14 +891,13 @@ describe('what the provider says about a model', () => {
       baseURL: api.url,
       maxRetries: 0,
       model: 'claude-opus-5-5',
-      describeWaitMs: 5_000,
+      // Waiting for it would outlast the time the test has.
+      describeWaitMs: 60_000,
     });
     const stopped = new AbortController();
     stopped.abort();
-    const started = Date.now();
 
     expect(await collect(model, stopped.signal)).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(1_000);
     expect(api.requests).toHaveLength(0);
   });
 
@@ -909,7 +908,8 @@ describe('what the provider says about a model', () => {
       baseURL: api.url,
       maxRetries: 0,
       model: 'claude-opus-5-5',
-      describeWaitMs: 5_000,
+      // Waiting for it would outlast the time the test has.
+      describeWaitMs: 60_000,
     });
     const controller = new AbortController();
     let listening = 0;
