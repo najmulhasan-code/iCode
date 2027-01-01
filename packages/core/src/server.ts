@@ -47,7 +47,6 @@ import {
   type ChatSendResult,
   type ChatThinkingParams,
   type ChatToolParams,
-  type ContextSize,
   type ConversationCreateResult,
   CoreErrorCode,
   ErrorCode,
@@ -157,8 +156,6 @@ import {
   type Model,
   ModelConfigError,
   ModelError,
-  type ModelLimits,
-  checkedLimits,
   checkedUsage,
   isCount,
 } from './providers/model.js';
@@ -168,6 +165,7 @@ import { isToolName } from './tools/tools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './tools/toolSet.js';
 import { type Who, switchNote, whoFor } from './context/switchNote.js';
 import { openConnection, whenAborted } from './connection.js';
+import { contextSizes } from './context/contextSizes.js';
 
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
 const turnKey = (id: RequestId): string => JSON.stringify(id);
@@ -246,12 +244,6 @@ export interface ServerOptions {
   /** How long to wait for pending output after the client stops sending. */
   readonly shutdownTimeoutMs?: number;
 }
-
-/** Failures of a provider that can be gone a little later. */
-const PASSING_FAILURES: ReadonlySet<string> = new Set(['rate_limit', 'overloaded', 'connection']);
-
-/** How long a question about a model's limits waits after such a failure. */
-const LIMITS_RETRY_MS = 60_000;
 
 /**
  * Words about a tool step as they are told to a client: on one line, and no
@@ -763,69 +755,8 @@ export async function serve(options: ServerOptions): Promise<void> {
     }
   };
 
-  /**
-   * What the conversation keeps of a reply. A declined reply keeps nothing. A
-   * stopped reply keeps only the text written so far, so that a block the
-   * provider had not finished, such as signed thinking, is never sent back.
-   * Any other reply keeps the parts the adapter returned, or its text.
-   */
-  /** The limits each model's provider stated, once it has answered. */
-  const limits = new WeakMap<Model, ModelLimits>();
-  /** When a model may be asked again: never (`Infinity`), or from a time on. */
-  const askAgain = new WeakMap<Model, number>();
-  const now = options.now ?? Date.now;
+  const { limits, askLimits, contextAfter } = contextSizes(options.now ?? Date.now, log);
   const elapsed = options.elapsed ?? (() => performance.now());
-
-  /**
-   * Asks a model's provider for its limits, without making anything wait for
-   * the answer. An answer is final. So is a failure that asking again cannot
-   * change, such as an address without this question or a refused key: a
-   * changed setting gives a new model, which is asked afresh. After any other
-   * failure the question waits before it is asked again.
-   */
-  const askLimits = (model: Model): void => {
-    if (model.limits === undefined || now() < (askAgain.get(model) ?? 0)) {
-      return;
-    }
-    askAgain.set(model, Infinity);
-    model.limits().then(
-      (stated) => {
-        limits.set(model, checkedLimits(stated));
-      },
-      (error: unknown) => {
-        const passing = error instanceof ModelError && PASSING_FAILURES.has(error.kind);
-        if (passing) {
-          askAgain.set(model, now() + LIMITS_RETRY_MS);
-        }
-        log(
-          `the limits of the model are unknown${passing ? '' : ' and will not be asked again'}: ${describe(error)}`,
-        );
-      },
-    );
-  };
-
-  /**
-   * Where the conversation stands after a reply that was kept whole and that
-   * the provider counted. After a reply another model wrote, the counts and
-   * the limit of the model asked for no longer describe the same thing, so
-   * nothing is told.
-   */
-  const contextAfter = (
-    stopReason: StopReason,
-    counts: TokenUsage | undefined,
-    model: Model,
-    rerouted: boolean,
-  ): ContextSize | undefined => {
-    if (counts === undefined || rerouted || (stopReason !== 'end' && stopReason !== 'max_tokens')) {
-      return undefined;
-    }
-    const usedTokens = counts.inputTokens + counts.outputTokens;
-    if (!isCount(usedTokens)) {
-      return undefined;
-    }
-    const limitTokens = limits.get(model)?.contextTokens;
-    return { usedTokens, ...(limitTokens === undefined ? {} : { limitTokens }) };
-  };
 
   /** Thinking blocks of later steps are numbered after those of earlier ones. */
   const BLOCKS_PER_STEP = 4096;
