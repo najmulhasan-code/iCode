@@ -119,11 +119,9 @@ export function typedOf(answer: unknown): string | undefined {
   return typeof typed === 'string' ? typed : undefined;
 }
 
-/** What the decisions need from the person's settings and the panel. */
 export interface CommandDecisionDependencies {
   /** The commands the person allowed for a folder, as they are now. */
   readonly allowed: (root: string) => readonly AllowedCommand[];
-  /** Adds commands to the person's list for a folder. */
   readonly allow: (root: string, parts: readonly AllowedCommand[]) => void;
   /** Whether the person lets work go on unasked, as they have it set now. */
   readonly unasked: () => boolean;
@@ -132,11 +130,11 @@ export interface CommandDecisionDependencies {
   /**
    * Asks the person about a command. `answer` is called with what they
    * said: `{ typed }` with the message they wrote, which goes to the engine
-   * as it is. Anything else said that is none of the answers
-   * counts as a refusal. Returns the way to take the question away from
-   * them, which is called at most once, when the turn ended before they
-   * answered. Only the first answer to a question counts. One command is
-   * asked about at a time: the next is shown once the one before is answered.
+   * as it is. Anything else that is none of the answers counts as a refusal.
+   * Returns the way to take the question away from them, which is called at
+   * most once, when the turn ended before they answered. Only the first answer
+   * to a question counts. One command is asked about at a time: the next is
+   * shown once the one before is answered.
    */
   readonly showPerson: (question: CommandQuestion, answer: (answer: unknown) => void) => () => void;
 }
@@ -153,7 +151,6 @@ export interface CommandDecisionDependencies {
 export class TurnCommandDecisions {
   readonly #dependencies: CommandDecisionDependencies;
   readonly #waiting = new Set<() => void>();
-  /** Whether the person is asked about a command now. */
   #asking = false;
   /** The commands that wait for their question, the oldest first. */
   readonly #next: (() => void)[] = [];
@@ -163,7 +160,6 @@ export class TurnCommandDecisions {
     this.#dependencies = dependencies;
   }
 
-  /** What the engine is answered about a command. */
   async decide(question: CommandQuestion): Promise<CommandDecision> {
     const { allowed, allow, unasked, unsaved } = this.#dependencies;
     const { root, restores } = question.command;

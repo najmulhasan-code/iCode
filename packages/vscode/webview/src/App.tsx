@@ -30,8 +30,6 @@ export function App({ store }: { store: ChatStore }): ReactNode {
   );
 }
 
-// ------------------------------------------------------------------ the chat
-
 function Chat({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   const empty = state.entries.length === 0 && state.pending === null;
   const working = state.pending !== null;

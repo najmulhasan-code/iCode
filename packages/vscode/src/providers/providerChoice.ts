@@ -13,7 +13,6 @@ export interface LastSeen {
   readonly access: ModelAccess;
 }
 
-/** Whether a value read back from storage is a {@link LastSeen}. */
 function isLastSeen(value: unknown): value is LastSeen {
   if (typeof value !== 'object' || value === null) {
     return false;
@@ -201,7 +200,6 @@ export class ProviderChoice {
   #tellAccess(access: ModelAccess): void {
     this.#access = access;
     this.#pages.broadcast({ type: 'access', access });
-    // Kept for the next start.
     this.#lastSeen?.keep({ access });
   }
 

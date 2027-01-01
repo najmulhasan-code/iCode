@@ -14,7 +14,6 @@ export interface Offer {
   readonly png: () => Promise<MadeFile>;
   /** Makes it into an SVG that stands alone. */
   readonly svg?: () => Promise<MadeFile>;
-  /** Opens it large. */
   readonly open?: () => void;
 }
 

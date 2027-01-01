@@ -114,7 +114,6 @@ export function KeyList({
   says?: string | undefined;
   store: ChatStore;
 }): ReactNode {
-  // The key that is being named, and the earlier key an address is being typed for.
   const [naming, setNaming] = useState<string | null>(null);
   // When a name was saved or left, the cursor goes back to the line of that key.
   const rows = useRef<HTMLUListElement>(null);
@@ -128,6 +127,7 @@ export function KeyList({
       rows.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus();
     }
   }, [naming]);
+  // The provider of the earlier key that an address is being typed for.
   const [placing, setPlacing] = useState<string | null>(null);
   const found = keys.found ?? [];
   const local = keys.local ?? [];
@@ -183,7 +183,6 @@ export function KeyList({
                 />
               ) : (
                 <>
-                  {/* A tick takes the models of the key into the list of models. The model picked decides the key that is used. */}
                   <button
                     type="button"
                     role="checkbox"

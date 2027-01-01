@@ -16,7 +16,7 @@ export interface ReviewEntry {
   readonly size: number;
   /** Reads what the file held before the reply, from the engine. */
   readonly read: () => Promise<Uint8Array>;
-  /** Told once when reading failed, with the engine's words. */
+  /** Told when a read failed, with the engine's words. */
   readonly failed?: (why: string) => void;
 }
 

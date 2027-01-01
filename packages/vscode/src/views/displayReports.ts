@@ -72,7 +72,6 @@ export class DisplayReports {
     }
   }
 
-  /** Gives a submission its result. */
   settle(page: PageState, token: number, result: SubmitResult): void {
     const resolve = page.waiting.get(token);
     page.waiting.delete(token);

@@ -5,7 +5,6 @@ import type { SaveEnd } from './pictureFile';
 import { pictureName } from './pictureName';
 import { ownType } from '../views/tabType';
 
-/** A picture of a chat, to be shown large. */
 export interface LargePicture {
   readonly kind: DrawingKind;
   readonly text: string;

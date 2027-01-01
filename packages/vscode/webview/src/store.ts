@@ -99,7 +99,6 @@ export interface ChatState {
   readonly notSent: string | null;
   /** Grows each time the person sends such a message, or could not, so that the page goes to it. */
   readonly sends: number;
-  /** The text in the composer. */
   readonly draft: string;
   /** How full the chat's context is. Null until a reply has ended. */
   readonly context: ContextState | null;
@@ -614,7 +613,6 @@ export class ChatStore {
 
   // ---------------------------------------------------------------- the chat
 
-  /** The person changed the text in the composer. */
   setDraft(text: string): void {
     // What is written while a question waits is written as its answer.
     const { pending } = this.#state;
@@ -772,7 +770,6 @@ export class ChatStore {
     });
   }
 
-  /** The person asked to remove a key of an earlier version. */
   removeOldKey(provider: KeyProvider): void {
     this.closeKeys();
     this.#post({ type: 'removeOldKey', provider });
@@ -1376,7 +1373,6 @@ export class ChatStore {
     });
   }
 
-  /** Opens the highlighted chat. */
   pickHighlighted(): void {
     const item = this.#state.history?.matching[this.#state.history.highlighted];
     if (item !== undefined) {
@@ -1384,13 +1380,11 @@ export class ChatStore {
     }
   }
 
-  /** Opens a chat from the list. */
   pick(key: number): void {
     this.closeHistory();
     this.#post({ type: 'open', key });
   }
 
-  /** Starts a new chat in this tab. */
   newChat(): void {
     this.#post({ type: 'newChat' });
   }

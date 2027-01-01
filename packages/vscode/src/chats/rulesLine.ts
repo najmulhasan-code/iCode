@@ -25,7 +25,6 @@ export function rulesLine(rules: RulesInUse | undefined): RulesLine | undefined 
     rules.unread === undefined &&
     (nested.length === 0 || rules.changed === true)
   ) {
-    // The rules were there earlier in the chat and are gone now.
     notes.push('The project rules were removed, and the model was told.');
   } else if (rules.changed === true) {
     notes.push('They changed, and the model now has the new ones.');

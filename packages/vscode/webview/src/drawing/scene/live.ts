@@ -86,7 +86,7 @@ canvas:focus-visible{outline:2px solid ${blue};outline-offset:-2px}`,
 /** What the page shows of a scene that does not run. */
 export type Failure =
   | Extract<Said, { type: 'mistake' | 'empty' | 'no-graphics' | 'lost' }>
-  /** It did not start in time, or it stopped to answer. */
+  /** It did not start in time or stopped answering, or its code is too long. */
   | { readonly type: 'stuck' | 'long' };
 
 export interface Order {

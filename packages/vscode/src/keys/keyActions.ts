@@ -22,7 +22,6 @@ export interface KeyInUse {
   readonly info: ConnectionInfo;
 }
 
-/** What the actions need of the editor. */
 export interface KeyActionsHost {
   readonly keys: Pick<
     Connections,
@@ -56,7 +55,6 @@ const OLD_NAMES: Record<ModelProvider, string> = {
   'openai-compatible': 'OpenAI or another server',
 };
 
-/** The actions of the list of saved keys. */
 export class KeyActions {
   readonly #host: KeyActionsHost;
 
@@ -142,7 +140,6 @@ export class KeyActions {
     }
   }
 
-  /** Gives a saved key the name the person typed. */
   async rename(id: string, label: string): Promise<void> {
     await this.#host.keys.rename(id, label);
   }

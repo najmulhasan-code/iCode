@@ -36,7 +36,6 @@ function alwaysAsked(question: ChangeQuestion): boolean {
   return question.mustAsk || !question.change.undoable || question.change.guarded;
 }
 
-/** What the decisions need from the editor and the panel. */
 export interface ChangeDecisionDependencies {
   /** The mode the person has chosen, as it is now. */
   readonly mode: () => ChangeMode;
@@ -57,7 +56,6 @@ export interface ChangeDecisionDependencies {
 interface Waiting {
   /** Whether the person must be asked whatever they chose. */
   readonly marked: boolean;
-  /** Ends the wait with an answer. */
   readonly settle: (answer: ChangeDecision) => void;
   /** Takes the question away from the person, once showing it has returned the way. */
   stop: (() => void) | undefined;
@@ -92,7 +90,6 @@ export class TurnChangeDecisions {
     this.#dependencies = dependencies;
   }
 
-  /** What the engine is answered about a change. */
   async decide(question: ChangeQuestion): Promise<ChangeDecision> {
     const { mode, unsaved, showPerson } = this.#dependencies;
     const { root, path } = question.change;

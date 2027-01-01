@@ -19,7 +19,6 @@ import {
 // page then sends is checked here again by the same rules, and it is here
 // that the place of a key is decided: a page is never taken at its word.
 
-/** What saving a key needs. */
 export interface KeySaveHost {
   /** Saves the key for the address as a record of its own. */
   add(

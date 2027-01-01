@@ -74,7 +74,6 @@ export type OldKeyPlace = (typeof OLD_KEY_PLACES)[number];
 const MOST_KEYS = 200;
 export const LONGEST_KEY_TEXT = 300;
 
-/** Whether a value from the extension is a list of saved keys for the page. */
 export function isKeysNote(value: unknown): value is KeysNote {
   if (typeof value !== 'object' || value === null) {
     return false;

@@ -68,7 +68,6 @@ export class ReplyChanges {
     this.#changes = changes;
   }
 
-  /** The note of what the reply changed in the files. */
   noteOf(
     record: ChatRecord,
     told: ChangedByTurn | undefined,

@@ -115,7 +115,6 @@ export function Question({ text }: { text: string }): ReactNode {
   );
 }
 
-/** Words of the model. */
 export function Words({
   row,
   streaming,

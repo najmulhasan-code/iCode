@@ -55,7 +55,6 @@ export interface TestApi {
     baseUrl?: string;
     model?: string;
   }): Promise<void>;
-  /** Leaves no key in use. */
   useNoKey(): void;
   sendMessage(text: string): Promise<{ readonly text: string; readonly stopReason: StopReason }>;
   /** Submits a message through the open chat panel, as if it had been typed there. */
@@ -65,7 +64,6 @@ export interface TestApi {
    * as writing it into the message box does. Gives whether one waited for it.
    */
   answerCommand(text: string): boolean;
-  /** Starts a new chat in the panel. */
   newChat(): Promise<NewChatResult>;
   /** The chats the chat list would show. */
   chats(): ChatSummary[];
@@ -102,9 +100,6 @@ async function showChatHistory(panel: ChatPanelController): Promise<void> {
   }
 }
 
-/**
- * Called by VS Code the first time the extension is needed.
- */
 /** Closes the core in order when the window closes: set while the extension is active. */
 let closeCore: (() => Promise<void>) | undefined;
 
@@ -113,6 +108,7 @@ export function deactivate(): Promise<void> | undefined {
   return closeCore?.();
 }
 
+/** Called by VS Code the first time the extension is needed. */
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
   const log = vscode.window.createOutputChannel('iCode', { log: true });
   // Filled in below, because the core and the session refer to each other.
@@ -231,7 +227,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let showWorking: (count: WorkingCount) => void = () => undefined;
   // The tabs are made after the panel too.
   let tabs: ChatTabs | undefined = undefined;
-  // What files held before a reply, read-only, for the editor's diff.
   const reviewFiles = new ReviewFiles();
   const savePicture = pictureSaver();
   const pictureTabs = new PictureTabs(context.extensionUri, savePicture);
@@ -417,11 +412,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       },
     },
   });
-  // What the lists of providers taught, kept by the editor for this
-  // extension: the names of models, never anything that decides where a
-  // key is sent.
-  // The names of the models a server offers are kept for the next start,
-  // under a name that does not spell the address: its path may hold a name.
+  // The names of the models each provider lists, kept by the editor for the
+  // next start. Nothing here decides where a key is sent. The name they are
+  // kept under does not spell the address: its path may hold a name.
   const knownName = (provider: ModelProvider, address: string): string =>
     `icode.models.${createHash('sha256').update(`${provider} ${address}`).digest('hex')}`;
   for (const name of context.globalState.keys()) {
