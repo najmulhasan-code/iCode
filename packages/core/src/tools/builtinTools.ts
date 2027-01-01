@@ -29,7 +29,7 @@ import { Workspace } from './workspace.js';
 
 /**
  * The tools the instructions are made for. What each does and how it is
- * used stands in its own description, and is not said here a second time.
+ * used stands in its own description, and is not repeated here.
  */
 const KNOWN: ReadonlySet<string> = new Set([
   'read_file',
@@ -48,8 +48,8 @@ const CHANGING = ['edit_file', 'create_file'];
 
 /**
  * How a task begins, so that the person sees at once where it goes. How it
- * is worked through is left to the model: being told to check each change
- * before the next only makes it take more steps.
+ * is worked through is left to the model: an instruction to check each
+ * change before the next makes it take more steps.
  */
 export const SAY_FIRST =
   'When a task has several steps, say in one short sentence what you will do first, and start on it in the same reply.';

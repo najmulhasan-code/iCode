@@ -71,7 +71,7 @@ const DEFAULT_MAX_TOKENS = 64_000;
 
 /**
  * Lets the API continue a request on another model when its safety system
- * declines it. The continuation is billed at that model's rate.
+ * declines it.
  */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
@@ -215,8 +215,8 @@ export function effortLevels(info: unknown, maxTokens = DEFAULT_MAX_TOKENS): rea
 
 /**
  * Models that accept adaptive thinking but have thinking off unless a request
- * turns it on. Turning it on changes what a reply costs and how long it
- * takes, so until the person chooses a level, these keep the provider's default.
+ * turns it on. With it a reply uses more tokens and takes longer, so until
+ * the person chooses a level, these keep the provider's default.
  * The list is closed: every later model has thinking on by default.
  */
 const THINKING_OFF_BY_DEFAULT = [

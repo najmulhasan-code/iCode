@@ -13,7 +13,7 @@ const folder = mkdtempSync(join(tmpdir(), 'icode-run-'));
 afterAll(() => {
   // On Windows a file can be held for a moment after its program ended: by
   // a scanner, or by a process tree that is still being ended. Removal tries
-  // again for about a second and a half; a longer hold is a leak to look at.
+  // again for about a second and a half; a longer hold fails the run.
   rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 

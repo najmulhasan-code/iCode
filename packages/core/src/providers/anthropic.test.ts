@@ -1974,7 +1974,7 @@ describe('a request whose replayed thinking no longer matches its conversation',
     ]);
   });
 
-  it('sends a model that is not on the list exactly the request it always got', async () => {
+  it('sends a model that is not on the list a request without the history controls', async () => {
     const api = await standIn((response) => {
       sendReply(response, ['ok'], 'end_turn');
     });

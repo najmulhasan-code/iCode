@@ -10,7 +10,7 @@ const KINDS: Record<PictureFormat, Record<string, string[]>> = {
 /**
  * Asks before a file is replaced. The window that asks where does so itself,
  * but on Linux the editor does not tell it to, and it depends on the desktop
- * whether it does. To be asked twice there is better than to lose a file.
+ * whether it does. On some desktops the person is therefore asked twice.
  */
 async function mayReplace(place: vscode.Uri): Promise<boolean> {
   try {

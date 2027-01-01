@@ -2625,7 +2625,7 @@ describe('the tools of the model', () => {
     });
   });
 
-  it('leave a reply without tools as it always was', async () => {
+  it('leave a reply without tools unchanged', async () => {
     const context = await setup();
     await exchange(context, 1, 'hello', 'Hello.');
 

@@ -279,7 +279,7 @@ export class ModelChoice {
   /**
    * Asks for the list without showing it, to learn the names of the models
    * for the chat box. It gives way to a list the person opens, and a
-   * failure of it is nobody's concern.
+   * failure of it is not shown.
    */
   async learn(): Promise<void> {
     if (this.#open !== undefined || this.#learning !== undefined) {

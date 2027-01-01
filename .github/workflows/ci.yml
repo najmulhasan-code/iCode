@@ -36,7 +36,7 @@ jobs:
       - run: sudo apt-get install --yes ripgrep
       - run: npm test
         env:
-          # The tests of the search tools must run here, and must not be skipped unseen.
+          # Without ICODE_RG the search tests are skipped. ICODE_REQUIRE_RG makes that a failure.
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 

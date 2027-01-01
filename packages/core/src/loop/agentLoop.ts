@@ -931,8 +931,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       try {
         results = await runRequests(requests, step);
       } catch {
-        // Not meant to happen. Should it, the reply that was told still
-        // gets its results, so that what was kept can be sent again.
+        // When running them breaks, the reply that was told still gets its
+        // results, so that what was kept can be sent again.
         results = requests.map((request) => ({
           requestKey: request.key,
           content: 'The tool failed.',
@@ -1135,8 +1135,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           signal.removeEventListener('abort', stop);
         }
       } catch {
-        // Nothing above is meant to throw. Should something, the request
-        // still gets its answer.
+        // When anything above throws, the request still gets its answer.
         await settle(request, 'failed', 'The tool failed.');
       }
     };

@@ -17,7 +17,7 @@ it.each([
   ['picture', '<svg><rect/></svg>', 'picture'],
   ['scene', '// A small house\nscene.add(house);', 'A small house'],
   ['scene', 'scene.add(house);', '3D scene'],
-  // A search that begins anew at every line would take minutes here.
+  // A search that begins anew at every line is very slow on this many lines.
   ['mermaid', `flowchart LR\n A --> B${'\n'.repeat(200_000)}`, 'flowchart'],
 ])('names a %s picture %j', (kind, text, name) => {
   expect(pictureName(kind, text)).toBe(name);

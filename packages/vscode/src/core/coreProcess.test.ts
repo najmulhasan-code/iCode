@@ -22,8 +22,7 @@ function createCore(): { core: CoreProcess; logged: string[] } {
   return { core, logged };
 }
 
-// These tests start a real core process, which takes about a second by
-// itself and several when every other test runs beside it.
+// These tests start a real core process, which is slower on a busy computer.
 describe('CoreProcess', { timeout: 30_000 }, () => {
   it('starts the core and completes the handshake', async () => {
     const { core } = createCore();
