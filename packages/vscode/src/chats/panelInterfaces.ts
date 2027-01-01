@@ -7,7 +7,8 @@ import type {
 import type { AllowedCommand } from '../approval/commandDecisions';
 import type { SaveEnd } from '../drawing/pictureFile';
 import type { KeyPlace } from '../keys/keyRules';
-import type { ChangeMode, KeyProvider, Level, OldKeyPlace, PickedModel } from '../panelProtocol';
+import type { KeyProvider, OldKeyPlace } from '../keys/shownKeys';
+import type { ChangeMode, Level, PickedModel } from '../panelProtocol';
 import type { PanelPort } from '../views/openPages';
 import type { ChatLine, ConversationRef, TurnRef } from './chatSession';
 

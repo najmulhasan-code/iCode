@@ -5,20 +5,22 @@ import {
   isChangesNote,
 } from '../../src/changes/shownChanges';
 import {
+  type KeyProvider,
+  type KeysNote,
+  type OldKeyPlace,
+  isKeysNote,
+} from '../../src/keys/shownKeys';
+import {
   CHAT_ACTIVITIES,
   CHANGE_MODES,
   type ChangeMode,
   type ChatEntry,
   type ChatListItem,
   type ContextState,
-  type KeyProvider,
-  type KeysNote,
   type ModelAccess,
   type ModelsNote,
   OWN_NUMBERS,
   type PickedModel,
-  type OldKeyPlace,
-  isKeysNote,
   isLevel,
   isLevels,
   isModelsNote,

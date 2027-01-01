@@ -9,10 +9,10 @@ import {
 } from '@icode/protocol';
 import { type ChatSummary, chatListItems } from './chatList';
 import type { ChangesNote } from '../changes/shownChanges';
+import type { KeysNote } from '../keys/shownKeys';
 import {
   CHANGE_MODES,
   type ChangeMode,
-  type KeysNote,
   type ModelAccess,
   type ModelsNote,
   type ChatActivity,
