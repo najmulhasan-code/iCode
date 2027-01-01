@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { type CommandShell, commandLine } from './commandLine.js';
-import { alwaysAsked, decideCommand } from './commandRules.js';
+import { decideCommand } from './commandRules.js';
 import { dangerous } from './dangerousCommands.js';
 import { lookedAt, pathsLookedAt, programOf } from './lookingCommands.js';
+import { alwaysAsked } from './ordinaryCommands.js';
 
 const BOTH: readonly CommandShell[] = ['posix', 'cmd'];
 
