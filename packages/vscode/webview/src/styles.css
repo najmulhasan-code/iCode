@@ -854,14 +854,8 @@ body {
 
 /* What comes in above words that are being read opens slowly, so that the eye can follow them. */
 .comes-in {
-  display: grid;
-  grid-template-rows: 1fr;
-}
-
-.comes-in > .line-row {
-  min-width: 0;
-  min-height: 0;
   overflow: clip;
+  interpolate-size: allow-keywords;
 }
 
 .rises .comes-in {
@@ -874,7 +868,7 @@ body {
 
 @keyframes opens {
   from {
-    grid-template-rows: 0fr;
+    height: 0;
     opacity: 0;
   }
 }

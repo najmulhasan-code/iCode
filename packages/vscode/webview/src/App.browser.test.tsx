@@ -962,11 +962,16 @@ describe('the end of the conversation', () => {
         await frame();
       }
       const { top, bottom } = log.getBoundingClientRect();
-      const read = [...log.querySelectorAll('.words p')].find((one) => {
+      const lines = () => [...log.querySelectorAll('.words p')];
+      const read = lines().find((one) => {
         const at = one.getBoundingClientRect();
         return at.top > top && at.bottom < bottom;
-      });
-      const place = (): number => read?.getBoundingClientRect().top ?? NaN;
+      })?.textContent;
+      // Found by what it says: the words of a reply are drawn anew once it has ended.
+      const place = (): number =>
+        lines()
+          .find((one) => one.textContent === read)
+          ?.getBoundingClientRect().top ?? NaN;
       const before = place();
       const parts = [
         { kind: 'text', text: long('First') },
@@ -974,15 +979,15 @@ describe('the end of the conversation', () => {
         { kind: 'text', text: long('Last') },
       ];
       store.receive({ type: 'end', id, stopReason: 'end', parts, changes });
-      let most = 0;
+      const places: number[] = [];
       for (const from = performance.now(); performance.now() - from < 700;) {
         await frame();
         // Once the frame is painted: within it the page is still put right.
         await new Promise((resolve) => setTimeout(resolve));
-        most = Math.max(most, Math.abs(place() - before));
+        places.push(place() - before);
       }
       await expect.element(page.getByText('Changed')).toBeInTheDocument();
-      expect(most).toBeLessThan(2);
+      expect(places.filter((moved) => !(Math.abs(moved) < 1.5))).toEqual([]);
     },
   );
 
