@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import {
   KEY_PLACES,
   KNOWN_SERVERS,
@@ -53,6 +53,7 @@ export function KeyForm({
   onCancel: () => void;
 }): ReactNode {
   const key = useRef<HTMLInputElement>(null);
+  const foot = useId();
   // What is said of the key that is typed, and whether its place is known. Never a part of it.
   const [said, setSaid] = useState<{ words: string; ok: boolean; known: boolean; host?: string }>({
     words: '',
@@ -86,6 +87,7 @@ export function KeyForm({
   const further = host !== undefined && taken.includes(host);
   const typedName = further ? name.trim() : '';
   const badName = typedName === '' || host === undefined ? undefined : nameProblem(typedName, host);
+  const problem = wrong ?? badName;
   const ready = placed && badName === undefined;
   const named = typedName === '' ? undefined : typedName;
   const save = (): void => {
@@ -113,7 +115,7 @@ export function KeyForm({
     <div
       role="group"
       aria-label="Add a key"
-      className="flex flex-col gap-2 p-2.5"
+      className="key-form flex flex-col gap-2 px-2.5 pt-2.5"
       onKeyDown={(event) => {
         // Enter in a field of this form never sends the message of the form around it.
         if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
@@ -158,58 +160,41 @@ export function KeyForm({
         {said.words === '' ? 'Stored in the secret storage of the editor.' : said.words}
       </p>
       {asksPlace && (
-        <fieldset className="grid grid-cols-2 gap-x-2 gap-y-1">
-          <legend className="sr-only">The provider of the key</legend>
+        // One line for all of them, so that the whole form is in view in a low panel.
+        <select
+          aria-label="Provider of the key"
+          value={place ?? ''}
+          onChange={(event) => {
+            setPlace(KEY_PLACES.find((one) => one === event.target.value));
+          }}
+          className={`${FIELD} key-provider`}
+        >
+          <option value="" disabled hidden>
+            Provider
+          </option>
           {KEY_PLACES.map((one) => (
-            <label
-              key={one}
-              // The two kinds of other server have long names, and a line each.
-              className={`flex min-w-0 items-center gap-1.5 ${one.endsWith('-server') ? 'col-span-2' : ''}`}
-            >
-              <input
-                type="radio"
-                name="key-place"
-                checked={place === one}
-                onChange={() => {
-                  setPlace(one);
-                }}
-              />
+            <option key={one} value={one}>
               {PLACE_NAMES[one]}
-            </label>
+            </option>
           ))}
-          {/* Always in the page, so that a screen reader says what comes into it. */}
-          <p
-            role="status"
-            className="col-span-2 text-[0.92em] text-[var(--vscode-descriptionForeground)]"
-          >
-            {fixed === undefined ? '' : `Sent only to ${hostOf(fixed)}.`}
-          </p>
-          {server && (
-            <div className="col-span-2 flex flex-col gap-1">
-              <input
-                type="text"
-                aria-label="Address of the server"
-                placeholder="https://"
-                autoComplete="off"
-                spellCheck={false}
-                value={address}
-                onChange={(event) => {
-                  setAddress(event.target.value);
-                }}
-                onKeyDown={onEnter}
-                className={FIELD}
-              />
-              {typedAddress !== '' && (
-                <p
-                  role="status"
-                  className={`text-[0.92em] ${wrong === undefined ? 'text-[var(--vscode-descriptionForeground)]' : 'text-[var(--vscode-errorForeground)]'}`}
-                >
-                  {wrong ?? `Sent only to ${hostOf(writtenAddress(typedAddress))}.`}
-                </p>
-              )}
-            </div>
-          )}
-        </fieldset>
+        </select>
+      )}
+      {server && (
+        <input
+          type="text"
+          aria-label="Address of the server"
+          aria-invalid={wrong !== undefined}
+          aria-describedby={foot}
+          placeholder="https://"
+          autoComplete="off"
+          spellCheck={false}
+          value={address}
+          onChange={(event) => {
+            setAddress(event.target.value);
+          }}
+          onKeyDown={onEnter}
+          className={FIELD}
+        />
       )}
       {further && (
         <label className="flex flex-col gap-1">
@@ -219,6 +204,8 @@ export function KeyForm({
           <input
             type="text"
             aria-label="Name of the key"
+            aria-invalid={badName !== undefined}
+            aria-describedby={foot}
             autoComplete="off"
             spellCheck={false}
             value={name}
@@ -228,29 +215,35 @@ export function KeyForm({
             onKeyDown={onEnter}
             className={FIELD}
           />
-          {badName !== undefined && (
-            <span role="status" className="text-[0.92em] text-[var(--vscode-errorForeground)]">
-              {badName}
-            </span>
-          )}
         </label>
       )}
-      <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="text-button rounded-md px-2.5 py-1 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+      {/* Stays in view where the form has to be scrolled: what is wrong is never below the edge. */}
+      <div className="key-foot">
+        {/* Always in the page, so that a screen reader says what comes into it. */}
+        <p
+          id={foot}
+          role="status"
+          className={`text-[0.92em] ${asksPlace || further ? 'says' : ''} ${problem === undefined ? 'text-[var(--vscode-descriptionForeground)]' : 'text-[var(--vscode-errorForeground)]'}`}
         >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={!ready}
-          onClick={save}
-          className="text-button rounded-md bg-[var(--vscode-button-background)] px-2.5 py-1 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)] disabled:cursor-default disabled:opacity-40"
-        >
-          Save
-        </button>
+          {problem ?? (asksPlace && host !== undefined ? `Sent only to ${host}.` : '')}
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-button rounded-md px-2.5 py-1 hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!ready}
+            onClick={save}
+            className="text-button rounded-md bg-[var(--vscode-button-background)] px-2.5 py-1 text-[var(--vscode-button-foreground)] hover:bg-[var(--vscode-button-hoverBackground)] disabled:cursor-default disabled:opacity-40"
+          >
+            Save
+          </button>
+        </div>
       </div>
     </div>
   );
