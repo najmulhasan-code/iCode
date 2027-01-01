@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import type { Model, ModelEvent, ModelStopReason } from '../model.js';
+import type { Model, ModelEvent, ModelStopReason } from '../providers/model.js';
 import { standIn } from './standIn.js';
 
 /** What the stand-in provider does with one request. */

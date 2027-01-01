@@ -10,7 +10,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { groupName } from './chatFile.js';
+import { groupName } from './chats/chatFile.js';
 import { SNAPSHOT_FOLDER, type ServerOptions, type ToolOffer, serve } from './server.js';
 
 const base = await mkdtemp(join(tmpdir(), 'icode-engine-storage-'));

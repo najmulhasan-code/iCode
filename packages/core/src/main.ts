@@ -1,13 +1,13 @@
 import type { SetModelParams } from '@icode/protocol';
-import { createAnthropicModel } from './anthropic.js';
-import { openBuiltinTools } from './builtinTools.js';
-import { type Model, ModelConfigError } from './model.js';
-import { OPENAI_ADDRESS, requestAddress } from './endpoint.js';
-import { createOpenAICompatibleModel } from './openai.js';
-import { createOpenAIResponsesModel } from './openaiResponses.js';
+import { createAnthropicModel } from './providers/anthropic.js';
+import { openBuiltinTools } from './tools/builtinTools.js';
+import { type Model, ModelConfigError } from './providers/model.js';
+import { OPENAI_ADDRESS, requestAddress } from './providers/endpoint.js';
+import { createOpenAICompatibleModel } from './providers/openai.js';
+import { createOpenAIResponsesModel } from './providers/openaiResponses.js';
 import { serve } from './server.js';
-import { listModels } from './modelList.js';
-import { RefusedLevels, ToldLevels } from './effort.js';
+import { listModels } from './providers/modelList.js';
+import { RefusedLevels, ToldLevels } from './providers/effort.js';
 
 /** Writes to standard output and resolves once the text has been handed to the system. */
 function writeToStdout(text: string): Promise<void> {

@@ -7,10 +7,10 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it, vi } from 'vitest';
-import type { Tool } from './agentLoop.js';
-import { takenBackNote } from './keptMessages.js';
-import { ModelError, type ModelRequest, messageText } from './model.js';
-import { SentMessages } from './sentMessages.js';
+import type { Tool } from './loop/agentLoop.js';
+import { takenBackNote } from './loop/keptMessages.js';
+import { ModelError, type ModelRequest, messageText } from './providers/model.js';
+import { SentMessages } from './loop/sentMessages.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 

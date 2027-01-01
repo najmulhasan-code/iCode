@@ -10,15 +10,21 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Tool, ToolOutcome } from './agentLoop.js';
-import { CHAT_DRAWS, REPLY, SAY_FIRST, instructionsFor, openBuiltinTools } from './builtinTools.js';
-import { Conversation } from './conversation.js';
-import { type ChatMessage, ModelError } from './model.js';
-import { RULES_MARK } from './projectRules.js';
+import type { Tool, ToolOutcome } from './loop/agentLoop.js';
+import {
+  CHAT_DRAWS,
+  REPLY,
+  SAY_FIRST,
+  instructionsFor,
+  openBuiltinTools,
+} from './tools/builtinTools.js';
+import { Conversation } from './context/conversation.js';
+import { type ChatMessage, ModelError } from './providers/model.js';
+import { RULES_MARK } from './context/projectRules.js';
 import { type ServerOptions, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
-import { unpairedTools } from './tools.js';
-import type { KeptReply } from './turnChanges.js';
+import { unpairedTools } from './tools/tools.js';
+import type { KeptReply } from './changes/turnChanges.js';
 
 const INITIALIZE = {
   jsonrpc: '2.0',
