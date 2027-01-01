@@ -28,6 +28,25 @@ export function ChangedFiles({
   const { key, list: told, named, files } = changes;
   const list = key === undefined ? undefined : told;
   const more = list === undefined ? files - named.length : (changes.more ?? 0);
+  const row = (file: ChangedFile, at: number): ReactNode => (
+    <ChangedRow
+      key={`${file.folder ?? ''}\n${file.path}`}
+      file={file}
+      lines={key === undefined ? undefined : known[linesKey(key, at)]}
+      onAsk={() => {
+        if (key !== undefined) {
+          store.askLines(key, at);
+        }
+      }}
+      onOpen={() => {
+        if (key !== undefined) {
+          store.openChange(key, at);
+        }
+      }}
+      actions={actions}
+    />
+  );
+  const rows = list?.map(row) ?? [];
   return (
     <div className="box changed">
       <div className="box-head">
@@ -42,24 +61,11 @@ export function ChangedFiles({
               <Path path={path} />
             </div>
           ))
-        : list.map((file, at) => (
-            <ChangedRow
-              key={`${file.folder ?? ''}\n${file.path}`}
-              file={file}
-              lines={key === undefined ? undefined : known[linesKey(key, at)]}
-              onAsk={() => {
-                if (key !== undefined) {
-                  store.askLines(key, at);
-                }
-              }}
-              onOpen={() => {
-                if (key !== undefined) {
-                  store.openChange(key, at);
-                }
-              }}
-              actions={actions}
-            />
-          ))}
+        : rows.slice(0, named.length)}
+      {/* They are known a moment after the box is there, and take the place of how many more there are. */}
+      {rows.length > named.length && (
+        <div className="comes-in from-row">{rows.slice(named.length)}</div>
+      )}
       {more > 0 &&
         (list === undefined ? (
           <div className="changed-row box-count">{`${String(more)} more`}</div>

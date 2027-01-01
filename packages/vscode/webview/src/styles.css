@@ -336,7 +336,7 @@ body {
   }
 
   /* Smaller still, so that it fits in the wider fonts of other systems too. */
-  .composer-choice .soft-word {
+  .composer-choice .choice-level {
     font-size: 0.82em;
   }
 
@@ -423,9 +423,18 @@ body {
   }
 }
 
+/* As wide as the disc of the meter, also while there is none. */
+.meter-room {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  min-width: 20px;
+}
+
 /* The context meter. Its numbers use the normal text colour; only the disc is coloured. */
 
 .context-meter {
+  anchor-name: --context-meter;
   color: var(--vscode-foreground);
   cursor: default;
 }
@@ -470,10 +479,14 @@ body {
   opacity: 1;
 }
 
+/* Over the middle of the meter, and never past an edge of the panel. */
 .context-details {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
+  position: fixed;
+  position-anchor: --context-meter;
+  right: 12px;
+  bottom: calc(anchor(top) + 6px);
+  left: 12px;
+  justify-self: anchor-center;
   z-index: 10;
   width: max-content;
   max-width: min(230px, 70vw);
@@ -870,9 +883,21 @@ body {
   animation: none;
 }
 
+/* In the place of a row that was there. */
+.rises .comes-in.from-row {
+  animation-name: opens-from-row;
+}
+
 @keyframes opens {
   from {
     height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes opens-from-row {
+  from {
+    height: calc(var(--row-small) + 8px);
     opacity: 0;
   }
 }
@@ -1502,9 +1527,11 @@ button.changed-row:hover {
   overflow-wrap: anywhere;
 }
 
+/* Beside a command that fills the line the count has no room, and gets a line of its own. */
 .command-head {
   display: flex;
-  gap: 9px;
+  flex-wrap: wrap;
+  gap: 0 9px;
   width: 100%;
   font-weight: 700;
   text-align: left;
@@ -1515,6 +1542,13 @@ button.changed-row:hover {
   flex-shrink: 0;
   align-self: flex-start;
   font-weight: 400;
+}
+
+.typed {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 9px;
+  min-width: 0;
 }
 
 .prompt {

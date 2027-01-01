@@ -764,15 +764,17 @@ function CommandBox({
   return (
     <div className={`box terminal ${state === 'asked' ? 'asked' : ''}`}>
       <div className="command-head">
-        <span className="prompt" aria-hidden="true">
-          $
-        </span>
-        <span className="command" role="group" aria-label="Command" dir="ltr">
-          {typed.map((line, at) => (
-            <span key={at} className="command-line">
-              <Pieces pieces={linePieces(line)} />
-            </span>
-          ))}
+        <span className="typed">
+          <span className="prompt" aria-hidden="true">
+            $
+          </span>
+          <span className="command" role="group" aria-label="Command" dir="ltr">
+            {typed.map((line, at) => (
+              <span key={at} className="command-line">
+                <Pieces pieces={linePieces(line)} />
+              </span>
+            ))}
+          </span>
         </span>
         {hidden && (passed || open) && (
           // Beside the command and not around it, so its text can be marked and copied.

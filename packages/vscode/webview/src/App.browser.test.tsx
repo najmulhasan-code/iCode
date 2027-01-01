@@ -503,6 +503,35 @@ describe('the box of a command', () => {
     await expect.poll(said).toEqual(['line 20', lines(20).replaceAll('\n', '')]);
   });
 
+  it('gives the whole line to a long command, and says under it how much it wrote', async () => {
+    const { store } = await open();
+    const long = `node --version && ${'npm run check && '.repeat(4)}npm test`;
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: ['npm test', long].map((command, call) =>
+          run(call, command, { summary: 'exit code 0', output: lines(3) }),
+        ),
+      },
+    ]);
+    const counts = page.getByRole('button', { name: '3 lines' });
+    await expect.poll(() => counts.elements().length).toBe(2);
+    const places = [...document.querySelectorAll('.command-head')].map((head) => {
+      const [command, count] = [...head.children].map((part) => part.getBoundingClientRect());
+      return {
+        fills: command?.width === head.getBoundingClientRect().width,
+        under: (count?.top ?? 0) >= (command?.bottom ?? Infinity),
+      };
+    });
+    expect(places).toEqual([
+      { fills: false, under: false },
+      { fills: true, under: true },
+    ]);
+  });
+
   it('decides by how it ended, never by words in what it wrote', async () => {
     const { store } = await open();
     show(store, [
@@ -921,6 +950,28 @@ describe('the end of the conversation', () => {
     expect(tops.every((at, frame) => at >= (tops[frame - 1] ?? at) - 0.5)).toBe(true);
     expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
     expect((tops.at(-1) ?? 0) - (tops[0] ?? 0)).toBeGreaterThan(40);
+  });
+
+  it('makes room in small steps for the files that are named a moment later', async () => {
+    const { ask, store } = await open();
+    const id = await ask('make it');
+    const files = Array.from({ length: 12 }, (_, at) => `src/${String(at)}.ts`);
+    const told = { files: 12, named: files.slice(0, 4), key: 1 };
+    store.receive({ type: 'end', id, stopReason: 'end', parts: steps, changes: told });
+    await expect.element(page.getByText('8 more')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const height = () => document.querySelector('.box.changed')?.getBoundingClientRect().height;
+    const heights = [height() ?? 0];
+    const list = files.map((path) => ({ path, change: 'new' as const }));
+    store.receive({ type: 'changes', chat: 1, changes: { ...told, list } });
+    await expect.element(page.getByText('11.ts')).toBeInTheDocument();
+    for (let frame = 0; frame < 40; frame += 1) {
+      heights.push(height() ?? 0);
+      await new Promise(requestAnimationFrame);
+    }
+    expect(heights.every((at, frame) => at >= (heights[frame - 1] ?? at) - 0.5)).toBe(true);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect((heights.at(-1) ?? 0) - (heights[0] ?? 0)).toBeGreaterThan(100);
   });
 
   it('is told to a screen reader once, with the conversation', async () => {
@@ -1411,6 +1462,36 @@ describe('a message sent while a reply is written', () => {
 });
 
 describe('the context meter', () => {
+  it('moves nothing when it comes, and shows its numbers inside the panel', async () => {
+    await page.viewport(280, 600);
+    const { store, exchange } = await open();
+    const frame = document.querySelector<HTMLElement>('[style*="320px"]');
+    frame?.style.setProperty('width', '100%');
+    store.receive({ type: 'mode', mode: 'auto' });
+    store.receive({
+      type: 'access',
+      access: { provider: 'Anthropic', hasKey: true, id: 'b', model: 'Model B', level: 'high' },
+    });
+    const model = page.getByRole('button', { name: /^Model: / });
+    await expect.element(model).toBeVisible();
+    const place = (): string => JSON.stringify(model.element().getBoundingClientRect());
+    const before = place();
+    await exchange('first', { context: { ...known, usedTokens: 100_000 } });
+    await expect.element(meter()).toBeVisible();
+    expect(place()).toBe(before);
+    // Nor when it becomes wider, with a number.
+    await exchange('second', { context: known });
+    await expect.element(page.getByText('86%', { exact: true })).toBeVisible();
+    expect(place()).toBe(before);
+
+    await userEvent.hover(meter());
+    await expect.element(numbers()).toBeVisible();
+    const details = numbers().element().closest('.context-details')?.getBoundingClientRect();
+    expect(details?.left).toBeGreaterThanOrEqual(0);
+    expect(details?.right).toBeLessThanOrEqual(280);
+    await page.viewport(414, 896);
+  });
+
   it('is reached with Tab, shows its numbers while it has the focus, and hides them when the focus moves on', async () => {
     const { exchange, box } = await open();
     await exchange('first', { context: known });
@@ -1678,6 +1759,9 @@ describe('the controls in the message box', () => {
         }),
       )
       .toHaveTextContent('Model BExtra');
+    // They are read as one line of text, in one size.
+    const [name, level] = [...model().element().children].map((part) => getComputedStyle(part));
+    expect(level?.fontSize).toBe(name?.fontSize);
 
     // A level the model no longer has is not shown.
     store.receive({
@@ -1788,6 +1872,12 @@ describe('how changes are made, chosen above the message box', () => {
 
     await expect.element(mode('Auto')).toBeVisible();
     await expect.element(box).toHaveAttribute('placeholder', 'What should iCode do?');
+  });
+
+  it('asks for a reply from the first message on, also while that one is answered', async () => {
+    const { ask, box } = await open();
+    await ask('first');
+    await expect.element(box).toHaveAttribute('placeholder', 'Reply to iCode');
   });
 
   it('offers both modes with what each does, and tells the extension the one that is picked', async () => {

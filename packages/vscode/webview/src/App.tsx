@@ -1582,7 +1582,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const stopped = useRef(-Infinity);
   const placeholder = asking
     ? 'Yes, no, or something else'
-    : state.entries.length === 0
+    : // From the first message on, whatever is written is part of a talk that goes on.
+      state.entries.length === 0 && !working
       ? 'What should iCode do?'
       : 'Reply to iCode';
   const [sheet, setSheet] = useState<'mode' | null>(null);
@@ -1745,6 +1746,14 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
               <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
+          {/*
+            Its room is there before it is, and what it says grows into the
+            free part of the row: the name of the model never moves for it.
+          */}
+          <span className="meter-room">
+            {/* Keyed by the chat, so open details never carry over to another chat. */}
+            <ContextMeter key={state.chatKey ?? -1} context={state.context} />
+          </span>
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               ref={modelButton}
@@ -1776,17 +1785,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   store.closeModels();
                 }
               }}
-              className="text-button composer-choice flex min-w-0 items-baseline gap-1.5"
+              className="text-button composer-choice flex min-w-0 items-baseline gap-2"
             >
               {/* In a narrow panel the name gives way, and the level stays whole. */}
               <span className="min-w-0 truncate">{state.access.model}</span>
               {level !== undefined && (
-                <span className="soft-word shrink-0">{LEVEL_WORDS[level].word}</span>
+                <span className="choice-level shrink-0">{LEVEL_WORDS[level].word}</span>
               )}
             </button>
           )}
-          {/* Keyed by the chat, so open details never carry over to another chat. */}
-          <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {/*
             One button: Stop while a reply is written, and Send as soon as
             there is something to send. Escape stops the reply either way.
