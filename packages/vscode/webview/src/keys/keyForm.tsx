@@ -25,7 +25,7 @@ const PLACE_NAMES: Record<KeyPlace, string> = {
   ...(Object.fromEntries(
     Object.entries(KNOWN_SERVERS).map(([place, server]) => [place, server.name]),
   ) as Record<keyof typeof KNOWN_SERVERS, string>),
-  // Groq and Grok sound alike. Grok is the model of xAI.
+  // Named with its model, to tell it apart from Groq in the same list.
   xai: 'xAI (Grok)',
   'openai-server': 'Other OpenAI-compatible server',
   'anthropic-server': 'Other Anthropic-compatible server',

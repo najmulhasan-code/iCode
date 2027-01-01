@@ -173,7 +173,8 @@ export function ModelList({
     });
   };
   // The levels come up under a model once it is in use, so they are brought
-  // into view then too. The model itself comes last: it matters more.
+  // into view then too. The model itself is brought last, so that it stays in
+  // view where both do not fit.
   const levelsShown = active?.line?.inUse === true && activeLevels.length > 0;
   useEffect(() => {
     const row = document.getElementById(`model-row-${String(highlighted)}`);

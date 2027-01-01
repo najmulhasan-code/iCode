@@ -9,7 +9,7 @@ import { MODES, ModeMenu } from '../controls/modeMenu';
 import { KeyForm } from '../keys/keyForm';
 import { KeyList } from '../keys/keyList';
 import { LEVEL_WORDS, levelInUse } from '../providers/levels';
-import { ModelList } from '../providers/picker';
+import { ModelList } from '../providers/modelList';
 
 /** How long clicks in the place of Stop still count as meant for it. */
 const AFTER_STOP_MS = 700;
