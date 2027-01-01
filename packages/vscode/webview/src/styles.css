@@ -250,6 +250,18 @@ body {
 
 /* ------------------------------------------------------------ controls */
 
+/* The square that stops something is filled: as a thin outline it is hard to see. */
+.codicon-primitive-square::before {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 3px;
+  /* All border, which keeps its colour where the system replaces the colours of a ground. */
+  border: 5px solid currentcolor;
+  border-radius: 2px;
+}
+
 .icon-button:hover {
   background: var(--vscode-toolbar-hoverBackground);
 }
@@ -290,16 +302,37 @@ body {
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 }
 
+/* What is free between the mode and the model, and never less than the disc of the meter needs. */
+.meter-room {
+  container: meter-room / inline-size;
+  display: flex;
+  flex: 1 1 0;
+  justify-content: flex-end;
+  min-width: 20px;
+}
+
+/* A count has no disc beside it, and is a little wider. */
+.meter-room:has(.meter-short:only-child) {
+  min-width: 2.6em;
+}
+
+/* Beside a disc the number shows where it has room. The disc and the details say as much. */
+@container meter-room (max-width: 4.6em) {
+  .meter-short:has(+ .context-disc) {
+    display: none;
+  }
+}
+
 /*
  * In a narrow panel the mode keeps only its icon, so the model's name keeps
  * room to be read. Its word stays for screen readers, and the tooltip still
  * says what it is. The send button and the meter never shrink.
  */
 .composer-row {
-  container-type: inline-size;
+  container: message-row / inline-size;
 }
 
-@container (max-width: 270px) {
+@container message-row (max-width: 270px) {
   .composer-choice .choice-word {
     position: absolute;
     width: 1px;
@@ -309,24 +342,29 @@ body {
     white-space: nowrap;
   }
 
-  .composer-choice:has(.choice-word) {
-    padding: 1px 5px;
-  }
-
-  /* A little smaller, so that more of the name of the model is there. */
+  /* Smaller and closer together, so that more of the name of the model is there. */
   .composer-choice {
+    column-gap: 6px;
+    padding: 1px 5px;
     font-size: 0.86em;
   }
-}
 
-/* In the narrowest side bar the meter keeps only its disc and the controls draw closer. */
-@container (max-width: 190px) {
   .composer-row > * + * {
     margin-left: -3px;
   }
 
-  .composer-choice,
-  .composer-choice:has(.choice-word) {
+  .meter-room {
+    min-width: 14px;
+  }
+
+  .context-meter {
+    padding: 0;
+  }
+}
+
+/* In the narrowest side bar little is left of the name. */
+@container message-row (max-width: 190px) {
+  .composer-choice {
     padding: 1px 3px;
   }
 
@@ -336,12 +374,8 @@ body {
   }
 
   /* Smaller still, so that it fits in the wider fonts of other systems too. */
-  .composer-choice .soft-word {
+  .composer-choice .choice-level {
     font-size: 0.82em;
-  }
-
-  .context-meter .meter-short {
-    display: none;
   }
 }
 
@@ -426,6 +460,7 @@ body {
 /* The context meter. Its numbers use the normal text colour; only the disc is coloured. */
 
 .context-meter {
+  anchor-name: --context-meter;
   color: var(--vscode-foreground);
   cursor: default;
 }
@@ -470,10 +505,14 @@ body {
   opacity: 1;
 }
 
+/* Over the middle of the meter, and never past an edge of the panel. */
 .context-details {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
+  position: fixed;
+  position-anchor: --context-meter;
+  right: 12px;
+  bottom: calc(anchor(top) + 6px);
+  left: 12px;
+  justify-self: anchor-center;
   z-index: 10;
   width: max-content;
   max-width: min(230px, 70vw);
@@ -570,6 +609,11 @@ body {
 :where(.vscode-light, .vscode-dark) .stop-button:hover:not(:disabled) {
   color: var(--brand-on-ink);
   background: var(--brand-ink);
+}
+
+/* As high as its two lines, also while it asks whether to delete the chat: the rows below stay. */
+.chat-row {
+  min-height: calc(1.55em * 1.92 + 14px);
 }
 
 .history-item:hover {
@@ -865,13 +909,30 @@ body {
   animation: opens 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.rises .comes-in.many {
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
 .rises .comes-in .line-body {
   animation: none;
+}
+
+/* In the place of a row that was there. */
+.rises .comes-in.from-row {
+  animation-name: opens-from-row;
 }
 
 @keyframes opens {
   from {
     height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes opens-from-row {
+  from {
+    height: calc(var(--row-small) + 8px);
     opacity: 0;
   }
 }
@@ -1501,9 +1562,11 @@ button.changed-row:hover {
   overflow-wrap: anywhere;
 }
 
+/* Beside a command that fills the line the count has no room, and gets a line of its own. */
 .command-head {
   display: flex;
-  gap: 9px;
+  flex-wrap: wrap;
+  gap: 0 9px;
   width: 100%;
   font-weight: 700;
   text-align: left;
@@ -1514,6 +1577,22 @@ button.changed-row:hover {
   flex-shrink: 0;
   align-self: flex-start;
   font-weight: 400;
+}
+
+/* As wide as the longer of its two words, so that it stays where it is when it is pressed. */
+.command-head > .more::after {
+  content: attr(data-other);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.typed {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 9px;
+  min-width: 0;
 }
 
 .prompt {
@@ -1592,6 +1671,14 @@ button.changed-row:hover {
     animation: none !important;
     transition: none !important;
   }
+
+  .sheet {
+    transition: none !important;
+  }
+}
+
+.vscode-reduce-motion .sheet {
+  transition: none !important;
 }
 
 .vscode-reduce-motion .conversation * {
@@ -1628,6 +1715,43 @@ button.changed-row:hover {
   fill: #ffffff;
 }
 
+/*
+ * An empty chat. What it shows stands at a height of its own, so that it stays
+ * there while the message below it grows. Where there is less room, first the
+ * space above it gives way, then the logo, and never the button for a key.
+ */
+.welcome {
+  container: welcome / size;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  overflow-y: auto;
+  color: var(--vscode-descriptionForeground);
+}
+
+.welcome::before {
+  content: '';
+  flex: 0 1 38vh;
+  margin-bottom: -12px;
+}
+
+.welcome > * {
+  flex-shrink: 0;
+}
+
+/* The line and the button under it. */
+.welcome.asks {
+  min-height: calc(24px + 3.1em);
+}
+
+@container welcome (height < calc(68px + 3.1em)) {
+  .welcome.asks > .wordmark {
+    display: none;
+  }
+}
+
 /* The sheet above the message box, and a line of it. */
 
 .sheet {
@@ -1661,6 +1785,12 @@ button.changed-row:hover {
  */
 .sheet.roomy {
   height: var(--sheet-most);
+}
+
+/* A list shorter than the room that was kept for it. */
+.sheet.seen {
+  interpolate-size: allow-keywords;
+  transition: height 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .sheet.waits {
