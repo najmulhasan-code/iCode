@@ -6,6 +6,7 @@ import {
   endedWell,
   endedWords,
   isFileStep,
+  isInBoxBefore,
   isKnown,
   isLook,
   putBack,
@@ -67,13 +68,23 @@ const FILES_APART = 3;
  * first, and what only looks waits until the model has written it.
  */
 function isShown(step: Step): boolean {
-  return isKnown(step) && step.behind !== true && !(step.draft === 'writing' && isLook(step));
+  return (
+    isKnown(step) &&
+    step.behind !== true &&
+    !isInBoxBefore(step) &&
+    !(step.draft === 'writing' && isLook(step))
+  );
 }
 
-/** How many requests of the reply come after this one. */
+/** How many requests of the reply come after this one, without those that are one change with it. */
 export function stepsAfter(parts: readonly ReplyPart[], call: number): number {
   const at = parts.findIndex((part) => part.kind === 'tool' && part.call === call);
-  return parts.slice(at + 1).filter((part) => part.kind === 'tool' && !isKeeping(part)).length;
+  const asked = parts[at];
+  const edits = (asked?.kind === 'tool' ? asked.change?.change.edits : undefined) ?? 1;
+  const later = parts
+    .slice(at + 1)
+    .filter((part) => part.kind === 'tool' && part.state === undefined && !isKeeping(part));
+  return Math.max(0, later.length - (edits - 1));
 }
 
 /**

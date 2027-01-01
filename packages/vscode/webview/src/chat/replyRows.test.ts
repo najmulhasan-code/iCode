@@ -40,6 +40,17 @@ describe('the rows of a reply', () => {
     ).toEqual(['I will look.', 'box 0', 'reads 1 2', 'box 3', 'reads 4', 'Done.', 'box 5']);
   });
 
+  it('give edits that were made as one change one box', () => {
+    const joined = { ...done, summary: 'as one with the step before it' };
+    expect(
+      inShort([
+        tool(0, 'edit_file', done),
+        tool(1, 'edit_file', joined),
+        tool(2, 'edit_file', done),
+      ]),
+    ).toEqual(['box 0', 'box 2']);
+  });
+
   it('keep a read that never ended apart from those that did', () => {
     const reads = [tool(0, 'read_file', done), tool(1, 'read_file')];
     expect(inShort(reads)).toEqual(['reads 0 1']);

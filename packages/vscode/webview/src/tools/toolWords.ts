@@ -116,6 +116,11 @@ export function isKnown(note: ToolNote): boolean {
   );
 }
 
+/** Whether a request was one change with the one before it, whose box shows all of it. */
+export function isInBoxBefore(note: ToolNote): boolean {
+  return note.summary === 'as one with the step before it';
+}
+
 /** The last name of a path. */
 export function fileName(path: string): string {
   return path.split(/[\\/]/).findLast((name) => name !== '') ?? path;
@@ -310,6 +315,8 @@ export function questionOf(step: ToolNote, nameOf: (path: string) => string = fi
   if (step.change === undefined) {
     return 'Can I run this command?';
   }
-  const verb = step.name === 'create_file' ? 'write' : 'edit';
-  return `Can I ${verb} ${nameOf(step.change.change.path)}?`;
+  const { path, edits = 1 } = step.change.change;
+  return edits > 1
+    ? `Can I make these ${String(edits)} edits to ${nameOf(path)}?`
+    : `Can I ${step.name === 'create_file' ? 'write' : 'edit'} ${nameOf(path)}?`;
 }

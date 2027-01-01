@@ -11,6 +11,7 @@ import {
   type ProposedCommand,
   type RequestMessage,
   isChatApproveParams,
+  placesOf,
   wholeChange,
   wholeCommand,
 } from '@icode/protocol';
@@ -190,13 +191,14 @@ export function approvalsOf(
         // A write that fails ends the connection, and with it this wait.
         void send({ jsonrpc: '2.0', method: CHAT_APPROVAL_METHOD, params });
       });
+    const places = change === undefined ? [] : placesOf(change);
     const about: AboutToDo =
       command === undefined
         ? {
             file: change?.path ?? '',
             change: change?.kind === 'create' ? 'new' : 'edited',
-            removed: change?.removed ?? [],
-            added: change?.added ?? [],
+            removed: places.flatMap(({ removed }) => removed),
+            added: places.flatMap(({ added }) => added),
           }
         : {
             command: command.command,

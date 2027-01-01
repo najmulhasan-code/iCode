@@ -78,6 +78,17 @@ async function project(
     }
     return answer;
   };
+  /** Works out several edits of one file as the one change they are. */
+  const proposeEdits = async ([first, ...more]: [
+    Record<string, unknown>,
+    ...Record<string, unknown>[],
+  ]): Promise<Proposal> => {
+    const answer = await editor.prepare?.(first, signal, more);
+    if (answer === undefined || !('apply' in answer)) {
+      throw new Error(`no change was worked out: ${answer?.content ?? ''}`);
+    }
+    return answer;
+  };
   const at = (name: string) => join(root, ...name.split('/'));
   const text = (name: string) => readFile(at(name), 'utf8');
   const receipt = async (name: string) => {
@@ -91,6 +102,7 @@ async function project(
     edit: (input: Record<string, unknown>) => make(editor, input),
     create: (input: Record<string, unknown>) => make(creator, input),
     proposeEdit: (input: Record<string, unknown>) => proposal(editor, input),
+    proposeEdits,
     proposeCreate: (input: Record<string, unknown>) => proposal(creator, input),
     editor,
     creator,
@@ -656,6 +668,135 @@ describe('edit_file', () => {
 
     expect(ask).toMatchObject({ line: 2, before: [], removed: ['one'], added: ['two'], after: [] });
     expect(isProposedChange(ask)).toBe(true);
+  });
+
+  it('is one change for several edits, shown whole and written at once', async () => {
+    const made: unknown[] = [];
+    const recorder: ChangeRecorder = {
+      canKeep: () => true,
+      mark: () => undefined,
+      made: ({ before, hashAfter }) => made.push([Buffer.from(before ?? '').toString(), hashAfter]),
+    };
+    const before = numbered(30);
+    const { read, proposeEdits, edit, text } = await project({ 'src/a.ts': before }, recorder);
+    await read({ path: 'src/a.ts' });
+
+    const waiting = await proposeEdits([
+      { path: 'src/a.ts', old_text: 'line 20\n', new_text: 'twenty\n' },
+      { path: 'src/a.ts', old_text: 'line 2\n', new_text: 'two\nand a half\n' },
+      // On a line that came with the edit before it, and on one that has moved.
+      { path: 'src/a.ts', old_text: 'half\nline 3\n', new_text: 'bit\nline 3\n' },
+      { path: 'src/a.ts', old_text: 'line 24\n', new_text: 'line 24\nnew\n' },
+    ]);
+
+    const { ask } = waiting;
+    expect(waiting.leftOut).toBeUndefined();
+    expect(ask).toMatchObject({
+      line: 2,
+      before: ['line 1'],
+      removed: ['line 2'],
+      added: ['two', 'and a bit'],
+      after: ['line 3', 'line 4', 'line 5'],
+      more: [
+        {
+          line: 20,
+          before: ['line 17', 'line 18', 'line 19'],
+          removed: ['line 20'],
+          added: ['twenty'],
+          after: ['line 21', 'line 22', 'line 23'],
+        },
+        {
+          line: 25,
+          before: ['line 24'],
+          removed: [],
+          added: ['new'],
+          after: ['line 25', 'line 26', 'line 27'],
+        },
+      ],
+      edits: 4,
+      undoable: true,
+    });
+    expect(isProposedChange(ask)).toBe(true);
+    expect(await text('src/a.ts')).toBe(before);
+
+    expect(await waiting.apply()).toMatchObject({
+      content:
+        'Edited src/a.ts with 4 edits at once: 2 lines removed, 4 added. You need not read it again to go on editing it.',
+    });
+    const after = before
+      .replace('line 2\n', 'two\nand a bit\n')
+      .replace('line 20\n', 'twenty\n')
+      .replace('line 24\n', 'line 24\nnew\n');
+    expect(await text('src/a.ts')).toBe(after);
+    // One change to take back, from what the file held before all of them.
+    expect(made).toEqual([[before, hashOf(after)]]);
+    // Each line is known, where it is now.
+    const next = { path: 'src/a.ts', old_text: 'twenty\nline 21', new_text: '20\n21' };
+    expect((await edit(next)).failed).toBeUndefined();
+  });
+
+  it('leaves out of several edits those that do not fit, and says which', async () => {
+    const { read, proposeEdits, editor, text } = await project({ 'src/a.ts': numbered(9) });
+    await read({ path: 'src/a.ts', start_line: 1, line_count: 5 });
+    const edit = (old_text: string, new_text: string) => ({ path: 'src/a.ts', old_text, new_text });
+    const unknown = edit('nowhere', 'x');
+    const unread = edit('line 8', 'eight');
+
+    const waiting = await proposeEdits([
+      unknown,
+      edit('line 2', 'two'),
+      unread,
+      edit('line 4', 'four'),
+    ]);
+
+    expect(waiting.ask).toMatchObject({ line: 2, more: [{ line: 4 }], edits: 2, left: 2 });
+    expect([...(waiting.leftOut ?? [])]).toMatchObject([
+      [0, { failed: true, content: expect.stringContaining('does not occur') as string }],
+      [
+        2,
+        {
+          failed: true,
+          content: expect.stringContaining('line 8 of src/a.ts was not read') as string,
+        },
+      ],
+    ]);
+    await waiting.apply();
+    expect(await text('src/a.ts')).toBe(
+      numbered(9).replace('line 2', 'two').replace('line 4', 'four'),
+    );
+
+    // With none that fits there is nothing to ask, and the reason of each is told.
+    const none = await editor.prepare?.(unknown, new AbortController().signal, [unread]);
+    expect(none).toMatchObject({
+      failed: true,
+      content: expect.stringMatching(
+        /^Edit 1: .*does not occur.*\nEdit 2: .*not read whole/,
+      ) as string,
+    });
+  });
+
+  it('makes none of several edits when the file was changed while they waited', async () => {
+    const { read, proposeEdits, at, text } = await project({ 'src/a.ts': numbered(9) });
+    await read({ path: 'src/a.ts' });
+    const waiting = await proposeEdits([
+      { path: 'src/a.ts', old_text: 'line 2', new_text: 'two' },
+      { path: 'src/a.ts', old_text: 'line 8', new_text: 'eight' },
+    ]);
+    await writeFile(at('src/a.ts'), `${numbered(9)}mine\n`);
+
+    expect((await waiting.apply()).failed).toBe(true);
+    expect(await text('src/a.ts')).toBe(`${numbered(9)}mine\n`);
+  });
+
+  it('makes nothing of edits that take each other back', async () => {
+    const { read, editor } = await project({ 'src/a.ts': numbered(9) });
+    await read({ path: 'src/a.ts' });
+    const there = { path: 'src/a.ts', old_text: 'line 2', new_text: 'two' };
+    const back = { path: 'src/a.ts', old_text: 'two', new_text: 'line 2' };
+    expect(await editor.prepare?.(there, new AbortController().signal, [back])).toMatchObject({
+      failed: true,
+      content: 'Not edited: the edits together would leave src/a.ts as it is.',
+    });
   });
 
   it('is made in a turn when the person says yes, and not when the person says no', async () => {

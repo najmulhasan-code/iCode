@@ -415,7 +415,7 @@ const LINES_OPEN = 20;
 /** How many lines are drawn at once, however long a file is. */
 const DRAWN = 400;
 
-const SIGNS = { plain: undefined, removed: '\u2212 ', added: '+ ' } as const;
+const SIGNS = { plain: undefined, gap: undefined, removed: '\u2212 ', added: '+ ' } as const;
 
 /** One line of a file. Drawn again only when it says something else. */
 const CodeRow = memo(function CodeRow({
@@ -584,7 +584,10 @@ function plusMinus(notes: readonly ToolNote[]): string {
     return '';
   }
   const sum = (of: 'added' | 'removed'): number =>
-    notes.reduce((count, note) => count + (note.change?.change[of].length ?? 0), 0);
+    notes.reduce((count, { change }) => {
+      const places = change === undefined ? [] : [change.change, ...(change.change.more ?? [])];
+      return places.reduce((lines, place) => lines + place[of].length, count);
+    }, 0);
   return [
     ...(sum('added') > 0 ? [`+${String(sum('added'))}`] : []),
     ...(sum('removed') > 0 ? [`\u2212${String(sum('removed'))}`] : []),
@@ -626,8 +629,14 @@ export const Files = memo(function Files({
 function changeHints({
   undoable,
   guarded,
+  left = 0,
 }: NonNullable<ToolNote['change']>['change']): readonly string[] {
   return [
+    ...(left === 0
+      ? []
+      : [
+          `${String(left)} more ${left === 1 ? 'edit does' : 'edits do'} not fit this file, and ${left === 1 ? 'is' : 'are'} not made.`,
+        ]),
     ...(undoable ? [] : ["iCode can't undo this change."]),
     ...(guarded ? ['This file can make code run on your computer or guide later chats.'] : []),
   ];
@@ -669,7 +678,13 @@ function AskedChange({
       <Head
         verb={verbOf(note, state)}
         tone="file"
-        count={change.kind === 'edit' ? `line ${String(change.line)}` : undefined}
+        count={
+          change.kind !== 'edit'
+            ? undefined
+            : change.more === undefined
+              ? `line ${String(change.line)}`
+              : plusMinus([note])
+        }
       >
         <FileLink path={change.path} shown={change.path} actions={actions} />
       </Head>

@@ -49,6 +49,27 @@ describe('the lines of a file in a box', () => {
     ]);
   });
 
+  it('are those of each place of an edit, with what is left out between them named', () => {
+    const more = [
+      { line: 6, before: [], removed: ['six'], added: [], after: ['seven'] },
+      { line: 20, before: ['nineteen'], removed: [], added: ['new'], after: [] },
+    ];
+    expect(codeOf({ call: 0, name: 'edit_file', change: change({ more }) })?.lines).toEqual([
+      { kind: 'gap', text: 'line 3' },
+      { kind: 'plain', text: 'above' },
+      { kind: 'removed', text: 'old' },
+      { kind: 'added', text: 'new' },
+      { kind: 'added', text: 'more' },
+      { kind: 'plain', text: 'below' },
+      // Line 5 is the last that is shown, and 6 follows it.
+      { kind: 'removed', text: 'six' },
+      { kind: 'plain', text: 'seven' },
+      { kind: 'gap', text: 'line 19' },
+      { kind: 'plain', text: 'nineteen' },
+      { kind: 'added', text: 'new' },
+    ]);
+  });
+
   it('are worked out once for each change, however often the reply is drawn', () => {
     const note = { call: 0, name: 'edit_file', change: change({}) };
     expect(codeOf({ ...note, state: 'succeeded' })).toBe(codeOf(note));

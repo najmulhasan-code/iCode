@@ -189,6 +189,11 @@
   background: var(--removed-ground);
 }
 
+/* Where lines that stay as they are were left out. */
+.code-line.gap {
+  color: var(--talk-quiet);
+}
+
 .caret {
   display: inline-block;
   width: 0.55em;

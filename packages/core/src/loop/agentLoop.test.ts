@@ -1453,10 +1453,13 @@ describe('a change the person approves first', () => {
       prepare?: (signal: AbortSignal) => Promise<unknown>;
       apply?: () => Promise<ToolOutcome>;
       timeoutMs?: number;
+      /** The edits of one file in a row are one change, without those whose text is `wrong`. */
+      joined?: boolean;
     } = {},
   ) {
     const log: string[] = [];
     const made: Tool = {
+      ...(more.joined === true ? { joins: (before, input) => before.path === input.path } : {}),
       definition: { name: 'edit_file', description: 'Edits.', inputSchema: { type: 'object' } },
       changes: true,
       ...(more.timeoutMs === undefined ? {} : { timeoutMs: more.timeoutMs }),
@@ -1464,10 +1467,25 @@ describe('a change the person approves first', () => {
         log.push('run');
         return Promise.resolve({ content: 'never' });
       },
-      prepare: async (input, signal) => {
+      prepare: async (input, signal, others = []) => {
         log.push('prepared');
         if (more.prepare !== undefined) {
           return (await more.prepare(signal)) as ToolOutcome;
+        }
+        if (more.joined === true) {
+          const all = [input, ...others].map(({ text }) => text);
+          const fit = all.filter((text) => text !== 'wrong');
+          const wrong = { content: 'Not edited: it does not fit.', failed: true };
+          return {
+            ask: fit,
+            leftOut: new Map(
+              all.flatMap((text, at) => (text === 'wrong' ? [[at, wrong] as const] : [])),
+            ),
+            apply: () => {
+              log.push(`applied ${fit.join(' ')}`);
+              return Promise.resolve({ content: 'Edited a.ts.', summary: 'made' });
+            },
+          };
         }
         return {
           ask: { path: 'a.ts', input },
@@ -1507,6 +1525,86 @@ describe('a change the person approves first', () => {
       { requestKey: 'r0-0', content: 'Edited a.ts.', failed: false },
     ]);
     expect(states(outcome.invocations)).toEqual(['edit_file succeeded']);
+  });
+
+  const edits = (...wanted: readonly (readonly [string, string])[]): ScriptedReply => ({
+    steps: wanted.map(([path, text]) => ({ tool: 'edit_file', input: { path, text } })),
+  });
+  const DONE: ScriptedReply = { steps: [{ text: 'Done.' }] };
+  const AS_ONE =
+    'One change together with the request before it: the result of that one counts for this one too.';
+
+  it('is asked about once for all edits of one file in a row, and for no others', async () => {
+    const edit = editing({ joined: true });
+    const approve = answering({ accept: true });
+
+    const { outcome, events } = await turn(
+      [
+        edits(['a.ts', 'one'], ['a.ts', 'two'], ['b.ts', 'three'], ['a.ts', 'four']),
+        // What is asked for after the yes is not covered by it.
+        edits(['a.ts', 'five']),
+        DONE,
+      ],
+      [edit],
+      { approve },
+    );
+
+    expect(approve.asked.map(({ key, ask }) => [key, ask])).toEqual([
+      ['r0-0', ['one', 'two']],
+      ['r0-2', ['three']],
+      ['r0-3', ['four']],
+      ['r1-0', ['five']],
+    ]);
+    expect(edit.log.filter((line) => line !== 'prepared')).toEqual([
+      'applied one two',
+      'applied three',
+      'applied four',
+      'applied five',
+    ]);
+    expect(resultsOf(outcome.messages[1]).map(({ content }) => content)).toEqual([
+      'Edited a.ts.',
+      AS_ONE,
+      'Edited a.ts.',
+      'Edited a.ts.',
+    ]);
+    expect(events.filter((event) => event.type === 'tool-ended').slice(0, 2)).toMatchObject([
+      { invocation: { key: 'r0-0' }, summary: 'made' },
+      { invocation: { key: 'r0-1' }, summary: 'as one with the step before it' },
+    ]);
+  });
+
+  it('is not made at all when the person says no to several edits', async () => {
+    const edit = editing({ joined: true });
+
+    const { outcome } = await turn([edits(['a.ts', 'one'], ['a.ts', 'two']), DONE], [edit], {
+      approve: answering({ accept: false }),
+    });
+
+    expect(edit.log).toEqual(['prepared']);
+    expect(states(outcome.invocations)).toEqual(['edit_file refused', 'edit_file refused']);
+    expect(resultsOf(outcome.messages[1])).toMatchObject([
+      { content: expect.stringContaining('refused this change') as string, failed: true },
+      { content: AS_ONE, failed: true },
+    ]);
+  });
+
+  it('asks only about those of several edits that fit, and tells the model of each other one', async () => {
+    const edit = editing({ joined: true });
+    const approve = answering({ accept: true });
+
+    const { outcome } = await turn(
+      [edits(['a.ts', 'wrong'], ['a.ts', 'one'], ['a.ts', 'wrong'], ['a.ts', 'two']), DONE],
+      [edit],
+      { approve },
+    );
+
+    expect(approve.asked).toMatchObject([{ key: 'r0-1', ask: ['one', 'two'] }]);
+    expect(resultsOf(outcome.messages[1])).toStrictEqual([
+      { requestKey: 'r0-0', content: 'Not edited: it does not fit.', failed: true },
+      { requestKey: 'r0-1', content: 'Edited a.ts.', failed: false },
+      { requestKey: 'r0-2', content: 'Not edited: it does not fit.', failed: true },
+      { requestKey: 'r0-3', content: AS_ONE, failed: false },
+    ]);
   });
 
   it('is not made when it may no longer go ahead after the yes, and the model is told why', async () => {

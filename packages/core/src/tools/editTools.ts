@@ -1,4 +1,9 @@
-import { MAX_CHANGE_CHARS, type ProposedChange, isProposedChange } from '@icode/protocol';
+import {
+  type ChangedPlace,
+  MAX_CHANGE_CHARS,
+  type ProposedChange,
+  isProposedChange,
+} from '@icode/protocol';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { type FileHandle, access, lstat, open, readFile, rename, unlink } from 'node:fs/promises';
@@ -219,13 +224,10 @@ export async function readForChange(
   }
 }
 
-/** The lines that differ between two texts, with a few lines around them. */
-function changedLines(
-  before: string,
-  after: string,
-): Pick<ProposedChange, 'line' | 'before' | 'removed' | 'added' | 'after'> {
-  const old = linesOf(before);
-  const now = linesOf(after);
+/** Lines that differ between two texts: the number of the first, those that go and those that come. */
+type ChangedLines = Pick<ChangedPlace, 'line' | 'removed' | 'added'>;
+
+function changedLines(old: readonly string[], now: readonly string[], line = 1): ChangedLines {
   let same = 0;
   while (same < old.length && same < now.length && old[same] === now[same]) {
     same += 1;
@@ -239,12 +241,55 @@ function changedLines(
     tail += 1;
   }
   return {
-    line: same + 1,
-    before: old.slice(Math.max(0, same - CONTEXT_LINES), same),
+    line: line + same,
     removed: old.slice(same, old.length - tail),
     added: now.slice(same, now.length - tail),
-    after: old.slice(old.length - tail, old.length - tail + CONTEXT_LINES),
   };
+}
+
+/** A line after some edits, with its place among the lines before them, unless an edit brought it. */
+interface Traced {
+  readonly text: string;
+  readonly from?: number;
+}
+
+/**
+ * The places where lines changed, in order, each with a few lines around it.
+ * No line stands in two. An edit can bring back a line that one before it
+ * took away: that is no change, unless the file mixes line ends, where the
+ * line can have got another end.
+ */
+function changedPlaces(
+  old: readonly string[],
+  now: readonly Traced[],
+  mixed: boolean,
+): readonly ChangedPlace[] {
+  const changed: ChangedLines[] = [];
+  let at = 0;
+  let added: string[] = [];
+  for (const { text, from } of [...now, { text: '', from: old.length }]) {
+    if (from === undefined) {
+      added.push(text);
+      continue;
+    }
+    const removed = old.slice(at, from);
+    const lines = mixed ? { line: at + 1, removed, added } : changedLines(removed, added, at + 1);
+    if (lines.removed.length + lines.added.length > 0) {
+      changed.push(lines);
+    }
+    added = [];
+    at = from + 1;
+  }
+  let shown = 0;
+  return changed.map(({ line, removed, added: come }, index) => {
+    const start = line - 1;
+    const end = start + removed.length;
+    const next = (changed[index + 1]?.line ?? old.length + 1) - 1;
+    const after = old.slice(end, Math.min(end + CONTEXT_LINES, next));
+    const before = old.slice(Math.max(shown, start - CONTEXT_LINES), start);
+    shown = end + after.length;
+    return { line, before, removed, added: come, after };
+  });
 }
 
 /** Lines as ranges from and to, in order and apart. */
@@ -336,6 +381,106 @@ export async function putInPlace(
 }
 
 /**
+ * What one edit makes of a text, or why it cannot be made. `ranges` are the
+ * lines of the text the model was given whole.
+ */
+function edited(
+  text: string,
+  input: Readonly<Record<string, unknown>>,
+  name: string,
+  ranges: readonly (readonly [number, number])[],
+): { readonly text: string; readonly lines: ChangedLines } | ToolOutcome {
+  const lineEnd = lineEndOf(text);
+  const old = withLineEnd(input.old_text as string, lineEnd);
+  const next = withLineEnd(input.new_text as string, lineEnd);
+  if (old === '' && text !== '') {
+    return failed(`Not edited: old_text is empty, and ${name} is not. Give the text to replace.`);
+  }
+  const at = text.indexOf(old);
+  if (at < 0) {
+    return failed(
+      `Not edited: old_text does not occur in ${name}. It must match the file exactly, with its spaces and line breaks, and without line numbers.`,
+    );
+  }
+  if (old !== '' && text.includes(old, at + 1)) {
+    return failed(
+      `Not edited: old_text occurs more than once in ${name}. Include more of the lines around it, so that it occurs once.`,
+    );
+  }
+  // In a file that mixes line ends, a text can start between the two
+  // characters of a line end, or make one of a carriage return that
+  // stood alone: the line before would change without being named.
+  if (at > 0 && text[at - 1] === '\r' && (text[at] === '\n' || next.startsWith('\n'))) {
+    return failed(
+      `Not edited: old_text starts in the middle of a line end of ${name}. Give whole lines.`,
+    );
+  }
+  const endsLine = (piece: string): boolean => /[\r\n]$/.test(piece);
+  let result = text.slice(0, at) + next + text.slice(at + old.length);
+  // The file keeps its last line end as it was found, there or not: a
+  // line end is not shown, so it is not changed along with other lines.
+  if (text !== '' && result !== '') {
+    if (endsLine(text) && !endsLine(result)) {
+      result += text.endsWith('\r\n') ? '\r\n' : text.slice(-1);
+    } else if (!endsLine(text) && endsLine(result)) {
+      result = result.replace(/[\r\n]+$/, '');
+    }
+  }
+  if (old === next || result === text) {
+    return failed(`Not edited: the change would leave ${name} as it is.`);
+  }
+  // The lines the change touches must all have been given whole. The
+  // line after the text counts too, unless it is left as it is: when
+  // both texts end a line, or whole lines are taken away.
+  const total = linesOf(text).length;
+  const first = lineEndsIn(text.slice(0, at)) + 1;
+  const atLineStart = at === 0 || /[\r\n]/.test(text[at - 1] ?? '');
+  const spared = endsLine(old) && (endsLine(next) || (next === '' && atLineStart));
+  const reach = lineEndsIn(old) - (spared ? 1 : 0);
+  const last = Math.min(Math.max(total, 1), first + Math.max(0, reach));
+  if (total > 0) {
+    const seen = (line: number): boolean => ranges.some(([from, to]) => line >= from && line <= to);
+    for (let line = first; line <= last; line += 1) {
+      if (!seen(line)) {
+        return failed(
+          `Not edited: line ${String(line)} of ${name} was not read whole. Read lines ${String(first)} to ${String(last)}, then make the change.`,
+        );
+      }
+    }
+  }
+  const lines = changedLines(linesOf(text), linesOf(result));
+  if (lines.removed.length + lines.added.length === 0) {
+    return failed(
+      `Not edited: the change is only in how lines of ${name} end, which is not shown and so not made.`,
+    );
+  }
+  return { text: result, lines };
+}
+
+/**
+ * The lines of a file the model knows after an edit: those before it as they
+ * were, those of the edit, which it wrote, and those after it, moved.
+ */
+function knownAfter(
+  ranges: readonly (readonly [number, number])[],
+  { line: first, removed, added }: ChangedLines,
+): [number, number][] {
+  const moved = added.length - removed.length;
+  const end = first + removed.length - 1;
+  const known: number[] = added.map((_, index) => first + index);
+  for (const [from, to] of ranges) {
+    for (let line = from; line <= to; line += 1) {
+      if (line < first) {
+        known.push(line);
+      } else if (line > end) {
+        known.push(line + moved);
+      }
+    }
+  }
+  return rangesOf(known);
+}
+
+/**
  * The tool that replaces one piece of text in a file with another. The file
  * must have been read in this conversation, be unchanged since, and hold
  * the text to replace exactly once, within lines the model was given whole.
@@ -349,7 +494,7 @@ export function editFileTool(
     definition: {
       name: 'edit_file',
       description:
-        'Replaces one piece of text in a file of the workspace with another. Read the file with read_file first: what a search showed of it does not count. old_text must be copied exactly from the file, without the line numbers, and must occur exactly once in it: when it occurs more often, include more of the lines around it. To insert, replace a line with itself and the new lines. To delete, give an empty new_text.',
+        'Replaces one piece of text in a file of the workspace with another. Read the file with read_file first: what a search showed of it does not count. old_text must be copied exactly from the file, without the line numbers, and must occur exactly once in it: when it occurs more often, include more of the lines around it. To insert, replace a line with itself and the new lines. To delete, give an empty new_text. Give all edits of one file right after one another in one reply: they are then one change, which the person is asked about once.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -395,7 +540,8 @@ export function editFileTool(
       // The loop makes a change only through `prepare`.
       return Promise.resolve(failed('Not edited: a change is made only after it was worked out.'));
     },
-    async prepare(input, signal): Promise<Proposal | ToolOutcome> {
+    joins: (before, input) => before.path === input.path,
+    async prepare(input, signal, more = []): Promise<Proposal | ToolOutcome> {
       const located = await workspace.locate(input.path, 'write');
       if ('refused' in located) {
         return failed(`Not edited: ${located.refused}.`);
@@ -434,98 +580,73 @@ export function editFileTool(
       } catch {
         return failed(`Not edited: ${name} is not text in UTF-8.`);
       }
-      const lineEnd = lineEndOf(text);
-      const old = withLineEnd(input.old_text as string, lineEnd);
-      const next = withLineEnd(input.new_text as string, lineEnd);
-      if (old === '' && text !== '') {
-        return failed(
-          `Not edited: old_text is empty, and ${name} is not. Give the text to replace.`,
-        );
-      }
-      const at = text.indexOf(old);
-      if (at < 0) {
-        return failed(
-          `Not edited: old_text does not occur in ${name}. It must match the file exactly, with its spaces and line breaks, and without line numbers.`,
-        );
-      }
-      if (old !== '' && text.includes(old, at + 1)) {
-        return failed(
-          `Not edited: old_text occurs more than once in ${name}. Include more of the lines around it, so that it occurs once.`,
-        );
-      }
-      // In a file that mixes line ends, a text can start between the two
-      // characters of a line end, or make one of a carriage return that
-      // stood alone: the line before would change without being named.
-      if (at > 0 && text[at - 1] === '\r' && (text[at] === '\n' || next.startsWith('\n'))) {
-        return failed(
-          `Not edited: old_text starts in the middle of a line end of ${name}. Give whole lines.`,
-        );
-      }
-      const endsLine = (piece: string): boolean => /[\r\n]$/.test(piece);
-      let result = text.slice(0, at) + next + text.slice(at + old.length);
-      // The file keeps its last line end as it was found, there or not: a
-      // line end is not shown, so it is not changed along with other lines.
-      if (text !== '' && result !== '') {
-        if (endsLine(text) && !endsLine(result)) {
-          result += text.endsWith('\r\n') ? '\r\n' : text.slice(-1);
-        } else if (!endsLine(text) && endsLine(result)) {
-          result = result.replace(/[\r\n]+$/, '');
+      // One after the other, as the model wrote them: each finds what those
+      // before it made of the text. One that does not fit changes nothing.
+      const inputs = [input, ...more];
+      const leftOut = new Map<number, ToolOutcome>();
+      const old = linesOf(text);
+      let now: Traced[] = old.map((line, from) => ({ text: line, from }));
+      let result = text;
+      let { ranges } = receipt;
+      for (const [at, one] of inputs.entries()) {
+        const made = edited(result, one, name, ranges);
+        if ('content' in made) {
+          leftOut.set(at, made);
+          continue;
         }
+        const { line, removed, added } = made.lines;
+        now = now.toSpliced(line - 1, removed.length, ...added.map((come) => ({ text: come })));
+        ranges = knownAfter(ranges, made.lines);
+        result = made.text;
       }
-      if (old === next || result === text) {
-        return failed(`Not edited: the change would leave ${name} as it is.`);
-      }
-      // The lines the change touches must all have been given whole. The
-      // line after the text counts too, unless it is left as it is: when
-      // both texts end a line, or whole lines are taken away.
-      const total = linesOf(text).length;
-      const first = lineEndsIn(text.slice(0, at)) + 1;
-      const atLineStart = at === 0 || /[\r\n]/.test(text[at - 1] ?? '');
-      const spared = endsLine(old) && (endsLine(next) || (next === '' && atLineStart));
-      const reach = lineEndsIn(old) - (spared ? 1 : 0);
-      const last = Math.min(Math.max(total, 1), first + Math.max(0, reach));
-      if (total > 0) {
-        const seen = (line: number): boolean =>
-          receipt.ranges.some(([from, to]) => line >= from && line <= to);
-        for (let line = first; line <= last; line += 1) {
-          if (!seen(line)) {
-            return failed(
-              `Not edited: line ${String(line)} of ${name} was not read whole. Read lines ${String(first)} to ${String(last)}, then make the change.`,
-            );
-          }
-        }
+      const [wrong] = leftOut.values();
+      const fit = inputs.length - leftOut.size;
+      if (wrong !== undefined && fit === 0) {
+        return inputs.length === 1
+          ? wrong
+          : {
+              ...wrong,
+              content: [...leftOut.values()]
+                .map(({ content }, at) => `Edit ${String(at + 1)}: ${content}`)
+                .join('\n'),
+            };
       }
       const bytes = bytesOf(result, bom);
       if (bytes.length > READ_LIMITS.maxFileBytes) {
         return failed(`Not edited: ${name} would become larger than a file that is read.`);
       }
-      let lines = changedLines(text, result);
-      if (lines.removed.length + lines.added.length === 0) {
-        return failed(
-          `Not edited: the change is only in how lines of ${name} end, which is not shown and so not made.`,
-        );
-      }
+      let places = changedPlaces(old, now, lineEndOf(text) === undefined);
       // What is shown has a size it may have. The lines around the change
       // are left out before that, and the lines of the change never.
-      const chars = (some: readonly string[]): number =>
-        some.reduce((sum, line) => sum + line.length, 0);
-      const changed = chars(lines.removed) + chars(lines.added);
+      const chars = (...some: (readonly string[])[]): number =>
+        some.flat().reduce((sum, line) => sum + line.length + 1, 0);
+      const changed = places.reduce((sum, one) => sum + chars(one.removed, one.added), 0);
       if (changed > MAX_CHANGE_CHARS) {
         return failed(
           `Not edited: the lines of ${name} that would change are too long to be shown whole.`,
         );
       }
-      if (changed + chars(lines.before) + chars(lines.after) > MAX_CHANGE_CHARS) {
-        lines = { ...lines, before: [], after: [] };
+      if (
+        changed + places.reduce((sum, one) => sum + chars(one.before, one.after), 0) >
+        MAX_CHANGE_CHARS
+      ) {
+        places = places.map((one) => ({ ...one, before: [], after: [] }));
+      }
+      const [first, ...others] = places;
+      if (first === undefined) {
+        return failed(`Not edited: the edits together would leave ${name} as it is.`);
       }
       const hashAfter = hashOf(bytes);
       const change: ProposedChange = {
         kind: 'edit',
         root: located.folder,
         path: located.relative,
-        ...lines,
+        ...first,
         undoable: (await recorder?.canKeep(located.real, read.bytes)) ?? false,
         guarded: located.guarded,
+        ...(others.length === 0 ? {} : { more: others }),
+        ...(inputs.length === 1 ? {} : { edits: fit }),
+        ...(leftOut.size === 0 ? {} : { left: leftOut.size }),
       };
       const mark = recorder?.mark();
       if (!isProposedChange(change)) {
@@ -550,25 +671,8 @@ export function editFileTool(
             if (problem !== undefined) {
               return failed(`Not edited: ${name} was left as it is, because ${problem}.`);
             }
-            // What the conversation was shown is now the new content: the
-            // lines before the change as they were, the lines of the change,
-            // which the model wrote, and the lines after it, moved.
-            const moved = lines.added.length - lines.removed.length;
-            const end = lines.line + lines.removed.length - 1;
-            const known: number[] = [];
-            for (const [from, to] of receipt.ranges) {
-              for (let line = from; line <= to; line += 1) {
-                if (line < lines.line) {
-                  known.push(line);
-                } else if (line > end) {
-                  known.push(line + moved);
-                }
-              }
-            }
-            for (let index = 0; index < lines.added.length; index += 1) {
-              known.push(lines.line + index);
-            }
-            ledger.replace(located.real, { hash: hashAfter, ranges: rangesOf(known) });
+            // What the conversation was shown is now the new content.
+            ledger.replace(located.real, { hash: hashAfter, ranges });
             recorder?.made({
               real: located.real,
               folder: located.folder,
@@ -579,15 +683,19 @@ export function editFileTool(
               hashAfter,
               mark,
             });
-            const words = `${String(lines.removed.length)} ${lines.removed.length === 1 ? 'line' : 'lines'} removed, ${String(lines.added.length)} added`;
+            const gone = places.reduce((sum, { removed }) => sum + removed.length, 0);
+            const come = places.reduce((sum, { added }) => sum + added.length, 0);
+            const words = `${String(gone)} ${gone === 1 ? 'line' : 'lines'} removed, ${String(come)} added`;
+            const where =
+              fit === 1 ? `from line ${String(first.line)}` : `with ${String(fit)} edits at once`;
             return {
-              content: `Edited ${name} from line ${String(lines.line)}: ${words}. You need not read it again to go on editing it.`,
+              content: `Edited ${name} ${where}: ${words}. You need not read it again to go on editing it.`,
               summary: words,
             };
           }),
         );
       };
-      return { ask: change, apply };
+      return { ask: change, apply, ...(leftOut.size === 0 ? {} : { leftOut }) };
     },
   };
 }

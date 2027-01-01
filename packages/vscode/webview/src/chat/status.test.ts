@@ -49,6 +49,20 @@ describe('the status of a reply', () => {
     expect(words([tool('undo_changes', { command })])).toBe('Can I put these files back?');
   });
 
+  it('asks once about several edits of one file, and does not count them as more steps', () => {
+    const change = { waiting: true, change: { path: 'src/index.html', edits: 3, left: 1 } };
+    const parts = [
+      tool('edit_file', { change }),
+      tool('edit_file', { call: 1, state: 'failed' }),
+      tool('edit_file', { call: 2, draft: 'written', behind: true }),
+      tool('edit_file', { call: 3, draft: 'written', behind: true }),
+    ];
+    expect(statusOf(parts, [])).toMatchObject({ words: 'Can I make these 3 edits to index.html?' });
+    expect(statusOf(parts, [])).not.toHaveProperty('then');
+    const next = tool('create_file', { call: 4, draft: 'written', behind: true });
+    expect(statusOf([...parts, next], [])).toMatchObject({ then: 'Then 1 more step' });
+  });
+
   it('asks in the words of the model where it gave some', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     const question = 'Shall I run the tests?';

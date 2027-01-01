@@ -10,7 +10,8 @@ import type { ToolNote } from '../../../src/chats/replyParts';
 const MAX_LINE_CHARS = 1000;
 
 export interface CodeLine {
-  readonly kind: 'plain' | 'removed' | 'added';
+  /** `gap`: lines of the file that stay as they are and are left out here. The text says where it goes on. */
+  readonly kind: 'plain' | 'removed' | 'added' | 'gap';
   readonly text: string;
 }
 
@@ -35,12 +36,24 @@ function changeLines(change: ProposedChange): CodeLines {
     lines:
       change.kind === 'create'
         ? change.added.map(row('plain'))
-        : [
-            ...change.before.map(row('plain')),
-            ...change.removed.map(row('removed')),
-            ...change.added.map(row('added')),
-            ...change.after.map(row('plain')),
-          ],
+        : [change, ...(change.more ?? [])].flatMap((place, at, all) => {
+            const before = all[at - 1];
+            const from = place.line - place.before.length;
+            // Of one place alone, the head of the box names the line.
+            const shown =
+              before !== undefined
+                ? before.line + before.removed.length + before.after.length
+                : all.length > 1
+                  ? 1
+                  : from;
+            return [
+              ...(from > shown ? [{ kind: 'gap' as const, text: `line ${String(from)}` }] : []),
+              ...place.before.map(row('plain')),
+              ...place.removed.map(row('removed')),
+              ...place.added.map(row('added')),
+              ...place.after.map(row('plain')),
+            ];
+          }),
   };
 }
 

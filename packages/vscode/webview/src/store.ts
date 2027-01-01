@@ -233,15 +233,24 @@ function isChange(value: unknown): boolean {
   const change = value as Record<string, unknown>;
   const lines = (list: unknown): boolean =>
     Array.isArray(list) && list.every((line) => typeof line === 'string');
+  const isPlace = (place: Record<string, unknown>): boolean =>
+    isCount(place.line) &&
+    lines(place.before) &&
+    lines(place.removed) &&
+    lines(place.added) &&
+    lines(place.after);
+  const { more = [], edits, left } = change;
   return (
     typeof change.path === 'string' &&
-    isCount(change.line) &&
     typeof change.undoable === 'boolean' &&
     typeof change.guarded === 'boolean' &&
-    lines(change.before) &&
-    lines(change.removed) &&
-    lines(change.added) &&
-    lines(change.after)
+    (edits === undefined || isCount(edits)) &&
+    (left === undefined || isCount(left)) &&
+    Array.isArray(more) &&
+    [change, ...(more as unknown[])].every(
+      (place) =>
+        typeof place === 'object' && place !== null && isPlace(place as Record<string, unknown>),
+    )
   );
 }
 

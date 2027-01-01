@@ -3700,6 +3700,47 @@ describe('a question about a change', () => {
     await expect.poll(inSight).toBe(true);
   });
 
+  it('shows every place of several edits of one file before the yes, and what is left out', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Change it');
+    const edit = (call: number) =>
+      ({ type: 'tool', id, call, name: 'edit_file', target: 'a.ts' }) as const;
+    for (const call of [0, 1, 2]) {
+      store.receive({ ...edit(call), step: 'writing', written: true });
+    }
+    const unfit = 'iCode has to look at the file again first';
+    store.receive({ ...edit(2), step: 'end', state: 'failed', summary: unfit });
+    store.receive({ ...edit(0), step: 'start' });
+    const more = [
+      { line: 40, before: ['above'], removed: ['forty'], added: ['40', '41'], after: [] },
+    ];
+    const several = { ...change.change, more, edits: 2, left: 1 };
+    store.receive({ type: 'tool', id, ...change, change: several });
+
+    await expect.element(page.getByText('Can I make these 2 edits to a.ts?').last()).toBeVisible();
+    expect(heads()).toEqual(['Wants to edit a.ts+3 \u22122']);
+    expect(textsOf('.code-whole .code-line').map((line) => line.trim())).toEqual([
+      '\u2212 one',
+      '+ two',
+      'line 39',
+      'above',
+      '\u2212 forty',
+      '+ 40',
+      '+ 41',
+    ]);
+    await expect
+      .element(page.getByText('1 more edit does not fit this file, and is not made.'))
+      .toBeVisible();
+
+    store.receive({ type: 'tool', id, ...change, change: several, waiting: false, said: 'yes' });
+    const end = { step: 'end', state: 'succeeded' } as const;
+    store.receive({ ...edit(0), ...end, summary: '2 lines removed, 3 added' });
+    store.receive({ ...edit(1), ...end, summary: 'as one with the step before it' });
+    await expect.poll(() => heads()[0]).toBe('Edited a.ts+3 \u22122');
+    // The one that did not fit has a line of its own, and the other edit has none.
+    expect(heads()).toHaveLength(2);
+  });
+
   it('has no buttons: it is answered with a message, which stays in the chat', async () => {
     const { ask, store, posted } = await open();
     const id = await ask('Edit');
