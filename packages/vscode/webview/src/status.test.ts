@@ -29,23 +29,26 @@ describe('the status of a reply', () => {
     );
   });
 
-  it('says what it waits for a yes to', () => {
+  it('asks in plain words for what needs a yes', () => {
     const asked = { waiting: true, always: false };
     const change = { ...asked, change: { path: 'src/pages/index.html' } };
-    expect(words([tool('create_file', { change })])).toBe(
-      'Waiting for your OK to write index.html',
-    );
-    expect(words([tool('edit_file', { change })])).toBe('Waiting for your OK to edit index.html');
+    expect(words([tool('create_file', { change })])).toBe('Can I write index.html?');
+    expect(words([tool('edit_file', { change })])).toBe('Can I edit index.html?');
     const command = { ...asked, command: 'Put back to before reply 1: src/a.ts' };
-    expect(words([tool('undo_changes', { command })])).toBe(
-      'Waiting for your OK to put these files back',
-    );
+    expect(words([tool('undo_changes', { command })])).toBe('Can I put these files back?');
+  });
+
+  it('asks in the words of the model where it gave some', () => {
+    const command = { command: 'npm test', waiting: true, always: false };
+    const question = 'Shall I run the tests?';
+    expect(words([tool('run_command', { command })])).toBe('Can I run this command?');
+    expect(words([tool('run_command', { command: { ...command, question } })])).toBe(question);
   });
 
   it('rests while the person is asked, and not while their answer is read', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     expect(statusOf([tool('run_command', { command })], [])).toMatchObject({
-      words: 'Waiting for your OK to run this command',
+      words: 'Can I run this command?',
       rests: true,
     });
     const reading = { ...command, waiting: false, reading: true };

@@ -785,8 +785,12 @@ body {
   animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* What the person sent comes with the page as it glides up. */
-.rises .work > .line-row:first-child > .line-body {
+/*
+ * What the person sent comes with the page as it glides up. A question that
+ * was answered was in sight already, at this very place.
+ */
+.rises .work > .line-row:first-child > .line-body,
+.rises .line-body:has(> .question) {
   animation: none;
 }
 
@@ -957,8 +961,10 @@ body {
   margin-top: 10px;
 }
 
-/* Its direction never reaches the box under it. */
+/* Its direction never reaches what is beside it. */
 .question {
+  min-width: 0;
+  overflow-wrap: anywhere;
   unicode-bidi: isolate;
 }
 
@@ -1107,6 +1113,11 @@ body {
   gap: 14px;
   align-items: center;
   min-height: 24px;
+}
+
+/* A question stands where its row will, once it is answered. */
+.status > .question {
+  align-self: flex-start;
 }
 
 /* At the first line of the words, where the line above it ends. */

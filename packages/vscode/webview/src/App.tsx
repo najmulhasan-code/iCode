@@ -44,9 +44,10 @@ import { Thread } from './conversation';
 import { linePieces } from './diffLines';
 import { ContextMeter } from './meter';
 import { STAYS } from './replyRows';
-import { deedOf, statusOf } from './status';
+import { statusOf } from './status';
 import { type ChatState, type ChatStore, askedAbout } from './store';
 import { composerTakesFocus, enterKey, stopsReply } from './timing';
+import { questionOf } from './toolWords';
 
 /**
  * The full logo, "> iCode": the icon's i is the first letter of the name, so
@@ -270,18 +271,14 @@ function waitingWords({ waiting, pending, notSent }: ChatState): string {
   ].join('. ');
 }
 
-/** What the status line says while a request waits for the person, if one does. */
+/** What a screen reader says while a request needs a yes, if one does. */
 function questionWords(parts: readonly ReplyPart[]): string | undefined {
   const call = askedAbout(parts);
   const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
-    const {
-      question = `Waiting for your OK to ${deedOf(asked)}:`,
-      command,
-      background,
-    } = asked.command;
-    const words = [question, ...command.split(/\r?\n/)].map((line) =>
+    const { command, background } = asked.command;
+    const words = [questionOf(asked), ...command.split(/\r?\n/)].map((line) =>
       linePieces(line)
         .map((piece) => piece.text)
         .join(''),
@@ -291,7 +288,7 @@ function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.change === undefined) {
     return undefined;
   }
-  return `Waiting for your OK to ${deedOf(asked, (path) => path)}`;
+  return questionOf(asked, (path) => path);
 }
 
 /** The words of the step that goes on now, for a screen reader, or nothing between steps. */
@@ -2007,7 +2004,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
                       {item.state === undefined
                         ? null
                         : item.state === 'waiting'
-                          ? ', waiting for you'
+                          ? ', has a question for you'
                           : ', working'}
                     </span>
                   </span>

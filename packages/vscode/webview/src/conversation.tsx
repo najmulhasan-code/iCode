@@ -723,6 +723,7 @@ const ReplyRowView = memo(function ReplyRowView({
   return (
     <LineRow line={line}>
       {row.kind === 'text' && <Words row={row} streaming={streaming} files={files} store={store} />}
+      {row.kind === 'asked' && <Question text={row.text} />}
       {row.kind === 'answered' && (
         <>
           <Bubble text={row.text} />
@@ -753,14 +754,11 @@ function sameRow(
   if (Object.keys(rest).some((name) => rest[name] !== others[name])) {
     return false;
   }
-  if (a.kind === 'text' || a.kind === 'answered') {
-    return (
-      a.kind === b.kind &&
-      a.text === b.text &&
-      (a.kind === 'text'
-        ? a.question === (b as typeof a).question
-        : a.note === (b as typeof a).note)
-    );
+  if (a.kind === 'text' || a.kind === 'asked') {
+    return a.kind === b.kind && a.text === b.text;
+  }
+  if (a.kind === 'answered') {
+    return a.kind === b.kind && a.text === b.text && a.note === b.note;
   }
   const steps = (row: ReplyRow) =>
     row.kind === 'step'
@@ -781,10 +779,21 @@ function sameRow(
 }
 
 /**
- * Words of the model. A question comes last and is bold: it is the only bold
- * thing the page itself makes. It is drawn as plain text, in the model's own
- * words, and what it is about is in the box under it, from what would be done.
+ * What the person is asked, under the box of what it is about. It is the only
+ * bold thing the page itself makes, and is drawn as plain text: the words can
+ * be those of the model, and what would be done is in the box.
  */
+function Question({ text }: { text: string }): ReactNode {
+  return (
+    <p className="question" dir="auto">
+      <strong>
+        <Pieces pieces={linePieces(text)} />
+      </strong>
+    </p>
+  );
+}
+
+/** Words of the model. */
 function Words({
   row,
   streaming,
@@ -800,13 +809,6 @@ function Words({
     <div className="words">
       {row.text !== '' && (
         <ReplyText text={row.text} streaming={streaming} files={files} store={store} />
-      )}
-      {row.question !== undefined && row.question !== '' && (
-        <p className="question" dir="auto">
-          <strong>
-            <Pieces pieces={linePieces(row.question)} />
-          </strong>
-        </p>
       )}
     </div>
   );
@@ -1035,10 +1037,14 @@ function StatusLine({ pending }: { pending: Pending }): ReactNode {
   return (
     <div className="status" aria-hidden="true">
       <Dot color={now.color} rests={now.rests} />
-      <div className={`status-words status-${now.rests ? 'rests' : now.color}`}>
-        {paused ? 'Thinking' : now.words}
-        {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
-      </div>
+      {now.rests ? (
+        <Question text={now.words} />
+      ) : (
+        <div className={`status-words status-${now.color}`}>
+          {paused ? 'Thinking' : now.words}
+          {since.at !== undefined && <Clock key={about} startedAt={since.at} />}
+        </div>
+      )}
     </div>
   );
 }

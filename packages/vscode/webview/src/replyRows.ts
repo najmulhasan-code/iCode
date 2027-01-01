@@ -1,5 +1,14 @@
 import type { ChatEntry, ReplyPart, SentPart, ToolNote } from '../../src/panelProtocol';
-import { aboutOf, endedWell, endedWords, isFileStep, isLook, putBack, stateOf } from './toolWords';
+import {
+  aboutOf,
+  endedWell,
+  endedWords,
+  isFileStep,
+  isLook,
+  putBack,
+  questionOf,
+  stateOf,
+} from './toolWords';
 
 /** A tool request of a reply. */
 export type Step = Extract<ReplyPart, { kind: 'tool' }>;
@@ -10,16 +19,13 @@ export type Step = Extract<ReplyPart, { kind: 'tool' }>;
  * in a row. Everything else has a row of its own.
  */
 export type ReplyRow =
-  /** Words of the model, and after them the question it asks with, when a request waits for a yes. */
-  | {
-      readonly kind: 'text';
-      readonly key: string;
-      readonly text: string;
-      readonly question?: string;
-    }
+  /** Words of the model. */
+  | { readonly kind: 'text'; readonly key: string; readonly text: string }
   | { readonly kind: 'reads'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'files'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'step'; readonly key: string; readonly step: Step }
+  /** The question of a request, once it is answered. Until then the end of the line asks it. */
+  | { readonly kind: 'asked'; readonly key: string; readonly text: string }
   /** What the person answered to the question of a request, or sent while the reply was written. */
   | {
       readonly kind: 'answered';
@@ -79,7 +85,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         space += part.text;
         continue;
       }
-      if (last?.kind === 'text' && last.question === undefined && !apart) {
+      if (last?.kind === 'text' && !apart) {
         rows[rows.length - 1] = { ...last, text: last.text + space + part.text };
       } else {
         // Named by its number, so it keeps its place as the reply grows.
@@ -110,24 +116,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
       apart = true;
       continue;
     }
-    const { command, change } = part;
-    const said = command?.said ?? change?.said;
-    if (
-      command?.question !== undefined &&
-      (said !== undefined || (part.state === undefined && command.waiting))
-    ) {
-      // The question goes on from what the model just said, as one message.
-      if (last?.kind === 'text' && last.question === undefined) {
-        rows[rows.length - 1] = { ...last, question: command.question };
-      } else {
-        rows.push({
-          kind: 'text',
-          key: `question ${String(part.call)}`,
-          text: '',
-          question: command.question,
-        });
-      }
-    }
+    const said = part.command?.said ?? part.change?.said;
     if (isShown(part)) {
       const before = rows.at(-1);
       const joins = part.name === 'read_file' && goesOn(part, live);
@@ -141,6 +130,8 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
       }
     }
     if (said !== undefined) {
+      // Under the box, where the end of the line asked it: nothing moves at the answer.
+      rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
       rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
     }
   }
@@ -192,7 +183,9 @@ export function lineOf(
 ): LineColor {
   switch (row.kind) {
     case 'text':
-      return row.question !== undefined || around.answer ? 'answer' : 'talk';
+      return around.answer ? 'answer' : 'talk';
+    case 'asked':
+      return 'answer';
     case 'answered':
       return 'talk';
     case 'reads':

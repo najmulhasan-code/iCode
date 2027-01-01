@@ -11,13 +11,13 @@ const tool = (call: number, name: string, more: object = {}): Step => ({
 const text = (words: string): ReplyPart => ({ kind: 'text', text: words });
 const done = { state: 'succeeded' } as const;
 
-/** The rows in short: words, the question after them, or the requests of a box. */
+/** The rows in short: words, a question and its answer, or the requests of a box. */
 const inShort = (parts: readonly ReplyPart[], live = true) =>
   rowsOf(parts, live).map((row) =>
     row.kind === 'text'
-      ? [row.text, row.question].filter((words) => words !== undefined).join(' + ')
-      : row.kind === 'answered'
-        ? `answer ${row.text}`
+      ? row.text
+      : row.kind === 'asked' || row.kind === 'answered'
+        ? `${row.kind} ${row.text}`
         : row.kind === 'step'
           ? `box ${String(row.step.call)}`
           : `${row.kind} ${row.steps.map((step) => step.call).join(' ')}`,
@@ -59,17 +59,31 @@ describe('the rows of a reply', () => {
     ]);
   });
 
-  it('put a question after the words before it, and the answer after its box', () => {
-    const command = { command: 'npm test', question: 'Shall I?', waiting: true, always: false };
+  it('put an answered question and its answer after the box they are about', () => {
+    const command = { command: 'npm test', waiting: true, always: false };
+    const change = { change: { path: 'src/a.ts' }, waiting: false, said: 'no' };
+    // Until it is answered, the end of the line asks it.
     expect(inShort([text('Ready.'), tool(0, 'run_command', { command })])).toEqual([
-      'Ready. + Shall I?',
+      'Ready.',
       'box 0',
     ]);
     const answered = { ...command, waiting: false, said: 'yes' };
-    expect(inShort([tool(0, 'run_command', { command: answered })])).toEqual([
-      ' + Shall I?',
+    expect(
+      inShort([
+        tool(0, 'run_command', { command: { ...answered, question: 'Shall I?' } }),
+        tool(1, 'run_command', { command: answered }),
+        tool(2, 'edit_file', { change }),
+      ]),
+    ).toEqual([
       'box 0',
-      'answer yes',
+      'asked Shall I?',
+      'answered yes',
+      'box 1',
+      'asked Can I run this command?',
+      'answered yes',
+      'box 2',
+      'asked Can I edit a.ts?',
+      'answered no',
     ]);
   });
 
