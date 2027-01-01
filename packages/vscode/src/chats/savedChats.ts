@@ -25,6 +25,10 @@ const SENT_STATES: Readonly<Record<PastSentState | 'read', SentPart['state']>> =
   taken: 'taken',
 };
 
+/** Under a reply the model wrote without the images it was sent. */
+export const IMAGES_REFUSED =
+  'The provider refused the images, so the model has not seen them. Another model may take them.';
+
 export const STILL_WRITTEN = 'This reply is still being written in another window.';
 
 function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
@@ -43,6 +47,8 @@ function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
       return 'The file of this chat is damaged here. What came after this cannot be read.';
     case 'newer':
       return 'A newer version of iCode went on with this chat. Update iCode to read what came after this.';
+    case 'images-refused':
+      return IMAGES_REFUSED;
   }
 }
 

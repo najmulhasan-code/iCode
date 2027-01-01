@@ -6,7 +6,7 @@ import { type DrawingKind, isDrawingKind } from './drawings.js';
  * A client and a core exchange this number before any other message and
  * refuse to continue when they disagree.
  */
-export const PROTOCOL_VERSION = 23;
+export const PROTOCOL_VERSION = 24;
 
 /** Name of the first request a client sends. */
 export const INITIALIZE_METHOD = 'initialize';
