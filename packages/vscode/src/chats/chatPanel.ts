@@ -188,6 +188,8 @@ export class ChatPanelController {
   #sideChat: string | undefined;
   /** The chats of the tabs from before this start that are not back yet, by the type of the tab. */
   readonly #keptTabs = new Map<string, number>();
+  /** The types of all tabs of the last start, also of new chats. None when nothing was kept then. */
+  #tabsBefore: readonly string[] | undefined;
 
   constructor(
     chat: ChatBackend,
@@ -258,6 +260,7 @@ export class ChatPanelController {
     };
     keyOf(kept.side, this.#side.current);
     this.#sideChat = kept.side.chatId;
+    this.#tabsBefore = kept.tabs.map(({ type }) => type);
     for (const tab of kept.tabs) {
       const key = keyOf(tab);
       if (key !== undefined) {
@@ -284,6 +287,20 @@ export class ChatPanelController {
   /** The chat of a tab the editor brought back, by the type of the tab. */
   keptTab(type: string): number | undefined {
     return this.#keptTabs.get(type);
+  }
+
+  /**
+   * Lets go of the tabs of the last start that the window has no more, whose
+   * unsent words stay with their chats. Gives whether one may be missing,
+   * which is so too when an earlier version left no word of its tabs.
+   */
+  tabsLost(open: readonly string[]): boolean {
+    for (const type of [...this.#keptTabs.keys()]) {
+      if (!open.includes(type)) {
+        this.#keptTabs.delete(type);
+      }
+    }
+    return this.#tabsBefore?.some((type) => !open.includes(type)) ?? true;
   }
 
   /** Notes what the next start of the window is to know. It is written a moment later. */

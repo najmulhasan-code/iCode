@@ -148,6 +148,30 @@ export class ChatTabs {
     }
   }
 
+  /**
+   * Removes the column of a tab that did not come back with the window, which
+   * brings back an empty group with its lock. The only group cannot be
+   * removed, so it is unlocked.
+   */
+  async #clearColumn(): Promise<void> {
+    const { tabGroups } = vscode.window;
+    if (
+      !(await this.#until(() => tabGroups.all.length > 0, [])) ||
+      !this.#controller.tabsLost(typesOf(tabGroups.all, ChatTabs.viewType))
+    ) {
+      return;
+    }
+    const empty = tabGroups.all.filter((group) => group.tabs.length === 0);
+    const only = empty.length === tabGroups.all.length;
+    const left = only ? empty.slice(1) : empty;
+    if (left.length > 0) {
+      await tabGroups.close(left, true);
+    }
+    if (only) {
+      await vscode.commands.executeCommand('workbench.action.unlockEditorGroup');
+    }
+  }
+
   /** Waits, for a bounded time, until the group in front is that of a tab and holds only chats. */
   #inFront(panel: vscode.WebviewPanel): Promise<boolean> {
     return this.#until(
@@ -267,6 +291,7 @@ export class ChatTabs {
         return Promise.resolve();
       },
     };
+    void this.#inTurn(() => this.#clearColumn());
     return vscode.Disposable.from(
       ...Array.from({ length: TYPES_BROUGHT_BACK }, (_, index) =>
         vscode.window.registerWebviewPanelSerializer(

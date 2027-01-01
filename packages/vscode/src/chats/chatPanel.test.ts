@@ -4746,6 +4746,35 @@ describe('a window that starts again', () => {
     expect(controller.keptTab('1.chat')).toBeUndefined();
   });
 
+  it('keeps the words of a tab that does not come back, and tells that it is missing', async () => {
+    const chat = fakeChat();
+    const memory: { kept?: unknown } = {};
+    expect(start(chat, memory).controller.tabsLost([])).toBe(true);
+    memory.kept = {
+      side: { lastUsed: 1 },
+      tabs: [
+        { type: '1.chat', text: 'written in a tab', lastUsed: 5 },
+        { type: '2.chat', lastUsed: 4 },
+      ],
+      others: [],
+    };
+    expect(start(chat, memory).controller.tabsLost(['1.chat', '2.chat'])).toBe(false);
+    // A tab with a new chat has nothing to keep, and is missed too.
+    expect(start(chat, memory).controller.tabsLost(['1.chat'])).toBe(true);
+    const { controller } = start(chat, memory);
+    expect(controller.tabsLost([])).toBe(true);
+    const side = page(controller);
+    controller.attach(side);
+    await settle();
+    side.type('more');
+    await controller.close();
+    expect(memory.kept).toMatchObject({
+      side: { text: 'more' },
+      tabs: [],
+      others: [{ text: 'written in a tab' }],
+    });
+  });
+
   it('begins anew when what was kept cannot be read', async () => {
     const { controller } = start(fakeChat(), { kept: { side: { text: 5 }, tabs: 'none' } });
     const port = page(controller);
