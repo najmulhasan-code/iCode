@@ -8,7 +8,7 @@ import { runCommandTool } from './commandTools.js';
 import { createFileTool, editFileTool } from './editTools.js';
 import { BackgroundCommands, backgroundOf } from '../commands/backgroundCommands.js';
 import { commandOutputTool, stopCommandTool } from './backgroundTools.js';
-import { ReadLedger, readFileTool } from './fileTools.js';
+import { type ImageTaker, ReadLedger, readFileTool } from './fileTools.js';
 import { SavedOutputs } from '../commands/savedOutput.js';
 import { listFilesTool, rulesFilesFinder, searchTextTool } from './searchTools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './toolSet.js';
@@ -262,7 +262,7 @@ export async function openBuiltinTools(
   }
   // The commands that keep running, of every conversation: the limit is the engine's.
   const background = new BackgroundCommands();
-  const forConversation = (): ConversationTools => {
+  const forConversation = (images?: ImageTaker): ConversationTools => {
     // What a conversation was shown of a file is its own, and so is what
     // is kept of the changes its turns make.
     const ledger = new ReadLedger();
@@ -276,7 +276,7 @@ export async function openBuiltinTools(
     const changes = bySnapshots ?? (offer.changes ? new TurnChanges(ledger) : undefined);
     return {
       tools: [
-        readFileTool(workspace, ledger, saved),
+        readFileTool(workspace, ledger, saved, images),
         ...(changes === undefined
           ? []
           : [editFileTool(workspace, ledger, changes), createFileTool(workspace, ledger, changes)]),

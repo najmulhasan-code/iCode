@@ -17,6 +17,7 @@ import {
   ModelError,
   textMessage,
 } from '../providers/model.js';
+import { pictureRef } from '../testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from '../testing/scriptedModel.js';
 import type { SentMessage } from './sentMessages.js';
 import { MAX_TOOL_REQUESTS, unpairedTools } from '../tools/tools.js';
@@ -1057,6 +1058,25 @@ describe('the room for results', () => {
     );
     expect(Buffer.byteLength(contents.join(''))).toBeLessThanOrEqual(2900);
     expect(resultsOf(outcome.messages[1]).every((result) => !result.failed)).toBe(true);
+  });
+
+  it('gives an image whole with its result, or neither where it has no room', async () => {
+    // Counted as 640 tokens, which is as much as 1,920 bytes of text.
+    const images = [pictureRef('a')];
+    const { outcome } = await turn(
+      [{ steps: [{ tool: 'look' }, { tool: 'look' }] }, { steps: [{ text: 'Ok.' }] }],
+      [tool('look', { run: () => Promise.resolve({ content: 'a.png, an image.', images }) })],
+      { bounds: { maxStepResultBytes: 2900 } },
+    );
+
+    expect(resultsOf(outcome.messages[1])).toEqual([
+      { requestKey: 'r0-0', content: 'a.png, an image.', images, failed: false },
+      {
+        requestKey: 'r0-1',
+        content: 'The tool ran. Its result is left out: there is no room left for it in this step.',
+        failed: false,
+      },
+    ]);
   });
 
   it('lets in no more than the model has room for after its last reply, and ends the turn when a reply would not fit', async () => {

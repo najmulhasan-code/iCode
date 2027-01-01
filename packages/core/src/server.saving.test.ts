@@ -26,6 +26,7 @@ import { turnEndBody, turnStartBody } from './chats/sessionRecords.js';
 import { Workspace } from './tools/workspace.js';
 import { serve } from './server.js';
 import type { ToolSet } from './tools/toolSet.js';
+import { imagesIn } from './images/images.js';
 import { picture } from './testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -273,6 +274,35 @@ describe('a conversation saved by the engine as it goes', { timeout: 30_000 }, (
     await again.end();
 
     expect(again.model.asked[0]?.messages[0]?.parts).toMatchObject([{ text: '', images }]);
+  });
+
+  it('goes on with an image that a tool gave when the chat is opened again', async () => {
+    const read = { steps: [{ tool: 'read_file', input: { path: 'shot.png' } }] };
+    const work = await mkdtemp(join(tmpdir(), 'icode-engine-images-'));
+    roots.push(work);
+    await writeFile(join(work, 'shot.png'), picture('shot'));
+    const replies = [read, { steps: [{ text: 'A house.' }] }];
+    const client = await connect(replies, [], undefined, () =>
+      openBuiltinTools({ folders: [work] }),
+    );
+    const answer = await client.chat(3, 'What is in shot.png?');
+    await client.end();
+    const images = [{ type: 'image/png', width: 800, height: 600 }];
+    const result = { kind: 'tool-result', result: { images, failed: false } };
+    expect(client.model.asked[1]?.messages[2]?.parts).toMatchObject([result]);
+    const chatId = (answer as { result: { chatId: string } }).result.chatId;
+
+    const again = await connect([{ steps: [{ text: 'Red.' }] }], [], client.root);
+    const opened = await again.ask(3, 'chats/open', { chatId });
+    const { conversationId } = (opened as { result: { conversationId: string } }).result;
+    await again.chat(4, 'Which colour?', conversationId);
+    const [asked] = again.model.asked;
+    expect(asked?.messages[2]?.parts).toMatchObject([result]);
+    const [image] = imagesIn(asked?.messages ?? []);
+    expect(await again.ask(5, 'chat/image', { conversationId, image: image?.id })).toMatchObject({
+      result: { data: picture('shot').toString('base64') },
+    });
+    await again.end();
   });
 
   it('says that the provider refused the images, also when the chat is opened again', async () => {

@@ -1,3 +1,4 @@
+import { type ImageRef, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, readImageHead } from '@icode/protocol';
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { Tool, ToolOutcome } from '../loop/agentLoop.js';
@@ -113,16 +114,45 @@ function isLineNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
+/** An image file for the model to see. What is larger than a provider takes is not given. */
+function readImage(name: string, bytes: Buffer, images: ImageTaker): ToolOutcome | undefined {
+  const head = readImageHead(bytes);
+  if (head === undefined) {
+    return undefined;
+  }
+  const size = `${String(head.width)} by ${String(head.height)} pixels`;
+  if (Math.max(head.width, head.height) > MAX_IMAGE_SIDE || bytes.length > MAX_IMAGE_BYTES) {
+    return failed(
+      `Not read: the image ${name} has ${size} and ${String(bytes.length)} bytes. An image can have at most ${String(MAX_IMAGE_SIDE)} pixels on a side and ${String(MAX_IMAGE_BYTES)} bytes.`,
+    );
+  }
+  const image = images.add(bytes);
+  return image === undefined
+    ? undefined
+    : { content: `${name}, an image of ${size}.`, summary: `image, ${size}`, images: [image] };
+}
+
+/** Where a tool puts the bytes of an image it gives. From then on the image is only named. */
+export interface ImageTaker {
+  add(bytes: Uint8Array): ImageRef | undefined;
+}
+
 /**
  * The tool that returns lines of a text file, numbered. It gives at most a
  * stated number of lines and bytes per call, says how many lines the file
- * has, and says from which line to go on.
+ * has, and says from which line to go on. With a place for images it gives
+ * the model an image file to see.
  */
-export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: SavedOutputs): Tool {
+export function readFileTool(
+  workspace: Workspace,
+  ledger: ReadLedger,
+  saved?: SavedOutputs,
+  images?: ImageTaker,
+): Tool {
   return {
     definition: {
       name: 'read_file',
-      description: `Returns lines of a text file in the workspace, each with its line number. One call gives at most ${String(READ_LIMITS.maxLines)} lines; the answer says how many lines the file has and from which line to read on. Read a file before changing it.`,
+      description: `Returns lines of a text file in the workspace, each with its line number. One call gives at most ${String(READ_LIMITS.maxLines)} lines; the answer says how many lines the file has and from which line to read on. Read a file before changing it.${images === undefined ? '' : ' A PNG, JPEG, GIF or WebP file is shown to you as an image.'}`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -224,6 +254,11 @@ export function readFileTool(workspace: Workspace, ledger: ReadLedger, saved?: S
       // A file may have grown while it was read.
       if (bytes.length > READ_LIMITS.maxFileBytes) {
         return failed(`Not read: ${name} is larger than a file that is read.`);
+      }
+      const image =
+        output === undefined && images !== undefined ? readImage(name, bytes, images) : undefined;
+      if (image !== undefined) {
+        return image;
       }
       // What a command wrote may hold zero bytes, as text in UTF-16 does: they are left out below.
       if (output === undefined && bytes.subarray(0, 8192).includes(0)) {

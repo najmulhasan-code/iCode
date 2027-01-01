@@ -28,7 +28,7 @@ side bar, if you prefer it there.
 | Area          | What iCode does                                                                                                             |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Files         | Reads, searches, edits and creates files in the folders you have open.                                                      |
-| Images        | Paste, drop or pick them in the message box.                                                                                |
+| Images        | Paste, drop or pick them in the message box. iCode also looks at image files of your project.                               |
 | Commands      | Runs them on your computer, with the output shown as it comes. A server or watcher can keep running while the chat goes on. |
 | Undo          | Say in any words that you do not want a change, and your files are put back. See the known limits below.                    |
 | Chats         | Saves them on your computer. Several can work at the same time.                                                             |

@@ -4,6 +4,7 @@ import type { TurnSides } from '../changes/turnReview.js';
 import type { Conversation } from '../context/conversation.js';
 import type { NestedRules, ProjectRules } from '../context/projectRules.js';
 import type { Tool } from '../loop/agentLoop.js';
+import type { ImageTaker } from './fileTools.js';
 
 export interface ToolSet {
   /** Their names, in the order they are offered. */
@@ -20,8 +21,10 @@ export interface ToolSet {
   /**
    * The tools for one conversation. Each conversation has its own, since a
    * tool can keep what that conversation was shown.
+   *
+   * @param images Where a tool puts the images it gives. Without it, it gives none.
    */
-  forConversation(): ConversationTools;
+  forConversation(images?: ImageTaker): ConversationTools;
   /** Ends what the tools still run in any conversation, when the engine ends. */
   close?(): Promise<void>;
 }
