@@ -13,7 +13,6 @@ export const INPUT_PROGRESS_MS = 250;
 /** The most characters of a target that are read. A longer one is cut later anyway. */
 const MAX_TARGET_CHARS = 1000;
 
-/** The most characters of the name of a field that are read. */
 const MAX_FIELD_CHARS = 64;
 
 /**
@@ -22,7 +21,6 @@ const MAX_FIELD_CHARS = 64;
  */
 export const TAIL = { lines: 24, chars: 160 } as const;
 
-/** What the unfinished input of a tool request tells. */
 export interface InputProgress {
   /** What the request will work on, once the model has written it whole. */
   readonly target?: string;

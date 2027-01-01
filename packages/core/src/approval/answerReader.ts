@@ -1,20 +1,15 @@
 import { type Model, ModelError } from '../providers/model.js';
 
-// Reads what a person wants, from what they wrote themselves. It is asked two
-// things: whether their messages already ask for something the agent is about
-// to do, so that they are not asked again, and what they meant when they were
-// asked. A model reads their words, in a request of its own, and only a clear
-// yes counts.
+// Reads what a person wants from what they wrote themselves: whether their messages already ask for
+// something the agent is about to do, so that they are not asked again, and what they meant when
+// they were asked. A model reads their words, in a request of its own, and only a clear yes counts.
 //
-// What a plain yes means depends on the question: to "Shall I leave the data
-// alone?" it means the opposite. So the request about an answer holds the
-// question as the person saw it, the command or the file it is about, and
-// their message. The one about what they asked for holds their messages, and
-// the command or the lines that change in the file. Both leave out what tools
-// gave back and the rest of the conversation. The question and the command are
-// words of the model that asked, so the reader is told that neither can stand
-// for a yes. The reader can be wrong: it is one step before a command runs,
-// and does not protect against a model that means harm.
+// What a plain yes means depends on the question: to "Shall I leave the data alone?" it means the
+// opposite. So the request about an answer holds the question as the person saw it. Both requests
+// leave out what tools gave back and the rest of the conversation. The question and the command are
+// words of the model that asked, so the reader is told that neither can stand for a yes. The reader
+// can be wrong: it is one step before a command runs, and does not protect against a model that
+// means harm.
 
 /**
  * What the person meant: to do exactly this, not to do it, or anything else, such as a question, a condition or another wish. `unread`
@@ -22,7 +17,6 @@ import { type Model, ModelError } from '../providers/model.js';
  */
 export type AnswerMeaning = 'yes' | 'no' | 'other' | 'unread';
 
-/** How long a message may take to be read, in milliseconds. */
 export const ANSWER_LIMIT_MS = 20_000;
 
 /**
@@ -64,9 +58,8 @@ export const YES_WORDS: readonly string[] = [
 ];
 
 /**
- * Whether a message is a plain yes: the whole of it is one of the words
- * above, in small or large letters, with or without one full stop or
- * exclamation mark at its end.
+ * Whether the whole message is a plain yes, with nothing beside it that a reader would have to
+ * judge.
  */
 export function isPlainYes(text: string): boolean {
   return YES_WORDS.includes(text.trim().toLowerCase().replace(/[.!]$/, ''));
@@ -101,16 +94,15 @@ const ASKED_FOR = [
   'When you are not sure that it is a yes, answer other.',
 ].join('\n\n');
 
-/** What the reader may answer. A map: any other word finds nothing in it. */
+/** A map, so that any other word finds nothing in it. */
 const MEANINGS: ReadonlyMap<string, AnswerMeaning> = new Map([
   ['yes', 'yes'],
   ['no', 'no'],
   ['other', 'other'],
 ]);
 
-/** What the person was asked about, and what they wrote. */
 export type Answered = {
-  /** The question in the words of the model. Left out when it gave none, and the person was asked in plain ones. */
+  /** Left out when the model gave none, and the person was asked in plain words. */
   readonly question?: string;
   readonly said: string;
 } & (CommandToDo | ChangeToDo);
@@ -147,21 +139,17 @@ export interface PersonsMessage {
   readonly meanwhile?: true;
 }
 
-/** What the agent is about to do. */
 export type AboutToDo =
   | (CommandToDo & { readonly folder: string })
   | (ChangeToDo & {
-      /** The lines the change takes out of the file and puts in. */
       readonly removed: readonly string[];
       readonly added: readonly string[];
     });
 
-/** How many characters some texts have together, each with the end of its line. */
 function sizeOf(texts: readonly string[]): number {
   return texts.reduce((sum, text) => sum + text.length + 1, 0);
 }
 
-/** The meaning the model gives, or nothing when its reply is none of the words. */
 async function ask(
   model: Model,
   system: string,
@@ -205,7 +193,6 @@ export interface ReadingOptions {
   readonly log?: (text: string) => void;
 }
 
-/** Reads whether what the person wrote agrees to exactly what they were asked about. */
 export async function readAnswer(
   model: Model,
   answered: Answered,
@@ -311,7 +298,6 @@ async function read(
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', end);
-    // What the provider still sends is not wanted any more.
     end();
   }
 }

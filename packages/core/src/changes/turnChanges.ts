@@ -36,7 +36,6 @@ export const turnKey = (id: RequestId): string => JSON.stringify(id);
 // taken back the same way. What is kept of the earlier turn stays as it is:
 // whether it can be taken back is only ever read from the disk.
 
-/** The limits of what is kept for undo. */
 const UNDO_LIMITS = {
   /** The most bytes of content from before the turns that are kept. */
   maxBytes: 32 * 1024 * 1024,
@@ -52,9 +51,7 @@ export interface FileName {
 /** One name for a folder and a path in it, which no other two give. */
 export const nameOf = ({ folder, path }: FileName): string => JSON.stringify([folder, path]);
 
-/** What is kept of one reply that changed files. */
 export interface KeptReply {
-  /** The name of its turn. */
   readonly turn: string;
   /** Its number in the conversation, from 1. It never changes. */
   readonly number: number;
@@ -74,7 +71,6 @@ export interface KeptReply {
   readonly gap?: 'command' | 'all';
 }
 
-/** Which changes are to be taken back. */
 export interface TakeBack {
   /** The turns. Whatever their order here, the latest is taken back first. */
   readonly turns: readonly string[];
@@ -97,11 +93,8 @@ export interface TakeBack {
   readonly stop?: () => string | undefined;
 }
 
-/** What became of one file of one turn that was taken back. */
 export interface UndoneFile extends FileName {
-  /** Put back to what it held, taken away because the turn made it, or left as it is. */
   readonly state: 'restored' | 'removed' | 'left';
-  /** Why it was left, in words for the person. */
   readonly why?: string;
 }
 
@@ -127,7 +120,6 @@ export function asSeen(asked: TakeBack, file: FileName, hash: string | undefined
 
 interface KeptFile extends FileName {
   readonly real: string;
-  /** Whether the file was there before the turn. */
   readonly existed: boolean;
   /** What it held before the turn, when it was there and that could be kept. */
   before: Uint8Array | undefined;
@@ -146,19 +138,12 @@ interface KeptTurn {
   bytes: number;
 }
 
-/**
- * The changes of the latest turns of one conversation that changed files,
- * and the way to take them back. Given to the tools that change files,
- * which tell it of every change they make.
- */
 export class TurnChanges implements ChangeRecorder {
   readonly #ledger: ReadLedger;
   readonly #maxBytes: number;
-  /** The turn that runs, with its number and the message it answers. */
   #running: { readonly turn: string; readonly number: number; readonly said: string } | undefined;
   /** By the name of the turn, the oldest first. */
   readonly #kept = new Map<string, KeptTurn>();
-  /** How many turns have begun. */
   #count = 0;
 
   constructor(ledger: ReadLedger, maxBytes: number = UNDO_LIMITS.maxBytes) {
@@ -167,8 +152,6 @@ export class TurnChanges implements ChangeRecorder {
   }
 
   /**
-   * Says that a turn begins: the changes made from now on are its changes.
-   *
    * @param said The message of the person it answers.
    * @param number Its number in the conversation. By default the next one.
    */
@@ -196,12 +179,11 @@ export class TurnChanges implements ChangeRecorder {
     return this.#running;
   }
 
-  /** Lets go of what is kept of a turn. */
   forget(turn: string): void {
     this.#kept.delete(turn);
   }
 
-  /** What is kept of the turns before the one that runs, the latest first. Nothing is changed. */
+  /** The latest first, without the turn that runs. */
   replies(): readonly KeptReply[] {
     return [...this.#kept.values()]
       .filter((kept) => kept.turn !== this.#running?.turn)
@@ -215,7 +197,7 @@ export class TurnChanges implements ChangeRecorder {
       .reverse();
   }
 
-  /** The files kept of a turn, in the order the turn first changed them. Nothing is changed. */
+  /** In the order the turn first changed them. */
   files(turn: string): KeptReply['files'] {
     return [...(this.#kept.get(turn)?.files.values() ?? [])].map(({ folder, path }) => ({
       folder,
@@ -224,9 +206,9 @@ export class TurnChanges implements ChangeRecorder {
   }
 
   /**
-   * What the files of a turn that ended held before it and when it had
-   * ended, to be shown. What a file held then is not kept: it is read from
-   * the disk while the file still holds it. Nothing is changed.
+   * What the files of a turn that ended held before it and when it had ended.
+   * What a file held then is not kept: it is read from the disk while the file
+   * still holds it.
    *
    * @param only The one file that is asked for. Every file, when left out.
    */
@@ -517,7 +499,6 @@ export class TurnChanges implements ChangeRecorder {
     if (hash !== file.last && !anyway) {
       return CHANGED_SINCE;
     }
-    /** What the file holds now: still what it held a moment ago, something else, or not to be read. */
     const look = async (): Promise<'same' | 'changed' | 'unread'> => {
       if ((await wayTo(real)) !== undefined) {
         return 'changed';

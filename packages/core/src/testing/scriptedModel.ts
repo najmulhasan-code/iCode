@@ -39,7 +39,6 @@ export interface ScriptedReply {
   readonly end?: ModelStopReason;
   /** The reply fails with this in place of ending. */
   readonly fail?: Error;
-  /** The counts the reply reports. */
   readonly usage?: ModelUsage;
 }
 

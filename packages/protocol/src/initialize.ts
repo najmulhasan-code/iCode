@@ -45,7 +45,6 @@ export type SavedChats =
       readonly code?: string;
     };
 
-/** The most folders a workspace is given with. */
 const MAX_WORKSPACE_FOLDERS = 64;
 
 /**
@@ -113,7 +112,6 @@ function isPeerInfo(value: unknown): value is PeerInfo {
   return typeof peer.name === 'string' && typeof peer.version === 'string';
 }
 
-/** The folders of a workspace, each named. */
 function areFolders(value: unknown): value is readonly string[] {
   return (
     Array.isArray(value) &&
@@ -122,7 +120,6 @@ function areFolders(value: unknown): value is readonly string[] {
   );
 }
 
-/** Checks the shape of the params of an initialize request. */
 export function isInitializeParams(value: unknown): value is InitializeParams {
   if (typeof value !== 'object' || value === null) {
     return false;
@@ -162,7 +159,6 @@ function isStorageConfig(value: unknown): value is StorageConfig {
   return typeof storage.root === 'string' && areFolders(storage.folders);
 }
 
-/** True when this build can talk to a peer that speaks the given version. */
 export function isSupportedVersion(version: number): boolean {
   return version === PROTOCOL_VERSION;
 }

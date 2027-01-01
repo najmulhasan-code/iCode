@@ -18,7 +18,6 @@ import { PictureTools } from './tools';
 import { drawPicture } from './workroom';
 import { type Place, fitting, moved, zoomed } from './zoom';
 
-/** A picture to be shown large. */
 export interface LargeOne {
   readonly kind: DrawingKind;
   readonly text: string;

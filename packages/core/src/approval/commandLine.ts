@@ -13,7 +13,6 @@
 // quote can be an argument of its own; and Windows PowerShell splits a word
 // that starts with a dash at a dot or a colon. Each of these is refused.
 
-/** The shell a command is written for. */
 export type CommandShell = 'posix' | 'cmd' | 'powershell';
 
 /** One plain command: the program and its arguments, as the shell would pass them on. */
@@ -25,7 +24,6 @@ const PLAIN = /^[A-Za-z0-9_\-./:=@+,]$/;
 /** What a quoted stretch may hold besides: a space, and marks of plain writing. */
 const QUOTED = /^[A-Za-z0-9_\-./:=@+, #?*[\]{}()<>;|&']$/;
 
-/** The plain commands a command line is made of, in order. */
 export interface CommandLine {
   readonly parts: readonly CommandWords[];
   /** The places of the parts that are handed what the part before them wrote. */
@@ -33,9 +31,9 @@ export interface CommandLine {
 }
 
 /**
- * The plain commands a command line is made of, in order, or undefined when
- * it cannot be read with certainty. The parts are joined by `&&`, `||` and
- * `|`, by `;` in a POSIX shell or PowerShell, and by `&` in the Windows shell.
+ * Undefined when the command cannot be read with certainty. The parts are
+ * joined by `&&`, `||` and `|`, by `;` in a POSIX shell or PowerShell, and by
+ * `&` in the Windows shell.
  */
 export function commandLine(command: string, shell: CommandShell): CommandLine | undefined {
   const parts: string[][] = [];
@@ -127,7 +125,6 @@ export function commandLine(command: string, shell: CommandShell): CommandLine |
   return { parts, piped };
 }
 
-/** Whether a word ends at a place in a PowerShell command: at its end, a gap, or a joining sign. */
 function wordEnds(command: string, at: number): boolean {
   const next = command.charAt(at);
   const pair = command.slice(at, at + 2);

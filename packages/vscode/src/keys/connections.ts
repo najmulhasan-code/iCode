@@ -54,11 +54,11 @@ export {
 // can be lost when another is written at the same moment. Which record is
 // in use is chosen in each window.
 
-/** The longest key, address, name and model name that are taken. */
+/** The longest name of a model that is kept, in characters. */
 const MAX_MODEL = 200;
 
 const RECORD = 'icode.connection.';
-/** Beside the records, and named so that neither is read as a record. */
+/** Beside the records, and named so that none of them is read as a record. */
 const LABEL = 'icode.connectionLabel.';
 const MODEL = 'icode.connectionModel.';
 const HIDDEN = 'icode.connectionHidden.';
@@ -133,7 +133,6 @@ interface Kept {
   update(name: string, value: unknown): PromiseLike<void>;
 }
 
-/** What the saved keys need of the editor. */
 export interface ConnectionHost {
   readonly secrets: {
     get(name: string): PromiseLike<string | undefined>;
@@ -179,7 +178,6 @@ function isKey(value: unknown): value is string {
   return isText(value, MAX_KEY) && PLAIN.test(value);
 }
 
-/** The name of a model as it may be kept. */
 function isModel(value: unknown): value is string {
   return isText(value, MAX_MODEL) && !UNSEEN.test(value);
 }
@@ -194,7 +192,6 @@ interface Stored {
   readonly keyless?: true;
 }
 
-/** Whether an address is on this computer. */
 function isLocal(address: string): boolean {
   try {
     return isThisComputer(new URL(address).hostname);
@@ -335,7 +332,7 @@ export class Connections {
     return 'key' in now ? now : undefined;
   }
 
-  /** Every saved key that can be used, by name. */
+  /** Every saved key, sorted by name. One that cannot be used now is listed with the reason. */
   async list(): Promise<ConnectionInfo[]> {
     const names = await this.#host.secrets.keys();
     const found: ConnectionInfo[] = [];
@@ -506,7 +503,6 @@ export class Connections {
     const base = nameFor(provider, written);
     let label = base;
     if (given !== undefined && nameProblem(given, hostOf(written)) === undefined) {
-      // The name the person gave it.
       label = given.trim();
     } else {
       for (let count = 2; taken.has(label); count += 1) {
@@ -593,7 +589,6 @@ export class Connections {
     await this.#host.secrets.store(`${LABEL}${id}`, label.trim());
   }
 
-  /** Keeps the model the person chose with a saved key. */
   async keepModel(id: string, model: string): Promise<void> {
     if ((await this.#read(id)) === undefined || !isModel(model)) {
       throw new Error('the key is no longer saved');

@@ -12,7 +12,6 @@ export const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; sa
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
 
-/** The two modes to choose from, each with what it does. The arrow keys move between them. */
 export function ModeMenu({
   mode,
   onPick,

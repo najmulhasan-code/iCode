@@ -20,7 +20,6 @@ export interface QuestionsHost {
   readonly asksChanged: () => void;
 }
 
-/** The questions of one reply, and the ways they are answered. */
 export interface ReplyQuestions {
   /** Decides about a change, and asks the person when it is theirs to decide. */
   readonly onChange: (question: ChangeQuestion) => Promise<ChangeDecision>;
@@ -58,7 +57,7 @@ export function replyQuestions({
     number,
     { readonly question: CommandQuestion; readonly give: (answer: unknown) => void }
   >();
-  /** Whether a change was shown as one that waits. */
+  /** The tool requests whose change was shown as one that waits. */
   const shown = new Set<number>();
   let over = false;
   /** Says that a request is about to run: the engine reads first whether the person asked for it. */

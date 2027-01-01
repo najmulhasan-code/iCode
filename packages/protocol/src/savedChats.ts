@@ -30,7 +30,6 @@ export const CHATS_OPEN_METHOD = 'chats/open';
  */
 export const CHATS_DELETE_METHOD = 'chats/delete';
 
-/** The most characters of a saved chat's title. */
 export const MAX_CHAT_TITLE = 200;
 
 /** Where a list goes on: after this chat, in the order of the list. */

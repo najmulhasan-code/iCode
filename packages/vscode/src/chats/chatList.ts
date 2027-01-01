@@ -36,7 +36,6 @@ function plural(count: number, unit: string): string {
   return `${String(count)} ${unit}${count === 1 ? '' : 's'} ago`;
 }
 
-/** How long ago something happened, in words. */
 export function timeAgo(then: number, now: number): string {
   const minutes = Math.floor((now - then) / 60_000);
   if (minutes < 1) {
@@ -69,7 +68,6 @@ export function chatDescription(chat: ChatSummary, now: number): string {
   return parts.join(', ');
 }
 
-/** The rows of the chat list, in the order given. */
 export function chatListItems(chats: readonly ChatSummary[], now: number): ChatListItem[] {
   return chats.map((chat) => ({
     key: chat.key,

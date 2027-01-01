@@ -184,11 +184,11 @@ export function instructionsFor(
 }
 
 /**
- * Opens a store of snapshots for each folder of the workspace, in a folder
- * of its own named by a hash of where the folder is. Nothing when one of
- * them cannot be had, such as on a machine without the git program, or at a path
- * too long to start it in: what
- * a turn changed is then kept in memory, for the tools that edit only.
+ * Opens a store of snapshots for each folder of the workspace, in a folder of
+ * its own named by a hash of where the folder is. Nothing when one of them
+ * cannot be had, such as on a machine without the git program, or at a path too
+ * long to start it in: what a turn changed is then kept in memory, for the
+ * tools that edit only.
  */
 async function openSnapshots(
   workspace: Workspace,

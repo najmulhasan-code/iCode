@@ -19,7 +19,6 @@ export type KeptState = 'next' | 'started' | 'dropped' | 'taken';
 
 const TAKEN_BACK = /^\[From iCode, not from the person: they took back message (\d+),/;
 
-/** What the model is told when the person takes back a message it had kept. */
 export function takenBackNote(number: number): string {
   return `[From iCode, not from the person: they took back message ${String(number)}, which was kept as a next task. It does not start. Do nothing of what it asks for unless they ask for it again.]`;
 }

@@ -187,7 +187,6 @@ export function putBack(note: ToolNote): boolean {
   return note.name === 'undo_changes' && (note.summary ?? '').endsWith(' put back');
 }
 
-/** The verb of a request as it stands. */
 export function verbOf(note: ToolNote, state: StepState): string {
   if (note.name === 'undo_changes') {
     return undoWords(note, state);

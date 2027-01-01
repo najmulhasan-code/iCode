@@ -131,7 +131,6 @@ export interface SaveWays<Place> {
   readonly say: (words: string) => void;
 }
 
-/** Saves what a page made of a picture. */
 export async function savePicture<Place>(
   message: Record<string, unknown>,
   { ask, mayReplace, write, say }: SaveWays<Place>,

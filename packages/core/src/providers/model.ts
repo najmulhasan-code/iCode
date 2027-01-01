@@ -13,7 +13,6 @@ export interface ProviderBlock {
   readonly endpoint: string;
   /** The model that wrote this block, when the provider said. */
   readonly model?: string | undefined;
-  /** The block itself, unchanged. */
   readonly block: unknown;
 }
 
@@ -71,7 +70,6 @@ export function sourceOf(part: MessagePart | undefined): ProviderBlock | undefin
   return part === undefined || part.kind === 'tool-result' ? undefined : part.source;
 }
 
-/** A message of plain text. */
 export function textMessage(role: ChatMessage['role'], text: string): ChatMessage {
   return { role, parts: [{ kind: 'text', text }] };
 }
@@ -90,7 +88,6 @@ export function partText(part: MessagePart): string {
     : `Message ${String(part.sent)} from the person, sent while you worked${part.before === undefined ? '' : ', before their last answer above'}:\n${part.text}\n\n`;
 }
 
-/** The text of a message: its text parts, joined. */
 export function messageText(message: ChatMessage): string {
   return message.parts.map(partText).join('');
 }
@@ -112,7 +109,6 @@ export interface ModelRequest {
    * conversation that holds tool requests or results is refused.
    */
   readonly tools?: readonly ToolDefinition[];
-  /** Aborted when the reply is no longer wanted. */
   readonly signal: AbortSignal;
   /**
    * How much the model is asked to think. Left out, nothing is sent and the
@@ -288,10 +284,7 @@ export interface ModelLimits {
   readonly contextTokens?: number;
 }
 
-/**
- * The limits, with every number that cannot be a limit left out. A limit is a
- * count above zero.
- */
+/** A limit is a count above zero. Any other number is left out. */
 export function checkedLimits(reported: { readonly contextTokens?: unknown }): ModelLimits {
   const { contextTokens } = reported;
   return isCount(contextTokens) && contextTokens > 0 ? { contextTokens } : {};
@@ -302,7 +295,6 @@ export function checkedLimits(reported: { readonly contextTokens?: unknown }): M
  * through an adapter that implements this interface.
  */
 export interface Model {
-  /** Streams the reply to a conversation. */
   stream(request: ModelRequest): AsyncIterable<ModelEvent>;
   /**
    * Asks the provider for the limits of this model. Left out by an adapter

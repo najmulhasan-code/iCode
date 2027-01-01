@@ -58,7 +58,6 @@ function nameProblem(
   return unknown === undefined ? undefined : `there is no input named ${unknown}`;
 }
 
-/** The tool that reads what a command that keeps running wrote since it was last read. */
 export function commandOutputTool(background: ConversationBackground): Tool {
   return {
     definition: {
@@ -105,7 +104,6 @@ export function commandOutputTool(background: ConversationBackground): Tool {
   };
 }
 
-/** The tool that ends a command that keeps running. */
 export function stopCommandTool(background: ConversationBackground): Tool {
   return {
     definition: {

@@ -26,7 +26,6 @@ import {
 // While a turn runs this window holds the lock of the chat, so that another
 // one sees that it is being answered.
 
-/** Where chats are saved, and the locks of this window. */
 export interface ChatPlace {
   readonly group: ChatGroup;
   readonly locks: ChatLocks;
@@ -49,17 +48,17 @@ export type NotSaving = SavingStopped | 'damaged' | 'newer';
 /** What a tool that changes something is told when the chat is no longer this window's. */
 export const TAKEN_OVER = 'the chat was taken over in another window';
 
-/** The end of a turn as the engine knows it: the saver adds its number and time. */
+/** The saver adds its number and time. */
 export type EndOfTurn = TurnEnd extends infer End
   ? End extends TurnEnd
     ? Omit<End, 'turn' | 'at'>
     : never
   : never;
 
-/** A turn start as the engine knows it: the saver adds its number and time. */
+/** The saver adds its number and time. */
 export type StartOfTurn = Omit<TurnStart, 'turn' | 'at'>;
 
-/** A step as the engine knows it: the saver adds the turn, its place and the time. */
+/** The saver adds the turn, its place and the time. */
 export type StepOfTurn = Omit<Step, 'turn' | 'index' | 'at' | 'message'>;
 
 export interface ChatSaverOptions extends ChatPlace {
@@ -75,15 +74,12 @@ export interface ChatSaverOptions extends ChatPlace {
   readonly now?: () => number;
 }
 
-/** How long a write waits before it asks for a busy file again. */
 const BUSY_WAIT_MS = 250;
 
-/** The refusal of a write, as the reason the chat gives for no longer being saved. */
 function reasonOf(outcome: string): SavingStopped {
   return outcome === 'too-large' ? 'too-large' : outcome === 'full' ? 'full' : 'failed';
 }
 
-/** The end of a turn that broke off. */
 const interrupted = (turn: number): JournalLine => [
   'turn-end',
   turnEndBody({ turn, outcome: 'interrupted', why: 'core-stopped' }),
@@ -101,7 +97,6 @@ export class ChatSaver {
   #evenHeld: boolean;
   #state: SavingState = 'saving';
   #why: NotSaving | undefined;
-  /** How many turns were started in the chat. */
   #turns = 0;
   /** The open turn: its number, how many steps it wrote, and why saving stopped in it. */
   #open: { turn: number; steps: number; stopped?: SavingStopped } | undefined;
@@ -109,7 +104,6 @@ export class ChatSaver {
   #remembered = new Map<string, string>();
   /** Notes to tell that came while no write between turns could be made. */
   readonly #waiting: string[] = [];
-  /** The writes, one after the other. */
   #queue: Promise<unknown> = Promise.resolve();
   /**
    * The number of a turn the chat holds open, as it was read: the window that
@@ -144,7 +138,6 @@ export class ChatSaver {
     return this.#state;
   }
 
-  /** Why saving stopped, once it did. */
   get stopped(): NotSaving | undefined {
     return this.#why;
   }
@@ -199,7 +192,6 @@ export class ChatSaver {
     });
   }
 
-  /** Makes the chat with its first turn. */
   async #make(
     title: string,
     lines: readonly JournalLine[],
@@ -386,7 +378,6 @@ export class ChatSaver {
     );
   }
 
-  /** Writes the notes that wait, when they can be written. */
   async #flush(): Promise<void> {
     if (!this.#canFlush()) {
       return;
@@ -409,7 +400,6 @@ export class ChatSaver {
     return run;
   }
 
-  /** Makes one write. It is tried once more when another program held the file. */
   async #write(lines: readonly JournalLine[]): Promise<'done' | 'taken' | SavingStopped> {
     const file = this.#file;
     if (file === undefined) {
@@ -421,7 +411,7 @@ export class ChatSaver {
     }
     let stored = await file.append(lines);
     if (stored.outcome === 'busy') {
-      // Given a moment: asked again at once, it is busy still.
+      // Asked again at once, it is busy still.
       await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS));
       stored = await file.append(lines);
     }
@@ -476,7 +466,10 @@ export class ChatSaver {
     this.#onTaken?.();
   }
 
-  /** What the adapters noted since the chat last heard: changed values, and nothing for removed ones. */
+  /**
+   * What the adapters noted since the chat last heard: changed values, and null
+   * for removed ones.
+   */
   #notesSince(memory: ReadonlyMap<string, string>): [string, string | null][] {
     const notes: [string, string | null][] = [];
     for (const [key, value] of memory) {

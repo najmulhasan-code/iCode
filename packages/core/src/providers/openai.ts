@@ -215,7 +215,6 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
       }
       /** The tool requests of the reply being written, by the index the server gives them. */
       const calls = new Map<number, WrittenCall>();
-      /** The request that was begun last. */
       let newest: WrittenCall | undefined;
       let written = '';
       let servedBy: string | undefined;
@@ -242,7 +241,6 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
         request.messages,
         refusesReplay ? undefined : { endpoint: baseURL, model: options.model, account },
       );
-      // Whether the request being sent carries reasoning back.
       let sendsReplay = history.some(carriesReplay);
       try {
         const send = (level: Effort | undefined, messages: typeof history) =>
@@ -449,7 +447,6 @@ export function createOpenAICompatibleModel(options: OpenAICompatibleModelOption
               call.watch = new InputWatch(call.name);
               yield { type: 'tool', key: call.key, step: 'start', name: call.name };
             }
-            // What the request works on, and how far its content is written.
             const progress =
               piece.arguments === undefined ? undefined : call.watch?.grown(call.rawInput);
             if (progress !== undefined) {

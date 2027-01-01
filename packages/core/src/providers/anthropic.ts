@@ -37,9 +37,7 @@ import { InputWatch } from './toolInputProgress.js';
 
 export interface AnthropicModelOptions {
   readonly apiKey: string;
-  /** Model id, as the provider names it. */
   readonly model: string;
-  /** Upper limit on the tokens of one reply. */
   readonly maxTokens?: number;
   /** Address of the API, for a proxy or a test server. */
   readonly baseURL?: string;
@@ -179,12 +177,10 @@ function stillUnknown(answer: Described | undefined): boolean {
   return answer === undefined || ('error' in answer && PASSING_FAILURES.has(answer.error.kind));
 }
 
-/** Whether the provider said the model takes adaptive thinking. */
 function answerAdaptive(answer: Described | undefined): boolean {
   return answer !== undefined && 'limits' in answer && answer.adaptiveThinking === true;
 }
 
-/** Creates a model that talks to the Anthropic Messages API. */
 export function createAnthropicModel(options: AnthropicModelOptions): Model {
   const endpoint = anthropicEndpoint(options.baseURL);
   const client = apartFromEnvironment(
@@ -334,11 +330,11 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
     );
 
   /**
-   * How a request thinks: adaptively or not, at which level, with which
-   * budget. A reply keeps one way from its first request to its last:
-   * every later request of the same reply takes what
-   * the first took, even when the provider's answer about the model came in
-   * between. Another reply decides anew, whatever its messages look like.
+   * How a request thinks: adaptively or not, at which level, with which budget.
+   * A reply keeps one way from its first request to its last: every later
+   * request of the same reply takes what the first took, even when the
+   * provider's answer about the model came in between. Another reply decides
+   * anew, whatever its messages look like.
    */
   const decideThinking = async (request: ModelRequest): Promise<Thinking> => {
     const { reply } = request;
@@ -539,10 +535,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                   watch: new InputWatch(event.content_block.name),
                 };
                 calls.set(event.index, call);
-                // More requests than are run at once are kept: each is a
-                // block of the reply that must be answered when the reply
-                // is sent again, and the loop runs only the first ones.
-                // Far more than any model asks for: the reply is given up.
+                // More requests than are run at once are kept: each is a block
+                // of the reply that must be answered when the reply is sent
+                // again, and the loop runs only the first ones. Past a number
+                // far above what any model asks for, the reply is given up.
                 if (calls.size > MAX_KEPT_TOOL_REQUESTS) {
                   events.abort();
                   throw new ModelError(
@@ -573,7 +569,6 @@ export function createAnthropicModel(options: AnthropicModelOptions): Model {
                     );
                   }
                   call.rawInput += event.delta.partial_json;
-                  // What the request works on, and how far its content is written.
                   const progress = call.watch.grown(call.rawInput);
                   if (progress !== undefined) {
                     yield {

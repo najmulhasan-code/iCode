@@ -32,7 +32,6 @@ import { isToolName } from '../tools/tools.js';
  */
 export type WaitingApprovals = Map<string, (decision: ApprovalDecision | 'read') => void>;
 
-/** The turn for which the person is asked. */
 export interface AskingTurn {
   readonly request: Pick<RequestMessage, 'id'>;
   readonly model: Model;
@@ -42,7 +41,6 @@ export interface AskingTurn {
   readonly turn: Pick<Turn, 'whole'>;
   /** The replies and results added to it so far. */
   readonly steps: readonly ChatMessage[];
-  /** What the person sent while the turn runs. */
   readonly sent: SentMessages;
   readonly progress: Pick<TurnProgress, 'callOf' | 'facts' | 'targets'>;
 }
@@ -260,7 +258,6 @@ export function approvalsOf(
   return approve;
 }
 
-/** Takes what the person decided about a change that waits. */
 export function answerApproval(
   waiting: WaitingApprovals,
   { reply, fail }: Pick<Connection, 'reply' | 'fail'>,

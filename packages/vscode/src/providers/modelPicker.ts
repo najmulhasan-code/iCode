@@ -179,7 +179,7 @@ export function modelsNote(
   };
 }
 
-/** The saved key in use, with the address it is for and the model chosen with it. */
+/** A saved key, with the address it is for and the model last chosen with it. */
 export interface ModelSource {
   /** Names the saved key. It never changes. */
   readonly id: string;
@@ -194,7 +194,6 @@ export interface ModelSource {
   readonly inUse?: true;
 }
 
-/** What choosing a model needs of the editor and of the core. */
 export interface ModelChoiceHost {
   /**
    * The saved key in use in this window, read as one with its address and
@@ -214,7 +213,6 @@ export interface ModelChoiceHost {
   list(params: ListModelsParams, signal: AbortSignal): Promise<ListModelsResult>;
   /** Keeps the model with the saved key it was chosen for. */
   keepModel(id: string, model: string): PromiseLike<void>;
-  /** The level the person chose for a model of an address. */
   levelOf: LevelOf;
   /** Keeps a level for a model of an address. With none, the model's own default holds. */
   keepLevel(baseUrl: string, model: string, level: Level | undefined): void;
@@ -225,7 +223,7 @@ export interface ModelChoiceHost {
   warn(message: string): void;
 }
 
-/** A list that is open, and the saved key it was asked with once that is known. */
+/** A list that is open, with the saved keys it asks once they are known. */
 interface Asked {
   /** The saved keys of the list, in the order it was opened with. The one in use is marked. */
   sources?: readonly ModelSource[];
@@ -250,12 +248,12 @@ function marked(source: ModelSource, target: string, model: string): ModelSource
 }
 
 /**
- * Lets the person choose the model from what their provider lists, or by a
- * name they type, and keeps the choice with the saved key in use.
+ * Lets the person choose the model from what their providers list, or by a
+ * name they type, and keeps the choice with the saved key it is of.
  *
- * The list is asked for with the key and the address of one saved key.
- * When another key is in use by the time the person has chosen, nothing is
- * kept: the list was not of the provider now in use.
+ * Each saved key is asked for its list with its own address. When another
+ * key is in use by the time the person has chosen, nothing is kept: the list
+ * was opened for the key used before.
  */
 export class ModelChoice {
   readonly #host: ModelChoiceHost;

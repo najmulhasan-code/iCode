@@ -190,7 +190,6 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** The context size from an answer of the core, if it has the expected shape. */
 function readContext(value: unknown): ContextSize | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
@@ -296,7 +295,6 @@ export class ChatSession {
   #applied: { readonly generation: number; readonly fingerprint: string } | undefined;
   /** The model is set and the message sent in one go, one chat after another. */
   #handing: Promise<unknown> = Promise.resolve();
-  /** The chats whose reply is being written. */
   readonly #sendingLines = new Set<LineState>();
 
   constructor(dependencies: ChatSessionDependencies) {

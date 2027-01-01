@@ -10,7 +10,6 @@ import {
 /** Failures of a provider that can be gone a little later. */
 const PASSING_FAILURES: ReadonlySet<string> = new Set(['rate_limit', 'overloaded', 'connection']);
 
-/** How long a question about a model's limits waits after such a failure. */
 const LIMITS_RETRY_MS = 60_000;
 
 /**

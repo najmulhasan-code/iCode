@@ -18,15 +18,12 @@ import { type PosixShell, type PowerShell, shellArgs } from './shells.js';
 export interface CommandRun {
   /** The command line, as typed into the system's shell. */
   readonly command: string;
-  /** The folder the command starts in. */
   readonly cwd: string;
-  /** What the command sees of the environment. */
   readonly env: NodeJS.ProcessEnv;
-  /** After this long the command is ended. A whole number of milliseconds, at least 1. */
+  /** A whole number of milliseconds, at least 1. */
   readonly timeoutMs: number;
-  /** The most that is kept of its output, in bytes. A whole number, at least 16. */
+  /** A whole number, at least 16. */
   readonly maxOutputBytes: number;
-  /** Ends the command when it is aborted. */
   readonly signal: AbortSignal;
   /**
    * Told each time the command writes, with a way to read what is kept of
@@ -64,7 +61,7 @@ const GONE_MS = 3000;
 /** How long is waited for the last output of a command that has exited. */
 const DRAIN_MS = 500;
 
-/** The longest time a timer of the system can wait. */
+/** The longest time a timer can wait: a longer one ends at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const MARKER = '\n[... output left out here ...]\n';
@@ -176,7 +173,6 @@ function isLimit(value: number, least: number): boolean {
   return Number.isSafeInteger(value) && value >= least;
 }
 
-/** A command that was started, and ways to change how it is ended. */
 export interface RunningCommand {
   /** Resolves when the command has ended. It never rejects: every way a command can end, or fail to start, is a result. */
   readonly ended: Promise<CommandResult>;
@@ -191,15 +187,10 @@ export interface RunningCommand {
   readonly pid: number | undefined;
 }
 
-/**
- * Runs a command and resolves when it has ended. It never rejects: every
- * way a command can end, or fail to start, is a result.
- */
 export function runCommand(run: CommandRun): Promise<CommandResult> {
   return startCommand(run).ended;
 }
 
-/** Starts a command, and gives ways to change how it is ended while it runs. */
 export function startCommand(run: CommandRun): RunningCommand {
   let detach = (): boolean => false;
   let stopNow = (): void => undefined;

@@ -42,7 +42,6 @@ export type CommandDecision =
       readonly ordinary: boolean;
     };
 
-/** What decides whether a part that only looks counts as such, beside how it is written. */
 export interface LookingLimits {
   /** Whether a path, as a part gives it, may be read. */
   readonly readable: (path: string) => boolean;

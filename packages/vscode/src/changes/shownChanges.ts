@@ -54,13 +54,11 @@ function isChangedFile(value: unknown): value is ChangedFile {
   );
 }
 
-/** Whether a value from the extension is the changed lines of a file, or why there are none. */
 export function isChangedLines(value: unknown): value is ChangedLines {
   const { why, parts } = (value ?? {}) as Record<string, unknown>;
   return typeof why === 'string' || (isLineCount(value) && Array.isArray(parts));
 }
 
-/** Whether a value from the extension is a note of what a reply changed. */
 export function isChangesNote(value: unknown): value is ChangesNote {
   if (typeof value !== 'object' || value === null) {
     return false;

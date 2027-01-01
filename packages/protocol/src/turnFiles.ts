@@ -38,7 +38,6 @@ export function isTurnFile(value: unknown): value is TurnFile {
   );
 }
 
-/** Whether a value is a list of files of a turn, of a length that is allowed. */
 export function isTurnFiles(value: unknown): value is readonly TurnFile[] {
   if (!Array.isArray(value) || value.length > MAX_UNDONE_FILES) {
     return false;

@@ -49,8 +49,9 @@ export interface RunningNote {
 
 /**
  * One stretch of thinking in a reply: the readable summary the provider gave,
- * which can be empty, and how long the thinking took, measured by the
- * extension from the provider's start signal to its end.
+ * which can be empty, and how long the thinking took, from the provider's
+ * start signal to its end. The core measures it. The extension does when no
+ * answer of the core arrives.
  */
 export interface ThinkingNote {
   readonly summary: string;

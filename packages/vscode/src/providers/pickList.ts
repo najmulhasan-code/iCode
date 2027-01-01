@@ -13,7 +13,6 @@ export function isLevel(value: unknown): value is Level {
   return (LEVELS as readonly unknown[]).includes(value);
 }
 
-/** Whether a value is the levels of a model. */
 export function isLevels(value: unknown): value is readonly Level[] {
   return Array.isArray(value) && value.length <= LEVELS.length && value.every(isLevel);
 }
@@ -101,7 +100,6 @@ export const MOST_MODELS = 4000;
 const LONGEST_MODEL_TEXT = 200;
 const MOST_GROUPS = 200;
 
-/** Whether a value from the extension is a list of models for the page. */
 export function isModelsNote(value: unknown): value is ModelsNote {
   if (typeof value !== 'object' || value === null) {
     return false;
