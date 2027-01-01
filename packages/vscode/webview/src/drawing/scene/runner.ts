@@ -10,8 +10,6 @@ import { pngOf } from './still';
 const AWAY_MS = 20_000;
 /** How many answers prove that a scene goes on. */
 const PROOF = 3;
-/** How often a scene starts again when it is not found which one was stuck. */
-const MOST_STARTS = 3;
 /** The longest code that is run, in characters. */
 export const LONGEST_CODE = 100_000;
 
@@ -74,16 +72,12 @@ export class SceneRunner {
     giveUp: () => {
       void this.#stop(true);
     },
-    leave: (found) => {
+    leave: () => {
       this.#live?.end();
       this.#coming?.end();
       this.#live = undefined;
       this.#coming = undefined;
-      this.#starts = found ? 0 : this.#starts + 1;
-      this.#show({
-        ...stateBefore(this.#code),
-        ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
-      });
+      this.#show(stateBefore(this.#code));
     },
   };
   readonly #elsewhere = ({ target }: Event): void => {
@@ -102,7 +96,6 @@ export class SceneRunner {
   #first: ReturnType<typeof setTimeout> | undefined;
   #ended = false;
   #lost = false;
-  #starts = 0;
 
   constructor(place: HTMLElement, code: string, look: Look, tell: (state: SceneState) => void) {
     this.#place = place;
@@ -185,6 +178,7 @@ export class SceneRunner {
 
   end(): void {
     this.#ended = true;
+    this.#inView = false;
     clearTimeout(this.#away);
     clearTimeout(this.#first);
     this.#endFrames();
@@ -228,10 +222,6 @@ export class SceneRunner {
   }
 
   #begin(): void {
-    if (this.#state.failure?.type === 'stuck') {
-      leaveSeat(this.#seat);
-      return;
-    }
     this.#coming?.end();
     const order = {
       code: this.#code,
@@ -329,10 +319,12 @@ export class SceneRunner {
     // On a busy computer a picture can be late. Without any, nothing would be left to see,
     // so it is asked for again.
     for (let asked = 0; still === undefined && asked < MOST_ASKED; asked += 1) {
-      still = (await this.#picture()) ?? stateBefore(this.#code).still;
+      still = await this.#picture();
       if (this.#ended || this.#live !== live || (this.#inView && !makesRoom)) {
         return;
       }
+      // By the second time, one that is silent because it is stuck was found.
+      still ??= asked > 0 ? stateBefore(this.#code).still : undefined;
     }
     this.#endFrames();
     this.#view = still?.view ?? this.#view;

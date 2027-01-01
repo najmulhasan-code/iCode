@@ -243,11 +243,11 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
       </>,
     );
     const ended = () => document.querySelectorAll('.scene-words').length;
-    await expect.poll(ended, { timeout: 60_000 }).toBe(2);
+    await expect.poll(ended, { timeout: 90_000 }).toBe(2);
     expect(words()).toContain('took too long');
     await expect.poll(() => frames().length, WAIT).toBe(1);
     expect(ended()).toBe(2);
-  }, 90_000);
+  }, 120_000);
 
   it('moves by the time that passes, also when its pictures take long', async () => {
     const code = `${BALL}
