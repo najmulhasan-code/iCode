@@ -1,8 +1,20 @@
 /* The rows of a list to choose from, such as the saved chats. */
 
-/* As high as its two lines, also while it asks whether to delete the chat: the rows below stay. */
+/*
+ * Only the rows in view are on the page, each at its place. So all are of one
+ * height, that of their two lines, also while one asks whether to delete the chat.
+ */
+.chat-rows {
+  --chat-row: calc(1.55em * 1.92 + 14px);
+  position: relative;
+  height: calc(var(--chat-row) * var(--count));
+}
+
 .chat-row {
-  min-height: calc(1.55em * 1.92 + 14px);
+  position: absolute;
+  inset-inline: 0;
+  top: calc(var(--chat-row) * var(--at));
+  height: var(--chat-row);
 }
 
 .history-item:hover {

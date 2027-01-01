@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
-import { deleteChat, listChats } from './chatFolder.js';
+import { ChatList, deleteChat } from './chatFolder.js';
 import { ChatLocks } from './chatLock.js';
 
 let base: string;
@@ -43,7 +43,7 @@ async function chat(title: string, second = 1, at = group): Promise<string> {
 
 describe('the list of the chats', () => {
   it('is empty before the first chat', async () => {
-    expect(await listChats(group, locks)).toEqual({ chats: [] });
+    expect(await new ChatList(group, locks).page()).toEqual({ chats: [] });
   });
 
   it('has the chats of its own folders, the one that was written last first', async () => {
@@ -51,7 +51,7 @@ describe('the list of the chats', () => {
     const newer = await chat('Second', 2);
     await chat('Elsewhere', 3, await openChatGroup(join(base, 'home'), ['/work/other']));
 
-    expect(await listChats(group, locks)).toEqual({
+    expect(await new ChatList(group, locks).page()).toEqual({
       chats: [
         { chatId: newer, title: 'Second', lastAt: 2000 },
         { chatId: older, title: 'First', lastAt: 1000 },
@@ -62,7 +62,9 @@ describe('the list of the chats', () => {
   it('gives a title on one line, cut short without breaking a character', async () => {
     await chat(`Fix\n  this ${'x'.repeat(188)}\u{1F600}more`);
 
-    expect((await listChats(group, locks)).chats[0]?.title).toBe(`Fix this ${'x'.repeat(188)}`);
+    expect((await new ChatList(group, locks).page()).chats[0]?.title).toBe(
+      `Fix this ${'x'.repeat(188)}`,
+    );
   });
 
   it('leaves out what is no chat, and keeps one whose first line cannot be read', async () => {
@@ -72,7 +74,7 @@ describe('the list of the chats', () => {
     await writeFile(join(folder(), 'notes.txt'), 'of the person');
     await mkdir(fileOf('2026-01-02-0304-cccc'));
 
-    const { chats } = await listChats(group, locks);
+    const { chats } = await new ChatList(group, locks).page();
 
     expect(chats.map(({ chatId, title }) => [chatId, title])).toEqual([
       ['2026-01-02-0304-bbbb', ''],
@@ -80,41 +82,64 @@ describe('the list of the chats', () => {
     ]);
   });
 
-  it('comes in pages, each after the last chat of the one before', async () => {
-    const made = [await chat('Here')];
+  /** So many chats in all, by name. Each seven of them were written in the same moment. */
+  async function manyChats(count: number): Promise<string[]> {
+    const made = [await chat('One')];
     // The others are copies of its file: making a chat waits for the disk each time.
     const whole = await readFile(fileOf(made[0] ?? ''));
-    for (let count = 1; count < 103; count += 1) {
-      const letters = [count % 26, Math.floor(count / 26)].map(
-        (at) => 'abcdefghijklmnopqrstuvwxyz'[at],
+    for (let at = 1; at < count; at += 1) {
+      const letters = [at % 26, Math.floor(at / 26)].map(
+        (letter) => 'abcdefghijklmnopqrstuvwxyz'[letter],
       );
       const name = `2026-01-02-0304-aa${letters.join('')}`;
       await writeFile(fileOf(name), whole);
-      // Some were written in the same moment.
-      const second = 1 + Math.floor(count / 7);
+      const second = 1 + Math.floor(at / 7);
       await utimes(fileOf(name), second, second);
       made.push(name);
     }
+    return made;
+  }
 
-    const first = await listChats(group, locks);
-    const second = await listChats(group, locks, first.next);
+  it('goes on in pages until each chat was given once', async () => {
+    const made = await manyChats(203);
+    const list = new ChatList(group, locks);
 
-    expect(first.chats).toHaveLength(100);
-    expect(second.next).toBeUndefined();
-    expect([...first.chats, ...second.chats].map(({ chatId }) => chatId).sort()).toEqual(
-      made.sort(),
-    );
+    const first = await list.page();
+    const second = await list.page(first.next);
+    // Another engine has to look at the folder first: this one stopped.
+    const third = await new ChatList(group, locks).page(second.next);
+
+    expect([first, second, third].map(({ chats }) => chats.length)).toEqual([100, 100, 3]);
+    expect(third.next).toBeUndefined();
+    expect(
+      [...first.chats, ...second.chats, ...third.chats].map(({ chatId }) => chatId).sort(),
+    ).toEqual(made.sort());
+  }, 20_000);
+
+  it('still gives a chat that was written to since the list began, and none that was deleted', async () => {
+    const [oldest = '', gone = ''] = await manyChats(103);
+    const list = new ChatList(group, locks);
+    const first = await list.page();
+    // To the front of the folder's order, which the first page was.
+    await utimes(fileOf(oldest), 1000, 1000);
+    await rm(fileOf(gone));
+
+    const second = await list.page(first.next);
+
+    expect(second.chats).toHaveLength(2);
+    expect(second.chats.map(({ chatId }) => chatId)).toContain(oldest);
+    expect(second.chats.map(({ chatId }) => chatId)).not.toContain(gone);
   }, 20_000);
 
   it('says in which chat a window writes', async () => {
     const name = await chat('Here');
     const taken = await new ChatLocks().take(group, name);
-    expect((await listChats(group, locks)).chats).toMatchObject([{ open: true }]);
+    expect((await new ChatList(group, locks).page()).chats).toMatchObject([{ open: true }]);
     if (taken.outcome === 'done') {
       taken.value.letGo();
     }
 
-    expect((await listChats(group, locks)).chats[0]).not.toHaveProperty('open');
+    expect((await new ChatList(group, locks).page()).chats[0]).not.toHaveProperty('open');
   });
 });
 

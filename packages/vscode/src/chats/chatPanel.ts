@@ -1,5 +1,6 @@
 import {
   type AddedState,
+  type ChatsCursor,
   type ChatsListResult,
   type Drawing,
   type DrawingProblem,
@@ -14,6 +15,7 @@ import {
   CHANGE_MODES,
   type ChangeMode,
   type ChatActivity,
+  type OlderChats,
   type PanelMessage,
   type PictureAsked,
   type RulesLine,
@@ -88,12 +90,30 @@ const CONFIRM_TIMEOUT_MS = 10_000;
 const STOPS_THEIRS =
   'Another window is writing a reply in this chat, so your message was not sent. It is back in the message box. Send it again to stop that reply and go on here.';
 
-/** How long the list waits for the saved chats before it shows the chats of this window alone. */
+/** How long the list waits for the saved chats before it shows the chats of this window alone, for now. */
 const SAVED_LIST_WAIT_MS = 2000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+/** Saved chats that are not chats of this window, by the key of their row. */
+type SavedRows = ReadonlyMap<number, SavedChatItem>;
+
+/** Told a page of the saved chats, what is still to come, and the time of the last chat of a page before others. */
+type OnSavedPage = (saved: SavedRows, more?: OlderChats, until?: number) => boolean;
+
+const savedSummaries = (saved: SavedRows): ChatSummary[] =>
+  [...saved].map(([key, item]) => ({
+    key,
+    text: item.title,
+    lastUsed: item.lastAt,
+    current: false,
+    notSent: false,
+    lost: false,
+    ...(item.open === true ? { elsewhere: 'working' as const } : {}),
+    deletable: true,
+  }));
 
 /**
  * The logic behind the chat panel, without the editor: it accepts requests
@@ -166,10 +186,11 @@ export class ChatPanelController {
   #switching = 0;
   /** The chat list was asked for while no page was open. */
   #historyWanted = false;
-  /** The saved chats the last list gave that are not chats of this window, by the key of their row. */
-  #saved = new Map<number, SavedChatItem>();
+  /** The saved chats a list gave that are not chats of this window, by the key of their row. */
+  readonly #saved = new Map<number, SavedChatItem>();
   /** The key of each saved chat's row, kept for as long as the window is open. */
   readonly #savedKeys = new Map<string, number>();
+  #nextList = 1;
 
   constructor(
     chat: ChatBackend,
@@ -1076,70 +1097,105 @@ export class ChatPanelController {
   }
 
   /**
-   * Posts the chat list, with the saved chats when the engine gives them in
-   * time. Without them it shows the chats of this window.
+   * Posts the chat list with the latest saved chats, and then the older ones
+   * as the engine gives them, each time after those the page has: a row that
+   * is there never moves. A chat of this window comes with the saved ones of
+   * its time. When the engine takes long, the chats of this window are shown
+   * first, alone. A list that is asked for again takes the place of this one.
    */
   async #postHistory(page: PageState): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, SAVED_LIST_WAIT_MS);
-    });
-    await Promise.race([this.refreshSaved(), late]);
-    clearTimeout(timer);
-    if (this.#pages.get(page.port) === page) {
+    const list = this.#nextList;
+    this.#nextList += 1;
+    page.list = list;
+    /** The rows the page has, once it was given any. */
+    let given: Set<number> | undefined;
+    /** Gives whether the page still wants more of this list. */
+    const post: OnSavedPage = (saved, more, until = -Infinity) => {
+      if (this.#pages.get(page.port) !== page || page.list !== list) {
+        return false;
+      }
+      const chats = this.chats(page.place.side ? undefined : page.port, saved).filter(
+        (chat) => given?.has(chat.key) !== true && chat.lastUsed >= until,
+      );
       page.port.post({
-        type: 'history',
-        items: chatListItems(this.chats(page.place.side ? undefined : page.port), this.#now()),
+        type: given === undefined ? 'history' : 'olderChats',
+        items: chatListItems(chats, this.#now()),
+        ...(more === undefined ? {} : { more }),
       });
-    }
+      given = new Set([...(given ?? []), ...chats.map((chat) => chat.key)]);
+      return true;
+    };
+    const late = setTimeout(() => {
+      post(new Map(), 'coming');
+    }, SAVED_LIST_WAIT_MS);
+    await this.refreshSaved((...read) => {
+      clearTimeout(late);
+      return post(...read);
+    });
   }
 
   /**
-   * Asks the engine for the saved chats, the latest first, and keeps those
-   * that are not chats of this window for the list. A failure keeps none.
+   * Asks the engine for all saved chats, the latest first, and keeps those
+   * that are not chats of this window for the list. They come in pages, so
+   * that the first is there at once however many there are. When one cannot
+   * be read, those before it stay; when the first cannot, none do.
+   *
+   * @param onPage Told each page. No more are asked for once it gives false.
    */
-  async refreshSaved(): Promise<void> {
-    let listed: ChatsListResult | undefined;
-    try {
-      listed = await this.#chat.listSaved?.();
-    } catch {
-      listed = undefined;
-    }
-    const mine = new Set([...this.#records.values()].map((record) => record.savedId));
-    const saved = new Map<number, SavedChatItem>();
-    for (const item of listed?.chats ?? []) {
-      if (mine.has(item.chatId)) {
-        continue;
+  async refreshSaved(onPage: OnSavedPage = () => true): Promise<void> {
+    /** What an earlier list gave and this one has not. */
+    const unseen = new Set(this.#saved.keys());
+    const forgetUnseen = (): void => {
+      for (const key of unseen) {
+        this.#saved.delete(key);
       }
-      let key = this.#savedKeys.get(item.chatId);
-      if (key === undefined) {
-        // From the same numbers as the chats of this window, so no two rows share one.
-        key = this.#nextKey;
-        this.#nextKey += 1;
-        this.#savedKeys.set(item.chatId, key);
+    };
+    let after: ChatsCursor | undefined;
+    do {
+      let listed: ChatsListResult | undefined;
+      try {
+        listed = await this.#chat.listSaved?.(after);
+      } catch {
+        if (after === undefined) {
+          forgetUnseen();
+        }
+        onPage(new Map(), 'failed');
+        return;
       }
-      saved.set(key, item);
-    }
-    this.#saved = saved;
+      const mine = new Set([...this.#records.values()].map((record) => record.savedId));
+      const saved = new Map<number, SavedChatItem>();
+      for (const item of listed?.chats ?? []) {
+        if (mine.has(item.chatId)) {
+          continue;
+        }
+        let key = this.#savedKeys.get(item.chatId);
+        if (key === undefined) {
+          // From the same numbers as the chats of this window, so no two rows share one.
+          key = this.#nextKey;
+          this.#nextKey += 1;
+          this.#savedKeys.set(item.chatId, key);
+        }
+        saved.set(key, item);
+        this.#saved.set(key, item);
+        unseen.delete(key);
+      }
+      after = listed?.next;
+      if (after === undefined) {
+        forgetUnseen();
+      }
+      if (!onPage(saved, after === undefined ? undefined : 'coming', after?.lastAt)) {
+        return;
+      }
+    } while (after !== undefined);
   }
 
   /**
-   * The chats of this window that hold anything, and the saved chats of the
-   * last list that are not among them, the most recently used first, as the
-   * list of a place shows them: that of the side view, or of the tab of a page.
+   * The chats of this window that hold anything, and the saved chats that
+   * are not among them, the most recently used first, as the list of a place
+   * shows them: that of the side view, or of the tab of a page.
    */
-  chats(port?: PanelPort): ChatSummary[] {
+  chats(port?: PanelPort, saved: SavedRows = this.#saved): ChatSummary[] {
     const place = (port === undefined ? undefined : this.#pages.get(port)?.place) ?? this.#side;
-    const saved: ChatSummary[] = [...this.#saved].map(([key, item]) => ({
-      key,
-      text: item.title,
-      lastUsed: item.lastAt,
-      current: false,
-      notSent: false,
-      lost: false,
-      ...(item.open === true ? { elsewhere: 'working' as const } : {}),
-      deletable: true,
-    }));
     return (
       [...this.#records.values()]
         .filter((record) => record.entries.length > 0 || fullDraft(record).trim() !== '')
@@ -1164,7 +1220,7 @@ export class ChatPanelController {
                 : {}),
           };
         })
-        .concat(saved)
+        .concat(savedSummaries(saved))
         // Of two chats used at the same moment, the one begun later comes first.
         .sort((a, b) => b.lastUsed - a.lastUsed || b.key - a.key)
     );
