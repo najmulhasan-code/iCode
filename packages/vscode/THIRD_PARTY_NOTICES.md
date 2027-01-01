@@ -6,6 +6,7 @@ and license text of each package it joins into these files:
 - `dist/bundle/core/licenses.md` for the engine
 - `dist/webview/licenses.md` for the chat page
 - `dist/webview/licenses-pictures.md` for the script that draws pictures
+- `dist/webview/licenses-scenes.md` for the script that runs 3D scenes
 
 The grammars that colour code, and the license of each, are named in
 [THIRD_PARTY_GRAMMARS.md](THIRD_PARTY_GRAMMARS.md).

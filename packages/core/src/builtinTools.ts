@@ -73,7 +73,18 @@ export const CHAT_DRAWS = `${DRAWS_MARKDOWN} It does not draw images, formulas, 
 const DRAWN_AS: Readonly<Record<DrawingKind, string>> = {
   mermaid: '```mermaid and holds what Mermaid can draw',
   picture: '```picture and holds SVG, or HTML with CSS, that you write yourself',
+  scene:
+    '```scene and holds JavaScript with Three.js, that you write yourself and that runs as a 3D scene',
 };
+
+/** What a model that knows Three.js cannot know of a scene in the chat. */
+const SCENE = [
+  'In a scene, THREE, scene, camera, renderer and controls are there already, and need no import, canvas or size; THREE also holds common addons such as RoundedBoxGeometry, Line2 and EffectComposer.',
+  'label(text, { color, size }) makes words that always face the viewer and can be added to anything, and theme has the colours of the chat, such as theme.ink, theme.ground and theme.blue.',
+  'Where you leave the camera or the lights alone, they are set so that the whole scene is seen.',
+  'It can move and answer to the pointer, the person can turn it, and it loads no file and no address.',
+  'Begin it with a comment that says in a few words what it shows: this is its name.',
+];
 
 /**
  * What the chat makes of a reply, for a client that draws these kinds. It
@@ -88,7 +99,12 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
         `It also draws pictures, each from a code block of its own that begins with ${kinds.map((kind) => DRAWN_AS[kind]).join(', or ')}.`,
         'Images, formulas and HTML anywhere else are not drawn.',
         'Whether to draw, what, how and in which colours is your choice, and what the person asks for comes first.',
-        'A picture can move by CSS, but no script runs in it, it loads no file, and nothing in it can be pressed.',
+        ...(kinds.some((kind) => kind !== 'scene')
+          ? [
+              'A picture can move by CSS, but no script runs in it, it loads no file, and nothing in it can be pressed.',
+            ]
+          : []),
+        ...(kinds.includes('scene') ? SCENE : []),
         'The chat is a narrow column, in a dark or a light theme. What you give no colour has those of the theme, so where you colour an area, colour the text on it too.',
         ...(kinds.includes('mermaid')
           ? [
@@ -100,7 +116,7 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
               'In SVG, give the filter of a glow a wide area with x, y, width and height, or its edges are cut off.',
             ]
           : []),
-        'To change a picture, write its whole block again.',
+        'To change one of these, write its whole block again.',
       ].join(' ');
 }
 

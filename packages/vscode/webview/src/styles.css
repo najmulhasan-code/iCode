@@ -339,7 +339,11 @@ body {
   white-space: pre;
 }
 
-/* The frame that draws. It has to be laid out to measure text, but is never seen nor painted. */
+/*
+ * The frame that draws. It has to be laid out to measure text, but is never
+ * seen. It is clear and not hidden: a hidden frame that runs apart from the
+ * page is not told when its width changes.
+ */
 .workroom {
   position: fixed;
   top: 0;
@@ -348,7 +352,64 @@ body {
   height: 600px;
   max-width: none;
   border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ 3D scenes */
+
+.scene {
+  position: relative;
+}
+
+.scene-place {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  max-height: 420px;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.scene-place:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.scene-place > *,
+.scene-trial > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* It is laid out while it starts, and covers what was there once it is drawn. */
+.scene-place > iframe:not(.scene-drawn) {
   visibility: hidden;
+}
+
+/* A scene that is tried out. It has to have a size, but is never seen. */
+.scene-trial {
+  position: fixed;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+
+.scene-to-come {
+  display: grid;
+  place-items: center;
+  color: var(--talk-quiet);
+  background: var(--talk-code);
+  font-size: var(--size-small);
+}
+
+.scene-words {
+  margin: 6px 0;
+  color: var(--talk-ink-2);
+  font-size: var(--size-small);
 }
 
 /* ------------------------------------------------------------ controls */

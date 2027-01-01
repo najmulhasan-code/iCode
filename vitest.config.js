@@ -34,7 +34,8 @@ export default defineConfig({
           fileParallelism: false,
           browser: {
             enabled: true,
-            provider: playwright(),
+            // Frames that are closed off run apart from the page, as they do in VS Code.
+            provider: playwright({ launchOptions: { args: ['--site-per-process'] } }),
             headless: true,
             instances: [{ browser: 'chromium' }],
             screenshotFailures: false,

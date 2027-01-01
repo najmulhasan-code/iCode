@@ -1,4 +1,3 @@
-import type { DrawingKind } from '@icode/protocol';
 import {
   type ReactNode,
   useEffect,
@@ -12,7 +11,8 @@ import {
 import { baseStyles, framePage } from './frame';
 import { wantsStillness } from '../motion';
 import { currentLook, watchLook } from './look';
-import type { Drawn, Look, Result } from './messages';
+import type { Drawn, Look, PictureKind, Result } from './messages';
+import { framesAreGone, watchFrames } from './process';
 import { drawPicture, resultBefore } from './workroom';
 
 /** The narrowest width that a picture is laid out for, in pixels. */
@@ -43,7 +43,11 @@ export function scaleOf({ width, leastScale }: Drawn, room: number): number {
 function Shown({ drawn, look, room }: { drawn: Drawn; look: Look; room: number }): ReactNode {
   const { zoom } = look;
   const scale = scaleOf(drawn, room / zoom) * zoom;
-  const width = Math.floor(drawn.width * scale);
+  const size = {
+    width: Math.floor(drawn.width * scale),
+    height: Math.ceil(drawn.height * scale),
+  };
+  const gone = useSyncExternalStore(watchFrames, framesAreGone);
   const page = useMemo(
     () =>
       framePage({
@@ -57,15 +61,19 @@ ${drawn.css}`,
   return (
     <div
       className="picture-view"
-      {...(width > room && { role: 'group', 'aria-label': 'Wide picture', tabIndex: 0 })}
+      {...(size.width > room && { role: 'group', 'aria-label': 'Wide picture', tabIndex: 0 })}
     >
-      <iframe
-        title={drawn.name ?? 'Picture'}
-        sandbox=""
-        tabIndex={-1}
-        srcDoc={page}
-        style={{ width, height: Math.ceil(drawn.height * scale) }}
-      />
+      {gone ? (
+        <div style={size} />
+      ) : (
+        <iframe
+          title={drawn.name ?? 'Picture'}
+          sandbox=""
+          tabIndex={-1}
+          srcDoc={page}
+          style={size}
+        />
+      )}
     </div>
   );
 }
@@ -168,7 +176,7 @@ export function Picture({
   live,
   otherwise,
 }: {
-  readonly kind: DrawingKind;
+  readonly kind: PictureKind;
   readonly text: string;
   readonly whole: boolean;
   readonly live: boolean;

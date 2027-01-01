@@ -220,14 +220,15 @@ describe('the drawings of a reply', () => {
 
 describe('what the model is told of drawings', () => {
   it('names how each kind begins that the client draws, and no other', () => {
-    const both = instructionsFor(['read_file'], false, ['mermaid', 'picture']);
+    const both = instructionsFor(['read_file'], false, ['mermaid', 'picture', 'scene']);
     const one = instructionsFor(['read_file'], false, ['picture']);
 
     expect(both).toContain('```mermaid');
     expect(both).toContain('```picture');
+    expect(both).toContain('```scene');
     expect(both).not.toContain(CHAT_DRAWS);
     expect(one).toContain('```picture');
-    expect(one.toLowerCase()).not.toContain('mermaid');
+    expect(one.toLowerCase()).not.toMatch(/mermaid|scene|three/);
     expect(instructionsFor(['read_file'])).toContain(CHAT_DRAWS);
   });
 });
