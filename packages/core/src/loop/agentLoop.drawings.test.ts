@@ -125,6 +125,21 @@ describe('a drawing that failed', () => {
     expect(outcome).not.toHaveProperty('note');
   });
 
+  it('without a closing fence is asked for with the words it took in, which the person then sees', async () => {
+    const open = said('The flow:\n\n```mermaid\nbad\n\nThat is all.');
+    const {
+      redrawn,
+      said: kept,
+      told,
+    } = await turn([open, said(`${block('good')}\n\nThat is all.`)]);
+
+    expect(kept[1]).toContain('begins with "bad", without a closing fence');
+    expect(kept[1]).toContain('write them again after it');
+    expect(redrawn).toEqual([{ was: 'bad\n\nThat is all.', now: 'good', from: 0, to: 0 }]);
+    expect(told.endsWith('\n\nThat is all.\n\nThat is all.')).toBe(true);
+    expect((await turn([FAILED, said(block('good'))])).said[1]).not.toContain('closing fence');
+  });
+
   it('is told apart from those that were drawn, each new one taking the place of its own', async () => {
     const { redrawn, told } = await turn([
       said([block('bad 1'), block('x = 1', 'ts'), block('fine'), block('bad 2')].join('\n')),

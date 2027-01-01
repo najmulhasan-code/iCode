@@ -7,6 +7,7 @@ import { currentLook } from '../look';
 import { type SavedFile, PictureWays, chosenInMenu } from '../ways';
 import { SceneRunner, stateBefore } from './runner';
 import { Scene } from './scene';
+import { paintStill } from './still';
 
 // A real browser runs these scenes in real frames, as the chat does.
 
@@ -106,13 +107,31 @@ describe('what can be done with a 3D scene', () => {
     await shown(code);
     await expect.poll(() => stateBefore(code).still, WAIT).toBeDefined();
     const look = { ...currentLook(), ground: 'rgb(10, 20, 30)' };
-    const resting = new SceneRunner(document.createElement('div'), code, look, () => undefined);
-    const picture = await createImageBitmap(new Blob([(await resting.save()) ?? '']));
-    const brush = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
-    brush?.drawImage(picture, 0, 0);
-    expect([...(brush?.getImageData(2, 2, 1, 1).data ?? [])]).toEqual([10, 20, 30, 255]);
-    const { width, height } = picture;
-    expect(brush?.getImageData(width / 2, height / 2, 1, 1).data[0]).toBeGreaterThan(60);
+    const place = document.createElement('div');
+    const resting = new SceneRunner(place, code, look, () => undefined);
+    const check = async (): Promise<void> => {
+      const picture = await createImageBitmap(new Blob([(await resting.save()) ?? '']));
+      const brush = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+      brush?.drawImage(picture, 0, 0);
+      expect([...(brush?.getImageData(2, 2, 1, 1).data ?? [])]).toEqual([10, 20, 30, 255]);
+      const { width, height } = picture;
+      expect(brush?.getImageData(width / 2, height / 2, 1, 1).data[0]).toBeGreaterThan(60);
+    };
+    await check();
+
+    // Of an old one only what is painted on the page is left.
+    const { still } = stateBefore(code);
+    if (still === undefined) {
+      throw new Error('There is no picture.');
+    }
+    const painted = Object.assign(document.createElement('canvas'), {
+      width: still.width,
+      height: still.height,
+    });
+    paintStill(still, painted.getContext('2d'));
+    place.append(painted);
+    still.pixels = new ArrayBuffer(0);
+    await check();
   }, 30_000);
 });
 

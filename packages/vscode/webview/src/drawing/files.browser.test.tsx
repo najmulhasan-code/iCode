@@ -115,6 +115,13 @@ describe('the file of a picture', () => {
     }
   });
 
+  it('as svg is taken also when a stylesheet puts words with a backslash before a part', async () => {
+    const text = `<style>p::before{content:"C:\\\\src\\a ";white-space:pre}</style><p>Words</p>`;
+    const { file } = await seen(text, 'svg');
+    expect(file).toContain('C:\\src\n');
+    expect(typeof file === 'string' && isPlainSvg(file)).toBe(true);
+  });
+
   it('as png has what only a browser can paint', async () => {
     const text = `<div style="height:100px;background:rgb(200, 0, 0);
       mask-image:linear-gradient(90deg, #000 50%, transparent 50%)"></div>`;

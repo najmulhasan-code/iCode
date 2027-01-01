@@ -9,9 +9,21 @@ export interface CodeBlock {
   /** Where the block begins in the text, its opening fence included, and where it ends. */
   readonly start: number;
   readonly end: number;
+  /**
+   * Whether its own closing fence is there. Without one, what was written
+   * after the block is in it: up to the end of the text, or up to the closing
+   * fence of a later block.
+   */
+  readonly closed: boolean;
 }
 
 const OPENING = /^([ \t]*)(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$/;
+
+/** Whether a line in a block begins another one, which the same closing fence would end. */
+function opensAnother(line: string, fence: string): boolean {
+  const [, , other = '', word = ''] = OPENING.exec(line) ?? [];
+  return word !== '' && other.startsWith(fence);
+}
 
 /**
  * The code blocks of a Markdown text, in order. A block without a closing
@@ -22,10 +34,11 @@ export function codeBlocks(text: string): readonly CodeBlock[] {
   const blocks: CodeBlock[] = [];
   let open:
     { indent: string; fence: string; word: string; start: number; lines: string[] } | undefined;
-  const close = (end: number): void => {
+  const close = (end: number, fenced: boolean): void => {
     if (open !== undefined) {
-      const { word, start, lines } = open;
-      blocks.push({ word, text: lines.join('\n'), start, end });
+      const { word, start, lines, fence } = open;
+      const closed = fenced && !lines.some((line) => opensAnother(line, fence));
+      blocks.push({ word, text: lines.join('\n'), start, end, closed });
       open = undefined;
     }
   };
@@ -40,7 +53,7 @@ export function codeBlocks(text: string): readonly CodeBlock[] {
     } else {
       const bare = line.trim();
       if (bare.startsWith(open.fence) && bare === bare.charAt(0).repeat(bare.length)) {
-        close(at + line.length);
+        close(at + line.length, true);
       } else {
         const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
         open.lines.push(line.slice(Math.min(indent, open.indent.length)));
@@ -48,7 +61,7 @@ export function codeBlocks(text: string): readonly CodeBlock[] {
     }
     at += whole.length + 1;
   }
-  close(text.length);
+  close(text.length, false);
   return blocks;
 }
 

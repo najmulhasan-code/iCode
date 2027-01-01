@@ -16,7 +16,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Look } from '../../messages';
 import { LARGEST_SIDE, type Still, type View } from '../messages';
 import type { Clock } from './clock';
-import { contentOf, fitCamera, isFlat, isPerspective } from './fit';
+import { type Content, contentOf, fitCamera, isFlat, isPerspective } from './fit';
 import { noteClicks } from './keys';
 import { labelsFor } from './label';
 import { library } from './library';
@@ -47,6 +47,8 @@ export interface Setting {
   readonly turn: (seconds: number, resting: boolean) => boolean;
   /** Draws, unless the code has just done so itself. */
   readonly draw: () => void;
+  /** Runs something once the frame has a size. That can come after the code has run. */
+  readonly onceSized: (run: () => void) => void;
   /** Lights the scene and finds the view. Says whether there is anything to see. */
   readonly settle: (view: View | undefined) => boolean;
   readonly picture: () => Still;
@@ -77,6 +79,8 @@ export function makeSetting(
   let drewItself = false;
   /** Whether what is drawn now is not the scene, but what shiny things mirror. */
   let drawsMirrored = false;
+  /** What waits for the frame to have a size. */
+  const waiting: (() => void)[] = [];
 
   function takeControls(made: OrbitControls): OrbitControls {
     made.addEventListener('change', () => {
@@ -109,7 +113,7 @@ export function makeSetting(
       } else {
         aside = { scene: what, camera: from };
       }
-      labels.fit(from, window.innerHeight);
+      labels.fit(what, from, window.innerHeight);
     } else if (aside !== undefined && renderer.getRenderTarget() === null) {
       // The last of the effects fills the screen with what was drawn before.
       seen = aside;
@@ -135,11 +139,46 @@ export function makeSetting(
   }
 
   function takeSize(fine = Math.min(window.devicePixelRatio, FINEST)): void {
+    // First, as each of these can take the size itself.
+    for (const run of hasSize() ? waiting.splice(0) : []) {
+      run();
+    }
     setPixelRatio(fine);
     setSize(window.innerWidth, window.innerHeight);
     shape(seen.camera);
     effects?.setPixelRatio(fine);
     effects?.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  function hasSize(): boolean {
+    return window.innerWidth > 0 && window.innerHeight > 0;
+  }
+
+  function onceSized(run: () => void): void {
+    if (hasSize()) {
+      run();
+    } else {
+      waiting.push(run);
+    }
+  }
+
+  /** Finds the view of the scene, which depends on the size of the frame. */
+  function place(view: View | undefined, content: Content | undefined): void {
+    if (content === undefined) {
+      return;
+    }
+    shape(seen.camera);
+    controls.object = seen.camera;
+    fitCamera(seen.camera, controls, content);
+    controls.saveState();
+    if (view !== undefined) {
+      seen.camera.position.fromArray(view);
+      controls.target.fromArray(view, 3);
+      seen.camera.zoom = view[6] ?? 1;
+      seen.camera.updateProjectionMatrix();
+      controls.update();
+    }
+    labels.apart(seen.scene, seen.camera, window.innerWidth, window.innerHeight);
   }
 
   function drawNow(): void {
@@ -247,7 +286,7 @@ export function makeSetting(
     canvas,
     hearsClicks: clicks.end,
     controls: () => controls,
-    words: labels.words,
+    words: () => labels.words(seen.scene),
     turn(seconds, resting) {
       const { autoRotate } = controls;
       if (!autoRotate && !controls.enableDamping) {
@@ -264,6 +303,7 @@ export function makeSetting(
       }
       drewItself = false;
     },
+    onceSized,
     settle(view) {
       // Only here is it seen, wherever the code has put it.
       document.body.append(canvas);
@@ -274,18 +314,14 @@ export function makeSetting(
       const centre = content.box.getCenter(new Vector3());
       const reach = Math.max(content.box.getSize(new Vector3()).length() / 2, 1e-3);
       light(seen.scene, reach, centre);
-      shape(seen.camera);
-      controls.object = seen.camera;
-      fitCamera(seen.camera, controls, content);
-      controls.saveState();
-      if (view !== undefined) {
-        seen.camera.position.fromArray(view);
-        controls.target.fromArray(view, 3);
-        seen.camera.zoom = view[6] ?? 1;
-        seen.camera.updateProjectionMatrix();
-        controls.update();
+      if (hasSize()) {
+        place(view, content);
+      } else {
+        // By then, the code can have moved the camera or what it looks at.
+        waiting.push(() => {
+          place(view, contentOf(seen.scene, labels.share));
+        });
       }
-      labels.apart(seen.camera, window.innerWidth, window.innerHeight);
       // What the code drew before had another view and other lights.
       drewItself = false;
       return true;
