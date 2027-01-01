@@ -367,6 +367,11 @@ export const engineTests: readonly TestCase[] = [
               await vscode.commands.executeCommand('icode.newChatInTab');
               await waitFor(() => chatTabs() === 2);
               assert.equal(groupsOfChats().length, 1);
+              // Each has a type of its own, so that a drawing stuck in one holds up no other.
+              const types = tabsOfChats().map(
+                ({ input }) => (input as vscode.TabInputWebview).viewType,
+              );
+              assert.equal(new Set(types).size, 2);
               assert.ok(groupsOfChats().every((group) => group.tabs.every(isChat)));
             } finally {
               // Later tests begin with no chat tab and without the file.

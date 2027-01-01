@@ -3,6 +3,7 @@ import { emptyLastGroup, mayLock } from './chatColumn';
 import type { ChatPanelController, PanelPort } from './chatPanel';
 import { renderChatHtml } from './chatView';
 import { PageLoads } from './pageLoads';
+import { ownType } from './tabType';
 
 /** The longest title of a tab, in characters, before it is cut. */
 const TITLE_LENGTH = 30;
@@ -28,6 +29,7 @@ interface ChatTab {
  * nothing is locked or unlocked for it.
  */
 export class ChatTabs {
+  /** How the type of every chat tab ends. */
   static readonly viewType = 'icode.chatTab';
 
   readonly #pageUri: vscode.Uri;
@@ -151,7 +153,10 @@ export class ChatTabs {
 
   #create(chat: number | undefined, column: vscode.ViewColumn): ChatTab {
     const panel = vscode.window.createWebviewPanel(
-      ChatTabs.viewType,
+      ownType(
+        ChatTabs.viewType,
+        [...this.#tabs].map((tab) => tab.panel.viewType),
+      ),
       chat === undefined ? 'New chat' : this.#titleOf(chat),
       column,
       {
