@@ -1,6 +1,7 @@
 export * from './client.js';
 export * from './chat.js';
 export * from './codeBlocks.js';
+export * from './coreErrors.js';
 export * from './drawings.js';
 export * from './framing.js';
 export * from './initialize.js';
