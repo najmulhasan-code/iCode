@@ -25,6 +25,8 @@ export function withoutBlocks(text: string, blocks: readonly CodeBlock[]): strin
 /** A drawing that could not be drawn, with what the client said of it. */
 export interface NotDrawn extends Omit<DrawingProblem, 'drawing'> {
   readonly drawing: Drawing;
+  /** Whether its closing fence is missing, so that words of the reply are in it. */
+  readonly open?: boolean;
 }
 
 /** The most characters of a line that the model is reminded of. */
@@ -41,13 +43,14 @@ function quoted(words: string, most: number): string | undefined {
 }
 
 /** One drawing that failed, in one line: which it is, where it is wrong, and what is wrong. */
-function described({ drawing, problem, line }: NotDrawn): string {
+function described({ drawing, problem, line, open }: NotDrawn): string {
   const lines = drawing.text.split('\n');
   const first = quoted(lines.find((one) => one.trim() !== '') ?? '', MOST_OF_LINE);
   const there = line === undefined ? undefined : quoted(lines[line - 1] ?? '', MOST_OF_LINE);
   return [
     `The ${drawing.kind} block`,
     first === undefined ? ' that is empty' : ` that begins with ${first}`,
+    open === true ? ', without a closing fence' : '',
     there === undefined ? '' : `, at line ${String(line)}, ${there}`,
     `: ${quoted(problem, MAX_DRAWING_PROBLEM) ?? 'it could not be drawn'}`,
   ].join('');
@@ -65,10 +68,13 @@ export function correctNote(failed: readonly NotDrawn[]): string {
     failed.length === 1
       ? ['a drawing of your reply', 'this block']
       : [`${String(failed.length)} drawings of your reply`, 'each of these blocks, in this order,'];
+  const again = failed.some(({ open }) => open === true)
+    ? ': what you write takes the empty place. A block without a closing fence has taken in whatever you wrote after it, and the person does not see those words: close the block, and write them again after it. Write no other words.'
+    : ', and no other words: what you write takes the empty place.';
   return [
     `[From iCode, not from the person: the chat could not draw ${these}. The person sees an empty place there and nothing of this message.]`,
     `${failed.map((one) => `- ${described(one)}`).join('\n')}\n${QUOTES}`,
-    `Write ${each} again, whole and corrected, and no other words: what you write takes the empty place. When you cannot correct it, write it in a simpler way.`,
+    `Write ${each} again, whole and corrected${again} When you cannot correct it, write it in a simpler way.`,
   ].join('\n\n');
 }
 

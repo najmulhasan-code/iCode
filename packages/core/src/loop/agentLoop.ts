@@ -675,9 +675,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     const blocks = added.flatMap((message) =>
       message.role === 'assistant' ? codeBlocks(messageText(message)) : [],
     );
-    const drawings = blocks.flatMap(({ word, text }, from) => {
+    const drawings = blocks.flatMap(({ word, text, closed }, from) => {
       const kind = checker.kinds.find((one) => one === word);
-      return kind === undefined || from < checked ? [] : [{ from, drawing: { kind, text } }];
+      return kind === undefined || from < checked
+        ? []
+        : [{ from, closed, drawing: { kind, text } }];
     });
     checked = blocks.length;
     if (drawings.length === 0) {
@@ -699,9 +701,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       return false;
     }
     const wrong = new Map(problems.map((problem) => [problem.drawing, problem]));
-    const failed = drawings.flatMap(({ from, drawing }, place) => {
+    const failed = drawings.flatMap(({ from, closed, drawing }, place) => {
       const problem = wrong.get(place);
-      return problem === undefined ? [] : [{ ...problem, from, drawing }];
+      return problem === undefined ? [] : [{ ...problem, from, drawing, open: !closed }];
     });
     untold = failed;
     if (

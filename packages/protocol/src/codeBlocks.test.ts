@@ -30,4 +30,13 @@ describe('the code blocks of a text', () => {
   ])('are found %s', (_, text, blocks) => {
     expect(read(text)).toEqual(blocks);
   });
+
+  it.each([
+    ['has one', '```mermaid\nx\n```\nWords', true],
+    ['has none', '```mermaid\nx\n\nWords', false],
+    ['has only that of a later block', '```mermaid\nx\n\nWords\n```ts\ny\n```', false],
+    ['shows a block inside a longer fence', '````md\n```ts\ny\n```\n````', true],
+  ])('say whether their own closing fence is there: one that %s', (_, text, closed) => {
+    expect(codeBlocks(text).map((block) => block.closed)).toEqual([closed]);
+  });
 });
