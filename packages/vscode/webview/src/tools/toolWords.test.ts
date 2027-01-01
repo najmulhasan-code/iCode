@@ -48,6 +48,12 @@ describe('the words for a request', () => {
   it('never read as done when it was not', () => {
     expect(say({ state: 'failed' })).toBe('Could not read src/a.ts');
     expect(say({ ...run, state: 'refused' })).toBe('Did not run npm test');
+    // One that the next step mends is no fault to show.
+    const again = {
+      state: 'failed',
+      summary: 'iCode has to look at the file again first',
+    } as const;
+    expect(say({ name: 'edit_file', ...again })).toBe('Did not edit src/a.ts');
     expect(say({ ...run, state: 'cancelled' })).toBe('Did not run npm test');
     expect(say({ ...run, state: 'interrupted' })).toBe('Stopped running npm test');
     // A reply that has ended: a request whose end was never told was stopped with it.

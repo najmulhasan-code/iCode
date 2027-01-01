@@ -174,6 +174,8 @@ describe('edit_file', () => {
 
     expect(outcome.failed).toBe(true);
     expect(outcome.content).toBe('Not edited: read src/a.ts first, with read_file.');
+    // What the model is told to do is not for the person.
+    expect(outcome.summary).toBe('iCode has to look at the file again first');
     expect(await text('src/a.ts')).toBe('one\n');
   });
 

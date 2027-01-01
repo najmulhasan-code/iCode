@@ -98,6 +98,17 @@ async function writtenBy<T>(
 /** A failure. Its words are this file's own, so they are also what the person is told. */
 const failed = (content: string): ToolOutcome => ({ content, failed: true, summary: content });
 
+/**
+ * An edit that does not fit what the file holds or what the model read of it.
+ * How to mend it is a matter of the model alone, which does so in its next
+ * step: the person is told no more than that.
+ */
+const unfit = (content: string): ToolOutcome => ({
+  content,
+  failed: true,
+  summary: 'iCode has to look at the file again first',
+});
+
 export const hashOf = (bytes: Uint8Array): string =>
   createHash('sha256').update(bytes).digest('hex');
 
@@ -394,16 +405,16 @@ function edited(
   const old = withLineEnd(input.old_text as string, lineEnd);
   const next = withLineEnd(input.new_text as string, lineEnd);
   if (old === '' && text !== '') {
-    return failed(`Not edited: old_text is empty, and ${name} is not. Give the text to replace.`);
+    return unfit(`Not edited: old_text is empty, and ${name} is not. Give the text to replace.`);
   }
   const at = text.indexOf(old);
   if (at < 0) {
-    return failed(
+    return unfit(
       `Not edited: old_text does not occur in ${name}. It must match the file exactly, with its spaces and line breaks, and without line numbers.`,
     );
   }
   if (old !== '' && text.includes(old, at + 1)) {
-    return failed(
+    return unfit(
       `Not edited: old_text occurs more than once in ${name}. Include more of the lines around it, so that it occurs once.`,
     );
   }
@@ -411,7 +422,7 @@ function edited(
   // characters of a line end, or make one of a carriage return that
   // stood alone: the line before would change without being named.
   if (at > 0 && text[at - 1] === '\r' && (text[at] === '\n' || next.startsWith('\n'))) {
-    return failed(
+    return unfit(
       `Not edited: old_text starts in the middle of a line end of ${name}. Give whole lines.`,
     );
   }
@@ -442,7 +453,7 @@ function edited(
     const seen = (line: number): boolean => ranges.some(([from, to]) => line >= from && line <= to);
     for (let line = first; line <= last; line += 1) {
       if (!seen(line)) {
-        return failed(
+        return unfit(
           `Not edited: line ${String(line)} of ${name} was not read whole. Read lines ${String(first)} to ${String(last)}, then make the change.`,
         );
       }
@@ -552,7 +563,7 @@ export function editFileTool(
       }
       const receipt = ledger.get(located.real);
       if (receipt === undefined) {
-        return failed(`Not edited: read ${name} first, with read_file.`);
+        return unfit(`Not edited: read ${name} first, with read_file.`);
       }
       const read = await readForChange(located.real, name, signal);
       if ('content' in read) {
@@ -565,7 +576,7 @@ export function editFileTool(
       }
       const hashBefore = hashOf(read.bytes);
       if (hashBefore !== receipt.hash) {
-        return failed(
+        return unfit(
           `Not edited: ${name} was changed since it was read. Read it again, then make the change.`,
         );
       }

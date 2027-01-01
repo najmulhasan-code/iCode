@@ -153,7 +153,8 @@ export function stateOf(note: ToolNote, live: boolean): StepState {
     case 'succeeded':
       return 'done';
     case 'failed':
-      return 'failed';
+      // An edit that did not fit is mended by the next step: nothing is wrong yet.
+      return note.summary === 'iCode has to look at the file again first' ? 'not' : 'failed';
     case 'interrupted':
       // Nobody stopped it when another reason is given: its time was over.
       return note.summary === undefined || note.summary === 'stopped' ? 'stopped' : 'failed';
