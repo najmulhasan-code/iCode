@@ -70,6 +70,20 @@ it('is asked again for a picture when it gave none yet', async () => {
   expect(ended).toBe(1);
 });
 
+it('lets go of the pixels of all but the last 12 pictures, also in scenes that ended', async () => {
+  const stills: (Still | undefined)[] = [];
+  for (let scene = 0; scene < 14; scene += 1) {
+    const still = { pixels: new ArrayBuffer(4), view: {} } as Still;
+    pictures.push(still, still);
+    stills.push((await away(`scene ${String(scene)}`)).state()?.still);
+  }
+  expect(stills.map((still) => still?.pixels.byteLength)).toEqual([
+    0,
+    0,
+    ...Array<number>(12).fill(4),
+  ]);
+});
+
 /** Has the next picture come only when it is given. */
 function pictureToCome(): (still: Still) => void {
   let give: (still: Still) => void = () => undefined;

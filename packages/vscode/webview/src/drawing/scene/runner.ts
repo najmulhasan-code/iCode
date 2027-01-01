@@ -4,7 +4,7 @@ import type { Look } from '../messages';
 import { type Failure, type LiveScene, startScene } from './live';
 import type { Still, View } from './messages';
 import { type Seat, endStuck, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
-import { pngOf } from './still';
+import { canvasOf, pngOf } from './still';
 
 /** A scene that is out of view for this long is ended. Its picture stays. */
 const AWAY_MS = 20_000;
@@ -157,8 +157,10 @@ export class SceneRunner {
     if (still !== undefined) {
       pictures.delete(this.#code);
       pictures.set(this.#code, still);
-      for (const old of [...pictures.keys()].slice(0, -PICTURES)) {
-        pictures.delete(old);
+      for (const [code, old] of [...pictures].slice(0, -PICTURES)) {
+        pictures.delete(code);
+        // A scene that ended long ago still has it. On the page it is painted by now.
+        old.pixels = new ArrayBuffer(0);
       }
     }
     return still;
@@ -170,10 +172,10 @@ export class SceneRunner {
    */
   save(): Promise<ArrayBuffer | undefined> {
     const { still } = this.#state;
-    return (
-      this.#live?.save() ??
-      (still === undefined ? Promise.resolve(undefined) : pngOf(still, this.#look.ground))
-    );
+    if (this.#live !== undefined || still === undefined) {
+      return this.#live?.save() ?? Promise.resolve(undefined);
+    }
+    return pngOf(this.#place.querySelector('canvas') ?? canvasOf(still), this.#look.ground);
   }
 
   end(): void {
