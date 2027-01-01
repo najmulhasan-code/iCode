@@ -1770,7 +1770,8 @@ describe('the chat list in the panel', () => {
 
     expect(port.posted.at(-1)).toMatchObject({
       type: 'error',
-      notSaved: 'This chat is not saved. Chats are saved when a folder is open.',
+      notSaved:
+        'This chat is not saved, because the files of this window are not on this computer.',
     });
   });
 
@@ -1823,7 +1824,8 @@ describe('the chat list in the panel', () => {
 
     expect(port.posted.at(-1)).toMatchObject({
       type: 'end',
-      notSaved: 'This chat is not saved. Chats are saved when a folder is open.',
+      notSaved:
+        'This chat is not saved, because the files of this window are not on this computer.',
     });
   });
 

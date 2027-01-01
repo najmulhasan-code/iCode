@@ -96,6 +96,10 @@ iCode to work on files.
   of your home folder. Each chat is a file of its own. Chats saved by an earlier
   version are not shown any more. Their file stays in VS Code's storage folder,
   and iCode neither changes nor deletes it.
+- A chat is listed where the same folders are open as when it began. Chats begun
+  with no folder open have a list of their own, in every window with no folder
+  open. When the open folders are not on the computer iCode runs on, chats are
+  not saved, and iCode says so under the message box.
 - To be able to undo, iCode keeps copies of your project's files, except those
   Git ignores, in the same folder. They can stay there for about 30 days after
   you last use the project.
