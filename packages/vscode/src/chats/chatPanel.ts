@@ -74,6 +74,7 @@ import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { folderNames, planReview } from '../changes/reviewPlan';
 import { rulesLine } from './rulesLine';
+import { DisplayReports } from '../views/displayReports';
 import type { ChangeSettings, ChatBackend, PanelActions } from './panelInterfaces';
 import {
   type ChatOutcome,
@@ -150,9 +151,6 @@ export interface LastSeenStore {
 
 /** How long a page has to confirm a switch before it is loaded again. */
 const CONFIRM_TIMEOUT_MS = 10_000;
-
-/** How long a submission waits for the page to report what it displayed. */
-const DISPLAY_TIMEOUT_MS = 10_000;
 
 /** Said once when a message would stop a reply another window writes. */
 const STOPS_THEIRS =
@@ -242,8 +240,7 @@ export class ChatPanelController {
   #mode: ChangeMode;
   /** The size of text in chats, in pixels, once it was told. */
   #textSize: number | undefined;
-  readonly #displayTimeout: number;
-  #nextToken = 1;
+  readonly #reports: DisplayReports;
   #access: ModelAccess | undefined;
   readonly #lastSeen: LastSeenStore | undefined;
   /** Counts the questions about the levels: only the latest answer is kept. */
@@ -307,7 +304,7 @@ export class ChatPanelController {
     this.#now = options.now ?? Date.now;
     this.#elapsed = options.elapsed ?? (() => performance.now());
     this.#confirmTimeout = options.confirmTimeout ?? CONFIRM_TIMEOUT_MS;
-    this.#displayTimeout = options.displayTimeout ?? DISPLAY_TIMEOUT_MS;
+    this.#reports = new DisplayReports(options.displayTimeout);
     this.#actions = options.actions;
     this.#changes = options.changes;
     this.#mode = options.changes?.mode() ?? 'ask';
@@ -527,12 +524,7 @@ export class ChatPanelController {
     for (const record of this.#unshown()) {
       foldReturns(record);
     }
-    for (const timer of page.displayTimers.values()) {
-      clearTimeout(timer);
-    }
-    for (const resolve of page.waiting.values()) {
-      resolve({ error: 'The chat panel was closed.' });
-    }
+    this.#reports.close(page);
   }
 
   /**
@@ -812,11 +804,13 @@ export class ChatPanelController {
         }
       });
     } else if (message.type === 'shown' || message.type === 'notShown') {
-      this.#handleShown(page, message);
+      this.#reports.handleShown(page, message);
     } else if (message.type === 'drawn' && typeof message.ask === 'number') {
       page.drawings.get(message.ask)?.(message.problems);
     } else if (message.type === 'rejected' && typeof message.token === 'number') {
-      this.#settle(page, message.token, { error: 'The chat panel did not accept the message.' });
+      this.#reports.settle(page, message.token, {
+        error: 'The chat panel did not accept the message.',
+      });
     }
   }
 
@@ -1511,16 +1505,10 @@ export class ChatPanelController {
     if (page === undefined) {
       return { error: 'The chat panel is not open.' };
     }
-    const { port } = page;
     if (text.trim() === '') {
       return { error: 'The message is empty.' };
     }
-    const token = this.#nextToken;
-    this.#nextToken += 1;
-    return new Promise((resolve) => {
-      page.waiting.set(token, resolve);
-      port.post({ type: 'submit', text, token });
-    });
+    return this.#reports.submit(page, text);
   }
 
   #create(): ChatRecord {
@@ -1726,7 +1714,7 @@ export class ChatPanelController {
       if (shown !== undefined && trimmed !== '') {
         shown.returns.set(id, { key: id, text: trimmed });
       }
-      this.#recordOutcome(page, id, { error: reason });
+      this.#reports.recordOutcome(page, id, { error: reason });
       const refused: PanelMessage = { type: 'error', id, message: reason, withdraw: true };
       // Not after a show of another chat: that show took the message back, and
       // a reply of that chat may run with the same number.
@@ -2497,7 +2485,7 @@ export class ChatPanelController {
       after();
       return;
     }
-    this.#recordOutcome(page, id, outcome);
+    this.#reports.recordOutcome(page, id, outcome);
     const standing = {
       ...(record.context === undefined ? {} : { context: record.context }),
       ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
@@ -2659,58 +2647,5 @@ export class ChatPanelController {
     } catch (error) {
       say(error instanceof ChatError ? error.message : 'The changes could not be shown.');
     }
-  }
-
-  /** The page reports what it displayed once a request had ended. */
-  /**
-   * Keeps the outcome of a request until the page reports whether it displayed
-   * it. A submission waits for that report only for a while: after that it is
-   * settled with the outcome and no display text.
-   */
-  #recordOutcome(page: PageState, id: number, outcome: ChatOutcome): void {
-    page.outcomes.set(id, outcome);
-    if (page.tokenByRequest.has(id)) {
-      page.displayTimers.set(
-        id,
-        setTimeout(() => {
-          this.#finishDisplay(page, id, undefined);
-        }, this.#displayTimeout),
-      );
-    }
-  }
-
-  /** The page reports what it displayed for a request, or that it displayed nothing. */
-  #handleShown(page: PageState, message: Record<string, unknown>): void {
-    const { id, text } = message;
-    if (typeof id !== 'number') {
-      return;
-    }
-    this.#finishDisplay(
-      page,
-      id,
-      message.type === 'shown' && typeof text === 'string' ? text : undefined,
-    );
-  }
-
-  /** Settles a submission with its outcome, and what the page displayed when it said. */
-  #finishDisplay(page: PageState, id: number, shown: string | undefined): void {
-    const outcome = page.outcomes.get(id);
-    const token = page.tokenByRequest.get(id);
-    page.outcomes.delete(id);
-    page.tokenByRequest.delete(id);
-    const timer = page.displayTimers.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      page.displayTimers.delete(id);
-    }
-    if (outcome !== undefined && token !== undefined) {
-      this.#settle(page, token, shown === undefined ? outcome : { ...outcome, shown });
-    }
-  }
-
-  #settle(page: PageState, token: number, result: SubmitResult): void {
-    const resolve = page.waiting.get(token);
-    page.waiting.delete(token);
-    resolve?.(result);
   }
 }
