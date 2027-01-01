@@ -72,7 +72,7 @@ export class SceneRunner {
       this.#begin();
     },
     giveUp: () => {
-      void this.#stop();
+      void this.#stop(true);
     },
     leave: (found) => {
       this.#live?.end();
@@ -123,7 +123,9 @@ export class SceneRunner {
       // It was passed over before its turn came.
       leaveSeat(this.#seat);
     } else {
-      this.#away = setTimeout(this.#seat.giveUp, AWAY_MS);
+      this.#away = setTimeout(() => {
+        void this.#stop(false);
+      }, AWAY_MS);
     }
   }
 
@@ -319,14 +321,16 @@ export class SceneRunner {
     }
   }
 
-  async #stop(): Promise<void> {
+  /** Ends the scene and leaves its picture. One that no other needs the room of goes on when it is seen again. */
+  async #stop(makesRoom: boolean): Promise<void> {
     const live = this.#live;
+    const wasAway = !this.#inView;
     let still: Still | undefined;
     // On a busy computer a picture can be late. Without any, nothing would be left to see,
     // so it is asked for again.
     for (let asked = 0; still === undefined && asked < MOST_ASKED; asked += 1) {
       still = (await this.#picture()) ?? stateBefore(this.#code).still;
-      if (this.#ended || this.#live !== live) {
+      if (this.#ended || this.#live !== live || (this.#inView && !makesRoom)) {
         return;
       }
     }
@@ -335,5 +339,8 @@ export class SceneRunner {
     const shown = still ?? this.#state.still;
     const { failure } = this.#state;
     this.#show({ running: false, ...(shown && { still: shown }), ...(failure && { failure }) });
+    if (wasAway && this.#inView) {
+      this.wake();
+    }
   }
 }
