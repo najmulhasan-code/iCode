@@ -192,7 +192,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   let approvals = false;
   /** Whether the client sends messages while a reply is written, and starts what is kept as next. */
   let adds = false;
-  /** The kinds of drawings the client draws. */
   let drawingKinds: readonly DrawingKind[] = [];
   const { checkDrawings, takeDrawn } = drawingChecks(connection, options.drawingsWaitMs, log);
   /** Has the model told something with the next message, also when the chat is opened again. */
@@ -742,7 +741,6 @@ export async function serve(options: ServerOptions): Promise<void> {
     await reply(request.id, {});
   };
 
-  /** Takes a message into a conversation that is working. */
   const addMessage = (request: RequestMessage): void => {
     if (!isChatAddParams(request.params)) {
       void fail(request.id, ErrorCode.InvalidParams, 'chat/add needs a conversation and a text');
