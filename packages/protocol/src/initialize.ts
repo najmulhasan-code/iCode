@@ -23,7 +23,7 @@ export interface PeerInfo {
 export interface StorageConfig {
   /** The folder, as a whole path of the machine the core runs on. */
   readonly root: string;
-  /** The open folders the chats belong to, as the disk spells them. */
+  /** The open folders the chats belong to, as the disk spells them. None when no folder is open. */
   readonly folders: readonly string[];
 }
 

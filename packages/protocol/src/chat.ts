@@ -380,7 +380,7 @@ export interface RulesInUse {
 
 /**
  * Why a conversation is not saved:
- * - `not-configured`: the client gave no storage, as when no folder is open.
+ * - `not-configured`: the client gave no storage, as when the open folders are on another machine.
  * - `unavailable`: the saved chats could not be opened.
  * - `taken`: another window took the chat over while the reply was written.
  * - `damaged`: a line of the chat is not as it was written, so none is added.
