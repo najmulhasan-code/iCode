@@ -74,8 +74,10 @@ describe('the whole output of a command', () => {
     const last = outputs.path(`command-output:${String(SAVED_OUTPUT.keep + 1)}`);
     expect(last !== undefined && existsSync(last)).toBe(true);
     // The file let go is removed by itself, a moment later.
-    await expect.poll(() => readdirSync(join(last ?? '', '..')).length).toBe(SAVED_OUTPUT.keep);
-  });
+    await expect
+      .poll(() => readdirSync(join(last ?? '', '..')).length, { timeout: 10_000 })
+      .toBe(SAVED_OUTPUT.keep);
+  }, 30_000);
 
   it('is found only by a name of its form, never by a path', () => {
     const { outputs } = place();

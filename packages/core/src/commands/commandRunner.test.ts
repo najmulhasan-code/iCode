@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -37,17 +37,20 @@ function run(command: string, more: Partial<CommandRun> = {}) {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('a command', () => {
+// Each test starts a shell and a program in it, which can take seconds on a busy machine.
+describe('a command', { timeout: 30_000 }, () => {
   it('tells each time it writes, with a way to read all it wrote so far', async () => {
+    // The second line is written only once the first one was heard.
     const command = script(
       'talk.js',
-      "console.log('one'); setTimeout(() => console.log('two'), 200);",
+      "console.log('one'); const waits = setInterval(() => { if (require('fs').existsSync('heard.txt')) { clearInterval(waits); console.log('two'); } }, 20);",
     );
     const told: string[] = [];
 
     const result = await run(command, {
       onOutput: (soFar) => {
         told.push(soFar());
+        writeFileSync(join(folder, 'heard.txt'), '');
       },
     });
 
@@ -108,45 +111,45 @@ describe('a command', () => {
   });
 
   it('is ended at the time limit, and says so', async () => {
-    const command = script('hang.js', "console.log('started'); setInterval(() => {}, 1000);");
-    const before = Date.now();
+    // The shell writes first: the program itself may start late on a busy machine.
+    const command = `echo started && ${script('hang.js', 'setInterval(() => {}, 1000);')}`;
 
     const result = await run(command, { timeoutMs: 3000 });
 
     expect(result.ended).toBe('timeout');
     expect(result.exitCode).toBeUndefined();
     expect(result.output).toContain('started');
-    expect(Date.now() - before).toBeLessThan(15_000);
-    // Ending the command takes its 3 s limit, up to 2 s for it to end of its
-    // own accord and up to 3 s for it to be gone: more than the default 5 s.
-  }, 20_000);
+  });
 
   it('is ended by a stop, together with what it started', async () => {
-    // The command starts a second program, which would write a file later.
+    // The command starts a second program, which writes to a file for as long as it runs.
+    const beats = join(folder, 'beats.txt');
     writeFileSync(
-      join(folder, 'late.js'),
-      "require('fs').writeFileSync('late-started.txt', 'x'); setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 2500);",
+      join(folder, 'beats.js'),
+      "setInterval(() => require('fs').appendFileSync('beats.txt', 'x'), 50); setTimeout(() => process.exit(), 60_000);",
     );
     const command = script(
       'parent.js',
-      "require('child_process').spawn(process.execPath, ['late.js'], { stdio: 'inherit' }); console.log('up'); setInterval(() => {}, 1000);",
+      "require('child_process').spawn(process.execPath, ['beats.js'], { stdio: 'inherit' }); console.log('up'); setInterval(() => {}, 1000);",
     );
     const stopper = new AbortController();
 
     const running = run(command, { signal: stopper.signal });
     // Stopped only once the second program is known to run.
-    for (let tries = 0; tries < 100 && !existsSync(join(folder, 'late-started.txt')); tries += 1) {
-      await wait(100);
-    }
-    expect(existsSync(join(folder, 'late-started.txt'))).toBe(true);
+    await expect.poll(() => existsSync(beats), { timeout: 15_000 }).toBe(true);
     stopper.abort();
     const result = await running;
-    await wait(3500);
 
     expect(result.ended).toBe('stopped');
     expect(result.output).toContain('up');
-    expect(existsSync(join(folder, 'late.txt'))).toBe(false);
-  }, 30_000);
+    // It may end a moment after the command: then a whole second adds nothing to its file.
+    const added = async (): Promise<number> => {
+      const before = statSync(beats).size;
+      await wait(1000);
+      return statSync(beats).size - before;
+    };
+    await expect.poll(added, { timeout: 10_000 }).toBe(0);
+  }, 40_000);
 
   it('does not start once it was stopped', async () => {
     const stopper = new AbortController();
@@ -190,7 +193,7 @@ describe('a command', () => {
   });
 });
 
-describe('a command that was let go', () => {
+describe('a command that was let go', { timeout: 30_000 }, () => {
   it('runs on past its time limit and its signal, until it is stopped', async () => {
     const command = script('stays.js', "console.log('up'); setTimeout(() => undefined, 60_000);");
     const turn = new AbortController();
@@ -235,7 +238,7 @@ describe('a command that was let go', () => {
   });
 });
 
-describe('a command that cannot be run as asked', () => {
+describe('a command that cannot be run as asked', { timeout: 30_000 }, () => {
   it.each([
     ['holds a zero byte', { command: 'echo a\0b' }],
     ['is empty', { command: '' }],
@@ -304,7 +307,7 @@ describe('the kept output', () => {
   });
 });
 
-describe('a program of the folder the command runs in', () => {
+describe('a program of the folder the command runs in', { timeout: 30_000 }, () => {
   it.runIf(process.platform === 'win32')(
     'is not run in the place of a program by its bare name',
     async () => {

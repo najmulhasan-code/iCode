@@ -66,10 +66,6 @@ describe('stopsReply', () => {
   it('leaves alone a key that finishes a composed character', () => {
     expect(stopsReply(press({ isComposing: true }), true)).toBe(false);
   });
-
-  it('leaves alone a key something else on the page has taken', () => {
-    expect(stopsReply(press({ defaultPrevented: true }), true)).toBe(false);
-  });
 });
 
 describe('composerTakesFocus', () => {

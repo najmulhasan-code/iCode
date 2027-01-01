@@ -104,7 +104,8 @@ async function project(files: Readonly<Record<string, string>>, maxBytes?: numbe
 
 const states = (done: Awaited<ReturnType<typeof back>>) => done.map((file) => file.state);
 
-describe('taking the changes of a turn back', () => {
+// Each test writes and flushes real files, which can take seconds on a busy machine.
+describe('taking the changes of a turn back', { timeout: 20_000 }, () => {
   it('puts every file back to what it held before the turn', async () => {
     const { root, changes, read, edit, create, text } = await project({
       'src/a.ts': 'one\ntwo\n',
@@ -285,7 +286,7 @@ describe('taking the changes of a turn back', () => {
     expect(states(await back(changes, 't1'))).toEqual(['left', 'restored']);
     // Each write here is flushed to disk, which is slow while other test
     // files run.
-  }, 20_000);
+  });
 
   it('puts a file back later that it could not put back for now', async () => {
     const { root, changes, read, edit, at, text } = await project({
@@ -728,7 +729,7 @@ describe('taking the changes of a turn back', () => {
   });
 });
 
-describe('what the files of a turn held, to be shown', () => {
+describe('what the files of a turn held, to be shown', { timeout: 20_000 }, () => {
   it('is what each held before the turn, and after it while the file still holds it', async () => {
     const { root, changes, read, edit, create, at } = await project({
       'src/a.ts': 'one\n',

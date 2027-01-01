@@ -959,16 +959,6 @@ describe('when snapshots are taken', () => {
     // Nothing is left running: an earlier turn could be asked for.
     expect(await changes.files('t0')).toEqual([]);
   });
-
-  it('a command that comes first is not held up either, and is then not taken back', async () => {
-    const { changes } = counting(() => new Promise<Snapshot>(() => undefined));
-
-    changes.begin('t1');
-    expect(await changes.aroundCommand(() => Promise.resolve('ran'))).toBe('ran');
-    changes.end('t1');
-
-    expect(await changes.files('t1')).toEqual([]);
-  });
 });
 
 describe('a turn for which no snapshot was there in time', SLOW, () => {

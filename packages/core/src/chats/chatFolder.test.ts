@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -72,10 +81,19 @@ describe('the list of the chats', () => {
   });
 
   it('comes in pages, each after the last chat of the one before', async () => {
-    const made: string[] = [];
-    for (let count = 0; count < 103; count += 1) {
+    const made = [await chat('Here')];
+    // The others are copies of its file: making a chat waits for the disk each time.
+    const whole = await readFile(fileOf(made[0] ?? ''));
+    for (let count = 1; count < 103; count += 1) {
+      const letters = [count % 26, Math.floor(count / 26)].map(
+        (at) => 'abcdefghijklmnopqrstuvwxyz'[at],
+      );
+      const name = `2026-01-02-0304-aa${letters.join('')}`;
+      await writeFile(fileOf(name), whole);
       // Some were written in the same moment.
-      made.push(await chat(String(count), 1 + Math.floor(count / 7)));
+      const second = 1 + Math.floor(count / 7);
+      await utimes(fileOf(name), second, second);
+      made.push(name);
     }
 
     const first = await listChats(group, locks);
@@ -86,7 +104,7 @@ describe('the list of the chats', () => {
     expect([...first.chats, ...second.chats].map(({ chatId }) => chatId).sort()).toEqual(
       made.sort(),
     );
-  });
+  }, 20_000);
 
   it('says in which chat a window writes', async () => {
     const name = await chat('Here');

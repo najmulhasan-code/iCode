@@ -28,7 +28,8 @@ import { serve } from './server.js';
 import type { ToolSet } from './tools/toolSet.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
-describe('a conversation saved by the engine as it goes', () => {
+// Each test starts the engine anew and writes each chat to the disk, which can take seconds on a busy machine.
+describe('a conversation saved by the engine as it goes', { timeout: 30_000 }, () => {
   const FOLDERS = ['/work/site'];
   const roots: string[] = [];
   afterAll(async () => {

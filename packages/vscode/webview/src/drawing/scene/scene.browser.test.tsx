@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { Markdown } from '../../chat/markdown';
@@ -204,6 +204,11 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     document.body.append(place);
     const look = { ...currentLook(), ground: 'rgb(10, 20, 30)' };
     let runner: SceneRunner | undefined;
+    // Left on the page, it would be taken for the scene of the next test.
+    onTestFinished(() => {
+      runner?.end();
+      place.remove();
+    });
     await new Promise<void>((resolve) => {
       runner = new SceneRunner(place, BALL, look, () => {
         resolve();
@@ -217,8 +222,6 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     expect([picture.width, picture.height]).toEqual([640, 480]);
     expect([...(brush?.getImageData(2, 2, 1, 1).data ?? [])]).toEqual([10, 20, 30, 255]);
     expect(brush?.getImageData(320, 240, 1, 1).data[0]).toBeGreaterThan(60);
-    runner?.end();
-    place.remove();
   });
 
   it('hands a right click on to the page', async () => {
@@ -281,8 +284,8 @@ renderer.setAnimationLoop(() => { steps += 1; });
 renderer.domElement.addEventListener('click', () => { before = { steps, at: camera.position.x }; });
 addEventListener('keydown', (event) => {
   event.preventDefault();
-  setTimeout(() => {
-    throw new Error((steps > before.steps + 5 ? 'moves' : 'rests') + ', turned by ' + (camera.position.x - before.at));
+  setInterval(() => {
+    if (steps > before.steps + 5) throw new Error('moves, turned by ' + (camera.position.x - before.at));
   }, 500);
 });`;
     await render(scene(code));

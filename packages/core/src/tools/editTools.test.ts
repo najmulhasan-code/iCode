@@ -25,7 +25,8 @@ const folders: string[] = [];
 afterEach(async () => {
   for (const folder of folders.splice(0)) {
     await chmod(join(folder, 'src', 'locked.ts'), 0o666).catch(() => undefined);
-    await rm(folder, { recursive: true, force: true });
+    // A file may be held for a moment on Windows.
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 const hashOf = (content: string | Uint8Array) => createHash('sha256').update(content).digest('hex');

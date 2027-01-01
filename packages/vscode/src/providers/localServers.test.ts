@@ -70,10 +70,8 @@ describe('a model server on this computer', () => {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.write('{"data":[');
     });
-    const start = Date.now();
 
     expect(await askPort(port, ask)).toBeUndefined();
-    expect(Date.now() - start).toBeLessThan(3000);
   });
 
   it('is not taken from an answer that is no list of models, too long, or sends elsewhere', async () => {

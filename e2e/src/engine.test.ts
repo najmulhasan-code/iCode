@@ -32,6 +32,7 @@ interface TestApi {
   stopEngine(): Promise<void>;
   refreshChats(): Promise<void>;
   sideViewVisible(): boolean;
+  sidePageOpen(): boolean;
 }
 
 interface SeenRequest {
@@ -53,6 +54,11 @@ async function startModelServer(respond: (response: ServerResponse) => void) {
       text += chunk;
     });
     request.on('end', () => {
+      // The extension also asks which models there are. This server has no list of them.
+      if (request.method !== 'POST') {
+        response.writeHead(404).end();
+        return;
+      }
       requests.push({
         authorization: request.headers.authorization,
         body: JSON.parse(text) as SeenRequest['body'],
@@ -126,6 +132,12 @@ async function api(): Promise<TestApi & { setApiKey(provider: string, apiKey: st
       givenKeys.set(provider, apiKey);
     },
   };
+}
+
+/** Brings the chat panel into view and waits for its page, which cannot be sent a message before. */
+async function openPanel(extension: TestApi): Promise<void> {
+  await vscode.commands.executeCommand('icode.chat.focus');
+  await waitFor(() => extension.sidePageOpen());
 }
 
 /**
@@ -231,9 +243,7 @@ export const engineTests: readonly TestCase[] = [
           async () => {
             const first = extension.sendMessage('first');
             await assert.rejects(extension.sendMessage('second'), /still being written/);
-            while (held.length === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 20));
-            }
+            await waitFor(() => held.length > 0);
             for (const response of held) {
               streamReply(response, ['done']);
             }
@@ -256,7 +266,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -284,7 +294,7 @@ export const engineTests: readonly TestCase[] = [
     name: 'chat panel: a failure is reported to the panel in plain words',
     async run() {
       const extension = await api();
-      await vscode.commands.executeCommand('icode.chat.focus');
+      await openPanel(extension);
       await withSettings({ provider: 'anthropic' }, async () => {
         const outcome = await extension.submitInChatView('hello');
 
@@ -302,7 +312,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -428,7 +438,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -483,7 +493,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -537,7 +547,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -598,7 +608,7 @@ export const engineTests: readonly TestCase[] = [
         );
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -642,7 +652,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           // The command is on no list of the person: only the mode lets it run.
           {
@@ -694,7 +704,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           { provider: 'openai-compatible', model: 'e2e-model', baseUrl: server.url },
           async () => {
@@ -748,7 +758,7 @@ export const engineTests: readonly TestCase[] = [
       try {
         const extension = await api();
         extension.setApiKey('openai-compatible', 'e2e-test-key');
-        await vscode.commands.executeCommand('icode.chat.focus');
+        await openPanel(extension);
         await withSettings(
           // In the mode that does not ask: nobody is here to accept the change.
           {

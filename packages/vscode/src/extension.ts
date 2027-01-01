@@ -79,6 +79,8 @@ export interface TestApi {
   refreshChats(): Promise<void>;
   /** Whether the side view is seen now. */
   sideViewVisible(): boolean;
+  /** Whether the page of the side view has loaded, which it has a moment after the view opens. */
+  sidePageOpen(): boolean;
 }
 
 /** Brings the chat panel into view. An opening panel shows the current chat. */
@@ -761,6 +763,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     chats: () => panel.chats(),
     openChat: (key) => panel.open(key),
     sideViewVisible: () => chatView.visible,
+    sidePageOpen: () => panel.isOpen,
     deleteChat: (key) => panel.deleteChat(key),
     stopEngine: () => core.stop(),
     refreshChats: async () => {

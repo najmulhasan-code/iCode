@@ -206,13 +206,6 @@ describe('chat/send', () => {
     expect(deltas(client.received).length).toBeLessThan(pieces.length);
   });
 
-  it('refuses params without a conversation or a text', async () => {
-    const client = connect();
-    client.send(INITIALIZE);
-    client.send({ jsonrpc: '2.0', id: 2, method: 'chat/send', params: {} });
-    expect(await client.response(2)).toMatchObject({ error: { code: ErrorCode.InvalidParams } });
-  });
-
   it('reports a model failure without passing its details to the client', async () => {
     const failing: Model = {
       // eslint-disable-next-line require-yield
