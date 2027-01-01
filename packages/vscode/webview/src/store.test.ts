@@ -89,6 +89,34 @@ describe('a message without a model', () => {
   });
 });
 
+describe('a message that could not be answered', () => {
+  it('comes back to the box after the request failed, with why and how long it took in the chat', () => {
+    const page = open();
+    page.show(1);
+    const { id } = page.send('hello');
+    page.store.setDraft('more');
+    const { focusComposer, replyEnded } = page.state();
+    page.store.receive({
+      type: 'error',
+      id,
+      message: 'No network.',
+      withdraw: true,
+      elapsedMs: 12_000,
+      notSaved: 'Not saved.',
+    });
+
+    expect(page.state()).toMatchObject({
+      pending: null,
+      draft: 'hello\nmore',
+      entries: [{ kind: 'error', text: 'No network.', elapsedMs: 12_000 }],
+      notSaved: 'Not saved.',
+      // The person may have gone elsewhere while it was tried: the cursor is only offered.
+      focusComposer,
+      replyEnded: replyEnded + 1,
+    });
+  });
+});
+
 describe('the cursor after a request', () => {
   it('is offered to the composer when a reply ends or fails, without being forced there', () => {
     const page = open();

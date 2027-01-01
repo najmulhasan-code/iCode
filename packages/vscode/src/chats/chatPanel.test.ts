@@ -928,8 +928,48 @@ describe('a message from the page', () => {
     await settle();
 
     expect(port.posted).toEqual([
-      { type: 'error', id: 1, message: 'The provider rejected the API key.', elapsedMs: 0 },
+      {
+        type: 'error',
+        id: 1,
+        message: 'The provider rejected the API key.',
+        withdraw: true,
+        elapsedMs: 0,
+      },
     ]);
+  });
+
+  it('goes back to the message box when it failed before anything came of it', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+    // Unsent, and under its own words in the list, until it is sent again.
+    expect(controller.chats()).toMatchObject([{ text: 'hello', notSent: true }]);
+
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({
+      draft: 'hello',
+      entries: [{ kind: 'error', text: 'The provider could not be reached.' }],
+    });
+  });
+
+  it('stays in the chat when the reply had begun before it failed', async () => {
+    const { controller, port, sends } = await setup();
+    const chat = port.key;
+    port.send(1, 'hello');
+    sends[0]?.piece('Hi');
+    sends[0]?.fail('The provider could not be reached.');
+    await settle();
+    expect(port.posted.at(-1)).not.toHaveProperty('withdraw');
+
+    await controller.newChat();
+    await controller.open(chat ?? -1);
+    expect(port.shows.at(-1)).toMatchObject({
+      draft: '',
+      entries: [{ kind: 'user', text: 'hello' }, { kind: 'reply' }, { kind: 'error' }],
+    });
   });
 
   it('is refused at once when it is empty, nothing is sent, and the page takes it back', async () => {
@@ -4505,7 +4545,8 @@ describe('a message sent while a reply is written', () => {
     const last = page(controller);
     controller.attach(last);
     await settle();
-    expect(last.draft).toBe('then update the README');
+    // With the message whose reply had not begun when it failed.
+    expect(last.draft).toBe('not for students\nthen update the README');
   });
 
   it('is part of the reply that has just begun by itself, when the page thought that none was written', async () => {

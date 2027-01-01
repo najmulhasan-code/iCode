@@ -210,15 +210,16 @@ export type PanelMessage =
       readonly rules?: RulesLine;
     }
   /**
-   * With `withdraw`, the message was not sent: it was refused, or the chat
-   * can no longer be continued. Its text goes back into the composer.
+   * With `withdraw`, nothing came of the message: it was refused, the chat
+   * can no longer be continued, or the request failed before anything of a
+   * reply was there. Its text goes back into the composer.
    */
   | {
       readonly type: 'error';
       readonly id: number;
       readonly message: string;
       readonly withdraw?: true;
-      /** How long the request took. Left out for a message that was never sent. */
+      /** How long the request took. Left out for a message that was never tried. */
       readonly elapsedMs?: number;
       /** The thinking done before the failure, every block ended. */
       readonly thinking?: readonly ThinkingNote[];

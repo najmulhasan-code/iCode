@@ -40,10 +40,13 @@ const PLACE_NAMES: Record<KeyPlace, string> = {
  * field is emptied when the key is passed on.
  */
 export function KeyForm({
+  toSend = false,
   taken,
   onSave,
   onCancel,
 }: {
+  /** A message in the box waits for this key. */
+  toSend?: boolean;
   /** The hosts that already have a saved key. */
   taken: readonly string[];
   onSave: (key: string, place?: KeyPlace, address?: string, name?: string) => void;
@@ -119,7 +122,7 @@ export function KeyForm({
       }}
     >
       <label className="flex flex-col gap-1">
-        <span>Add a key</span>
+        <span>{toSend ? 'Add a key to send your message' : 'Add a key'}</span>
         <input
           ref={key}
           type="password"

@@ -61,6 +61,7 @@ import {
   type RunningReply,
   type SentItem,
   applyDraft,
+  firstMessage,
   foldReturns,
   fullDraft,
   joinDraft,
@@ -441,10 +442,10 @@ export class ChatPanelController {
       }
       this.#records.delete(record.key);
       this.#savedKeys.set(savedId, record.key);
-      const first = record.entries.find((entry) => entry.kind === 'user');
+      const first = firstMessage(record);
       this.#saved.set(record.key, {
         chatId: savedId,
-        title: first?.kind === 'user' ? first.text.slice(0, MAX_CHAT_TITLE) : '',
+        title: first?.slice(0, MAX_CHAT_TITLE) ?? '',
         lastAt: record.lastUsed,
       });
     }).catch(() => undefined);
@@ -1142,16 +1143,16 @@ export class ChatPanelController {
     }));
     return (
       [...this.#records.values()]
-        .filter((record) => record.entries.length > 0 || fullDraft(record).trim() !== '')
+        .filter((record) => firstMessage(record) !== undefined || fullDraft(record).trim() !== '')
         .map((record): ChatSummary => {
-          const first = record.entries.find((entry) => entry.kind === 'user');
+          const first = firstMessage(record);
           const state = this.#activityOf(record);
           return {
             key: record.key,
-            text: first?.text ?? fullDraft(record),
+            text: first ?? fullDraft(record),
             lastUsed: record.lastUsed,
             current: record === place.current,
-            notSent: record.entries.length === 0,
+            notSent: first === undefined,
             lost: record.lost,
             ...(this.#placeOf(record) === undefined && record.savedId !== undefined
               ? { deletable: true }
@@ -1583,6 +1584,8 @@ export class ChatPanelController {
     let made: { changes?: ChangesNote } = {};
     let outcome: ChatOutcome;
     let lost = false;
+    /** Set when nothing came of the message: it goes back to the person, to be sent again. */
+    let comesBack = false;
     /** Set when it was lost because the chat went on in another window. */
     let wentOn: ChatWentOnError | undefined;
     try {
@@ -1683,12 +1686,18 @@ export class ChatPanelController {
         record.context = { kind: 'unavailable' };
       }
       if (error instanceof ConversationLostError) {
-        // Nothing was sent. The message leaves the chat and goes back to the composer.
         lost = true;
+        comesBack = true;
         wentOn = error instanceof ChatWentOnError ? error : undefined;
         record.lost = true;
         record.entries.pop();
         record.entries.push({ kind: 'error', text: message });
+      } else if (running.parts.length === 0 && thinking.notes.thinking === undefined) {
+        // No key, no network, a limit: the engine keeps nothing of such a
+        // message, so it leaves the chat and can be sent again as it is.
+        comesBack = true;
+        record.entries.pop();
+        record.entries.push({ kind: 'error', text: message, elapsedMs: thinking.elapsedMs });
       } else {
         // What was written, thought and done before the failure stays readable.
         if (reply !== '' || thinking.notes.thinking !== undefined || usedTools(running.parts)) {
@@ -1713,7 +1722,7 @@ export class ChatPanelController {
     // The page shows the chat, or will once it reads this: it is told how the reply ended.
     const page = this.#pages.pageShowing(record);
     const told = page !== undefined;
-    if (lost) {
+    if (comesBack) {
       // The page puts the message back into its composer and says so. A page
       // that is leaving the chat reports its composer text without it, so the
       // record keeps it apart until the chat is shown again. Without the page,
@@ -1749,8 +1758,15 @@ export class ChatPanelController {
     };
     if ('error' in outcome) {
       post(
-        lost
-          ? { type: 'error', id, message: outcome.error, withdraw: true, ...standing }
+        comesBack
+          ? {
+              type: 'error',
+              id,
+              message: outcome.error,
+              withdraw: true,
+              ...(lost ? {} : { elapsedMs: thinking.elapsedMs }),
+              ...standing,
+            }
           : {
               type: 'error',
               id,

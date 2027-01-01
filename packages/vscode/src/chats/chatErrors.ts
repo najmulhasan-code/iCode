@@ -108,7 +108,7 @@ export function readChatId(value: unknown): string | undefined {
 const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
   [
     'authentication',
-    'The provider rejected the API key. Choose another saved key, or add the key again, with the key button at the top of the panel.',
+    'The provider rejected the API key. Choose another saved key, or add the key again, under API Keys at the top of the panel.',
   ],
   ['permission', 'The provider refused the request. Check the account and its billing.'],
   [
