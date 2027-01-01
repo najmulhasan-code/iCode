@@ -917,6 +917,25 @@ describe('the end of the conversation', () => {
   const steps = [step(0, 'create_file', 'src/a.ts'), { kind: 'text', text: 'It is made.' }];
   const changes = { files: 2, named: ['src/a.ts', 'src/b.ts'] };
 
+  it('leaves the words in sight as they are when more comes after them', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Run the tests');
+    store.receive({ type: 'text', id, text: 'I will run them.' });
+    await expect.element(page.getByText('I will run them.')).toBeVisible();
+    const words = document.querySelector('.words');
+    store.receive({
+      type: 'tool',
+      id,
+      call: 0,
+      step: 'start',
+      name: 'run_command',
+      target: 'npm test',
+    });
+    await expect.element(page.getByRole('group', { name: 'Command' })).toBeVisible();
+    // Made anew, they would vanish and come in once more.
+    expect(document.querySelector('.words')).toBe(words);
+  });
+
   it('is the last words of the reply, under what it changed, and then that it is done', async () => {
     const { ask, store } = await open();
     const id = await ask('make it');

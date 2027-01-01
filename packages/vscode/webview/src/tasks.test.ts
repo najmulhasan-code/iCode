@@ -25,6 +25,9 @@ describe('the tasks of a conversation', () => {
     // A reply that broke off has no reason to stop: the failure is its end.
     const broken: ChatEntry = { kind: 'reply', text: 'half' };
     expect(tasksOf([user('a'), broken, error])).toHaveLength(1);
+    // A saved chat says so below it: what fails then is a new message.
+    const notice: ChatEntry = { kind: 'notice', text: 'broke off' };
+    expect(tasksOf([user('a'), broken, notice, error]).map(({ first }) => first)).toEqual([0, 3]);
   });
 
   it('have as their newest the last one the person began, whatever failed after it', () => {

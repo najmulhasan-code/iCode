@@ -612,25 +612,28 @@ const TaskView = memo(
                   return (
                     <div key={at}>
                       <div className="reply-rows">
-                        {/* Always drawn, so a reply with no text is reported as displaying nothing. */}
+                        {/* Always drawn, so a reply that shows nothing is reported as such. */}
                         <div
                           ref={(element) => {
                             register(first + at, element);
                           }}
                         >
-                          {own.slice(0, changesAt).map(draw)}
-                          {entry.kind === 'reply' && entry.changes !== undefined && (
-                            <div key="changes" className="comes-in">
-                              <LineRow line="file">
-                                <ChangedFiles
-                                  changes={entry.changes}
-                                  store={store}
-                                  actions={actions}
-                                />
-                              </LineRow>
-                            </div>
+                          {/* One list, in which a row stays the same one when more comes after it. */}
+                          {own.map(draw).toSpliced(
+                            changesAt,
+                            0,
+                            entry.kind === 'reply' && entry.changes !== undefined && (
+                              <div key="changes" className="comes-in">
+                                <LineRow line="file">
+                                  <ChangedFiles
+                                    changes={entry.changes}
+                                    store={store}
+                                    actions={actions}
+                                  />
+                                </LineRow>
+                              </div>
+                            ),
                           )}
-                          {own.slice(changesAt).map(draw)}
                         </div>
                         {entry.kind === 'reply' && !past && entry.text !== '' && (
                           <CopyReply entry={entry} store={store} />
