@@ -1,6 +1,7 @@
 import type { RulesInUse, TurnFile } from '@icode/protocol';
-import type { ChatActivity, ChatEntry, ContextState, ReplyPart, SentPart } from '../panelProtocol';
+import type { ChatActivity, ChatEntry, ContextState } from '../panelProtocol';
 import type { ChatLine, TurnRef } from './chatSession';
+import type { ReplyPart, SentPart } from './replyParts';
 import { type ReturnedText, wordsOf } from './shownWaiting';
 
 // What the extension keeps about one chat: what it shows, its unsent text,

@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  type ReplyPart,
-  textOf,
-  usedTools,
-  withText,
-  withTool,
-  withoutDrafts,
-} from './panelProtocol';
+import { type ReplyPart, textOf, usedTools, withText, withTool, withoutDrafts } from './replyParts';
 
 const start = { call: 0, step: 'start', name: 'read_file', target: 'a.ts' } as const;
 const end = { call: 0, step: 'end', name: 'read_file', state: 'succeeded', summary: 'ok' } as const;

@@ -1,7 +1,7 @@
 // What a screen reader is told while a reply is written.
 import { type ReactNode, useEffect, useState } from 'react';
+import type { ReplyPart } from '../../../src/chats/replyParts';
 import type { SentNote } from '../../../src/chats/shownWaiting';
-import type { ReplyPart } from '../../../src/panelProtocol';
 import { BACKGROUND_HINT } from '../tools/boxes';
 import { linePieces } from '../tools/diffLines';
 import { STAYS } from './replyRows';

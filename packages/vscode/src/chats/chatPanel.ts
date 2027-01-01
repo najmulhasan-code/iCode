@@ -16,17 +16,9 @@ import {
   type ChatActivity,
   type PanelMessage,
   type PictureAsked,
-  type ReplyPart,
   type RulesLine,
   type RunningNote,
-  type ToolStep,
   isPageNumber,
-  textOf,
-  usedTools,
-  withSent,
-  withText,
-  withTool,
-  withoutDrafts,
 } from '../panelProtocol';
 import {
   ChatError,
@@ -37,6 +29,16 @@ import {
 } from './chatSession';
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
+import {
+  type ReplyPart,
+  type ToolStep,
+  textOf,
+  usedTools,
+  withSent,
+  withText,
+  withTool,
+  withoutDrafts,
+} from './replyParts';
 import { rulesLine } from './rulesLine';
 import { ReplyThinking } from './replyThinking';
 import { replyQuestions } from '../approval/replyQuestions';

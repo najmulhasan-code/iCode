@@ -85,7 +85,7 @@ import {
 import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions';
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
 import type { CoreSession } from '../core/coreProcess';
-import type { ToolStep } from '../panelProtocol';
+import type { ToolStep } from './replyParts';
 
 /** A failure with a message written for the person using the editor. */
 export class ChatError extends Error {

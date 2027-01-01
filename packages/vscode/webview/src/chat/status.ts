@@ -1,4 +1,3 @@
-import { type ReplyPart, usedTools } from '../../../src/panelProtocol';
 import { type LineColor, type Step, isGoing, isKeeping, stepsAfter } from './replyRows';
 import { askedAbout } from '../store';
 import type { Shown } from './tasks';
@@ -12,6 +11,7 @@ import {
   stateOf,
   verbOf,
 } from '../tools/toolWords';
+import { type ReplyPart, usedTools } from '../../../src/chats/replyParts';
 
 /**
  * What goes on now, in a few words, at the end of the line. It is the only

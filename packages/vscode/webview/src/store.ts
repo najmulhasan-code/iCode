@@ -5,6 +5,15 @@ import {
   isChangesNote,
 } from '../../src/changes/shownChanges';
 import {
+  isSentPart,
+  type ReplyPart,
+  textOf,
+  withSent,
+  withText,
+  withTool,
+  withoutDrafts,
+} from '../../src/chats/replyParts';
+import {
   isWaitingNote,
   type ReturnedText,
   type SentNote,
@@ -26,17 +35,10 @@ import {
   type ChatListItem,
   type ContextState,
   OWN_NUMBERS,
-  isSentPart,
   type PanelMessage,
-  type ReplyPart,
   type RunningNote,
   type RulesLine,
   type ThinkingNote,
-  textOf,
-  withSent,
-  withText,
-  withTool,
-  withoutDrafts,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keys/keyRules';
 import type { SaveEnd } from '../../src/drawing/pictureFile';

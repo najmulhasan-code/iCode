@@ -27,10 +27,11 @@ import {
   type ReplyEnd,
   type ThinkingStep,
 } from './chatSession';
+import { type ToolStep, withText } from './replyParts';
 import { MAX_MESSAGE_CHARS, MAX_WAITING, wordsOf } from './shownWaiting';
 import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions';
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
-import { type ChangeMode, OWN_NUMBERS, type ToolStep, withText } from '../panelProtocol';
+import { type ChangeMode, OWN_NUMBERS } from '../panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 

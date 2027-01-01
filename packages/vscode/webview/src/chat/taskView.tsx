@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type ReplyPart, usedTools } from '../../../src/panelProtocol';
 import type { BoxActions } from '../tools/boxes';
 import { ChangedFiles } from '../tools/changes';
 import { Bubble } from './bubble';
@@ -25,6 +24,7 @@ import { Resting } from './statusLine';
 import type { ChatStore } from '../store';
 import type { Shown } from './tasks';
 import { cutShort } from './timing';
+import { type ReplyPart, usedTools } from '../../../src/chats/replyParts';
 
 /** The row of an entry, with its part of the line beside it. */
 interface Row {

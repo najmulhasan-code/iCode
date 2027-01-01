@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import type { ToolNote } from '../../../src/panelProtocol';
 import {
   aboutOf,
   commandRan,
@@ -10,6 +9,7 @@ import {
   stateOf,
   verbOf,
 } from './toolWords';
+import type { ToolNote } from '../../../src/chats/replyParts';
 
 /** The verb of a request with what it is about. */
 const say = (note: Partial<ToolNote>, live = true): string => {

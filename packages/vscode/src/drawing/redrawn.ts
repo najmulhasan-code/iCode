@@ -1,5 +1,5 @@
 import { type Drawing, withBlockReplaced } from '@icode/protocol';
-import type { ReplyPart } from '../panelProtocol';
+import type { ReplyPart } from '../chats/replyParts';
 
 const asSaid = ({ kind, text }: Drawing) => ({ word: kind, text });
 

@@ -1,4 +1,4 @@
-import type { ToolNote } from '../../../src/panelProtocol';
+import type { ToolNote } from '../../../src/chats/replyParts';
 
 // The few words the page itself says of a tool request: the verb at the top
 // of its box, what it works on, and how many it got. All of them come from

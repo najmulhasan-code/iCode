@@ -1,4 +1,4 @@
-import { OWN_NUMBERS, type SentPart, withSent } from '../panelProtocol';
+import { OWN_NUMBERS } from '../panelProtocol';
 import type { OpenPages } from '../views/openPages';
 import {
   type ChatRecord,
@@ -8,6 +8,7 @@ import {
   joinDraft,
   sentPart,
 } from './chatRecord';
+import { type SentPart, withSent } from './replyParts';
 import { type ReturnedText, type SentNote, type WaitingNote, wordsOf } from './shownWaiting';
 
 /**
