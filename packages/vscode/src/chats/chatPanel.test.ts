@@ -16,11 +16,11 @@ import {
   ChatPanelController,
   type PanelActions,
   type PanelMessage,
-  type PanelPort,
   type ShownChanges,
   type WorkingCount,
   reviewOwner,
 } from './chatPanel';
+import type { PanelPort } from '../views/openPages';
 import {
   ChatError,
   type ChatLine,

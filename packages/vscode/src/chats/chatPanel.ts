@@ -10,7 +10,6 @@ import {
   isChatDrawnParams,
   MAX_CHAT_TITLE,
   type SavedChatItem,
-  type StopReason,
 } from '@icode/protocol';
 import {
   type ChangeDecision,
@@ -86,6 +85,14 @@ import { withRedrawn } from '../drawing/redrawn';
 import { folderNames, planReview } from '../changes/reviewPlan';
 import { rulesLine } from './rulesLine';
 import {
+  type ChatOutcome,
+  OpenPages,
+  type PageState,
+  type PanelPort,
+  type Place,
+  type SubmitResult,
+} from '../views/openPages';
+import {
   type ChatRecord,
   type RunningReply,
   type SentItem,
@@ -99,22 +106,6 @@ import {
 import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './savedChats';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from '../panelProtocol';
-
-/** How one message sent from the panel ended. */
-export type ChatOutcome =
-  { readonly text: string; readonly stopReason: StopReason } | { readonly error: string };
-
-/** What a test learns about one submission: how it ended and what the page showed for it. */
-export type SubmitResult = ChatOutcome & { readonly shown?: string };
-
-/** One open page of the chat panel. */
-export interface PanelPort {
-  post(message: PanelMessage): void;
-  /** Whether the page is seen now. Without it, it is. */
-  visible?(): boolean;
-  /** Loads the page again, for a page that stopped answering. */
-  reload?(): void;
-}
 
 /** The part of a chat session the panel uses. */
 export interface ChatBackend {
@@ -366,52 +357,6 @@ function listOf({ files, more }: ChatTurnReviewResult): Pick<ChangesNote, 'list'
   };
 }
 
-/**
- * What belongs to one open page and goes with it: the way to it, the chat it
- * shows, the switch it has not confirmed, and what waits for its reports.
- */
-interface PageState {
-  readonly port: PanelPort;
-  /** The place the page is open in. */
-  readonly place: Place;
-  /** The chat the page has confirmed it shows. */
-  key: number | undefined;
-  /** The `show` the page has not confirmed yet. */
-  pending: PendingShow | undefined;
-  /** The outcome of each request that ended, until the page reports what it displayed. */
-  readonly outcomes: Map<number, ChatOutcome>;
-  /** The submission of a test, by the request it became. */
-  readonly tokenByRequest: Map<number, number>;
-  /** Stops waiting for a display report, by request. */
-  readonly displayTimers: Map<number, ReturnType<typeof setTimeout>>;
-  /** The submissions of a test that wait for their outcome, by token. */
-  readonly waiting: Map<number, (result: SubmitResult) => void>;
-  /** The questions about drawings the page has not answered, each with who waits for it. */
-  readonly drawings: Map<number, (problems: unknown) => void>;
-}
-
-/**
- * Where a chat is shown: the side view, which is always there, or a tab,
- * which is there while its page is open. A place shows one chat, and a chat
- * is shown in one place at most.
- */
-interface Place {
-  /** The chat the place shows, or shows once a page is open there. */
-  current: ChatRecord;
-  /** The page open there, if any. */
-  page: PageState | undefined;
-  readonly side: boolean;
-}
-
-/** A `show` message that the page has not confirmed yet. */
-interface PendingShow {
-  readonly seq: number;
-  readonly record: ChatRecord;
-  readonly carry: boolean;
-  readonly timer: ReturnType<typeof setTimeout>;
-  readonly resolve: () => void;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -455,7 +400,7 @@ export class ChatPanelController {
   readonly #confirmTimeout: number;
   readonly #actions: PanelActions | undefined;
   /** The pages that are open, by the way to them. */
-  readonly #pages = new Map<PanelPort, PageState>();
+  readonly #pages = new OpenPages();
   /** The side view. */
   readonly #side: Place;
   /** The tabs whose page is open. */
@@ -572,13 +517,6 @@ export class ChatPanelController {
   /** The place that shows a chat, if any. */
   #placeOf(record: ChatRecord): Place | undefined {
     return this.#places().find((place) => place.current === record);
-  }
-
-  /** Posts a message to every open page. */
-  #broadcast(message: PanelMessage): void {
-    for (const page of this.#pages.values()) {
-      page.port.post(message);
-    }
   }
 
   /**
@@ -1051,7 +989,7 @@ export class ChatPanelController {
 
   /** The person chose something in the menu of a picture. The page that has the picture does it. */
   tellPicture(asked: PictureAsked): void {
-    this.#broadcast(asked);
+    this.#pages.broadcast(asked);
   }
 
   /** The saved keys have changed, or are known for the first time. */
@@ -1071,7 +1009,7 @@ export class ChatPanelController {
   setKeysFailed(): void {
     if (this.#keys === undefined) {
       this.#keysFailed = true;
-      this.#broadcast({ type: 'keysUnknown', failed: true });
+      this.#pages.broadcast({ type: 'keysUnknown', failed: true });
     }
   }
 
@@ -1137,7 +1075,7 @@ export class ChatPanelController {
   /** Tells every page what the controls under the message box show. */
   #tellAccess(access: ModelAccess): void {
     this.#access = access;
-    this.#broadcast({ type: 'access', access });
+    this.#pages.broadcast({ type: 'access', access });
     // Kept for the next start.
     this.#lastSeen?.keep({ access });
   }
@@ -1189,7 +1127,7 @@ export class ChatPanelController {
   /** The size of text in chats, as VS Code has it now. */
   setTextSize(px: number): void {
     this.#textSize = px;
-    this.#broadcast({ type: 'textSize', px });
+    this.#pages.broadcast({ type: 'textSize', px });
   }
 
   /**
@@ -1203,22 +1141,7 @@ export class ChatPanelController {
         record.running?.modeChanged();
       }
     }
-    this.#broadcast({ type: 'mode', mode });
-  }
-
-  /**
-   * Posts a message about a chat to the page while it shows that chat, or
-   * will show it once it reads the message: the page reads them in order.
-   */
-  #postFor(record: ChatRecord, message: PanelMessage): void {
-    this.#pageShowing(record)?.port.post(message);
-  }
-
-  /** The page that shows a chat, or will show it once it reads what it was sent. */
-  #pageShowing(record: ChatRecord): PageState | undefined {
-    return [...this.#pages.values()].find(
-      (page) => (page.pending?.record.key ?? page.key) === record.key,
-    );
+    this.#pages.broadcast({ type: 'mode', mode });
   }
 
   /**
@@ -1229,7 +1152,7 @@ export class ChatPanelController {
     record: ChatRecord,
     drawings: readonly Drawing[],
   ): Promise<readonly DrawingProblem[]> {
-    const page = this.#pageShowing(record);
+    const page = this.#pages.pageShowing(record);
     if (page === undefined || page.port.visible?.() === false) {
       return Promise.resolve([]);
     }
@@ -1259,7 +1182,7 @@ export class ChatPanelController {
       return;
     }
     record.told = state;
-    this.#broadcast({
+    this.#pages.broadcast({
       type: 'chatState',
       key: record.key,
       ...(state === undefined ? {} : { state }),
@@ -1977,7 +1900,7 @@ export class ChatPanelController {
       if (shown === undefined) {
         port.post(refused);
       } else {
-        this.#postFor(shown, refused);
+        this.#pages.postFor(shown, refused);
       }
     };
     const tooLong = whyNotSent(trimmed, []);
@@ -2059,7 +1982,7 @@ export class ChatPanelController {
   /** Tells the page what waits in a chat, and what changed among the messages the model read. */
   #tellWaiting(record: ChatRecord, parts: readonly SentPart[] = []): void {
     const { running } = record;
-    this.#postFor(record, {
+    this.#pages.postFor(record, {
       type: 'waiting',
       chat: record.key,
       waiting: this.#waitingNote(record),
@@ -2165,7 +2088,7 @@ export class ChatPanelController {
     const id = this.#ownNumber();
     const items = inOrder(messages).map(({ key, text }): ReturnedText => ({ key, text }));
     const text = wordsOf(items);
-    const page = this.#pageShowing(record);
+    const page = this.#pages.pageShowing(record);
     if (page === undefined && ![...this.#pages.values()].some((one) => one.key === record.key)) {
       record.draft = joinDraft(text, record.draft);
       return;
@@ -2248,7 +2171,7 @@ export class ChatPanelController {
 
   /** Tells the page that shows a chat that a reply begins in it. */
   #tellBegan(record: ChatRecord, id: number, text: string, at: number): void {
-    this.#postFor(record, {
+    this.#pages.postFor(record, {
       type: 'began',
       chat: record.key,
       id,
@@ -2303,7 +2226,7 @@ export class ChatPanelController {
     kept?: number,
   ): Promise<void> {
     const post = (message: PanelMessage): void => {
-      this.#postFor(record, message);
+      this.#pages.postFor(record, message);
     };
     // The changes the person is asked about now, by tool request.
     const asked = new Map<
@@ -2711,7 +2634,7 @@ export class ChatPanelController {
       this.#tellActivity(record);
     }
     // The page shows the chat, or will once it reads this: it is told how the reply ended.
-    const page = this.#pageShowing(record);
+    const page = this.#pages.pageShowing(record);
     const told = page !== undefined;
     if (lost) {
       // The page puts the message back into its composer and says so. A page
@@ -2805,7 +2728,7 @@ export class ChatPanelController {
     changed.files = result.files.map(({ root, path }) => ({ root, path }));
     const changes: ChangesNote = { ...entry.changes, ...listOf(result) };
     record.entries[at] = { ...entry, changes };
-    this.#postFor(record, { type: 'changes', chat: record.key, changes });
+    this.#pages.postFor(record, { type: 'changes', chat: record.key, changes });
   }
 
   /** The changes a page asks about: of a reply of the chat it shows, by the number of their note. */

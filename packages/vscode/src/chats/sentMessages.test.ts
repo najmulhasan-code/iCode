@@ -2,7 +2,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ClientConnection, PROTOCOL_VERSION } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { ChatPanelController, type PanelPort } from './chatPanel';
+import { ChatPanelController } from './chatPanel';
+import type { PanelPort } from '../views/openPages';
 import { ChatSession } from './chatSession';
 import type { SentNote, SentPart } from '../panelProtocol';
 

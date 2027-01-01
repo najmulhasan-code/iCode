@@ -1,4 +1,5 @@
-import type { ChatPanelController, PanelMessage, PanelPort } from '../chats/chatPanel';
+import type { ChatPanelController, PanelMessage } from '../chats/chatPanel';
+import type { PanelPort } from './openPages';
 
 /**
  * Connects the documents a chat view loads to the controller. Each document
