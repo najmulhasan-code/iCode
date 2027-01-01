@@ -1,5 +1,7 @@
+import type { ImageRef } from '@icode/protocol';
 import { inOrder, keptIn } from '../loop/keptMessages.js';
 import { type ChatMessage, type Model, ModelError, type ModelRequest } from '../providers/model.js';
+import { weightOf } from '../images/images.js';
 import { RULES_MARK, rulesNotesIn } from './projectRules.js';
 import { readReply } from '../providers/replyReader.js';
 
@@ -80,6 +82,7 @@ const NOTE_REQUEST = [
     '- What is open: what you were in the middle of, the next step, and what is not solved.',
     '- The commands that still run in the background, each by the name it was given, and what it is for.',
     '- The files that matter, by path, and what is important in each. Leave out their text: it can be read again.',
+    '- What the images show that still matters, in words: they leave your view as well.',
     '- What was tried and failed, and why.',
     '- What the person allowed and what they refused, each with the exact command or change it was about.',
   ].join('\n'),
@@ -94,6 +97,14 @@ interface Entry {
   /** Set when it was a yes to that request, which says nothing beyond it. */
   readonly agreed?: true;
   readonly more?: Readonly<Record<string, unknown>>;
+}
+
+/** Says in a line that images were there. They do not stay: each takes as much room as a long text. */
+function goneImages(images: readonly ImageRef[] | undefined): Pick<Entry, 'more'> {
+  const sizes = (images ?? []).map(
+    ({ width, height }) => `${String(width)} by ${String(height)} pixels`,
+  );
+  return sizes.length === 0 ? {} : { more: { images_that_left_your_view: sizes } };
 }
 
 /** Of a request beside the answer about it: so many, and such a share of the line. */
@@ -115,16 +126,20 @@ function entriesOf(messages: readonly ChatMessage[]): Entry[] {
         return [{ from: 'assistant', text: rawInput, more: { tool: name } }];
       }
       if (part.kind === 'tool-result') {
-        const { requestKey, content, failed, said, agreed } = part.result;
+        const { requestKey, content, images, failed, said, agreed } = part.result;
         const about = asked.get(requestKey) ?? '';
         return [
           ...(said === undefined
             ? []
             : [{ from: 'person' as const, text: said, about, ...(agreed ? { agreed } : {}) }]),
-          { from: 'tool', text: content, ...(failed ? { more: { failed } } : {}) },
+          {
+            from: 'tool',
+            text: content,
+            ...(failed ? { more: { failed } } : goneImages(images)),
+          },
         ];
       }
-      if (part.kind === 'provider' || part.text.trim() === '') {
+      if (part.kind === 'provider' || (part.text.trim() === '' && part.images === undefined)) {
         return [];
       }
       if (message.role === 'assistant') {
@@ -147,7 +162,7 @@ function entriesOf(messages: readonly ChatMessage[]): Entry[] {
         (part.note !== true && part === message.parts.at(-1) && !part.text.startsWith(LEAD_START));
       return part.text.startsWith(RULES_MARK) && !theirs
         ? []
-        : [{ from: theirs ? 'person' : 'iCode', text: part.text }];
+        : [{ from: theirs ? 'person' : 'iCode', text: part.text, ...goneImages(part.images) }];
     }),
   );
 }
@@ -194,7 +209,7 @@ function lineOf({ from, text, about, agreed, more }: Entry, most: number): strin
   return found;
 }
 
-/** The bytes of what a message says, without what only its provider reads. */
+/** The bytes of what a message says, without what only its provider reads. Images count as their weight. */
 export function bytesOf(messages: readonly ChatMessage[]): number {
   return messages
     .flatMap((message) => message.parts)
@@ -209,6 +224,13 @@ export function bytesOf(messages: readonly ChatMessage[]): number {
               : part.kind === 'tool-result'
                 ? part.result.content
                 : '',
+        ) +
+        weightOf(
+          part.kind === 'text'
+            ? part.images
+            : part.kind === 'tool-result'
+              ? part.result.images
+              : undefined,
         ),
       0,
     );
