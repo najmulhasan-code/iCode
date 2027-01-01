@@ -11,16 +11,10 @@ import {
   type StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import {
-  type ChatBackend,
-  ChatPanelController,
-  type PanelActions,
-  type PanelMessage,
-  type PanelPort,
-  type ShownChanges,
-  type WorkingCount,
-  reviewOwner,
-} from './chatPanel';
+import { ChatPanelController, type PanelMessage } from './chatPanel';
+import { reviewOwner } from '../changes/replyChanges';
+import type { ChatBackend, PanelActions, ShownChanges, WorkingCount } from './panelInterfaces';
+import type { PanelPort } from '../views/openPages';
 import {
   ChatError,
   type ChatLine,
@@ -2631,7 +2625,7 @@ describe('the tools of the model', () => {
     });
   });
 
-  it('leave a reply without tools as it always was', async () => {
+  it('leave a reply without tools unchanged', async () => {
     const context = await setup();
     await exchange(context, 1, 'hello', 'Hello.');
 
