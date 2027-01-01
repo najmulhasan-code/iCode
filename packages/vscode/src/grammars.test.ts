@@ -43,6 +43,17 @@ describe('the grammars of the chat page', () => {
     }
   });
 
+  it('are each named once, with the words of the license under the name', () => {
+    const parts = notices.split(/^(?=## [^\n]*\n\n- `)/m).slice(1);
+    const names = parts.flatMap((part) =>
+      [...part.matchAll(/^- `([^`]+)`: /gm)].map(([, name]) => name),
+    );
+    expect(names).toHaveLength(page.grammarsNamed().size);
+    expect(new Set(names).size).toBe(names.length);
+    const bare = parts.filter((part) => !/^(```text\n *\S|.*Mozilla Public License)/m.test(part));
+    expect(bare.map((part) => part.slice(0, part.indexOf('\n')))).toEqual([]);
+  });
+
   it('have no notice with the mail address of a person', () => {
     // As an address is written, and as it is spelled out: name at place dot com.
     const written = /[^\s<(`]+@[\w-]+(\.[\w-]+)+/;

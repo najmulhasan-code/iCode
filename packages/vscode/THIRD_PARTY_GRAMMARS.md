@@ -754,6 +754,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+The license file of the source names no holder of the copyright.
+
 ## clojure, coffee, java, php, scss, xml, xsl
 
 - `clojure`: MIT, <https://github.com/microsoft/vscode/blob/a1a4c0a63b1ad59e84f54b874744fe35dea9abe1/extensions/clojure/syntaxes/clojure.tmLanguage.json>
