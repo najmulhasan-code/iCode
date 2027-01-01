@@ -24,6 +24,9 @@
 .history-item[aria-selected='true'] {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   background: var(--vscode-list-activeSelectionBackground);
+  /* A high contrast theme gives this line and no ground. No other theme gives it. */
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
 }
 
 .history-item[aria-selected='true'] .history-description {

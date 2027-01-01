@@ -1884,6 +1884,36 @@ describe('deleting a saved chat from the list', () => {
   });
 });
 
+describe('the chosen row of a list in a high contrast theme', () => {
+  it('has the line that theme marks what is active with', async () => {
+    // Such a theme gives this line, and no ground for the chosen row.
+    document.body.className = 'vscode-high-contrast';
+    document.body.style.setProperty('--vscode-contrastActiveBorder', 'rgb(243, 133, 24)');
+    onTestFinished(() => {
+      document.body.className = '';
+      document.body.style.removeProperty('--vscode-contrastActiveBorder');
+    });
+    const { store } = await open();
+    store.receive({
+      type: 'history',
+      items: [1, 2].map((key) => ({ key, title: `chat ${String(key)}`, description: 'now' })),
+    });
+    const lines = () =>
+      page
+        .getByRole('option')
+        .elements()
+        .map((one) => getComputedStyle(one).outline);
+
+    await userEvent.keyboard('{ArrowDown}');
+    await expect
+      .poll(lines)
+      .toEqual([
+        expect.stringContaining('none'),
+        expect.stringMatching(/^rgb\(243, 133, 24\) solid 1px/),
+      ]);
+  });
+});
+
 describe('a list of thousands of chats', () => {
   const chats = (from: number, to: number) =>
     Array.from({ length: to - from }, (_, at) => ({
