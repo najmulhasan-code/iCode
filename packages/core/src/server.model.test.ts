@@ -9,8 +9,8 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { type ChatMessage, type Model, ModelConfigError, messageText } from './model.js';
-import { ModelListError } from './modelList.js';
+import { type ChatMessage, type Model, ModelConfigError, messageText } from './providers/model.js';
+import { ModelListError } from './providers/modelList.js';
 import { type ServerOptions, serve } from './server.js';
 import { createFixedModel } from './testing/fixedModel.js';
 

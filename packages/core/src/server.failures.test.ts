@@ -9,7 +9,7 @@ import {
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { createScriptedModel } from './testing/scriptedModel.js';
-import { type Model, ModelError, type ModelEvent } from './model.js';
+import { type Model, ModelError, type ModelEvent } from './providers/model.js';
 import { serve } from './server.js';
 
 const INITIALIZE = {

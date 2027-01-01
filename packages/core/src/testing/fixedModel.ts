@@ -1,4 +1,4 @@
-import type { Model, ModelEvent, ModelRequest } from '../model.js';
+import type { Model, ModelEvent, ModelRequest } from '../providers/model.js';
 
 /** A model for tests that replies with the same pieces of text every time. */
 export function createFixedModel(pieces: readonly string[], delayMs = 0): Model {

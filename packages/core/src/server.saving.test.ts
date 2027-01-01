@@ -9,21 +9,21 @@ import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { Tool } from './agentLoop.js';
-import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
-import { ChatLocks } from './chatLock.js';
-import { openBuiltinTools } from './builtinTools.js';
-import { ModelError } from './model.js';
+import type { Tool } from './loop/agentLoop.js';
+import { ChatFile, type ChatGroup, openChatGroup } from './chats/chatFile.js';
+import { ChatLocks } from './chats/chatLock.js';
+import { openBuiltinTools } from './tools/builtinTools.js';
+import { ModelError } from './providers/model.js';
 import {
   NESTED_MARK,
   NestedRules,
   type ProjectRules,
   RULES_MARK,
   readProjectRules,
-} from './projectRules.js';
-import { type JournalKind, encodeLine } from './journal.js';
-import { turnEndBody, turnStartBody } from './sessionRecords.js';
-import { Workspace } from './workspace.js';
+} from './context/projectRules.js';
+import { type JournalKind, encodeLine } from './chats/journal.js';
+import { turnEndBody, turnStartBody } from './chats/sessionRecords.js';
+import { Workspace } from './tools/workspace.js';
 import { type ToolSet, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 

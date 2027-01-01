@@ -6,13 +6,13 @@ import type {
   ModelRequest,
   ModelStopReason,
   ModelUsage,
-} from '../model.js';
+} from '../providers/model.js';
 import {
   type ToolDefinition,
   type ToolRequest,
   completedToolRequest,
   incompleteToolRequest,
-} from '../tools.js';
+} from '../tools/tools.js';
 
 /** One thing a scripted reply holds, in order. */
 export type ScriptedStep =
