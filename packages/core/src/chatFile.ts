@@ -1,5 +1,5 @@
 import { createHash, randomInt } from 'node:crypto';
-import { constants, ftruncateSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { type FileHandle, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import {
   EMPTY_STATE,
@@ -9,32 +9,35 @@ import {
   type JournalState,
   MAX_LINE_BYTES,
   advance,
+  decodeLine,
   encodeLine,
   jsonSnapshot,
-  readJournal,
 } from './journal.js';
 import { type SessionReading, readSession } from './sessionRecords.js';
 import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
 
 // One saved chat is one file of lines, and the file is all there is of it.
-// This module names such a file, makes it, reads it and adds to it. Who may
-// write to a chat when several windows are open is not decided here: a
-// file must have one writer at a time (chatLock.ts), and what is checked
-// here is that this is still the one, and what else was written meanwhile.
+// This module names such a file, makes it, reads it and adds to it. It never
+// removes or changes a byte of it.
 //
-// Every write is forced to the disk before the next one. So a crash can
-// leave only the last write unfinished: its beginning, or, after a power
-// cut, a last line with zero bytes where a part of it never arrived. What
-// follows the last good line is then cut off before the next write, and
-// never by reading.
+// The order in the file decides what the chat is. Every line has a check
+// value over the line before it, so it fits after that one line only. The
+// first line that fits the last good one is the next, and every reader finds
+// the same. So two windows that write at the same moment lose nothing: one
+// line comes first, and the window whose line came second finds that out by
+// reading what is there, before it says that anything was saved.
 //
-// A window that lost the chat while it was held up can still add the line it
-// was about to add. The window that has the chat then finds the file longer
-// than it left it, and cuts that off. So a write counts as done only when
-// the chat was still this window's after it.
+// What fits nowhere stays in the file and is passed over: the line that came
+// second, and a line of which a part never arrived. The next write begins
+// with a line feed then, so that it is a line of its own.
 //
-// Lines that belong together go to the disk in one write. When only some of
-// them arrived, those are a chat as well: each may be the last line.
+// A line that was answered as saved and is damaged later is not passed over
+// when lines follow it: these are numbered further than the next one, so one
+// is missing. The chat is for reading only then.
+//
+// Lines that belong together go to the disk in one write, and are forced to
+// it before the write is answered. When only some of them arrived, those are
+// a chat as well: each may be the last line.
 
 /** The folder of all chats, inside the folder that is given. */
 export const CHATS_FOLDER = 'chats';
@@ -57,8 +60,6 @@ export const CHAT_FILE_LIMITS = {
   title: 200,
   /** How many names are tried for a new chat. */
   nameTries: 20,
-  /** How often a write is begun again after a line of another window was cut off. */
-  writeTries: 5,
 } as const;
 
 /** Ways something with the file of a chat is answered without its value. */
@@ -75,10 +76,8 @@ export type ChatFileRefusal =
   | 'invalid'
   /** The chat is damaged before its end, and takes no more lines. */
   | 'damaged'
-  /** The file is not as this writer left it: something else wrote to it. */
+  /** The lines are not saved, since another window wrote first. The chat is to be opened again. */
   | 'conflict'
-  /** Another window has the chat now. */
-  | 'taken'
   /** Another program holds the file for the moment. Nothing was written. */
   | 'busy'
   /** The disk is full. */
@@ -108,12 +107,6 @@ export interface ChatStart {
   readonly lines?: readonly JournalLine[];
 }
 
-/** What says that this window may write to a chat: its lock. */
-export interface ChatWriter {
-  /** Whether it still may. Answered at once, and throws when that cannot be told. */
-  mine(): boolean;
-}
-
 /** Smaller in tests. */
 export interface ChatFileSizes {
   readonly maxChatBytes?: number;
@@ -123,9 +116,11 @@ export interface ChatFileSizes {
 /** What a chat holds up to some line. */
 interface Content {
   readonly records: readonly JournalRecord[];
+  /** The check value of each line. */
+  readonly sums: readonly string[];
   readonly state: JournalState;
   readonly reading: SessionReading;
-  /** How many bytes its lines take. */
+  /** Where its last line ends in the file. */
   readonly bytes: number;
 }
 
@@ -193,7 +188,7 @@ const pathOf = (group: ChatGroup, name: string): string =>
   inside(folderOf(group), `${name}${CHAT_FILE_END}`);
 
 /** Whether a folder is there, and no link to one. */
-export async function isFolder(path: string): Promise<boolean> {
+async function isFolder(path: string): Promise<boolean> {
   return (await lstat(path)).isDirectory();
 }
 
@@ -220,7 +215,7 @@ async function forceFolder(path: string): Promise<void> {
 }
 
 /** Makes a folder that only this person may read, when it is not there. Says whether a folder is there now. */
-export async function makeFolder(path: string, parent: string): Promise<boolean> {
+async function makeFolder(path: string, parent: string): Promise<boolean> {
   try {
     await mkdir(path, { mode: 0o700 });
   } catch (error) {
@@ -263,23 +258,33 @@ export async function openChatGroup(
   return group;
 }
 
+const LINE_FEED = Uint8Array.of(0x0a);
+
 /** A link is not followed, where the system can be told so while it opens a file. */
 const NO_LINK = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
 const TO_READ = constants.O_RDONLY | NO_LINK;
-const TO_CUT = constants.O_RDWR | NO_LINK;
 /** Every write goes to the end of the file, so it can never go over what something else wrote. */
-const TO_ADD = constants.O_WRONLY | constants.O_APPEND | NO_LINK;
+const TO_ADD = constants.O_RDWR | constants.O_APPEND | NO_LINK;
+
+/**
+ * Looks whether the folder of a group and those it is in are folders, and no links.
+ *
+ * @throws Error when one is not.
+ */
+export async function checkFolders(group: ChatGroup): Promise<void> {
+  for (const folder of [itself(group.root), chatsOf(group), folderOf(group)]) {
+    if (!(await isFolder(folder))) {
+      throw new Error('a folder of the chat is no folder');
+    }
+  }
+}
 
 /**
  * Opens the file of a chat that is there. A link in its place, or in the
  * place of a folder it is in, is not followed.
  */
 async function openChat(group: ChatGroup, path: string, flags: number): Promise<FileHandle> {
-  for (const folder of [itself(group.root), chatsOf(group), folderOf(group)]) {
-    if (!(await isFolder(folder))) {
-      throw new Error('a folder of the chat is no folder');
-    }
-  }
+  await checkFolders(group);
   const named = await lstat(path, { bigint: true });
   if (!named.isFile()) {
     throw new Error('the chat is no file');
@@ -297,12 +302,12 @@ async function openChat(group: ChatGroup, path: string, flags: number): Promise<
   return handle;
 }
 
-/** Reads a file from its beginning, up to the size it has now. */
-async function readWhole(handle: FileHandle, size: number): Promise<Uint8Array> {
-  const bytes = new Uint8Array(size);
+/** Reads a file from a place in it up to the size it has now. */
+async function readFrom(handle: FileHandle, from: number, size: number): Promise<Uint8Array> {
+  const bytes = new Uint8Array(size - from);
   let at = 0;
-  while (at < size) {
-    const { bytesRead } = await handle.read(bytes, at, size - at, at);
+  while (at < bytes.length) {
+    const { bytesRead } = await handle.read(bytes, at, bytes.length - at, from + at);
     if (bytesRead === 0) {
       break;
     }
@@ -312,12 +317,107 @@ async function readWhole(handle: FileHandle, size: number): Promise<Uint8Array> 
 }
 
 /**
- * Whether what follows the good lines is one last line of which a part never
- * reached the disk. A disk shows zero bytes there, and a line as it is
- * written holds none.
+ * What follows the last line of a chat and is no line of it: one of which a
+ * part never arrived, or one that arrived and is damaged.
  */
-function endsUnfinished(rest: Uint8Array): boolean {
-  return rest.indexOf(0x0a) === rest.length - 1 && rest.includes(0);
+export type ChatTail = 'unfinished' | 'damaged';
+
+/** The lines that were found from some place in the file on. */
+interface Found {
+  readonly records: readonly JournalRecord[];
+  readonly sums: readonly string[];
+  /** Where in the file each of them ends. */
+  readonly ends: readonly number[];
+  readonly state: JournalState;
+  readonly tail: ChatTail | undefined;
+  /** Why the chat goes on no further, though lines follow. */
+  readonly damage: string | undefined;
+  readonly newer: boolean;
+}
+
+/** The number a line says it has, when its beginning can be read. */
+function numberIn(line: Uint8Array): number | undefined {
+  const number = /^\{"seq":(\d{1,15}),/.exec(
+    Buffer.from(line.subarray(0, 32)).toString('latin1'),
+  )?.[1];
+  return number === undefined ? undefined : Number(number);
+}
+
+/** What a line is that cannot be read. As it is written it holds no zero byte, and ends in this way. */
+const tailOf = (line: Uint8Array): ChatTail =>
+  line.includes(0) || Buffer.from(line.subarray(-2)).toString('latin1') !== '"}'
+    ? 'unfinished'
+    : 'damaged';
+
+/** Finds the lines of a chat in the bytes from a place in its file on, where `before` ends. */
+function findLines(
+  bytes: Uint8Array,
+  from: number,
+  before: Pick<Content, 'sums' | 'state'>,
+): Found {
+  const records: JournalRecord[] = [];
+  const sums = [...before.sums];
+  const ends: number[] = [];
+  let { state } = before;
+  let tail: ChatTail | undefined;
+  let why: string | undefined;
+  /** The check value of the line directly before, when that came second. */
+  let second: string | undefined;
+  const found = (damage?: string, newer = false): Found => ({
+    records,
+    sums: sums.slice(before.sums.length),
+    ends,
+    state,
+    tail,
+    damage,
+    newer,
+  });
+  for (let at = 0; at < bytes.length;) {
+    const feed = bytes.indexOf(0x0a, at);
+    if (feed === -1) {
+      // Without its line feed a line is not there yet.
+      tail ??= 'unfinished';
+      break;
+    }
+    const line = bytes.subarray(at, feed);
+    at = feed + 1;
+    if (line.length === 0) {
+      continue;
+    }
+    const read =
+      line.length < MAX_LINE_BYTES
+        ? decodeLine(line, state.sum)
+        : 'a line is longer than a line may be';
+    const after = typeof read === 'string' ? read : advance(state, read.record);
+    if (typeof read !== 'string' && typeof after !== 'string') {
+      if (state.next === 0 && Number(read.record.body.format) > JOURNAL_FORMAT) {
+        return found(undefined, true);
+      }
+      records.push(read.record);
+      sums.push(read.sum);
+      ends.push(from + at);
+      state = { ...after, sum: read.sum };
+      tail = why = second = undefined;
+      continue;
+    }
+    const number = numberIn(line) ?? 0;
+    // It came second when it fits an earlier line, or the one directly before
+    // that came second too: they were written together.
+    const came = [number < state.next ? sums[number - 1] : undefined, second]
+      .filter((sum) => sum !== undefined)
+      .map((sum) => decodeLine(line, sum))
+      .find((other) => typeof other !== 'string');
+    second = came?.sum;
+    if (came !== undefined) {
+      continue;
+    }
+    if (number > state.next) {
+      return found(why ?? 'a line is missing');
+    }
+    why ??= typeof after === 'string' ? after : undefined;
+    tail = tail === 'damaged' ? tail : tailOf(line);
+  }
+  return found();
 }
 
 /** Hands all bytes to the system in one call. Fewer than all taken is a full disk. */
@@ -336,9 +436,9 @@ async function writeAtOnce(handle: FileHandle, bytes: Uint8Array): Promise<void>
 function withLines(
   before: Omit<Content, 'reading'>,
   given: readonly JournalLine[],
-  sizes: Required<ChatFileSizes>,
 ): { readonly content: Content; readonly added: Uint8Array } | 'invalid' | 'too-large' {
   const records = [...before.records];
+  const sums = [...before.sums];
   const lines: Uint8Array[] = [];
   let state = before.state;
   let bytes = before.bytes;
@@ -363,19 +463,28 @@ function withLines(
     state = { ...after, sum: line.sum };
     bytes += line.bytes.length;
     records.push(record);
+    sums.push(line.sum);
     lines.push(line.bytes);
-  }
-  // Only the end of a turn, and the line that says saving stopped, may take
-  // the chat into the room kept at its end: a turn can always be ended.
-  const ends = given.every(([t]) => t === 'turn-end' || t === 'stopped');
-  if (bytes > (ends ? sizes.maxChatBytes : sizes.maxChatBytes - sizes.endBytes)) {
-    return 'too-large';
   }
   const reading = readSession(records);
   if (given.length === 0 || typeof reading === 'string' || reading.damage !== undefined) {
     return 'invalid';
   }
-  return { content: { records, state, reading, bytes }, added: Buffer.concat(lines) };
+  return { content: { records, sums, state, reading, bytes }, added: Buffer.concat(lines) };
+}
+
+/**
+ * Whether a file may have a size once some lines are added. Only the end of a
+ * turn, and the line that says saving stopped, may take it into the room kept
+ * at its end: a turn can always be ended.
+ */
+function hasRoom(
+  size: number,
+  lines: readonly JournalLine[],
+  { maxChatBytes, endBytes }: Required<ChatFileSizes>,
+): boolean {
+  const ends = lines.every(([t]) => t === 'turn-end' || t === 'stopped');
+  return size <= (ends ? maxChatBytes : maxChatBytes - endBytes);
 }
 
 const sizesOf = (sizes: ChatFileSizes): Required<ChatFileSizes> => ({
@@ -400,15 +509,12 @@ export class ChatFile {
    * ends before that line.
    */
   readonly damage: string | undefined;
+  #tail: ChatTail | undefined;
   readonly #path: string;
   readonly #sizes: Required<ChatFileSizes>;
   #content: Content;
-  /** The length of the file as this writer last saw it: more than its lines after an unfinished write. */
-  #length: number;
-  /** Set when the file can no longer be written: what every later write is answered. */
+  /** Set when nothing more is written from here: what every later write is answered. */
   #over: ChatFileRefusal | undefined;
-  /** The lock this window has on the chat, once it has one. */
-  #writer: ChatWriter | undefined;
   /** The writes, one after the other. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -416,16 +522,16 @@ export class ChatFile {
     group: ChatGroup,
     name: string,
     content: Content,
-    length: number,
-    damage: string | undefined,
     sizes: Required<ChatFileSizes>,
+    damage?: string,
+    tail?: ChatTail,
   ) {
     this.group = group;
     this.name = name;
     this.#path = pathOf(group, name);
     this.#content = content;
-    this.#length = length;
     this.damage = damage;
+    this.#tail = tail;
     this.#sizes = sizes;
   }
 
@@ -442,7 +548,16 @@ export class ChatFile {
     return this.#content.reading;
   }
 
-  /** How many bytes the lines of the chat take. */
+  /**
+   * What follows the last line and is passed over. An unfinished line was
+   * never answered as saved, and may be one another window is writing now. A
+   * damaged one may have been saved. The chat goes on either way.
+   */
+  get tail(): ChatTail | undefined {
+    return this.#tail;
+  }
+
+  /** Where the last line of the chat ends in the file. */
   get bytes(): number {
     return this.#content.bytes;
   }
@@ -476,13 +591,13 @@ export class ChatFile {
           'header',
           { format: JOURNAL_FORMAT, file: name, at: start.at, folders: group.folders, title },
         ];
-        const made = withLines(
-          { records: [], state: EMPTY_STATE, bytes: 0 },
-          [header, ...(start.lines ?? [])],
-          sizes,
-        );
+        const lines = [header, ...(start.lines ?? [])];
+        const made = withLines({ records: [], sums: [], state: EMPTY_STATE, bytes: 0 }, lines);
         if (typeof made === 'string') {
           return { outcome: made };
+        }
+        if (!hasRoom(made.added.length, lines, sizes)) {
+          return { outcome: 'too-large' };
         }
         const path = pathOf(group, name);
         let handle: FileHandle;
@@ -507,11 +622,7 @@ export class ChatFile {
           await unlink(path).catch(() => undefined);
           throw error;
         }
-        const { content } = made;
-        return {
-          outcome: 'done',
-          value: new ChatFile(group, name, content, content.bytes, undefined, sizes),
-        };
+        return { outcome: 'done', value: new ChatFile(group, name, made.content, sizes) };
       }
       return { outcome: 'failed' };
     } catch (error) {
@@ -520,11 +631,7 @@ export class ChatFile {
     }
   }
 
-  /**
-   * Reads a chat whole and checks every line. It changes nothing: the
-   * beginning of a write that was not finished is passed over, and may be a
-   * write another window is in the middle of.
-   */
+  /** Reads a chat whole and checks every line. */
   static async open(
     group: ChatGroup,
     name: string,
@@ -542,74 +649,41 @@ export class ChatFile {
         if (size > sizes.maxChatBytes) {
           return { outcome: 'too-large' };
         }
-        bytes = await readWhole(handle, size);
+        bytes = await readFrom(handle, 0, size);
       } finally {
         await handle.close();
       }
     } catch (error) {
       return { outcome: refusalOf(error) };
     }
-    const journal = readJournal(bytes);
-    const { records, state } = journal;
-    if (journal.end === 'newer') {
+    const { records, sums, ends, state, ...found } = findLines(bytes, 0, {
+      sums: [],
+      state: EMPTY_STATE,
+    });
+    if (found.newer) {
       return { outcome: 'newer' };
     }
     const reading = readSession(records);
     if (typeof reading === 'string') {
       return { outcome: 'empty' };
     }
-    const damage =
-      reading.damage ??
-      (journal.end === 'damaged' && !endsUnfinished(bytes.subarray(journal.validBytes))
-        ? (journal.reason ?? 'a line is damaged')
-        : undefined);
-    const content: Content = { records, state, reading, bytes: journal.validBytes };
+    const content: Content = { records, sums, state, reading, bytes: ends.at(-1) ?? 0 };
+    const damage = reading.damage ?? found.damage;
     return {
       outcome: 'done',
-      value: new ChatFile(group, name, content, bytes.length, damage, sizes),
+      value: new ChatFile(group, name, content, sizes, damage, found.tail),
     };
   }
 
   /**
-   * Adds lines that belong together, in one write. They are on the disk when
-   * this is done. When it is not done the file ends where it ended before, or
-   * else nothing is written to it from here again.
+   * Adds lines that belong together, in one write. They are on the disk, and
+   * the next lines of the chat for every reader, when this is done. When the
+   * disk failed some of the first may have arrived: `records` tells.
    */
   append(lines: readonly JournalLine[]): Promise<ChatFileOutcome<ChatFile>> {
     const run = this.#last.then(() => this.#append(lines));
     this.#last = run;
     return run;
-  }
-
-  /**
-   * Writes from now on with the lock this window took on the chat. Answered
-   * `conflict` when the chat is not as it was read, since another window
-   * wrote before the lock was taken: it is then to be opened again.
-   */
-  writeWith(writer: ChatWriter): Promise<ChatFileOutcome<ChatFile>> {
-    const run = this.#last.then(() => this.#writeWith(writer));
-    this.#last = run;
-    return run;
-  }
-
-  async #writeWith(writer: ChatWriter): Promise<ChatFileOutcome<ChatFile>> {
-    if (this.#over !== undefined) {
-      return { outcome: this.#over };
-    }
-    try {
-      const handle = await openChat(this.group, this.#path, TO_READ);
-      try {
-        if ((await handle.stat()).size !== this.#length) {
-          return { outcome: 'conflict' };
-        }
-      } finally {
-        await handle.close();
-      }
-    } catch (error) {
-      return { outcome: refusalOf(error) };
-    }
-    this.#writer = writer;
-    return { outcome: 'done', value: this };
   }
 
   async #append(lines: readonly JournalLine[]): Promise<ChatFileOutcome<ChatFile>> {
@@ -619,134 +693,95 @@ export class ChatFile {
     if (this.damage !== undefined) {
       return { outcome: 'damaged' };
     }
-    const next = withLines(this.#content, lines, this.#sizes);
+    const next = withLines(this.#content, lines);
     if (typeof next === 'string') {
       return { outcome: next };
-    }
-    for (let tries = 0; tries < CHAT_FILE_LIMITS.writeTries; tries += 1) {
-      const wrote = await this.#write(next.added);
-      if (wrote === undefined) {
-        this.#content = next.content;
-        this.#length = next.content.bytes;
-        return { outcome: 'done', value: this };
-      }
-      if (wrote !== 'again') {
-        return { outcome: wrote };
-      }
-    }
-    return this.#end('conflict');
-  }
-
-  /**
-   * Writes bytes after the last line. Gives nothing when they are there for
-   * good, `again` when something of another window was cut off, and otherwise
-   * why they were not written.
-   */
-  async #write(added: Uint8Array): Promise<ChatFileRefusal | 'again' | undefined> {
-    const { bytes } = this.#content;
-    if (this.#length > bytes) {
-      const cut = await this.#cut(this.#length, this.#length);
-      if (cut !== undefined) {
-        return cut;
-      }
     }
     let handle: FileHandle;
     try {
       handle = await openChat(this.group, this.#path, TO_ADD);
     } catch (error) {
-      return refusalOf(error);
+      return { outcome: refusalOf(error) };
     }
-    let wrong: unknown;
     let begun = false;
-    let size: number | undefined;
     try {
-      size = (await handle.stat()).size;
-      if (size === bytes) {
-        if (!this.#isMine()) {
-          return this.#end('taken').outcome;
-        }
-        begun = true;
-        size = undefined;
+      const before = await this.#since(handle);
+      if (before === undefined || before.sums.length > 0 || before.damage !== undefined) {
+        return this.#end('conflict');
+      }
+      // Several lines always begin with a line feed. Should the beginning of
+      // another window's line arrive right now, the first of them would be
+      // lost in it, and the second would look as if one before it is missing.
+      const apart = !before.clean || lines.length > 1;
+      const added = apart ? Buffer.concat([LINE_FEED, next.added]) : next.added;
+      if (!hasRoom(before.size + added.length, lines, this.#sizes)) {
+        return { outcome: 'too-large' };
+      }
+      begun = true;
+      let why: ChatFileRefusal | undefined;
+      try {
         await writeAtOnce(handle, added);
         await handle.datasync();
-        size = (await handle.stat()).size;
+      } catch (error) {
+        why = refusalOf(error) === 'full' ? 'full' : 'failed';
       }
+      return this.#settle(await this.#since(handle), next.content, lines, why);
     } catch (error) {
-      wrong = error;
-      size = undefined;
+      return begun ? this.#end('failed') : { outcome: refusalOf(error) };
     } finally {
       await handle.close().catch(() => undefined);
     }
-    if (size === undefined) {
-      const why = refusalOf(wrong);
-      if (!begun) {
-        return why;
-      }
-      // Some of the lines may be in the file: it goes back to where it ended.
-      const cut = await this.#cut(bytes, bytes + added.length);
-      if (cut === 'taken') {
-        return cut;
-      }
-      const told = why === 'full' ? 'full' : 'failed';
-      return cut === undefined ? told : this.#end(told).outcome;
-    }
-    if (!begun || size !== bytes + added.length) {
-      // Something else wrote. What is not of the window that has the chat goes.
-      if (this.#writer === undefined || size < bytes) {
-        return this.#end('conflict').outcome;
-      }
-      return (await this.#cut(size, size)) ?? 'again';
-    }
-    try {
-      // Taken in the middle of the write, the lines may be cut off by the window that took it.
-      return this.#isMine() ? undefined : this.#end('taken').outcome;
-    } catch {
-      return this.#end('failed').outcome;
-    }
   }
 
-  #isMine(): boolean {
-    return this.#writer?.mine() ?? true;
+  /** What came into the file after the last line this writer knows. Nothing when the file is shorter than that. */
+  async #since(
+    handle: FileHandle,
+  ): Promise<(Found & { readonly size: number; readonly clean: boolean }) | undefined> {
+    const { bytes: from } = this.#content;
+    const { size } = await handle.stat();
+    if (size < from) {
+      return undefined;
+    }
+    const bytes = await readFrom(handle, from, size);
+    const clean = bytes.length === 0 || bytes.at(-1) === 0x0a;
+    return { ...findLines(bytes, from, this.#content), size, clean };
   }
 
   /**
-   * Cuts off what follows the last good line, when the length of the file is
-   * one that this writer can have left: from `least` to `most`. Any other
-   * length means that something else wrote. With a lock everything after that
-   * line goes, since no other window may write. Gives why it could not.
+   * Answers a write by what is in the file after it. Lines that arrived are
+   * lines of the chat, also when the system said that the write failed.
    */
-  async #cut(least: number, most: number): Promise<ChatFileRefusal | undefined> {
-    const { bytes } = this.#content;
-    let handle: FileHandle;
-    try {
-      handle = await openChat(this.group, this.#path, TO_CUT);
-    } catch (error) {
-      return refusalOf(error);
+  #settle(
+    found: Found | undefined,
+    whole: Content,
+    lines: readonly JournalLine[],
+    why: ChatFileRefusal | undefined,
+  ): ChatFileOutcome<ChatFile> {
+    const first = this.#content.sums.length;
+    const sums = found?.sums ?? [];
+    const own = lines.findIndex((_line, at) => sums[at] !== whole.sums[first + at]);
+    const arrived = own === -1 ? lines.length : own;
+    if (found === undefined || (arrived < lines.length && (sums.length > arrived || !why))) {
+      return this.#end('conflict');
     }
-    try {
-      const { size } = await handle.stat();
-      const own = this.#writer !== undefined ? size >= bytes : size >= least && size <= most;
-      if (!own) {
-        return this.#end('conflict').outcome;
+    if (arrived > 0) {
+      const part =
+        arrived === lines.length
+          ? { content: whole }
+          : withLines(this.#content, lines.slice(0, arrived));
+      if (typeof part === 'string') {
+        return this.#end('failed');
       }
-      if (!this.#isMine()) {
-        return this.#end('taken').outcome;
-      }
-      // At once after the look: what a window that has the chat now wrote must not go.
-      ftruncateSync(handle.fd, bytes);
-      await handle.datasync();
-      this.#length = bytes;
-      return undefined;
-    } catch {
-      return this.#end('failed').outcome;
-    } finally {
-      await handle.close().catch(() => undefined);
+      // Its place is not where it would be when something else lies between.
+      this.#content = { ...part.content, bytes: found.ends[arrived - 1] ?? part.content.bytes };
+      this.#tail = undefined;
     }
+    return why === undefined ? { outcome: 'done', value: this } : { outcome: why };
   }
 
-  /** Nothing is written to the file from here again. */
+  /** Nothing is written from here again. */
   #end(why: ChatFileRefusal): { readonly outcome: ChatFileRefusal } {
-    this.#over ??= why;
+    this.#over = why;
     return { outcome: why };
   }
 }

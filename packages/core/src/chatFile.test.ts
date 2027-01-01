@@ -118,6 +118,21 @@ const begun = async (sizes?: ChatFileSizes): Promise<ChatFile> =>
 const reopened = async (chat: ChatFile): Promise<ChatFile> =>
   done(await ChatFile.open(group, chat.name));
 
+/** Does something once, directly before the next such call on a file. */
+function during(call: 'write' | 'datasync', work: () => Promise<void>): void {
+  hooks.opened = (_path, handle) => {
+    const real = handle[call].bind(handle) as (...given: unknown[]) => Promise<unknown>;
+    Object.assign(handle, {
+      [call]: async (...given: unknown[]) => {
+        hooks.opened = undefined;
+        Object.assign(handle, { [call]: real });
+        await work();
+        return real(...given);
+      },
+    });
+  };
+}
+
 const kinds = (chat: ChatFile): string => chat.records.map(({ t }) => t).join(' ');
 
 describe('the name of the group of some folders', () => {
@@ -325,20 +340,65 @@ describe('adding to a chat', () => {
     expect(done(await other.append([end(0)])).damage).toBeUndefined();
   });
 
-  it('never goes over what something else wrote at the same moment', async () => {
+  it('takes the line that came first when two are written at the same moment', async () => {
     const chat = await begun();
-    const theirs = `${'t'.repeat(20)}\n`;
-    const before = await readFile(fileOf(chat), 'utf8');
-    hooks.opened = (_path, handle) => {
-      const write = handle.write.bind(handle) as (...given: unknown[]) => Promise<unknown>;
-      handle.write = (async (...given: unknown[]) => {
-        await appendFile(fileOf(chat), theirs);
-        return write(...given);
-      }) as Handle['write'];
-    };
+    const other = await reopened(chat);
+    during('write', async () => {
+      done(await other.append([step(0, 'first')]));
+    });
 
+    expect(await chat.append([step(0, 'second')])).toEqual({ outcome: 'conflict' });
+    done(await other.append([end(0)]));
+    const read = await reopened(chat);
+    expect([read.damage, read.tail]).toEqual([undefined, undefined]);
+    expect(read.records).toEqual(other.records);
+    expect(await readFile(fileOf(chat), 'utf8')).toContain('second');
+  });
+
+  it('passes over several lines of one write that came second, also when they are the last', async () => {
+    const chat = await begun();
+    const other = await reopened(chat);
+    during('write', async () => {
+      done(await other.append([step(0, 'first')]));
+    });
+
+    expect(await chat.append([end(0), start(1), step(1)])).toEqual({ outcome: 'conflict' });
+    const read = await reopened(chat);
+    expect([read.damage, read.tail]).toEqual([undefined, undefined]);
+    expect(kinds(read)).toBe('header turn-start step');
+    expect((await read.append([end(0)])).outcome).toBe('done');
+  });
+
+  it('is done when another window wrote after it, and the next write finds that', async () => {
+    const chat = await begun();
+    during('datasync', async () => {
+      done(await (await reopened(chat)).append([end(0)]));
+    });
+
+    expect((await chat.append([step(0)])).outcome).toBe('done');
+    expect(await chat.append([end(0)])).toEqual({ outcome: 'conflict' });
+    expect(kinds(await reopened(chat))).toBe('header turn-start step turn-end');
+  });
+
+  it('is done when what came between is no line', async () => {
+    const chat = await begun();
+    during('write', () => appendFile(fileOf(chat), 'something else\n'));
+
+    done(await chat.append([step(0)]));
+    done(await chat.append([end(0)]));
+    expect(kinds(await reopened(chat))).toBe('header turn-start step turn-end');
+  });
+
+  it('is not done when it was written into the half line of another window', async () => {
+    const chat = await begun();
+    during('write', () => appendFile(fileOf(chat), '{"seq":2,"t":"st'));
     expect(await chat.append([step(0)])).toEqual({ outcome: 'conflict' });
-    expect((await readFile(fileOf(chat), 'utf8')).startsWith(before + theirs)).toBe(true);
+
+    // Several lines begin on a line of their own, so none of them is lost in it.
+    const read = await reopened(chat);
+    during('write', () => appendFile(fileOf(chat), '{"seq":2,"t":"st'));
+    done(await read.append([step(0), end(0)]));
+    expect(kinds(await reopened(chat))).toBe('header turn-start step turn-end');
   });
 
   it('says that the file is gone when it was moved', async () => {
@@ -384,152 +444,40 @@ describe('a write that fails', () => {
     };
   };
 
-  it('leaves the file as it was when the disk is full, so that the turn can still be ended', async () => {
+  it('leaves half a line when the disk is full, and the turn can still be ended after it', async () => {
     const chat = await begun();
-    const before = await readFile(fileOf(chat));
+    const before = await readFile(fileOf(chat), 'utf8');
     failing(30, 'short');
 
     expect(await chat.append([step(0), NOTE])).toEqual({ outcome: 'full' });
 
-    expect(await readFile(fileOf(chat))).toEqual(before);
     expect(kinds(chat)).toBe('header turn-start');
     expect((await chat.append([end(0), ['stopped', { why: 'full' }]])).outcome).toBe('done');
-    expect((await reopened(chat)).reading.end).toEqual({ kind: 'stopped', why: 'full' });
+    const read = await reopened(chat);
+    expect([read.damage, read.reading.end]).toEqual([undefined, { kind: 'stopped', why: 'full' }]);
+    expect((await readFile(fileOf(chat), 'utf8')).startsWith(before)).toBe(true);
   });
 
-  it('leaves the file as it was when the lines could not be forced to the disk', async () => {
+  it('is not answered as done when it arrived all the same, and the chat goes on after it', async () => {
     const chat = await begun();
-    const before = await readFile(fileOf(chat));
     failing(undefined, 'sync');
 
     expect(await chat.append([step(0)])).toEqual({ outcome: 'failed' });
-    expect(await readFile(fileOf(chat))).toEqual(before);
-  });
-
-  it('is the last write when what it left cannot be cut off', async () => {
-    const chat = await begun();
-    failing(30, 'short');
-    const short = hooks.opened;
-    hooks.opened = (path, handle) => {
-      short?.(path, handle);
-      hooks.opened = (_path, cutting) => {
-        void cutting.close();
-        throw new Error('no');
-      };
-    };
-
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'full' });
-    const left = await readFile(fileOf(chat));
-    expect(left.length).toBe(chat.bytes + 30);
-    hooks.opened = undefined;
-
-    expect((await chat.append([end(0)])).outcome).not.toBe('done');
-    expect(await readFile(fileOf(chat))).toEqual(left);
-    // Read anew, the chat is good up to its last whole line.
-    expect((await (await reopened(chat)).append([end(0)])).outcome).toBe('done');
-  });
-});
-
-describe('a chat that is written with a lock', () => {
-  /** A lock that says what the test says. */
-  const lock = { has: true, mine: () => lock.has };
-  const held = async (): Promise<ChatFile> => {
-    lock.has = true;
-    return done(await (await begun()).writeWith(lock));
-  };
-  /** Does something once, directly before the next write reaches the file, or directly after it. */
-  const around = (when: 'before' | 'after', work: () => Promise<void>): void => {
-    hooks.opened = (_path, handle) => {
-      const write = handle.write.bind(handle) as (...given: unknown[]) => Promise<unknown>;
-      handle.write = (async (...given: unknown[]) => {
-        hooks.opened = undefined;
-        if (when === 'before') {
-          await work();
-        }
-        const written = await write(...given);
-        if (when === 'after') {
-          await work();
-        }
-        return written;
-      }) as Handle['write'];
-    };
-  };
-  const LATE = '{"a line":"of a window that lost the chat"}\n';
-
-  it('is not written once the lock is lost', async () => {
-    const chat = await held();
-    const before = await readFile(fileOf(chat));
-    lock.has = false;
-
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
-    lock.has = true;
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
-    expect(await readFile(fileOf(chat))).toEqual(before);
-  });
-
-  it('answers that a line is not done when the lock was lost while it was written', async () => {
-    const chat = await held();
-    around('after', () => {
-      lock.has = false;
-      return Promise.resolve();
-    });
-
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
-  });
-
-  it('loses a late line of another window, wherever it came', async () => {
-    const chat = await held();
-    await appendFile(fileOf(chat), LATE);
-    done(await chat.append([step(0)]));
-    around('before', () => appendFile(fileOf(chat), LATE));
-    done(await chat.append([NOTE]));
-    around('after', () => appendFile(fileOf(chat), LATE));
+    expect(kinds(chat)).toBe('header turn-start step');
     done(await chat.append([end(0)]));
-
-    const read = await reopened(chat);
-    expect(read.damage).toBeUndefined();
-    expect(kinds(read)).toBe('header turn-start step note turn-end');
-    expect((await stat(fileOf(chat))).size).toBe(chat.bytes);
+    expect((await reopened(chat)).records).toEqual(chat.records);
   });
 
-  it('has nothing cut off by a window that lost it', async () => {
-    const chat = await held();
-    let asked = 0;
-    // Lost after the write was begun: what is found behind it is the other window's.
-    around('after', async () => {
-      await appendFile(fileOf(chat), LATE);
-      lock.has = false;
-      asked += 1;
-    });
-
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'taken' });
-    expect(asked).toBe(1);
-    expect((await readFile(fileOf(chat), 'utf8')).endsWith(LATE)).toBe(true);
-  });
-
-  it('is not written when nothing can be told of the lock', async () => {
-    const chat = await held();
-    const before = await readFile(fileOf(chat));
-    const mine = lock.mine;
-    lock.mine = () => {
-      throw new Error('no');
-    };
-
-    expect(await chat.append([step(0)])).toEqual({ outcome: 'failed' });
-    expect(await readFile(fileOf(chat))).toEqual(before);
-    lock.mine = mine;
-    expect((await chat.append([step(0)])).outcome).toBe('done');
-  });
-
-  it('is to be read again when another window wrote before the lock was taken', async () => {
+  it('keeps the first of several lines when only that one arrived', async () => {
     const chat = await begun();
-    done(await (await reopened(chat)).append([step(0)]));
-    lock.has = true;
+    const [first] = [step(0)];
+    const size = encodeLine({ seq: 2, t: first[0], body: first[1] }, '').bytes.length;
+    failing(size + 10, 'short');
 
-    expect(await chat.writeWith(lock)).toEqual({ outcome: 'conflict' });
-    const read = await reopened(chat);
-    done(await read.writeWith(lock));
-    expect((await read.append([end(0)])).outcome).toBe('done');
+    expect(await chat.append([first, NOTE])).toEqual({ outcome: 'full' });
+    expect(kinds(chat)).toBe('header turn-start step');
+    done(await chat.append([end(0)]));
+    expect((await reopened(chat)).records).toEqual(chat.records);
   });
 });
 
@@ -546,37 +494,43 @@ describe('a chat after a crash in the middle of a write', () => {
     expect(await readFile(fileOf(chat))).toEqual(before);
   });
 
-  it('loses what was not finished with the next write, also when it is longer than that write', async () => {
+  it('goes on after what was not finished, however long that is', async () => {
     const chat = await begun();
     await appendFile(fileOf(chat), 'x'.repeat(5000));
-
     const read = await reopened(chat);
-    expect((await read.append([end(0)])).outcome).toBe('done');
+    expect(read.tail).toBe('unfinished');
 
-    expect(kinds(await reopened(chat))).toBe('header turn-start turn-end');
-    expect((await stat(fileOf(chat))).size).toBe(read.bytes);
+    done(await read.append([step(0)]));
+    done(await read.append([end(0)]));
+
+    expect(read.tail).toBeUndefined();
+    const again = await reopened(chat);
+    expect(kinds(again)).toBe('header turn-start step turn-end');
+    expect(again.bytes).toBe((await stat(fileOf(chat))).size);
   });
 
-  it('is not cut when more was written since it was read', async () => {
+  it('is not written by a window that read it before another went on', async () => {
     const chat = await begun();
-    await appendFile(fileOf(chat), 'half');
-    const read = await reopened(chat);
-    await appendFile(fileOf(chat), ' and more');
-    const before = await readFile(fileOf(chat));
-
-    expect(await read.append([end(0)])).toEqual({ outcome: 'conflict' });
-    expect(await readFile(fileOf(chat))).toEqual(before);
-  });
-
-  it('is not cut when another cut it and wrote a shorter line in its place', async () => {
-    const chat = await begun();
-    await appendFile(fileOf(chat), 'half'.repeat(1000));
+    done(await (await reopened(chat)).append([end(0)]));
+    const whole = await readFile(fileOf(chat));
+    // The same line, and a part of it that never arrived: both files are of one length.
+    await writeFile(fileOf(chat), Buffer.from(whole).fill(0, chat.bytes + 20, whole.length - 1));
     const late = await reopened(chat);
-    done(await (await reopened(chat)).append([step(0)]));
-    const before = await readFile(fileOf(chat));
+    done(await (await reopened(chat)).append([end(0)]));
 
-    expect(await late.append([end(0)])).toEqual({ outcome: 'conflict' });
-    expect(await readFile(fileOf(chat))).toEqual(before);
+    expect(await late.append([step(0)])).toEqual({ outcome: 'conflict' });
+    expect(kinds(await reopened(chat))).toBe('header turn-start turn-end');
+  });
+
+  it('takes a line that lacked only its line feed as the next, once another is written', async () => {
+    const chat = await begun();
+    const before = await reopened(chat);
+    done(await chat.append([step(0)]));
+    await truncate(fileOf(chat), chat.bytes - 1);
+    expect(kinds(await reopened(chat))).toBe('header turn-start');
+
+    expect(await before.append([end(0)])).toEqual({ outcome: 'conflict' });
+    expect(kinds(await reopened(chat))).toBe('header turn-start step');
   });
 
   it('is a last line a part of which never reached the disk, and the chat goes on', async () => {
@@ -587,7 +541,7 @@ describe('a chat after a crash in the middle of a write', () => {
     await writeFile(fileOf(chat), bytes.fill(0, good + 500, good + 5000));
 
     const read = await reopened(chat);
-    expect(read.damage).toBeUndefined();
+    expect([read.damage, read.tail]).toEqual([undefined, 'unfinished']);
     done(await read.append([end(0)]));
     expect(kinds(await reopened(chat))).toBe('header turn-start turn-end');
   });
@@ -630,11 +584,12 @@ describe('a chat after a crash in the middle of a write', () => {
     const before = chat.records.length;
     done(await chat.append(lines));
     const whole = await readFile(fileOf(chat));
-    let place = from;
+    // Several lines begin with a line feed.
+    let place = from + (lines.length > 1 ? 1 : 0);
     for (let left = 0; left < lines.length; left += 1) {
       const feed = whole.indexOf(0x0a, place) + 1;
-      // The line before whole, half of this one, and all of it but its end.
-      for (const size of [place, Math.floor((place + feed) / 2), feed - 1]) {
+      // The line before whole, and half of this one.
+      for (const size of [place, Math.floor((place + feed) / 2)]) {
         await writeFile(fileOf(chat), whole.subarray(0, size));
         const read = await reopened(chat);
         expect([read.damage, read.records.length]).toEqual([undefined, before + left]);
@@ -664,6 +619,19 @@ describe('a file that is no whole chat of this version', () => {
     expect(read.bytes).toBe(good);
     expect(await read.append([start(1)])).toEqual({ outcome: 'damaged' });
     expect(await readFile(fileOf(chat), 'utf8')).toBe(spoilt);
+  });
+
+  it('is told to end in a damaged line, and goes on after it', async () => {
+    const chat = await begun();
+    done(await chat.append([step(0, 'spoilt')]));
+    const bytes = await readFile(fileOf(chat), 'utf8');
+    await writeFile(fileOf(chat), bytes.replace('spoilt', 'spoiled'));
+
+    const read = await reopened(chat);
+    expect([read.damage, read.tail]).toEqual([undefined, 'damaged']);
+    done(await read.append([end(0)]));
+    expect(kinds(await reopened(chat))).toBe('header turn-start turn-end');
+    expect(await readFile(fileOf(chat), 'utf8')).toContain('spoiled');
   });
 
   it('is told as made by a newer iCode, never as damaged', async () => {

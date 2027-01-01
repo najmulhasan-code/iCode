@@ -9,9 +9,13 @@ import { stepBody, turnEndBody, turnStartBody } from '../sessionRecords.js';
 // once that line was answered as done, and any other outcome by its name.
 //
 // It is given: the folder of iCode, the chat, a name for itself, how many
-// turns it is to write, and `stays` when it is to keep the chat after them.
+// turns it is to write, and how: `stays` keeps the chat after the first
+// answer, and `unlocked` writes without a lock. Without one it only tries each
+// turn once, since two windows can then stop one another for long.
 
-const [root = '', name = '', me = '', turns = '1', stays] = process.argv.slice(2);
+const [root = '', name = '', me = '', turns = '1', how] = process.argv.slice(2);
+/** It ends before the test that started it does. */
+const LONGEST_MS = 40_000;
 const REQUEST = { adapter: 'a', model: 'm', builder: 1 };
 const say = (text: string): void => {
   process.stdout.write(`${text}\n`);
@@ -24,21 +28,17 @@ let written = 0;
 
 /** Takes the chat and writes one turn, as far as it is let. */
 async function writeTurn(evenHeld: boolean): Promise<string> {
-  const taken = await locks.take(group, name, { evenHeld });
-  if (taken.outcome !== 'done') {
+  const taken = how === 'unlocked' ? undefined : await locks.take(group, name, { evenHeld });
+  if (taken !== undefined && taken.outcome !== 'done') {
     return taken.outcome;
   }
-  const lock = taken.value;
+  const lock = taken?.value;
   const read = await ChatFile.open(group, name);
   if (read.outcome !== 'done') {
-    await lock.letGo();
+    lock?.letGo();
     return `not read: ${read.outcome}`;
   }
   const chat = read.value;
-  if (chat.damage !== undefined) {
-    await lock.letGo();
-    return `damaged: ${chat.damage}`;
-  }
   const { openTurn, turns: turn } = chat.state;
   const text = `${me} ${String(written)}`;
   const start: JournalLine = ['turn-start', turnStartBody({ turn, user: text, request: REQUEST })];
@@ -58,40 +58,45 @@ async function writeTurn(evenHeld: boolean): Promise<string> {
       [['step', stepBody({ turn, index: 0, message: textMessage('assistant', `${text} answer`) })]],
     ],
   ];
-  if (stays === undefined) {
+  if (how !== 'stays') {
     const end = turnEndBody({ turn, outcome: 'interrupted', why: 'core-stopped' });
     writes.push(['', [['turn-end', end]]]);
   }
-  let answer = (await chat.writeWith(lock)).outcome;
+  let answer = 'done';
   for (const [said, lines] of writes) {
+    answer = (lock?.mine() ?? true) ? (await chat.append(lines)).outcome : 'taken';
     if (answer !== 'done') {
       break;
     }
-    answer = (await chat.append(lines)).outcome;
-    if (answer === 'done' && said !== '') {
+    if (said !== '') {
       say(`done ${said}`);
     }
   }
-  if (stays !== undefined && answer === 'done') {
+  if (how === 'stays' && answer === 'done') {
     say('stays');
     // Until it is ended from outside.
     await pause(60_000);
   }
-  await lock.letGo();
+  lock?.letGo();
   return answer;
 }
 
-for (let tries = 0; written < Number(turns) && tries < 2000; tries += 1) {
+let forced = 0;
+for (
+  let tries = 1;
+  (how === 'unlocked' ? tries <= Number(turns) : written < Number(turns)) &&
+  performance.now() < LONGEST_MS;
+  tries += 1
+) {
   // Now and then as when the person says to go ahead while another writes.
-  const answer = await writeTurn(tries % 7 === 6);
+  const evenHeld = tries % 7 === 0 && forced < 3;
+  forced += evenHeld ? 1 : 0;
+  const answer = await writeTurn(evenHeld);
   if (answer === 'done') {
     written += 1;
   } else {
     say(answer);
-    if (answer.startsWith('damaged')) {
-      break;
-    }
-    await pause(Math.random() * 8);
   }
+  await pause(Math.random() * 8);
 }
 say(`wrote ${String(written)}`);

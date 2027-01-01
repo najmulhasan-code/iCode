@@ -9,15 +9,10 @@ import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
 import { ChatLocks } from './chatLock.js';
 
 // Windows that are processes of their own and write into one chat on the
-// real disk. Which of them is faster is not known, so every outcome that is
-// right is taken. What is always asked is that no line that was answered as
-// done is missing.
-//
-// A window that is stopped between its look at the lock and its write, for
-// so long that another one takes the chat and ends its turn, leaves a line
-// after the last one. The chat is then for reading only from there on. No
-// lock can prevent that, so it is taken too, but only where a window was
-// told that the chat was taken from it.
+// real disk. Which of them is faster is not known, so every outcome of a
+// single write is right. What is asked is that no line that was answered as
+// done is missing, that the chat is whole, and that with the lock each window
+// gets its turns written in the end.
 
 const WRITER = fileURLToPath(new URL('../dist/testing/chatWriter.js', import.meta.url));
 
@@ -66,32 +61,37 @@ function writer(...given: string[]): {
 }
 
 /** Looks whether the chat on the disk is right after what the windows said. */
-async function check(said: readonly string[], wrote: readonly string[]): Promise<void> {
+async function check(said: readonly string[]): Promise<void> {
   const read = await ChatFile.open(group, name);
   if (read.outcome !== 'done') {
     throw new Error(`the chat was not read: ${read.outcome}`);
   }
+  expect(read.value.damage).toBeUndefined();
   const held = read.value.reading.display.flatMap((entry) => ('text' in entry ? [entry.text] : []));
   expect(doneOf(said).filter((text) => !held.includes(text))).toEqual([]);
-  expect(said.filter((line) => line.startsWith('not read'))).toEqual([]);
-  if (read.value.damage === undefined) {
-    expect(said.filter((line) => line.startsWith('wrote '))).toEqual(wrote);
-  } else {
-    expect(said).toContain('taken');
-  }
 }
 
 const doneOf = (said: readonly string[]): string[] =>
   said.filter((line) => line.startsWith('done ')).map((line) => line.slice('done '.length));
 
 describe('two windows that write into one chat', () => {
-  it('lose no line that was answered as done', async () => {
-    const one = writer('one', '12');
-    const other = writer('other', '12');
-    await Promise.all([one.ended, other.ended]);
+  it('each get their turns written, and lose no line that was answered as done', async () => {
+    const windows = [writer('one', '8'), writer('other', '8')];
+    await Promise.all(windows.map(({ ended }) => ended));
 
-    await check([...one.said, ...other.said], ['wrote 12', 'wrote 12']);
+    const said = windows.flatMap((window) => window.said);
+    expect(said.filter((line) => line.startsWith('wrote '))).toEqual(['wrote 8', 'wrote 8']);
+    await check(said);
     expect(await new ChatLocks().look(group, name)).toBe('free');
+  }, 60_000);
+
+  it('lose no such line without a lock either', async () => {
+    const windows = [writer('one', '20', 'unlocked'), writer('other', '20', 'unlocked')];
+    await Promise.all(windows.map(({ ended }) => ended));
+
+    const said = windows.flatMap((window) => window.said);
+    expect(doneOf(said)).not.toEqual([]);
+    await check(said);
   }, 60_000);
 
   it('go on after one of them was ended by force in the middle of its turn', async () => {
@@ -103,12 +103,14 @@ describe('two windows that write into one chat', () => {
     expect(await new ChatLocks().look(group, name)).toBe('held');
     killed.child.kill('SIGKILL');
     await killed.ended;
+    expect(await new ChatLocks().look(group, name)).toBe('left');
 
     const next = [writer('one', '3'), writer('other', '3')];
     await Promise.all(next.map(({ ended }) => ended));
 
     const said = [killed, ...next].flatMap((window) => window.said);
     expect(doneOf(said)).toContain('killed 0 answer');
-    await check(said, ['wrote 3', 'wrote 3']);
+    expect(next.map((window) => window.said.at(-1))).toEqual(['wrote 3', 'wrote 3']);
+    await check(said);
   }, 60_000);
 });
