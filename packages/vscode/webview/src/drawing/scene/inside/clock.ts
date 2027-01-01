@@ -9,6 +9,8 @@
 
 /** The longest time that the camera turns by itself from one picture to the next. */
 const LONGEST_TURN_MS = 250;
+/** The longest wait that a browser takes for a timer. A longer one rings at once. */
+const LONGEST_TIMER_MS = 0x7fffffff;
 
 export interface Clock {
   /**
@@ -34,6 +36,7 @@ export function takeClock(steps: {
   const now = performance.now.bind(performance);
   const later = window.setTimeout.bind(window);
   const often = window.setInterval.bind(window);
+  const stop = window.clearTimeout.bind(window);
   const asked = new Map<number, FrameRequestCallback>();
   let lastId = 0;
   let begun = false;
@@ -41,6 +44,8 @@ export function takeClock(steps: {
   let shown = true;
   let resting = false;
   let ended = false;
+  /** Whether the scene has moved since it began. One that rests from the start has not. */
+  let moved = false;
   let changed = false;
   let turning = false;
   let hidden = document.hidden;
@@ -88,9 +93,27 @@ export function takeClock(steps: {
     next();
   };
 
+  /** The timers that came due while the scene stood still, by their numbers, and how each goes on. */
+  const held = new Map<number, () => void>();
+  /** The numbers that the browser has for timers that were set again. */
+  const again = new Map<number, number>();
+  const goOn = (): void => {
+    const all = [...held.values()];
+    held.clear();
+    for (const start of all) {
+      start();
+    }
+  };
+  const forget = (id?: number): void => {
+    stop(again.get(id ?? 0) ?? id);
+    again.delete(id ?? 0);
+    held.delete(id ?? 0);
+  };
+
   document.addEventListener('visibilitychange', () => {
     takeTime();
     hidden = document.hidden;
+    goOn();
   });
   performance.now = timeNow;
   window.requestAnimationFrame = (run) => {
@@ -105,13 +128,35 @@ export function takeClock(steps: {
     asked.delete(id);
   };
   // What a timer changes is seen only when the scene is drawn again.
-  window.setTimeout = ((run: (...parts: unknown[]) => void, ms?: number, ...parts: unknown[]) =>
-    later(() => {
-      if (!ended) {
-        run(...parts);
-        drawSoon();
+  window.setTimeout = ((run: (...parts: unknown[]) => void, ms?: number, ...parts: unknown[]) => {
+    const wait = Number(ms) > 0 && Number(ms) <= LONGEST_TIMER_MS ? Number(ms) : 0;
+    const due = timeNow() + wait;
+    // What the code put off while it ran can be a part of the scene, and not its
+    // movement. So it comes once also in a scene that rests from the start.
+    const first = !begun;
+    const ring = (): void => {
+      const left = due - timeNow();
+      if (begun && !ended && (!shown || hidden || (resting && (moved || !first)))) {
+        held.set(id, () => {
+          again.set(id, later(ring, left));
+        });
+      } else if (begun && !resting && left > 1) {
+        // The scene stood still for a part of this time.
+        again.set(id, later(ring, left));
+      } else {
+        again.delete(id);
+        if (!ended) {
+          run(...parts);
+          drawSoon();
+        }
       }
-    }, ms)) as typeof window.setTimeout;
+    };
+    const id = later(ring, wait);
+    return id;
+  }) as typeof window.setTimeout;
+  // A page can end a timer of either kind with both of these.
+  window.clearTimeout = forget as typeof window.clearTimeout;
+  window.clearInterval = forget as typeof window.clearInterval;
   window.setInterval = ((run: (...parts: unknown[]) => void, ms?: number, ...parts: unknown[]) =>
     often(() => {
       if (!ended && shown && !resting) {
@@ -134,16 +179,20 @@ export function takeClock(steps: {
     show(now) {
       takeTime();
       shown = now;
+      goOn();
       next();
     },
     rest(now) {
       takeTime();
       resting = now;
+      moved ||= !now;
+      goOn();
       drawSoon();
     },
     end() {
       ended = true;
       asked.clear();
+      held.clear();
     },
   };
 }
