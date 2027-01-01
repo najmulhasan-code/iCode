@@ -135,7 +135,8 @@ export class ConversationLostError extends ChatError {
  * not sent, and the conversation is closed: the chat is to be opened again.
  */
 export class ChatWentOnError extends ConversationLostError {
-  constructor() {
+  /** @param stopped Commands that the conversation had left running were ended with it. */
+  constructor(readonly stopped = false) {
     super();
     this.message =
       'Another window went on with this chat, so your message was not sent. It is back in the message box.';
@@ -343,7 +344,9 @@ function toChatError(error: unknown): ChatError {
       );
     }
     if (error.code === CoreErrorCode.ChatWentOn) {
-      return new ChatWentOnError();
+      return new ChatWentOnError(
+        (error.data as { stopped?: unknown } | undefined)?.stopped === true,
+      );
     }
     // Other error answers carry messages written in the core, which are safe to
     // show, and what the core measured when the request had reached a model.

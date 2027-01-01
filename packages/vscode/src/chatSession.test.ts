@@ -1103,9 +1103,13 @@ describe('ChatSession saved chats that cannot be had', () => {
     }
     await settle();
     expect(sent.at(-1)).toMatchObject({ method: 'chat/send' });
-    fromCore({ id: lastId(sent), error: { code: -32017, message: 'went on' } });
+    fromCore({
+      id: lastId(sent),
+      error: { code: -32017, message: 'went on', data: { stopped: true } },
+    });
 
     await expect(sending).rejects.toBeInstanceOf(ChatWentOnError);
+    await expect(sending).rejects.toMatchObject({ stopped: true });
   });
 });
 

@@ -218,8 +218,11 @@ export interface ToolOffer {
 /** The tools of one conversation, and what they keep of its turns. */
 export interface ConversationTools {
   readonly tools: readonly Tool[];
-  /** Ends what the tools of the conversation still run, when it ends: commands that keep running. */
-  end?(): Promise<void>;
+  /**
+   * Ends what the tools of the conversation still run, when it ends: commands
+   * that keep running. Gives whether any did.
+   */
+  end?(): Promise<boolean>;
   /**
    * What the tools keep of the changes a turn makes to files, when they
    * change files: told when a turn begins and ends.
@@ -1537,8 +1540,16 @@ export async function serve(options: ServerOptions): Promise<void> {
             conversations.delete(id);
           }
         }
-        await own.end?.();
-        await fail(request.id, CoreErrorCode.ChatWentOn, 'the chat went on in another window');
+        const stopped = (await own.end?.()) === true;
+        await send({
+          jsonrpc: '2.0',
+          id: request.id,
+          error: {
+            code: CoreErrorCode.ChatWentOn,
+            message: 'the chat went on in another window',
+            ...(stopped ? { data: { stopped } } : {}),
+          },
+        });
         return;
       }
       // The client knows the chat from here on, while the reply is written.
