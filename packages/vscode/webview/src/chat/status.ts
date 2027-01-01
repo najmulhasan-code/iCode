@@ -6,6 +6,7 @@ import {
   aboutOf,
   fileName,
   isFileStep,
+  isKnown,
   isLook,
   questionOf,
   stateOf,
@@ -103,9 +104,11 @@ export function statusOf(
     const words = asked === undefined ? 'Can I go on?' : questionOf(asked);
     return { about: 'asked', words, color: 'answer', rests: true, asks: true };
   }
+  // Of a request the model has only begun, nothing can be said: for the
+  // person that is thinking still.
   const step =
-    steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
-    steps.findLast((one) => one.state === undefined && one.draft === 'written');
+    steps.findLast((one) => isGoing(one) && isKnown(one)) ??
+    steps.findLast((one) => one.state === undefined && one.draft === 'written' && isKnown(one));
   if (step !== undefined) {
     return statusOfStep(step, commandOf(step.call));
   }
@@ -124,13 +127,6 @@ export function statusOf(
     rests: false,
   };
 }
-
-/**
- * Whether the model has only begun to write a request, and what it is about
- * is not known: for the person that is thinking still.
- */
-const isBegun = (step: Step): boolean =>
-  step.draft === 'writing' && step.target === undefined && step.lines === undefined;
 
 /** How a task ended, at the end of its line. */
 export interface Ending {

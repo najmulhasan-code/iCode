@@ -32,6 +32,19 @@ describe('the words for a request', () => {
     expect(say({ ...run, command: reading })).toBe('Wants to run npm test');
   });
 
+  it('are whole also where nobody told what it works on', () => {
+    const bare = (name: string, more: Partial<ToolNote> = {}) => {
+      const note = { call: 0, name, ...more };
+      return `${verbOf(note, stateOf(note, true))} ${aboutOf(note)}`;
+    };
+    expect(bare('search_text')).toBe('Searching for text');
+    expect(bare('search_text', { state: 'refused' })).toBe('Did not search for text');
+    expect(bare('list_files', { state: 'refused' })).toBe('Did not search for files');
+    expect(bare('create_file', { draft: 'writing', lines: 3 })).toBe('Writing a file');
+    expect(bare('command_output')).toBe('Checking on a command');
+    expect(bare('stop_command')).toBe('Stopping a command');
+  });
+
   it('never read as done when it was not', () => {
     expect(say({ state: 'failed' })).toBe('Could not read src/a.ts');
     expect(say({ ...run, state: 'refused' })).toBe('Did not run npm test');
@@ -111,7 +124,7 @@ describe('what a request for files works on', () => {
     expect(list('in src')).toBe('all files in src');
     expect(list('**/*.ts in src')).toBe('**/*.ts in src');
     // While the model writes it, nobody knows yet.
-    expect(aboutOf({ call: 0, name: 'list_files', draft: 'writing' })).toBe('');
+    expect(aboutOf({ call: 0, name: 'list_files', draft: 'writing' })).toBe('files');
   });
 });
 

@@ -20,6 +20,18 @@ const VERBS: ReadonlyMap<string, readonly [string, string, string]> = new Map([
   ['stop_command', ['Stopping', 'Stopped', 'stop']],
 ]);
 
+/** What a tool works on, in words that hold where it was not told. The others need none. */
+const UNNAMED: ReadonlyMap<string, string> = new Map([
+  ['read_file', 'a file'],
+  ['search_text', 'text'],
+  ['list_files', 'files'],
+  ['edit_file', 'a file'],
+  ['create_file', 'a file'],
+  ['run_command', 'a command'],
+  ['command_output', 'a command'],
+  ['stop_command', 'a command'],
+]);
+
 /** A list of all files has no pattern to search for. */
 const LISTING = ['Listing', 'Listed', 'list'] as const;
 
@@ -72,20 +84,36 @@ export function plainOutput(output: string): string {
 /**
  * What a request works on, as a person would say it: the place of a search
  * is left out when it is the whole folder, and a pattern that every file
- * matches is said in words.
+ * matches is said in words. Never nothing for a tool whose verb needs more.
  */
 export function aboutOf(note: ToolNote): string {
   const target = note.target ?? '';
+  const unnamed = UNNAMED.get(note.name) ?? '';
   if (note.name !== 'search_text' && note.name !== 'list_files') {
-    return target;
+    return target === '' ? unnamed : target;
   }
   const about = target.replace(/ in \.$/, '');
-  if (note.name === 'search_text' || (about === '' && note.draft !== undefined)) {
-    // What the model has not written yet is not known: it could still name a pattern.
-    return about;
+  // Of what the model has not written yet nobody knows: it could still name a pattern.
+  const unknown = about === '' && (note.draft !== undefined || note.state === 'refused');
+  if (note.name === 'search_text' || unknown) {
+    return about === '' ? unnamed : about;
   }
   const every = about.replace(/^(\*\*\/)?\*(?= in |$)/, 'all files');
   return every === '' ? 'all files' : every.startsWith('in ') ? `all files ${every}` : every;
+}
+
+/**
+ * Whether what a request is about is known, so that words about it can be
+ * whole. It is from when the request is looked at or run; before, only once
+ * the model has written that part of it.
+ */
+export function isKnown(note: ToolNote): boolean {
+  return (
+    note.draft === undefined ||
+    note.target !== undefined ||
+    note.lines !== undefined ||
+    (note.draft === 'written' && !UNNAMED.has(note.name))
+  );
 }
 
 /** The last name of a path. */

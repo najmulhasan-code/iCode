@@ -86,6 +86,10 @@ describe('the status of a reply', () => {
 
   it('names a request that only began to be written as thinking', () => {
     expect(words([tool('edit_file', { draft: 'writing' })])).toBe('Thinking');
+    // Also one written whole, as long as nobody told what it is about.
+    for (const name of ['search_text', 'list_files', 'stop_command']) {
+      expect(words([tool(name, { draft: 'written' })])).toBe('Thinking');
+    }
   });
 });
 

@@ -6,6 +6,7 @@ import {
   endedWell,
   endedWords,
   isFileStep,
+  isKnown,
   isLook,
   putBack,
   questionOf,
@@ -65,14 +66,11 @@ export const isKeeping = (step: ToolNote): boolean => step.name === 'do_next';
 const FILES_APART = 3;
 
 /**
- * Whether a request has anything to show yet. While the model writes one, what
- * it is about must be known first, and what only looks waits until it is asked.
+ * Whether a request has anything to show yet: what it is about must be known
+ * first, and what only looks waits until the model has written it.
  */
 function isShown(step: Step): boolean {
-  return (
-    step.draft !== 'writing' ||
-    (!isLook(step) && (step.target !== undefined || step.lines !== undefined))
-  );
+  return isKnown(step) && !(step.draft === 'writing' && isLook(step));
 }
 
 /** How many requests that are shown come after this one, or nothing when its box is the last thing shown. */

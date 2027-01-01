@@ -389,7 +389,7 @@ function NotDone({
           )
         }
       >
-        {file && what !== '' ? (
+        {file && note.target !== undefined ? (
           <FileLink path={what} shown={fileName(what)} actions={actions} />
         ) : (
           <span dir="ltr" className="what">
@@ -563,7 +563,11 @@ function FileBox({
           )
         }
       >
-        <FileLink path={path} shown={fileName(path)} actions={actions} />
+        {path === '' ? (
+          aboutOf(note)
+        ) : (
+          <FileLink path={path} shown={fileName(path)} actions={actions} />
+        )}
       </Head>
       <div id={id}>
         {code !== undefined && count > 0 && (
@@ -743,7 +747,8 @@ function CommandBox({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const command = note.command?.command ?? aboutOf(note);
+  // As it was typed: never words in its place.
+  const command = note.command?.command ?? note.target ?? '';
   // Before its end, output is only the last of it. Without an end it is not known to be all.
   const told = note.state !== undefined || state === 'going';
   const { lines, whole } = useMemo(

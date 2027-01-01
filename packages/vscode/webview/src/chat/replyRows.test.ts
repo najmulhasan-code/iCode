@@ -128,6 +128,8 @@ describe('the rows of a reply', () => {
 
   it('leave out a request until what it is about is known', () => {
     expect(inShort([tool(0, 'edit_file', { draft: 'writing' })])).toEqual([]);
+    expect(inShort([tool(0, 'search_text', { draft: 'written' })])).toEqual([]);
+    expect(inShort([tool(0, 'search_text')])).toEqual(['box 0']);
     expect(inShort([tool(0, 'edit_file', { draft: 'writing', target: 'a.ts' })])).toEqual([
       'box 0',
     ]);
