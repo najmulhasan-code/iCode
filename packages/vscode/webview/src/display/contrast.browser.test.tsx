@@ -75,6 +75,18 @@ function seen(element: Element, part?: string): number {
   return contrast(over(parsed(getComputedStyle(element, part).color), ground), ground);
 }
 
+it('the styles name no colour of the conversation that is not there', () => {
+  const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]);
+  const named = rules.flatMap(({ cssText }) => [
+    ...cssText.matchAll(/var\((--(?:talk|line|word|added|removed)-[\w-]+)\)/g),
+  ]);
+  const colours = new Set(named.map(([, name = '']) => name));
+  expect(colours).toContain('--talk-quiet');
+  expect(
+    [...colours].filter((name) => getComputedStyle(root).getPropertyValue(name) === ''),
+  ).toEqual([]);
+});
+
 describe('text in a theme with faint colours', () => {
   it('can be read, and still can after the theme changes', async () => {
     dress('vscode-dark', DARK);
