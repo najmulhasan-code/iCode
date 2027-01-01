@@ -63,7 +63,7 @@ function paintingTime(image: HTMLImageElement, { width, height }: Drawn): number
 export async function tryPainting(drawn: Drawn, { font, ink, dark }: Look): Promise<void> {
   const { body } = new DOMParser().parseFromString(drawn.markup, 'text/html');
   const parts = body.querySelectorAll(MOVING);
-  const moves = parts.length > 0 || drawn.css.includes('@keyframes');
+  const moves = parts.length > 0 || /keyframes/i.test(drawn.css);
   for (const part of parts) {
     part.remove();
   }
