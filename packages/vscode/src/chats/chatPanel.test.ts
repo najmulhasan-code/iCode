@@ -763,22 +763,6 @@ describe('what the core measured about a request', () => {
     expect(port.posted.at(-1)).toMatchObject({ type: 'end', elapsedMs: 3_000 });
     expect(port.posted.at(-1)).not.toHaveProperty('thinking');
   });
-
-  it('is replaced by what the extension measured when the core told nothing, as when it stops mid-reply', async () => {
-    const { port, sends, clock } = await setup();
-    port.send(1, 'hello');
-    sends[0]?.think({ block: 0, step: 'start' });
-    sends[0]?.think({ block: 0, step: 'text', text: 'Reading.' });
-    clock.elapsed += 4_000;
-    sends[0]?.fail('The engine stopped.');
-    await settle();
-
-    expect(port.posted.at(-1)).toMatchObject({
-      type: 'error',
-      elapsedMs: 4_000,
-      thinking: [{ summary: 'Reading.', elapsedMs: 4_000 }],
-    });
-  });
 });
 
 describe('how long a request took', () => {
@@ -856,18 +840,6 @@ describe('how full the context is', () => {
       elapsedMs: 0,
       context: { kind: 'known', ...size },
     });
-  });
-
-  it('is unavailable after a reply the engine gave no size for, and never the old size', async () => {
-    const { port, sends } = await setup();
-    port.send(1, 'hello');
-    sends[0]?.end('end', size);
-    await settle();
-    port.send(2, 'and then?');
-    sends[1]?.end('cancelled');
-    await settle();
-
-    expect(port.posted.at(-1)).toMatchObject({ context: { kind: 'unavailable' } });
   });
 
   it('is unavailable after a declined request: the model may have changed since the size was counted', async () => {

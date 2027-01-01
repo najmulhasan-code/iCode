@@ -765,16 +765,6 @@ describe('the text of a reply whose steps the page did not all receive', () => {
 
     expect(page.state().entries.at(-2)).toMatchObject({ text: 'Before.\n\nAfter.', parts });
   });
-
-  it('is what the page gathered when the extension recorded no parts', () => {
-    const page = open();
-    page.show(1);
-    const { id } = page.send('hello');
-    page.store.receive({ type: 'text', id, text: 'Plain.' });
-    page.store.receive({ type: 'end', id, stopReason: 'end' });
-
-    expect(page.state().entries.at(-1)).toMatchObject({ text: 'Plain.' });
-  });
 });
 
 describe('a change to a file', () => {

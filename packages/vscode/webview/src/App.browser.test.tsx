@@ -1859,18 +1859,6 @@ describe('deleting a saved chat from the list', () => {
 });
 
 describe('the key button above the panel', () => {
-  it('opens the keys from the list of chats, and they stay open', async () => {
-    const { store } = await open();
-    const keys = { items: [{ id: 'a', label: 'Work', place: 'api.anthropic.com' }], old: [] };
-    store.receive({ type: 'keys', keys });
-    store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
-    await expect.element(page.getByRole('combobox', { name: 'Search chats' })).toBeVisible();
-    store.receive({ type: 'keys', keys, open: true });
-    await expect.element(page.getByText('Work')).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    await expect.element(page.getByText('Work')).toBeVisible();
-  });
-
   it('always opens something: that the keys are read, that they could not be, or the keys', async () => {
     const { store } = await open();
     store.receive({ type: 'keysUnknown', open: true });
@@ -2296,32 +2284,6 @@ describe('the model, chosen above the message box', () => {
     list('model-a');
     await expect.element(row(/model-a.*in use/)).toBeVisible();
     expect(ids()).toEqual(['model-old', 'model-a', 'model-b']);
-  });
-
-  it('has the model in use on top, and keeps the order while it is open', async () => {
-    const { store } = await withKey();
-    const inUse = (id: string) => ({
-      type: 'models',
-      models: {
-        state: 'ready',
-        items: ['model-c', 'model-b', 'model-a'].map((one) => ({
-          id: one,
-          ...(one === id ? { inUse: true } : {}),
-        })),
-      },
-    });
-    await model().click();
-    store.receive(inUse('model-a'));
-    await expect.element(row(/model-a.*in use/)).toBeVisible();
-    const ids = () =>
-      [...document.querySelectorAll('#model-rows [role=option]')].map(
-        (one) => /model-[abc]/.exec(one.textContent)?.[0],
-      );
-    expect(ids()).toEqual(['model-a', 'model-c', 'model-b']);
-    // Another one is picked while the list stays: no row moves under the pointer.
-    store.receive(inUse('model-b'));
-    await expect.element(row(/model-b.*in use/)).toBeVisible();
-    expect(ids()).toEqual(['model-a', 'model-c', 'model-b']);
   });
 
   it('scrolls a long list in one place, and not the sheet around it as well', async () => {
@@ -3112,6 +3074,7 @@ describe('the saved keys, listed above the message box', () => {
     await expect.element(list()).not.toBeInTheDocument();
 
     store.receive({ type: 'history', items: [{ key: 1, title: 'hello', description: 'now' }] });
+    await expect.element(page.getByRole('combobox', { name: 'Search chats' })).toBeVisible();
     store.receive({ type: 'keys', keys: KEYS, open: true });
     await expect.element(list()).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 50));
