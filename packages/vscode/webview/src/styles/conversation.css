@@ -60,12 +60,17 @@
   padding-bottom: 20px;
 }
 
-/* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
+/*
+ * Far from the screen it is not laid out. The size it had is kept, so the
+ * place of the page stays. It is as closed off when it is laid out ahead, so
+ * that its height is the same in both.
+ */
 .task.past {
   /* The word that copies the reply stands in this room, and in that under a line. */
   padding-bottom: calc(var(--row-small) + 6px);
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
+  contain: layout style paint;
 }
 
 .day {

@@ -1143,6 +1143,64 @@ describe('the end of the conversation', () => {
     },
   );
 
+  /** A chat of long replies, shown at its end. */
+  const longChat = async (store: ChatStore, count: number): Promise<void> => {
+    const lines = (at: number) =>
+      Array.from({ length: 30 }, (_, line) => `Line ${String(at)}.${String(line)}`).join('\n\n');
+    show(
+      store,
+      Array.from({ length: count }, (_, at) => [
+        { kind: 'user', text: `question ${String(at)}` },
+        { kind: 'reply', text: lines(at), stopReason: 'end' },
+      ]).flat(),
+    );
+    const last = page.getByText(`Line ${String(count - 1)}.29`, { exact: true });
+    await expect.element(last).toBeInViewport();
+  };
+
+  // In the editor the page is a frame of another origin. There a browser lays out
+  // such a part only once it is in sight, where its height pushes away what is read.
+  it('lays out the replies before one that is read, and none that is far away', async () => {
+    const { store } = await open();
+    await longChat(store, 12);
+    const laidOut = (): boolean[] =>
+      [...document.querySelectorAll('.task.past')].map(
+        (task) => getComputedStyle(task).contentVisibility === 'visible',
+      );
+    await expect.poll(() => laidOut().at(-1)).toBe(true);
+    await expect.poll(() => laidOut().slice(0, 6)).not.toContain(true);
+
+    page.getByRole('log').element().scrollTop = 0;
+    await expect.poll(() => laidOut()[0]).toBe(true);
+    await expect.poll(() => laidOut().at(-1)).toBe(false);
+  });
+
+  it('moves by what the wheel turned while earlier replies come into sight, and by no more', async () => {
+    const { store } = await open();
+    await longChat(store, 3);
+    const log = page.getByRole('log').element();
+    const { top, bottom } = log.getBoundingClientRect();
+    const lines = [...log.querySelectorAll('.words p')];
+    const placeOf = (line: Element | undefined) => line?.getBoundingClientRect().top ?? NaN;
+    const moved: number[] = [];
+    while (log.scrollTop > 0 && moved.length < 60) {
+      const read = lines.find((line) => placeOf(line) > top && placeOf(line) < bottom - 150);
+      const before = placeOf(read);
+      await userEvent.wheel(log, { delta: { y: -120 } });
+      // Until the page has come to rest.
+      for (let [was, still] = [NaN, 0]; still < 3;) {
+        await new Promise(requestAnimationFrame);
+        const now = placeOf(read);
+        still = now !== before && now === was ? still + 1 : 0;
+        was = now;
+      }
+      moved.push(Math.round(placeOf(read) - before));
+    }
+    // The last turn has only the way that is left to the top.
+    expect(moved.pop()).toBeLessThanOrEqual(120);
+    expect(moved.filter((by) => by !== 120)).toEqual([]);
+  });
+
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
     const { ask, store, box } = await open();
     const more = (id: number): void => {
