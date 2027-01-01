@@ -243,6 +243,14 @@ describe('a chat', () => {
     expect(second.mine()).toBe(true);
   });
 
+  it('has no lock when no chat can have its name', async () => {
+    const { locks } = new Window(1);
+
+    expect(await locks.take(group, '../elsewhere')).toEqual({ outcome: 'failed' });
+    await expect(locks.look(group, '../elsewhere')).rejects.toThrow();
+    expect(await readdir(join(base, 'home', 'chats', group.name))).toEqual([]);
+  });
+
   it('has no lock made by only looking', async () => {
     await new Window(1).look();
 

@@ -193,7 +193,7 @@ const pathOf = (group: ChatGroup, name: string): string =>
   inside(folderOf(group), `${name}${CHAT_FILE_END}`);
 
 /** Whether a folder is there, and no link to one. */
-async function isFolder(path: string): Promise<boolean> {
+export async function isFolder(path: string): Promise<boolean> {
   return (await lstat(path)).isDirectory();
 }
 

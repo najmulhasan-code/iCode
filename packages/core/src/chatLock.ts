@@ -2,7 +2,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs';
 import { type FileHandle, mkdir, open, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { type ChatGroup, type ChatWriter, folderOf, makeFolder } from './chatFile.js';
+import {
+  type ChatGroup,
+  type ChatWriter,
+  folderOf,
+  isChatName,
+  isFolder,
+  makeFolder,
+} from './chatFile.js';
 import { inside } from './storage.js';
 
 // One window at a time writes to a chat. Which one is said by a file with a
@@ -133,6 +140,21 @@ async function numbersIn(folder: string): Promise<number[]> {
     .filter((name) => /^[1-9]\d{0,14}$/.test(name))
     .map(Number)
     .sort((one, other) => one - other);
+}
+
+/** The folder of all locks beside a chat. */
+const locksOf = (group: ChatGroup): string => inside(folderOf(group), LOCKS_FOLDER);
+
+/**
+ * The folder of the locks of one chat.
+ *
+ * @throws Error when no chat can have the name, so that it leads nowhere else.
+ */
+function locksOfChat(group: ChatGroup, name: string): string {
+  if (!isChatName(name)) {
+    throw new Error('not the name of a chat');
+  }
+  return inside(locksOf(group), name);
 }
 
 const lockIn = (folder: string, number: number): string => inside(folder, String(number));
@@ -322,7 +344,7 @@ export class ChatLocks {
    * @throws Error when the disk does not tell.
    */
   async look(group: ChatGroup, name: string): Promise<ChatUse> {
-    const folder = inside(inside(folderOf(group), LOCKS_FOLDER), name);
+    const folder = locksOfChat(group, name);
     try {
       const seen = await newestIn(folder);
       return seen === undefined ? 'held' : this.#judge(folder, seen);
@@ -347,13 +369,12 @@ export class ChatLocks {
     { evenHeld = false }: { readonly evenHeld?: boolean } = {},
   ): Promise<TakeOutcome> {
     try {
-      const locks = inside(folderOf(group), LOCKS_FOLDER);
-      const folder = inside(locks, name);
-      if (!(await makeFolder(locks, folderOf(group)))) {
+      const folder = locksOfChat(group, name);
+      if (!(await makeFolder(locksOf(group), folderOf(group)))) {
         return { outcome: 'failed' };
       }
       const first = await makeNew(folder);
-      if (!first && !(await makeFolder(folder, locks))) {
+      if (!first && !(await isFolder(folder))) {
         return { outcome: 'failed' };
       }
       const seen = first ? { number: 0, text: '' } : await newestIn(folder);
