@@ -295,7 +295,6 @@ export class ChatSession {
   #applied: { readonly generation: number; readonly fingerprint: string } | undefined;
   /** The model is set and the message sent in one go, one chat after another. */
   #handing: Promise<unknown> = Promise.resolve();
-  readonly #sendingLines = new Set<LineState>();
 
   constructor(dependencies: ChatSessionDependencies) {
     this.#dependencies = dependencies;
@@ -524,7 +523,6 @@ export class ChatSession {
     }
     line.sending = true;
     line.cancelRequested = false;
-    this.#sendingLines.add(line);
     // Read through a function: the flag changes while this waits, which the
     // type checker cannot see.
     const cancelled = (): boolean => line.cancelRequested;
@@ -669,7 +667,6 @@ export class ChatSession {
       throw failed;
     } finally {
       line.sending = false;
-      this.#sendingLines.delete(line);
       left();
     }
   }

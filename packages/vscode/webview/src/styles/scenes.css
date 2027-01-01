@@ -50,6 +50,6 @@
 
 .scene-words {
   margin: 6px 0;
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
   font-size: var(--size-small);
 }

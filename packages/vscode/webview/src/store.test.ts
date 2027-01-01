@@ -521,6 +521,19 @@ describe('the chat page', () => {
     await expect(second).resolves.toBe(false);
   });
 
+  it('keeps what was typed before its first chat came, after the text that chat had', () => {
+    const page = open();
+    page.store.setDraft('typed early');
+    expect(page.store.send()).toBe(false);
+    page.show(1, [], 'kept before');
+
+    expect(page.state().draft).toBe('kept before\ntyped early');
+    expect(page.posted.at(-1)).toMatchObject({ type: 'draft', chat: 1, text: page.state().draft });
+    // Of another chat, it is no part.
+    page.show(2, [], 'other');
+    expect(page.state().draft).toBe('other');
+  });
+
   it('ignores messages that are not objects', () => {
     const page = open();
     page.store.receive(null);

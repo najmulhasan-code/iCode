@@ -762,6 +762,9 @@ describe('the size of a picture', () => {
       await expect.poll(() => [fade('start'), fade('end')]).toEqual(['0px', '32px']);
       place?.scrollTo({ left: place.scrollWidth });
       await expect.poll(() => [fade('start'), fade('end')]).toEqual(['32px', '0px']);
+      // It is no movement, so who asked for less of that has it too.
+      document.body.className = 'vscode-reduce-motion';
+      await expect.poll(() => [fade('start'), fade('end')]).toEqual(['32px', '0px']);
     },
     FIRST_MS,
   );

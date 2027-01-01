@@ -9,7 +9,7 @@
   height: 24px;
   padding: 0;
   border-radius: 4px;
-  color: var(--talk-ink-2);
+  color: var(--talk-quiet);
 }
 
 .act-icon:hover {
