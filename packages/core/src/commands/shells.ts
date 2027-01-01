@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
-import type { CommandShell } from '../approval/commandRules.js';
+import type { CommandShell } from '../approval/commandLine.js';
 
 // The shell a command runs in. On Windows: PowerShell when it is found, else
 // the Windows command shell (cmd.exe). On macOS and Linux: the person's own

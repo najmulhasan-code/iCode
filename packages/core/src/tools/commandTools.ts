@@ -9,14 +9,9 @@ import { constants, statSync } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 import type { Proposal, Tool, ToolOutcome } from '../loop/agentLoop.js';
-import {
-  type CommandShell,
-  type LookingLimits,
-  commandLine,
-  decideCommand,
-  pathsLookedAt,
-  programOf,
-} from '../approval/commandRules.js';
+import { type CommandShell, commandLine } from '../approval/commandLine.js';
+import { type LookingLimits, decideCommand } from '../approval/commandRules.js';
+import { pathsLookedAt, programOf } from '../approval/lookingCommands.js';
 import { type CommandResult, type CommandRun, runCommand } from '../commands/commandRunner.js';
 import { BACKGROUND, type ConversationBackground } from '../commands/backgroundCommands.js';
 import { oneLine } from './oneLine.js';
