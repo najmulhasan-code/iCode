@@ -110,7 +110,7 @@ export function makeSetting(
       } else {
         aside = { scene: what, camera: from };
       }
-      labels.fit(from, window.innerHeight);
+      labels.fit(what, from, window.innerHeight);
     } else if (aside !== undefined && renderer.getRenderTarget() === null) {
       // The last of the effects fills the screen with what was drawn before.
       seen = aside;
@@ -248,7 +248,7 @@ export function makeSetting(
     canvas,
     hearsClicks: clicks.end,
     controls: () => controls,
-    words: labels.words,
+    words: () => labels.words(seen.scene),
     turn(seconds, resting) {
       const { autoRotate } = controls;
       if (!autoRotate && !controls.enableDamping) {
@@ -286,7 +286,7 @@ export function makeSetting(
         seen.camera.updateProjectionMatrix();
         controls.update();
       }
-      labels.apart(seen.camera, window.innerWidth, window.innerHeight);
+      labels.apart(seen.scene, seen.camera, window.innerWidth, window.innerHeight);
       // What the code drew before had another view and other lights.
       drewItself = false;
       return true;
