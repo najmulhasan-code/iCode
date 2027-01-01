@@ -66,7 +66,7 @@ describe('a saved chat as the panel draws it', () => {
       { kind: 'notice', text: 'This reply broke off before it ended, as when the editor closes.' },
       {
         kind: 'notice',
-        text: 'Nothing after this was saved, because the saved chats reached their largest size.',
+        text: 'Nothing after this was saved, because the disk is full.',
       },
     ]);
   });
