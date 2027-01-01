@@ -169,7 +169,7 @@ describe('what tools still run', () => {
               tools: [],
               end: () => {
                 happened.push('conversation ended');
-                return Promise.resolve();
+                return Promise.resolve(false);
               },
             }),
             close: () => {

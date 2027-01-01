@@ -731,6 +731,24 @@ describe('a conversation saved by the engine as it goes', () => {
     ]);
   });
 
+  it('tells when commands left running end, as another window went on with the chat', async () => {
+    for (const ran of [true, false]) {
+      const client = await connect([{ steps: [{ text: 'Hi.' }] }], [], undefined, () =>
+        Promise.resolve({
+          names: [],
+          forConversation: () => ({ tools: [], end: () => Promise.resolve(ran) }),
+        }),
+      );
+      await client.chat(3, 'Hello');
+      await goOnElsewhere(client.root);
+      const refused = await client.chat(4, 'Still there?');
+      await client.end();
+
+      const { error } = refused as unknown as { error: { code: number; data?: unknown } };
+      expect([error.code, error.data]).toEqual([-32017, ran ? { stopped: true } : undefined]);
+    }
+  });
+
   it('opens a chat after a crash in the middle of a write, says so, and goes on in it', async () => {
     const first = await connect([{ steps: [{ text: 'Hi.' }] }], []);
     const chatId = chatIn(await first.chat(3, 'Hello'));

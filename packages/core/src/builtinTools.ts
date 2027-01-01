@@ -303,6 +303,8 @@ export async function openBuiltinTools(
       readProjectRules(workspace, program === undefined ? undefined : rulesFilesFinder(program)),
     nested: (rules, conversation) => new NestedRules(workspace, rules, conversation),
     forConversation,
-    close: () => background.stop(),
+    close: async () => {
+      await background.stop();
+    },
   };
 }
