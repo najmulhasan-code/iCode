@@ -18,21 +18,21 @@ export class PageLoads {
   #load = 0;
   #port: PanelPort | undefined;
   /** For a tab, the chat it shows, or none yet for a new chat. */
-  readonly #tab: { chat?: number } | undefined;
+  readonly #tab: { chat?: number; readonly type?: string } | undefined;
   readonly #visible: () => boolean;
 
   /**
    * @param post Sends a message to the document shown now.
    * @param render Replaces the document with a new one that carries this number.
    * @param visible Whether the document is seen now.
-   * @param tab For the documents of a tab, the chat it opens with; none for a new chat.
+   * @param tab For the documents of a tab, its type and the chat it opens with; none for a new chat.
    */
   constructor(
     controller: ChatPanelController,
     post: (message: PanelMessage) => void,
     render: (load: number) => void,
     visible: () => boolean,
-    tab?: { chat?: number },
+    tab?: { chat?: number; readonly type?: string },
   ) {
     this.#controller = controller;
     this.#post = post;

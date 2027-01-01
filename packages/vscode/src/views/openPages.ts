@@ -54,6 +54,8 @@ export interface Place {
   current: ChatRecord;
   page: PageState | undefined;
   readonly side: boolean;
+  /** The type of its tab, which the editor brings back after a restart. */
+  readonly type?: string | undefined;
 }
 
 /** A `show` message that the page has not confirmed yet. */
