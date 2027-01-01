@@ -119,6 +119,8 @@ export type ApprovalDecision =
       readonly meant?: 'no' | 'other' | 'unread';
       /** Set when nobody decided: a message of the person came first, for the model to read. */
       readonly held?: true;
+      /** Set when they were not asked: what they said about this before has no answer yet. */
+      readonly unanswered?: true;
     };
 
 export interface ApprovalRequest {
@@ -447,9 +449,11 @@ const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was
 const SAID_NO =
   'Do not do it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
 const SAID_OTHER =
-  'That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.';
+  'That is no clear yes or no to exactly this. Answer what they ask in the text of your reply, since they do not see your thinking, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.';
 const SAID_UNREAD =
   'Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.';
+const UNANSWERED =
+  'Not done, and the person was not asked: they said something about exactly this, and you have neither answered nor done it. Answer in the text of your reply first. Then ask with the tool again if it is still needed.';
 const ANSWERED_FIRST =
   'Not done: the person answered an earlier question first. Ask again if it is still needed.';
 const HELD =
@@ -1330,12 +1334,18 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             said?: unknown;
             meant?: unknown;
             held?: unknown;
+            unanswered?: unknown;
             after?: unknown;
           }
         | undefined;
       answeredAt(request, answer?.after);
       if (answer?.held === true) {
         await hold(request);
+        return;
+      }
+      if (answer?.unanswered === true) {
+        talked = true;
+        await settle(request, 'refused', UNANSWERED, 'not yet');
         return;
       }
       if (typeof answer?.said === 'string' && answer.said.trim() !== '') {

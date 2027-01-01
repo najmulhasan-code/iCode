@@ -21,9 +21,9 @@ import { type Turn, type Written, personsWords } from '../context/conversation.j
 import type { ApprovalDecision, ApprovalRequest } from '../loop/agentLoop.js';
 import type { SentMessages } from '../loop/sentMessages.js';
 import type { TurnProgress } from '../loop/turnProgress.js';
-import type { ChatMessage, Model } from '../providers/model.js';
+import { type ChatMessage, type Model, messageText } from '../providers/model.js';
 import { oneLine } from '../tools/oneLine.js';
-import { isToolName } from '../tools/tools.js';
+import { isToolName, toolRequestsOf } from '../tools/tools.js';
 
 /**
  * The changes that wait for the person, each by the name it was asked
@@ -58,6 +58,31 @@ export function approvalsOf(
     string,
     { readonly line: string; readonly words: ReadonlySet<string> }
   >();
+  /**
+   * What the person answered with neither a yes nor a no: what was asked, how
+   * far the turn was, and the last message they had sent by then.
+   */
+  let open:
+    { readonly whatIsAsked: string; readonly at: number; readonly last: number } | undefined;
+  /**
+   * Whether the same is asked again in the very next step, with nothing said
+   * or done for the person in between. What they said would stay without an
+   * answer: what the model only thinks they never see. It is told that once.
+   */
+  const isUnanswered = (whatIsAsked: string, key: string): boolean => {
+    const before = open;
+    open = undefined;
+    if (before?.whatIsAsked !== whatIsAsked || before.last !== sent.last) {
+      return false;
+    }
+    const [reply, ...more] = steps.slice(before.at).filter((step) => step.role === 'assistant');
+    return (
+      reply !== undefined &&
+      more.length === 0 &&
+      messageText(reply).trim() === '' &&
+      toolRequestsOf(reply.parts)[0]?.key === key
+    );
+  };
   /** Tells a request as started once more: until now words of the person were read, and nothing was done. */
   const startsNow = (asked: ApprovalRequest): void => {
     if (stopped.aborted) {
@@ -112,6 +137,10 @@ export function approvalsOf(
     if (shown === undefined || !isToolName(asked.name)) {
       log('a change could not be shown, and was not made');
       return { accept: false, why: 'the change could not be shown to the person' };
+    }
+    const whatIsAsked = JSON.stringify(shown);
+    if (isUnanswered(whatIsAsked, asked.key)) {
+      return { accept: false, unanswered: true };
     }
     const askClient = (wanted?: boolean): Promise<ApprovalDecision | 'read'> =>
       new Promise((resolve) => {
@@ -250,6 +279,9 @@ export function approvalsOf(
       (question !== undefined || change !== undefined || command?.restores !== undefined) &&
       isPlainYes(said);
     if (meant !== 'yes' && !byItself) {
+      if (meant !== 'no') {
+        open = { whatIsAsked, at: steps.length, last: after ?? sent.last };
+      }
       return { accept: false, said, meant, ...when };
     }
     startsNow(asked);

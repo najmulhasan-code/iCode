@@ -269,7 +269,7 @@ describe('a change that waits for the person', () => {
       'other',
       'use "pnpm" for this',
       0,
-      'Not applied yet. The person said: "use \\"pnpm\\" for this". That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.',
+      'Not applied yet. The person said: "use \\"pnpm\\" for this". That is no clear yes or no to exactly this. Answer what they ask in the text of your reply, since they do not see your thinking, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.',
       'refused',
     ],
     // Nothing could read it: a change is shown whole, so a plain yes is clear.
@@ -299,6 +299,55 @@ describe('a change that waits for the person', () => {
     expect(edit.applied).toBe(applied);
     expect(lastResult(client)).toMatchObject({ content, failed: applied === 0 });
     expect(toolEnds(client.received)).toMatchObject([{ state }]);
+    await client.end();
+  });
+
+  it('is not asked about again before the person was written an answer to what they said', async () => {
+    const edit = editing();
+    const again: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const client = connect(
+      [
+        again,
+        { steps: [{ text: 'other' }] },
+        // The same once more, with no word about what they asked.
+        again,
+        { steps: [{ text: 'It starts at the first item, and is safe.' }, { tool: 'edit_file' }] },
+        { steps: [{ text: 'yes' }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [edit],
+    );
+    const say = (id: number, approval: string, said: string) => {
+      client.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'chat/approve',
+        params: { approval, decision: 'refuse', said },
+      });
+    };
+    client.chat(3);
+
+    say(4, (await client.question()).approval, 'what does that line do?');
+    const second = await client.question(1);
+
+    // The one in between was sent back, and nobody was asked.
+    expect(second.call).toBe(2);
+    expect(JSON.stringify(client.model.asked.at(-1)?.messages.at(-1))).toContain(
+      'you have neither answered nor done it',
+    );
+    const words = client.received.findIndex(
+      (message) => 'method' in message && message.method === 'chat/delta',
+    );
+    const asked = client.received.findLastIndex(
+      (message) => 'method' in message && message.method === 'chat/approval',
+    );
+    expect(words).toBeGreaterThan(0);
+    expect(words).toBeLessThan(asked);
+    expect(edit.applied).toBe(0);
+
+    say(5, second.approval, 'fine, go on');
+    await client.response(3);
+    expect(edit.applied).toBe(1);
     await client.end();
   });
 

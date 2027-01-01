@@ -1241,6 +1241,36 @@ describe('a command that waits for the person', () => {
     await client.end();
   });
 
+  it('is asked about in words of its own after a question of the person, and never run unasked', async () => {
+    const { made, runs } = tool();
+    const other = { steps: [{ text: 'other' }] };
+    const model = createScriptedModel([
+      wants('npm ci'),
+      other,
+      // The very same again, twice: the first is sent back, and the next is asked about.
+      wants('npm ci'),
+      wants('npm ci'),
+      other,
+      wants('npm ci', 'It installs the packages of the lock file. Shall I?'),
+      { steps: [{ text: 'no' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    const client = connect(made, '', model);
+
+    client.say(4, (await client.question()).approval, 'what is that?');
+    client.say(5, (await client.question(1)).approval, 'what does it do?');
+    const last = await client.question(2);
+    expect(last).toMatchObject({
+      call: 3,
+      command: { question: 'It installs the packages of the lock file. Shall I?' },
+    });
+    client.say(6, last.approval, 'no');
+    await client.ended();
+
+    expect(runs).toEqual([]);
+    await client.end();
+  });
+
   it('takes each answer for its own question when the model asks again', async () => {
     const { made, runs } = tool();
     const model = createScriptedModel([
