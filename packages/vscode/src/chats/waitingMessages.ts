@@ -250,7 +250,6 @@ export class WaitingMessages {
     this.#begin(record, id, text, at, kept);
   }
 
-  /** Tells the page that shows a chat that a reply begins in it. */
   tellBegan(record: ChatRecord, id: number, text: string, at: number): void {
     this.#pages.postFor(record, {
       type: 'began',

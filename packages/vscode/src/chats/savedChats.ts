@@ -25,10 +25,8 @@ const SENT_STATES: Readonly<Record<PastSentState | 'read', SentPart['state']>> =
   taken: 'taken',
 };
 
-/** Said of a reply another window writes. */
 export const STILL_WRITTEN = 'This reply is still being written in another window.';
 
-/** The words for a notice of a saved chat. */
 function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
   switch (entry.notice) {
     case 'interrupted':

@@ -27,7 +27,6 @@ export interface WaitingNote {
  */
 export const MAX_MESSAGE_CHARS = 2_000_000;
 
-/** The most messages that wait in one chat. */
 export const MAX_WAITING = 20;
 
 /**
@@ -62,7 +61,6 @@ export interface ReturnedText {
   readonly text: string;
 }
 
-/** Whether a value from the extension is a list of the messages that wait. */
 export function isWaitingNote(value: unknown): value is WaitingNote {
   const { items, taken } = (value ?? {}) as Record<string, unknown>;
   return (

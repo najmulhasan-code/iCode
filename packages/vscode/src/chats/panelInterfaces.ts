@@ -27,7 +27,6 @@ export interface ChatBackend {
   listSaved?(): Promise<ChatsListResult | undefined>;
   /** The levels of the model in use, or nothing when they are not known. Never rejects. */
   effortLevels?(): Promise<readonly Level[] | undefined>;
-  /** Deletes a saved chat. */
   deleteSaved?(chatId: string): Promise<void>;
   /** Opens a saved chat as a conversation of the engine, without making it the current one. */
   openSaved?(
@@ -87,7 +86,6 @@ export interface PanelActions {
     save(key: string, place?: KeyPlace, address?: string, name?: string): void;
     /** The person gave a saved key another name. It is checked by what keeps it. */
     rename(id: string, name: string): void;
-    /** The person asked to remove a saved key. */
     remove(id: string): void;
     /** The person said where a key of an earlier version belongs. */
     keepOld(provider: KeyProvider, place: OldKeyPlace, address?: string): void;
@@ -108,7 +106,6 @@ export interface PanelActions {
     open(): void;
     /** The person picked a model of the list, or typed a name. */
     pick(name: string, choice: PickedModel): void;
-    /** The person left the list. */
     close(): void;
   };
 }

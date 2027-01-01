@@ -181,7 +181,6 @@ export type ReplyPart =
   | ({ readonly kind: 'tool' } & ToolNote)
   | SentPart;
 
-/** Whether a value from the extension is a message the model read. */
 export function isSentPart(value: unknown): value is SentPart {
   const { kind, key, text, state, late } = (value ?? {}) as Record<string, unknown>;
   return (

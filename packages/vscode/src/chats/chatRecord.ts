@@ -63,7 +63,7 @@ export interface SentItem {
   afterStop?: true;
   /** The person asked for it back, to change it or to be rid of it. */
   leaving?: 'edit' | 'remove';
-  /** They did when the model had read it already. */
+  /** The person asked for it back when the model had read it already. */
   late?: true;
 }
 
@@ -82,7 +82,6 @@ export function sentPart({ key, text, late }: SentItem, state?: SentPart['state'
 export const inOrder = <T extends { readonly key: number }>(items: readonly T[]): readonly T[] =>
   items.toSorted((one, other) => one.key - other.key);
 
-/** Everything the extension keeps about one chat. */
 export interface ChatRecord {
   readonly key: number;
   readonly entries: ChatEntry[];
@@ -108,7 +107,7 @@ export interface ChatRecord {
    * composer.
    */
   sent: SentItem[];
-  /** The highest number of a message that was sent so. */
+  /** The highest number of a message that was sent while a reply was written. */
   lastSent: number;
   /**
    * A reply was begun here by itself, and the page has sent nothing since
