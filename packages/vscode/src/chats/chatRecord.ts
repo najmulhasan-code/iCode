@@ -120,6 +120,7 @@ export interface ChatRecord {
   done: Promise<void>;
   /** What the page and the editor were last told the chat is doing. */
   told?: ChatActivity | undefined;
+  /** When something was last written in it, in milliseconds since 1970. Looking at it does not count. */
   lastUsed: number;
   /** The host the last message of the chat went to. */
   sentTo?: string;

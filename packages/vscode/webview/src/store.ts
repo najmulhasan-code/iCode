@@ -33,6 +33,7 @@ import {
   type ChangeMode,
   type ChatEntry,
   type ChatListItem,
+  type OlderChats,
   type ContextState,
   OWN_NUMBERS,
   type PanelMessage,
@@ -86,6 +87,8 @@ export interface HistoryState {
   readonly matching: readonly ChatListItem[];
   /** The highlighted row among `matching`, or -1. */
   readonly highlighted: number;
+  /** What the list still lacks. Nothing when it has every chat. */
+  readonly more: OlderChats | undefined;
 }
 
 export interface ChatState {
@@ -423,7 +426,10 @@ export class ChatStore {
         this.#show(data);
         return;
       case 'history':
-        this.#openHistory(data.items);
+        this.#openHistory(data.items, data.more);
+        return;
+      case 'olderChats':
+        this.#addOlderChats(data.items, data.more);
         return;
       case 'chatState':
         this.#noteChatState(data.key, data.state);
@@ -1346,11 +1352,37 @@ export class ChatStore {
 
   // ----------------------------------------------------------- the chat list
 
-  #openHistory(items: readonly ChatListItem[]): void {
+  #openHistory(items: readonly ChatListItem[], more: OlderChats | undefined): void {
     // The list takes the place of the chat, so nothing more of it is drawn.
     this.#abandonOutcomes();
     this.#set({
-      history: { items, query: '', matching: items, highlighted: items.length > 0 ? 0 : -1 },
+      history: {
+        items,
+        query: '',
+        matching: items,
+        highlighted: items.length > 0 ? 0 : -1,
+        more,
+      },
+    });
+  }
+
+  /** Puts more chats after those of the list, and those that match after the ones that do. */
+  #addOlderChats(older: readonly ChatListItem[], more: OlderChats | undefined): void {
+    const { history } = this.#state;
+    if (history === null) {
+      return;
+    }
+    const known = new Set(history.items.map((item) => item.key));
+    const added = older.filter((item) => !known.has(item.key));
+    const matching = [...history.matching, ...filterItems(added, history.query)];
+    this.#set({
+      history: {
+        ...history,
+        items: [...history.items, ...added],
+        matching,
+        highlighted: history.highlighted === -1 && matching.length > 0 ? 0 : history.highlighted,
+        more,
+      },
     });
   }
 
