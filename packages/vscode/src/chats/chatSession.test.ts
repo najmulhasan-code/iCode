@@ -1226,6 +1226,52 @@ describe('ChatSession what a reply changed', () => {
   });
 });
 
+describe('ChatSession images', () => {
+  const none = [undefined, undefined, undefined, undefined, undefined] as const;
+
+  it('go with a message and with one sent meanwhile, and what the provider refused is told', async () => {
+    const context = setup();
+    const [images, more] = [[{ data: 'b25l' }], [{ data: 'dHdv' }]];
+    const reply = context.chat.send(
+      '',
+      () => undefined,
+      ...none,
+      undefined,
+      undefined,
+      undefined,
+      images,
+    );
+    const id = await prepare(context);
+    expect(context.sent.at(-1)).toMatchObject({
+      method: 'chat/send',
+      params: { text: '', images },
+    });
+    void context.chat.add('and this', more);
+    await settle();
+    expect(context.sent.at(-1)).toMatchObject({
+      method: 'chat/add',
+      params: { text: 'and this', images: more },
+    });
+    context.fromCore({ id, result: { stopReason: 'end', imagesRefused: true } });
+    expect(await reply).toMatchObject({ imagesRefused: true });
+  });
+
+  it('are asked for by their conversation, and not of one that an earlier core had', async () => {
+    const { session, sent, fromCore } = setup();
+    const image = 'a'.repeat(64);
+    const asked = session.image({ generation: 1, id: 'c1' }, image);
+    await settle();
+    expect(sent.at(-1)).toMatchObject({
+      method: 'chat/image',
+      params: { conversationId: 'c1', image },
+    });
+    fromCore({ id: (sent.at(-1) as { id?: number }).id, result: { data: 'b25l' } });
+    expect(await asked).toBe('b25l');
+    expect(await session.image({ generation: 0, id: 'c1' }, image)).toBeUndefined();
+    expect(sent.filter((one) => 'method' in one && one.method === 'chat/image')).toHaveLength(1);
+  });
+});
+
 describe('ChatSession messages sent while a reply is written', () => {
   const written = (context: ReturnType<typeof setup>, method: string) =>
     context.sent.filter(

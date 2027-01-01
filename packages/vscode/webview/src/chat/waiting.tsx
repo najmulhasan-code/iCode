@@ -2,7 +2,7 @@ import { type ReactNode, useLayoutEffect, useRef } from 'react';
 import { Bubble } from './bubble';
 import { STAYS } from './replyRows';
 import type { ChatStore } from '../store';
-import type { SentNote } from '../../../src/chats/shownWaiting';
+import { type SentNote, nameOf } from '../../../src/chats/shownWaiting';
 
 /** The most of a message that is said with a control for it. */
 const NAMED = 60;
@@ -21,8 +21,10 @@ export function Waiting({
 }): ReactNode {
   return (
     <div className="waiting" role="group" aria-label="Messages that wait">
-      {items.map(({ key, text, state, late }, at) => {
-        const named = text.length > NAMED ? `${text.slice(0, NAMED)}…` : text;
+      {items.map((item, at) => {
+        const { key, text, images, state, late } = item;
+        const name = nameOf(item);
+        const named = name.length > NAMED ? `${name.slice(0, NAMED)}…` : name;
         return (
           <div key={key} className="waits-item">
             {state === 'next' && (
@@ -34,7 +36,7 @@ export function Waiting({
               onClick={(event) => {
                 if (
                   late !== true &&
-                  (event.target as Element).closest('.bubble') !== null &&
+                  (event.target as Element).closest('.bubble, .chat-image') !== null &&
                   (event.target as Element).closest('button') === null &&
                   getSelection()?.isCollapsed !== false
                 ) {
@@ -42,7 +44,7 @@ export function Waiting({
                 }
               }}
             >
-              <Bubble text={text} look="waits" />
+              <Bubble text={text} images={images} look="waits" />
             </div>
             <div className="waits-foot">
               {state === 'unread' && <span>{late === true ? STAYS : 'Not read yet'}</span>}

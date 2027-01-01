@@ -256,13 +256,15 @@ export const TaskView = memo(
     return (
       <div ref={task} className={`task ${past ? 'past' : ''} ${rises ? 'rises' : ''}`}>
         {day !== undefined && <div className="day">{day}</div>}
-        {past && user?.kind === 'user' && <Bubble text={user.text} look="past" />}
+        {past && user?.kind === 'user' && (
+          <Bubble text={user.text} images={user.images} look="past" />
+        )}
         {/* What the person sent into the work stays in sight. Opened, it stands where it was read. */}
         {shut &&
           rows.map(({ key, row }) =>
             row?.kind === 'answered' && row.joined === true ? (
               <Fragment key={key}>
-                <Bubble text={row.text} look="past" />
+                <Bubble text={row.text} images={row.images} look="past" />
                 {row.note !== undefined && <p className="bubble-note">{row.note}</p>}
               </Fragment>
             ) : null,
@@ -322,7 +324,7 @@ export const TaskView = memo(
               <div className="work">
                 {!past && user?.kind === 'user' && (
                   <LineRow line="talk">
-                    <Bubble text={user.text} />
+                    <Bubble text={user.text} images={user.images} />
                   </LineRow>
                 )}
                 {entries.map((entry, at) => {

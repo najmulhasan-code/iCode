@@ -4,12 +4,14 @@ import {
   type ChangedByTurn,
   type ChatTurnReviewResult,
   type ContextSize,
+  type ImageRef,
   type PastEntry,
   type ProposedChange,
   type RequestTiming,
   type RulesInUse,
   type StopReason,
 } from '@icode/protocol';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ChatPanelController, type PanelMessage } from './chatPanel';
 import { reviewOwner } from '../changes/replyChanges';
@@ -30,7 +32,8 @@ import type {
   ThinkingStep,
 } from './chatSession';
 import { type ToolStep, withText } from './replyParts';
-import { MAX_MESSAGE_CHARS, MAX_WAITING, wordsOf } from './shownWaiting';
+import { IMAGES_REFUSED } from './savedChats';
+import { MAX_MESSAGE_CHARS, MAX_WAITING, allOf } from './shownWaiting';
 import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions';
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
 import { type ChangeMode, OWN_NUMBERS } from '../panelProtocol';
@@ -64,10 +67,12 @@ function fakeChat() {
     drawings: DrawingPlace | undefined;
     /** The number of the message this one was kept as. */
     kept: number | undefined;
+    /** The bytes of its images, as base64. */
+    images: readonly string[];
     end: (
       stopReason: StopReason,
       context?: ContextSize,
-      timing?: Partial<RequestTiming>,
+      more?: Partial<RequestTiming> & Pick<ReplyEnd, 'imagesRefused'>,
       changes?: ChangedByTurn,
     ) => void;
     fail: (message: string, timing?: Partial<RequestTiming>) => void;
@@ -77,6 +82,8 @@ function fakeChat() {
   /** What was sent into a reply that is written, and what was taken back, in order. */
   const adds: string[] = [];
   const takes: number[] = [];
+  /** The bytes of the images sent into a reply, as base64. */
+  const addedImages: string[] = [];
   const state: {
     /** Conversations the engine has lost. */
     lost: Set<string>;
@@ -98,6 +105,8 @@ function fakeChat() {
     list: undefined as { chatId: string; title: string; lastAt: number; open?: true }[] | undefined,
     entries: new Map<string, PastEntry[]>(),
     chatOf: new Map<string, string>(),
+    /** The images the engine has, by conversation and id, as base64. */
+    images: new Map<string, string>(),
     /** The saved chats another window answers in. */
     elsewhere: new Set<string>(),
     /** Why a chat is not opened, by its id. */
@@ -113,8 +122,10 @@ function fakeChat() {
   const sendIn = (
     line: { conversation: ConversationRef | undefined; sending: boolean },
     text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept, drawings]: SendRest,
+    rest: SendRest,
   ): Promise<ReplyEnd> => {
+    const [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, ...more] = rest;
+    const [kept, drawings, images = []] = more;
     if (line.conversation !== undefined && state.lost.has(line.conversation.id)) {
       return Promise.reject(new ConversationLostError());
     }
@@ -144,6 +155,7 @@ function fakeChat() {
         added: (message, state) => onAdded?.(message, state),
         kept,
         drawings,
+        images: images.map(({ data }) => data),
         end: (stopReason, context, timing, changes) => {
           const chatId = saved.chatOf.get(conversation);
           const notSaved = saved.notSaved.get(conversation);
@@ -189,8 +201,9 @@ function fakeChat() {
         cancel: () => {
           cancels += 1;
         },
-        add: (text) => {
+        add: (text, images = []) => {
           adds.push(text);
+          addedImages.push(...images.map(({ data }) => data));
           return Promise.resolve(state.notWorking === true ? undefined : adds.length);
         },
         take: (message) => {
@@ -200,6 +213,7 @@ function fakeChat() {
       };
     },
     listSaved: () => Promise.resolve(saved.list === undefined ? undefined : { chats: saved.list }),
+    image: ({ id }, image) => Promise.resolve(saved.images.get(`${id} ${image}`)),
     close: (conversation) => {
       closed.push(conversation.id);
       return state.closeRefused === true
@@ -229,7 +243,7 @@ function fakeChat() {
       });
     },
   };
-  return { backend, sends, state, saved, cancels: () => cancels, closed, adds, takes };
+  return { backend, sends, state, saved, cancels: () => cancels, closed, adds, addedImages, takes };
 }
 
 /** A promise the test settles when it chooses to. */
@@ -313,7 +327,7 @@ function page(controller: ChatPanelController, options: { held?: boolean; deaf?:
         waits.push(message);
         if (message.type === 'back' && options.deaf !== true) {
           state.returned.push(message.id);
-          const words = wordsOf(message.items);
+          const words = allOf(message.items).text;
           port.type(state.draft === '' ? words : `${words}\n${state.draft}`);
         }
         return;
@@ -4532,6 +4546,115 @@ describe('a message sent while a reply is written', () => {
       type: 'back',
       items: [{ key: 2, text: 'and the tests' }],
       why: expect.stringContaining('being switched') as unknown,
+    });
+  });
+});
+
+describe('the images of a message', () => {
+  /** An image as the page sends it, and as everything names it. */
+  const image = (width: number): { data: string; ref: ImageRef } => {
+    const bytes = Buffer.alloc(40);
+    bytes.write('89504e470d0a1a0a', 'hex');
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(10, 20);
+    const id = createHash('sha256').update(bytes).digest('hex');
+    return {
+      data: bytes.toString('base64'),
+      ref: { id, type: 'image/png', width, height: 10, size: 40 },
+    };
+  };
+  const [one, two] = [image(1), image(2)];
+  /** A panel whose page has added these two. */
+  const withImages = async () => {
+    const context = await setup();
+    const handle = (message: object) => {
+      context.controller.handle(context.port, { chat: context.port.key, ...message });
+    };
+    handle({ type: 'image', data: one.data });
+    handle({ type: 'image', data: two.data });
+    return { ...context, handle };
+  };
+  const named = (images: readonly { ref: ImageRef }[]) => images.map(({ ref }) => ref);
+  const reopened = async ({ controller }: Context) => {
+    const again = page(controller);
+    controller.attach(again);
+    await settle();
+    return again.shows.at(-1);
+  };
+
+  it('go to the engine with it in their order, and are only named in the chat', async () => {
+    const context = await withImages();
+    const images = named([two, one]);
+    context.handle({ type: 'send', id: 1, text: '', images, draft: '' });
+    expect(context.sends[0]).toMatchObject({ text: '', images: [two.data, one.data] });
+    context.sends[0]?.end('end');
+    await settle();
+
+    expect((await reopened(context))?.entries[0]).toMatchObject({ kind: 'user', text: '', images });
+  });
+
+  it('go with a message sent while a reply is written, and come back with it', async () => {
+    const context = await withImages();
+    context.port.send(1, 'start');
+    const images = named([one]);
+    context.handle({ type: 'send', id: 2, text: 'look', images, draft: '', adds: true });
+    await settle();
+    expect(context.addedImages).toEqual([one.data]);
+    context.port.takeBack(2, true);
+    await settle();
+    expect(context.port.waits.at(-1)).toMatchObject({
+      type: 'back',
+      items: [{ key: 2, text: 'look', images }],
+    });
+  });
+
+  it('stay unsent with the chat when the page goes', async () => {
+    const context = await withImages();
+    const images = named([one]);
+    context.handle({ type: 'draft', text: 'not yet', images, returned: [] });
+    context.controller.detach(context.port);
+    expect(await reopened(context)).toMatchObject({ draft: 'not yet', draftImages: images });
+  });
+
+  it('send the message back when one of them is not there any more', async () => {
+    const context = await withImages();
+    const images = named([image(3)]);
+    context.handle({ type: 'send', id: 1, text: 'look', images, draft: '' });
+    await settle();
+    expect(context.sends).toHaveLength(0);
+    expect(context.port.posted.at(-1)).toMatchObject({
+      type: 'error',
+      message: expect.stringContaining('Add it again') as unknown,
+      withdraw: true,
+    });
+    expect((await reopened(context))?.draftImages).toEqual(images);
+  });
+
+  it('are given to a page that asks: those added here, and those the engine has of that chat', async () => {
+    const context = await withImages();
+    context.port.send(1, 'start');
+    context.saved.images.set(`c1 ${image(3).ref.id}`, 'c2F2ZWQ=');
+    for (const { ref } of [one, image(3), image(4)]) {
+      context.handle({ type: 'imageWanted', image: ref.id });
+    }
+    context.handle({ type: 'imageWanted', image: '../key' });
+    await settle();
+    expect(context.port.posted.filter(({ type }) => type === 'image')).toEqual([
+      { type: 'image', image: one.ref.id, data: one.data },
+      { type: 'image', image: image(3).ref.id, data: 'c2F2ZWQ=' },
+      { type: 'image', image: image(4).ref.id },
+    ]);
+  });
+
+  it('leave a line under the reply when the provider refused them', async () => {
+    const context = await withImages();
+    context.handle({ type: 'send', id: 1, text: 'look', images: named([one]), draft: '' });
+    context.sends[0]?.end('end', undefined, { imagesRefused: true });
+    await settle();
+    expect(context.port.posted.at(-1)).toMatchObject({ type: 'end', notice: IMAGES_REFUSED });
+    expect((await reopened(context))?.entries.at(-1)).toEqual({
+      kind: 'notice',
+      text: IMAGES_REFUSED,
     });
   });
 });

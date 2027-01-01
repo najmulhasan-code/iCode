@@ -1,4 +1,6 @@
+import type { ImageRef } from '@icode/protocol';
 import type { ReplyPart, SentPart, ToolNote } from '../../../src/chats/replyParts';
+import { said } from '../../../src/chats/shownWaiting';
 import type { ChatEntry } from '../../../src/panelProtocol';
 import { askedAbout } from '../store';
 import {
@@ -36,6 +38,7 @@ export type ReplyRow =
       readonly kind: 'answered';
       readonly key: string;
       readonly text: string;
+      readonly images?: readonly ImageRef[];
       /** What became of it, when it is not simply read. */
       readonly note?: string;
       /** Sent while the reply was written, and shown nowhere else in the chat. */
@@ -121,7 +124,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
       rows.push({
         kind: 'answered',
         key: `sent ${String(part.key)}`,
-        text: part.text,
+        ...said(part.text, part.images),
         ...(note === undefined ? {} : { note }),
         ...(part.state !== 'taken' ? { joined: true as const } : {}),
       });
@@ -131,7 +134,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
       apart = true;
       continue;
     }
-    const said = part.command?.said ?? part.change?.said;
+    const answer = part.command?.said ?? part.change?.said;
     if (isShown(part)) {
       const before = rows.at(-1);
       const joins = part.name === 'read_file' && goesOn(part, live);
@@ -144,12 +147,12 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         );
       }
     }
-    if (said !== undefined || (part.call === asked && stepsAfter(parts, asked) !== undefined)) {
+    if (answer !== undefined || (part.call === asked && stepsAfter(parts, asked) !== undefined)) {
       // Under its box, where the end of the line asks it too: nothing moves at the answer.
       rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
     }
-    if (said !== undefined) {
-      rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
+    if (answer !== undefined) {
+      rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: answer });
     }
   }
   return filesTogether(rows);

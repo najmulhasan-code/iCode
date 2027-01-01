@@ -1,22 +1,20 @@
-import type { RulesInUse, TurnFile } from '@icode/protocol';
+import type { ImageRef, RulesInUse, TurnFile } from '@icode/protocol';
 import type { ChatActivity, ChatEntry, ContextState } from '../panelProtocol';
 import type { ChatLine, TurnRef } from './chatSession';
 import type { ReplyPart, SentPart } from './replyParts';
-import { type ReturnedText, wordsOf } from './shownWaiting';
+import { type ReturnedText, type Said, allOf, joinDraft, said } from './shownWaiting';
 
 // What the extension keeps about one chat: what it shows, its unsent text,
 // the reply it is writing, and the messages that wait for that reply.
 
 /**
- * The reply a chat is writing: what it has come to, for a page that shows
- * the chat later, and the way to its waiting changes.
+ * The reply a chat is writing: the message it answers and what it has come to, for
+ * a page that shows the chat later, and the way to its waiting changes.
  */
-export interface RunningReply {
+export interface RunningReply extends Said {
   readonly id: number;
   /** The person stopped it. What they send from then on is for the next reply. */
   stopped: boolean;
-  /** The message it answers. */
-  readonly text: string;
   /** When it was accepted, on the clock that only moves forward. */
   readonly started: number;
   /** The reply so far in the order things happened: its text and its tool requests. */
@@ -50,10 +48,9 @@ export interface RunningReply {
 }
 
 /** A message the person sent while a reply was written, for as long as it waits. */
-export interface SentItem {
+export interface SentItem extends Said {
   /** The number it is known by in its chat. */
   readonly key: number;
-  readonly text: string;
   state: 'unread' | 'next';
   /** The number the engine knows it by, once it took it. */
   message?: number;
@@ -68,11 +65,14 @@ export interface SentItem {
 }
 
 /** How a message the model read is shown in the reply. */
-export function sentPart({ key, text, late }: SentItem, state?: SentPart['state']): SentPart {
+export function sentPart(
+  { key, text, images, late }: SentItem,
+  state?: SentPart['state'],
+): SentPart {
   return {
     kind: 'sent',
     key,
-    text,
+    ...said(text, images),
     ...(state === undefined ? {} : { state }),
     ...(late === undefined ? {} : { late }),
   };
@@ -85,10 +85,11 @@ export const inOrder = <T extends { readonly key: number }>(items: readonly T[])
 export interface ChatRecord {
   readonly key: number;
   readonly entries: ChatEntry[];
-  draft: string;
+  /** What the composer holds, unsent. */
+  draft: Said;
   /**
-   * Text of messages that were not sent, by request number, kept until the
-   * page reports that it put the text back into the composer.
+   * Messages that were not sent, by request number, kept until the page reports
+   * that it put them back into the composer.
    */
   readonly returns: Map<number, ReturnedText>;
   /** The chat's own line to the engine, with its conversation once it has one. */
@@ -152,15 +153,11 @@ export interface ChatRecord {
   rules?: RulesInUse | undefined;
 }
 
-/** Text taken back from a request goes before what the composer already holds. */
-export function joinDraft(text: string, draft: string): string {
-  return draft === '' ? text : `${text}\n${draft}`;
-}
+export const NO_DRAFT: Said = { text: '' };
 
-/** The unsent text of a chat, with the text of messages not yet given back to the page. */
-export function fullDraft(record: ChatRecord): string {
-  const words = wordsOf(inOrder([...record.returns.values()]));
-  return words === '' ? record.draft : joinDraft(words, record.draft);
+/** What is unsent in a chat, with the messages not yet given back to the page. */
+export function fullDraft(record: ChatRecord): Said {
+  return joinDraft(allOf(inOrder([...record.returns.values()])), record.draft);
 }
 
 /** Keeps the text of returned messages in the draft itself. */
@@ -169,9 +166,14 @@ export function foldReturns(record: ChatRecord): void {
   record.returns.clear();
 }
 
-/** The page reports its unsent text, and which returned messages that text now holds. */
-export function applyDraft(record: ChatRecord, text: string, returned: unknown): void {
-  record.draft = text;
+/** The page reports what its composer holds, and which returned messages are in that now. */
+export function applyDraft(
+  record: ChatRecord,
+  text: string,
+  images: readonly ImageRef[],
+  returned: unknown,
+): void {
+  record.draft = said(text, images);
   if (Array.isArray(returned)) {
     for (const id of returned) {
       if (typeof id === 'number') {

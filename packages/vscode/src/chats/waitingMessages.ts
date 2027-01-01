@@ -1,15 +1,17 @@
+import type { GivenImage } from '@icode/protocol';
 import { OWN_NUMBERS } from '../panelProtocol';
 import type { OpenPages } from '../views/openPages';
-import {
-  type ChatRecord,
-  type RunningReply,
-  type SentItem,
-  inOrder,
-  joinDraft,
-  sentPart,
-} from './chatRecord';
+import { type ChatRecord, type RunningReply, type SentItem, inOrder, sentPart } from './chatRecord';
 import { type SentPart, withSent } from './replyParts';
-import { type ReturnedText, type SentNote, type WaitingNote, wordsOf } from './shownWaiting';
+import {
+  type ReturnedText,
+  type Said,
+  type SentNote,
+  type WaitingNote,
+  allOf,
+  joinDraft,
+  said,
+} from './shownWaiting';
 
 /**
  * The messages a person sends while a reply is written. They wait in their
@@ -23,21 +25,25 @@ export class WaitingMessages {
   readonly #begin: (
     record: ChatRecord,
     id: number,
-    text: string,
+    message: Said,
     now: number,
     kept?: number,
   ) => void;
+  /** Gives the bytes of the images of a message. */
+  readonly #given: (message: Said) => readonly GivenImage[];
   /** The number of the next reply begun here, or text given back. */
   #nextOwn = OWN_NUMBERS;
 
   constructor(
     pages: OpenPages,
     now: () => number,
-    begin: (record: ChatRecord, id: number, text: string, now: number, kept?: number) => void,
+    begin: (record: ChatRecord, id: number, message: Said, now: number, kept?: number) => void,
+    given: (message: Said) => readonly GivenImage[],
   ) {
     this.#pages = pages;
     this.#now = now;
     this.#begin = begin;
+    this.#given = given;
   }
 
   #ownNumber(): number {
@@ -51,9 +57,9 @@ export class WaitingMessages {
       .toSorted((one, other) =>
         one.state === other.state ? one.key - other.key : one.state === 'next' ? -1 : 1,
       )
-      .map(({ key, text, state, late }): SentNote => ({
+      .map(({ key, text, images, state, late }): SentNote => ({
         key,
-        text,
+        ...said(text, images),
         state,
         ...(late === undefined ? {} : { late }),
       }));
@@ -72,12 +78,12 @@ export class WaitingMessages {
   }
 
   /** The person sent a message into the reply a chat is writing. */
-  add(record: ChatRecord, running: RunningReply, id: number, text: string): void {
+  add(record: ChatRecord, running: RunningReply, id: number, message: Said): void {
     record.lastSent = Math.max(record.lastSent + 1, id);
     record.lastUsed = this.#now();
     const item: SentItem = {
       key: record.lastSent,
-      text,
+      ...message,
       state: 'unread',
       asked: Promise.resolve(),
     };
@@ -87,12 +93,15 @@ export class WaitingMessages {
         item.afterStop = true;
       }
     } else {
-      item.asked = record.line.add(text).then((message) => {
+      const ask = async (): Promise<void> => {
+        const number = await record.line.add(message.text, this.#given(message));
         // Not taken when the reply has just ended: it is still here then, and begins the next.
-        if (message !== undefined) {
-          running.added(item, message);
+        if (number !== undefined) {
+          running.added(item, number);
         }
-      });
+      };
+      // An image that is gone is told when the message begins the next reply.
+      item.asked = ask().catch(() => undefined);
       running.awaits(item.asked);
     }
     this.tell(record);
@@ -167,14 +176,17 @@ export class WaitingMessages {
     more: { readonly asked?: true; readonly why?: string } = {},
   ): void {
     const id = this.#ownNumber();
-    const items = inOrder(messages).map(({ key, text }): ReturnedText => ({ key, text }));
-    const text = wordsOf(items);
+    const items = inOrder(messages).map(({ key, text, images }): ReturnedText => ({
+      key,
+      ...said(text, images),
+    }));
+    const all = allOf(items);
     const page = this.#pages.pageShowing(record);
     if (page === undefined && ![...this.#pages.values()].some((one) => one.key === record.key)) {
-      record.draft = joinDraft(text, record.draft);
+      record.draft = joinDraft(all, record.draft);
       return;
     }
-    record.returns.set(id, { key: items[0]?.key ?? id, text });
+    record.returns.set(id, { key: items[0]?.key ?? id, ...all });
     page?.port.post({
       type: 'back',
       chat: record.key,
@@ -235,27 +247,27 @@ export class WaitingMessages {
       record.sent = record.sent.filter((item) => !first.includes(item));
       this.beginHere(
         record,
-        wordsOf(inOrder(first)),
+        allOf(inOrder(first)),
         unread.length > 0 ? undefined : first[0]?.message,
       );
     }
   }
 
   /** Begins a reply no page has begun, and tells the page that shows the chat. */
-  beginHere(record: ChatRecord, text: string, kept?: number): void {
+  beginHere(record: ChatRecord, message: Said, kept?: number): void {
     const id = this.#ownNumber();
     const at = this.#now();
     record.beganHere = true;
-    this.tellBegan(record, id, text, at);
-    this.#begin(record, id, text, at, kept);
+    this.tellBegan(record, id, message, at);
+    this.#begin(record, id, message, at, kept);
   }
 
-  tellBegan(record: ChatRecord, id: number, text: string, at: number): void {
+  tellBegan(record: ChatRecord, id: number, message: Said, at: number): void {
     this.#pages.postFor(record, {
       type: 'began',
       chat: record.key,
       id,
-      text,
+      ...message,
       at,
       waiting: this.note(record),
     });

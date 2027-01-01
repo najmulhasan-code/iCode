@@ -29,6 +29,18 @@ describe('a saved chat as the panel draws it', () => {
     ]);
   });
 
+  it('names the images of a message where the message stands', () => {
+    const images = [
+      { id: 'a'.repeat(64), type: 'image/png' as const, width: 2, height: 1, size: 70 },
+    ];
+    const [asked, reply] = chatEntriesOf([
+      { kind: 'user', text: '', images },
+      { kind: 'reply', parts: [{ kind: 'sent', text: 'and this', images }] },
+    ]);
+    expect(asked).toEqual({ kind: 'user', text: '', images });
+    expect(reply).toMatchObject({ parts: [{ kind: 'sent', text: 'and this', images }] });
+  });
+
   it('keeps the order of text, tools and messages, and words each notice', () => {
     expect(
       chatEntriesOf([
