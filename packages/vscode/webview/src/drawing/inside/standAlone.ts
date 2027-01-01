@@ -81,6 +81,10 @@ export function writeOutContent(): void {
           const part = document.createElement('span');
           part.textContent = wordsOf(styles.content, element);
           keepStyles(element, part, pseudo);
+          if (part.textContent !== '') {
+            // The words are in the element now. A backslash in them would pass for an address in hiding.
+            part.style.removeProperty('content');
+          }
           return [{ element, part, first: pseudo === '::before' }];
         })
       : [],
