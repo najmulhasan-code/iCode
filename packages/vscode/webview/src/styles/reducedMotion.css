@@ -14,7 +14,8 @@
   transition: none !important;
 }
 
-.vscode-reduce-motion .conversation * {
+/* No stronger than the rule above, so that what is no movement can hold against both. */
+:where(.vscode-reduce-motion) .conversation * {
   animation: none !important;
   transition: none !important;
 }

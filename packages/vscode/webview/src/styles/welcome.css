@@ -53,9 +53,10 @@
   flex-shrink: 0;
 }
 
-/* The line and the button under it. */
+/* The line, the button under it, and the ring around that when it has the keyboard. */
 .welcome.asks {
-  min-height: calc(24px + 3.1em);
+  min-height: calc(26px + 3.1em);
+  padding-bottom: 2px;
 }
 
 @container welcome (height < calc(68px + 3.1em)) {
