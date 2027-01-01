@@ -5,7 +5,8 @@ import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { keptSecret } from './keys/accountSecret';
-import { ChatSession, ConversationLostError, type ReplyEnd } from './chats/chatSession';
+import { ConversationLostError } from './chats/chatErrors';
+import { ChatSession, type ReplyEnd } from './chats/chatSession';
 import {
   ChatPanelController,
   type ChatSummary,

@@ -75,15 +75,11 @@ import { KEY_PLACES, type KeyPlace, MAX_ADDRESS } from '../keys/keyRules';
 const LONGEST_TYPED = MAX_ADDRESS + 64;
 import {
   ChatError,
-  type ChatLine,
   ChatWentOnError,
   ConversationLostError,
-  type ConversationRef,
   SavedChatInUseError,
-  type ReplyEnd,
-  type ThinkingStep,
-  type TurnRef,
-} from './chatSession';
+} from './chatErrors';
+import type { ChatLine, ConversationRef, ReplyEnd, ThinkingStep, TurnRef } from './chatSession';
 import { validateLink } from '../links/links';
 import type { SaveEnd } from '../drawing/pictureFile';
 import { withRedrawn } from '../drawing/redrawn';

@@ -7,7 +7,8 @@
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { ChatError, ChatSession, ChatWentOnError, ConversationLostError } from './chatSession';
+import { ChatError, ChatWentOnError, ConversationLostError } from './chatErrors';
+import { ChatSession } from './chatSession';
 import type { CoreSession } from '../core/coreProcess';
 import type { ModelSettings } from '../core/settings';
 

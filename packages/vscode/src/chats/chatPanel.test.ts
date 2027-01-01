@@ -23,14 +23,16 @@ import {
 } from './chatPanel';
 import {
   ChatError,
-  type ChatLine,
   ChatWentOnError,
   ConversationLostError,
   SavedChatInUseError,
-  type ConversationRef,
-  type DrawingPlace,
-  type ReplyEnd,
-  type ThinkingStep,
+} from './chatErrors';
+import type {
+  ChatLine,
+  ConversationRef,
+  DrawingPlace,
+  ReplyEnd,
+  ThinkingStep,
 } from './chatSession';
 import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions';
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
