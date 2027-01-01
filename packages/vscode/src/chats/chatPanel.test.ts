@@ -4894,23 +4894,27 @@ describe('a window that starts again', () => {
     expect(controller.keptTab('1.chat')).toBeUndefined();
   });
 
-  it('keeps the words of a tab that does not come back, and tells that it is missing', async () => {
+  it('keeps the words of a tab that does not come back, and tells the column it stood in', async () => {
     const chat = fakeChat();
     const memory: { kept?: unknown } = {};
-    expect(start(chat, memory).controller.tabsLost([])).toBe(true);
-    memory.kept = {
-      side: { lastUsed: 1 },
-      tabs: [
-        { type: '1.chat', text: 'written in a tab', lastUsed: 5 },
-        { type: '2.chat', lastUsed: 4 },
-      ],
-      others: [],
-    };
-    expect(start(chat, memory).controller.tabsLost(['1.chat', '2.chat'])).toBe(false);
-    // A tab with a new chat has nothing to keep, and is missed too.
-    expect(start(chat, memory).controller.tabsLost(['1.chat'])).toBe(true);
+    const before = start(chat, memory).controller;
+    expect(before.tabsLost([])).toEqual([]);
+    const tab = page(before);
+    let column = 2;
+    before.attach(tab, { type: '1.chat', column: () => column });
+    await settle();
+    tab.type('written in a tab');
+    // A new chat has nothing to keep, and its tab is missed too.
+    before.attach(page(before), { type: '2.chat', column: () => 4 });
+    await settle();
+    column = 3;
+    before.tabMoved();
+    await before.close();
+
+    expect(start(chat, memory).controller.tabsLost(['1.chat', '2.chat'])).toEqual([]);
+    expect(start(chat, memory).controller.tabsLost(['1.chat'])).toEqual([4]);
     const { controller } = start(chat, memory);
-    expect(controller.tabsLost([])).toBe(true);
+    expect(controller.tabsLost([])).toEqual([3, 4]);
     const side = page(controller);
     controller.attach(side);
     await settle();
@@ -4921,6 +4925,47 @@ describe('a window that starts again', () => {
       tabs: [],
       others: [{ text: 'written in a tab' }],
     });
+  });
+
+  it('keeps unsent words of an older chat until the whole list was read without it', async () => {
+    const chat = fakeChat();
+    chat.saved.page = 2;
+    chat.saved.list = ['a', 'b', 'c', 'd', 'e'].map((title, at) => ({
+      chatId: title.repeat(32),
+      title,
+      lastAt: 1000 - at,
+    }));
+    chat.saved.entries.set('e'.repeat(32), past('e'));
+    const kept = (letter: string) => ({
+      chatId: letter.repeat(32),
+      title: letter,
+      text: `words in ${letter}`,
+      lastUsed: 900,
+    });
+    const memory = { kept: { side: { lastUsed: 1 }, tabs: [], others: [kept('e'), kept('f')] } };
+    const { controller } = start(chat, memory);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    const named = (text: string) => controller.chats().filter((one) => one.text === text);
+    const row = named('e');
+    expect(row).toHaveLength(1);
+
+    for (const fails of [0, 2]) {
+      chat.saved.fails = fails;
+      await controller.refreshSaved();
+      expect(named('e').map(({ key }) => key)).toEqual(row.map(({ key }) => key));
+      expect(named('f')).toHaveLength(1);
+    }
+    chat.saved.fails = Infinity;
+    await controller.refreshSaved();
+    expect(named('e').map(({ key }) => key)).toEqual(row.map(({ key }) => key));
+    expect(named('f')).toEqual([]);
+    expect(await controller.open(row[0]?.key ?? -1)).toBe('opened');
+    expect(port.shows.at(-1)).toMatchObject({ draft: 'words in e' });
+    await controller.close();
+    expect(JSON.stringify(memory.kept)).toContain('words in e');
+    expect(JSON.stringify(memory.kept)).not.toContain('words in f');
   });
 
   it('begins anew when what was kept cannot be read', async () => {

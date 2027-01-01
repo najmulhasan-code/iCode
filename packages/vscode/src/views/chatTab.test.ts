@@ -100,7 +100,7 @@ describe('the group of the chats', () => {
   it('is locked while it holds a chat, and not once its last chat is closed', async () => {
     const api = await import('vscode');
     const create = vi.spyOn(api.window, 'createWebviewPanel');
-    const tabs = new ChatTabs({} as never, {} as never);
+    const tabs = new ChatTabs({} as never, { tabMoved: () => undefined } as never);
     await tabs.show();
     await tabs.show();
     const panels = create.mock.results.map(({ value }) => value as vscode.WebviewPanel);
@@ -125,9 +125,11 @@ describe('the group of the chats', () => {
 
   const chatTab = { input: { viewType: 'mainThreadWebview-1.icode.chatTab' } };
   const file = { input: {} };
-  /** Starts the window again with these groups, when a tab with a new chat was open before. */
-  const startAgain = async (...groups: { input: unknown }[][]) => {
-    const tabsLost = vi.fn((open: readonly string[]) => !open.includes('1.icode.chatTab'));
+  /** Starts the window again with these groups, when a tab with a new chat was in this column before. */
+  const startAgain = async (column: number, ...groups: { input: unknown }[][]) => {
+    const tabsLost = vi.fn((open: readonly string[]) =>
+      open.includes('1.icode.chatTab') ? [] : [column],
+    );
     window.groups = groups.map((tabs, index) => ({ viewColumn: index + 1, tabs }));
     window.locked = true;
     new ChatTabs({} as never, { tabsLost } as never).bringBack();
@@ -135,23 +137,23 @@ describe('the group of the chats', () => {
       expect(tabsLost).toHaveBeenCalled();
     });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    return window.groups.map(({ tabs }) => tabs);
+    return window.groups.map(({ viewColumn }) => viewColumn);
   };
 
-  it('is gone after a restart when its tab did not come back, on either side of the files', async () => {
-    expect(await startAgain([file], [])).toEqual([[file]]);
-    expect(await startAgain([], [file])).toEqual([[file]]);
+  it('is gone after a restart when its tab did not come back, and no other empty group is', async () => {
+    expect(await startAgain(2, [file], [])).toEqual([1]);
+    expect(await startAgain(1, [], [file])).toEqual([2]);
+    expect(await startAgain(3, [file], [], [])).toEqual([1, 2]);
   });
 
   it('is unlocked after a restart when it is the only one and its tab did not come back', async () => {
-    expect(await startAgain([])).toEqual([[]]);
-    expect(window.locked).toBe(false);
-    expect(await startAgain([], [])).toEqual([[]]);
+    expect(await startAgain(1, [])).toEqual([1]);
     expect(window.locked).toBe(false);
   });
 
-  it('stays as it is after a restart with its tab, and so does an empty group of the person', async () => {
-    expect(await startAgain([file], [], [chatTab])).toEqual([[file], [], [chatTab]]);
+  it('stays as it is after a restart with its tab, and when files are in it now', async () => {
+    expect(await startAgain(2, [file], [chatTab])).toEqual([1, 2]);
+    expect(await startAgain(1, [file], [])).toEqual([1, 2]);
     expect(window.locked).toBe(true);
   });
 });

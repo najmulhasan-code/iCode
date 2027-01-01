@@ -19,11 +19,18 @@ export interface KeptChat {
   readonly lastUsed: number;
 }
 
+/** The chat of a tab. */
+export interface KeptTab extends KeptChat {
+  readonly type: string;
+  /** The column of the window the tab was in. */
+  readonly column?: number | undefined;
+}
+
 /** What one window keeps. */
 export interface KeptChats {
   readonly side: KeptChat;
   /** The chats in tabs, each by the type of its tab, which the editor brings back with it. */
-  readonly tabs: readonly (KeptChat & { readonly type: string })[];
+  readonly tabs: readonly KeptTab[];
   /** Chats that no place showed, with unsent words or a reply that was being written. */
   readonly others: readonly KeptChat[];
 }
@@ -69,6 +76,14 @@ function isKeptChat(value: unknown): value is KeptChat {
   );
 }
 
+function isKeptTab(value: unknown): value is KeptTab {
+  if (!isKeptChat(value)) {
+    return false;
+  }
+  const { type, column } = value as { type?: unknown; column?: unknown };
+  return typeof type === 'string' && (column === undefined || typeof column === 'number');
+}
+
 /** What was kept, when it has the form of it. What another version kept in another form is left alone. */
 export function readKept(value: unknown): KeptChats | undefined {
   if (typeof value !== 'object' || value === null) {
@@ -77,10 +92,10 @@ export function readKept(value: unknown): KeptChats | undefined {
   const { side, tabs, others } = value as Record<string, unknown>;
   return isKeptChat(side) &&
     Array.isArray(tabs) &&
-    tabs.every((one) => isKeptChat(one) && typeof (one as { type?: unknown }).type === 'string') &&
+    tabs.every(isKeptTab) &&
     Array.isArray(others) &&
     others.every(isKeptChat)
-    ? { side, tabs: tabs as KeptChats['tabs'], others }
+    ? { side, tabs, others }
     : undefined;
 }
 

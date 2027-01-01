@@ -150,24 +150,24 @@ export class ChatTabs {
 
   /**
    * Removes the column of a tab that did not come back with the window, which
-   * brings back an empty group with its lock. The only group cannot be
-   * removed, so it is unlocked.
+   * brings back an empty group with its lock. Other empty groups are of the
+   * person, and stay. The only group cannot be removed, so it is unlocked.
    */
   async #clearColumn(): Promise<void> {
     const { tabGroups } = vscode.window;
-    if (
-      !(await this.#until(() => tabGroups.all.length > 0, [])) ||
-      !this.#controller.tabsLost(typesOf(tabGroups.all, ChatTabs.viewType))
-    ) {
+    if (!(await this.#until(() => tabGroups.all.length > 0, []))) {
       return;
     }
-    const empty = tabGroups.all.filter((group) => group.tabs.length === 0);
-    const only = empty.length === tabGroups.all.length;
-    const left = only ? empty.slice(1) : empty;
-    if (left.length > 0) {
-      await tabGroups.close(left, true);
+    const columns = this.#controller.tabsLost(typesOf(tabGroups.all, ChatTabs.viewType));
+    const left = tabGroups.all.filter(
+      ({ tabs, viewColumn }) => tabs.length === 0 && columns.includes(viewColumn),
+    );
+    const stays = left.length > 0 && left.length === tabGroups.all.length;
+    const gone = stays ? left.slice(1) : left;
+    if (gone.length > 0) {
+      await tabGroups.close(gone, true);
     }
-    if (only) {
+    if (stays) {
       await vscode.commands.executeCommand('workbench.action.unlockEditorGroup');
     }
   }
@@ -258,7 +258,11 @@ export class ChatTabs {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
       () => panel.visible,
-      { type: panel.viewType, ...(chat === undefined ? {} : { chat }) },
+      {
+        type: panel.viewType,
+        column: () => panel.viewColumn,
+        ...(chat === undefined ? {} : { chat }),
+      },
     );
     const tab: ChatTab = { panel, loads };
     this.#tabs.add(tab);
@@ -272,6 +276,7 @@ export class ChatTabs {
         // The tab used last is the last of the set.
         this.#tabs.add(tab);
       }
+      this.#controller.tabMoved();
     });
     panel.onDidDispose(() => {
       this.#tabs.delete(tab);

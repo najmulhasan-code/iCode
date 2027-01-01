@@ -56,6 +56,7 @@ import {
   type PageState,
   type PanelPort,
   type Place,
+  type TabPlace,
   type SubmitResult,
 } from '../views/openPages';
 import {
@@ -206,10 +207,8 @@ export class ChatPanelController {
   readonly #kept = new Map<string, KeptChat>();
   /** The saved chat the side view showed before this start, until its page opens. */
   #sideChat: string | undefined;
-  /** The chats of the tabs from before this start that are not back yet, by the type of the tab. */
-  readonly #keptTabs = new Map<string, number>();
-  /** The types of all tabs of the last start, also of new chats. None when nothing was kept then. */
-  #tabsBefore: readonly string[] | undefined;
+  /** The tabs from before this start that are not back yet, by their type: their chats and columns. */
+  readonly #keptTabs = new Map<string, { readonly key?: number; readonly column?: number }>();
   #nextList = 1;
 
   constructor(
@@ -281,12 +280,13 @@ export class ChatPanelController {
     };
     keyOf(kept.side, this.#side.current);
     this.#sideChat = kept.side.chatId;
-    this.#tabsBefore = kept.tabs.map(({ type }) => type);
     for (const tab of kept.tabs) {
       const key = keyOf(tab);
-      if (key !== undefined) {
-        this.#keptTabs.set(tab.type, key);
-      }
+      const { type, column } = tab;
+      this.#keptTabs.set(type, {
+        ...(key === undefined ? {} : { key }),
+        ...(column === undefined ? {} : { column }),
+      });
     }
     for (const one of kept.others) {
       keyOf(one);
@@ -307,21 +307,27 @@ export class ChatPanelController {
 
   /** The chat of a tab the editor brought back, by the type of the tab. */
   keptTab(type: string): number | undefined {
-    return this.#keptTabs.get(type);
+    return this.#keptTabs.get(type)?.key;
   }
 
   /**
    * Lets go of the tabs of the last start that the window has no more, whose
-   * unsent words stay with their chats. Gives whether one may be missing,
-   * which is so too when an earlier version left no word of its tabs.
+   * unsent words stay with their chats. Gives the columns they stood in.
    */
-  tabsLost(open: readonly string[]): boolean {
-    for (const type of [...this.#keptTabs.keys()]) {
+  tabsLost(open: readonly string[]): number[] {
+    const columns: number[] = [];
+    for (const [type, { column }] of [...this.#keptTabs]) {
       if (!open.includes(type)) {
         this.#keptTabs.delete(type);
+        columns.push(...(column === undefined ? [] : [column]));
       }
     }
-    return this.#tabsBefore?.some((type) => !open.includes(type)) ?? true;
+    return columns;
+  }
+
+  /** A tab came into another column, or in front. */
+  tabMoved(): void {
+    this.#keep();
   }
 
   /** Notes what the next start of the window is to know. It is written a moment later. */
@@ -340,14 +346,18 @@ export class ChatPanelController {
         (sideChat === undefined ? undefined : this.#kept.get(sideChat)) ??
         keptOf(this.#side.current),
       tabs: [
-        ...tabs.map(({ type = '', current }) => ({ type, ...keptOf(current) })),
-        ...[...this.#keptTabs].flatMap(([type, key]) => {
+        ...tabs.map(({ type = '', column, current }) => ({
+          type,
+          column: column?.(),
+          ...keptOf(current),
+        })),
+        ...[...this.#keptTabs].map(([type, { key = 0, column }]) => {
           const record = this.#records.get(key);
           const one =
             record === undefined
               ? this.#kept.get(this.#saved.get(key)?.chatId ?? '')
               : keptOf(record);
-          return one === undefined ? [] : [{ type, ...one }];
+          return { type, column, ...(one ?? { lastUsed: 0 }) };
         }),
       ],
       others: [...others, ...waiting.map(([, one]) => one)].filter(
@@ -426,7 +436,7 @@ export class ChatPanelController {
    * chat in the tab. Each page is shown its chat with the reply that chat is
    * writing, if any.
    */
-  attach(port: PanelPort, tab?: { readonly chat?: number; readonly type?: string }): void {
+  attach(port: PanelPort, tab?: TabPlace & { readonly chat?: number }): void {
     const chat = tab?.chat;
     let place: Place;
     /** The saved chat a tab opens from. */
@@ -456,6 +466,7 @@ export class ChatPanelController {
         page: undefined,
         side: false,
         type: tab.type,
+        column: tab.column,
       };
       this.#tabs.add(place);
       if (tab.type !== undefined) {
@@ -1338,7 +1349,7 @@ export class ChatPanelController {
     const unseen = new Set(this.#saved.keys());
     /** @param all The whole list was read, so a chat that is not in it was deleted. */
     const forgetUnseen = (all: boolean): void => {
-      const awaited = new Set(this.#keptTabs.values());
+      const awaited = new Set([...this.#keptTabs.values()].map(({ key }) => key));
       for (const key of unseen) {
         const chatId = this.#saved.get(key)?.chatId ?? '';
         // Unsent words go only with their chat. A place that is still to show
