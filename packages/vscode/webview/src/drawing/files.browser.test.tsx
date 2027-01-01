@@ -160,7 +160,7 @@ describe('the file of a picture', () => {
 
 /** What is used here of the connection to the browser below the page. */
 interface BrowserSession {
-  send(command: 'Network.enable'): Promise<unknown>;
+  send(command: 'Network.enable' | 'Network.disable'): Promise<unknown>;
   on(
     event: 'Network.requestWillBeSent',
     listen: (told: { request: { url: string } }) => void,
