@@ -3863,6 +3863,23 @@ describe('a chat another window is in', () => {
     expect(port.draft).toBe('and now?');
   });
 
+  it('can still be read, with its unsent message, after another chat was shown', async () => {
+    const { controller, port, saved } = await wentOn();
+    saved.refused.set('a'.repeat(32), new ChatError('This chat is no longer saved.'));
+    const gone = port.key ?? -1;
+    port.send(2, 'and now?');
+    await settle();
+    saved.list = [{ chatId: 'b'.repeat(32), title: 'another chat', lastAt: 1 }];
+    saved.entries.set('b'.repeat(32), [{ kind: 'user', text: 'another chat' }]);
+    await controller.refreshSaved();
+    const other = controller.chats().find((chat) => chat.text === 'another chat')?.key ?? -1;
+    expect(await controller.open(other)).toBe('opened');
+
+    expect(await controller.open(gone)).toBe('opened');
+    expect(port.shows.at(-1)).toMatchObject({ key: gone, draft: 'and now?' });
+    expect(port.shows.at(-1)?.entries.map(({ kind }) => kind)).toEqual(['user', 'reply', 'error']);
+  });
+
   it('is said to have taken over a chat of this window', async () => {
     const context = await setup();
     const { controller, saved } = context;

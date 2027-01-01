@@ -1461,9 +1461,28 @@ export class ChatPanelController {
     // A chat the engine lost when it restarted goes on from what it saved,
     // unless another place shows it.
     if (target.lost && target.savedId !== undefined && (this.#placeOf(target) ?? place) === place) {
-      return this.#openSaved(place, key, target.savedId);
+      try {
+        return await this.#openSaved(place, key, target.savedId);
+      } catch (error) {
+        // What it holds here, an unsent message too, can still be read.
+        this.#endsHere(target, error);
+        if (target === place.current && place.page !== undefined) {
+          await this.#show(place.page, target, place.page.key === key);
+          return 'current';
+        }
+      }
     }
     return this.#showIn(place, target);
+  }
+
+  /** Says in a chat that cannot be opened again why, and how to go on. */
+  #endsHere(record: ChatRecord, error: unknown): void {
+    const why = error instanceof Error ? error.message : 'The chat could not be opened.';
+    record.lostWords = `${why} Start a new chat to continue. Your message goes with it.`;
+    if (record.entries.at(-1)?.kind === 'error') {
+      record.entries.pop();
+    }
+    record.entries.push({ kind: 'error', text: record.lostWords });
   }
 
   /**
@@ -1567,10 +1586,7 @@ export class ChatPanelController {
       try {
         await this.#openSaved(place, record.key, savedId, words);
       } catch (error) {
-        const why = error instanceof Error ? error.message : 'The chat could not be opened.';
-        record.lostWords = `${why} Start a new chat to continue. Your message goes with it.`;
-        record.entries.pop();
-        record.entries.push({ kind: 'error', text: record.lostWords });
+        this.#endsHere(record, error);
         if (place.page !== undefined) {
           await this.#show(place.page, record, place.page.key === record.key);
         }
