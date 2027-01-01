@@ -1,3 +1,4 @@
+export * from './approvals.js';
 export * from './client.js';
 export * from './chat.js';
 export * from './codeBlocks.js';
