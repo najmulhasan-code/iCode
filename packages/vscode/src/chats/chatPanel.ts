@@ -21,7 +21,6 @@ import {
   type ReplyPart,
   type RulesLine,
   type RunningNote,
-  type ThinkingNote,
   type ToolStep,
   isPageNumber,
   textOf,
@@ -38,11 +37,11 @@ import {
   ConversationLostError,
   SavedChatInUseError,
   type ReplyEnd,
-  type ThinkingStep,
 } from './chatSession';
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import { rulesLine } from './rulesLine';
+import { ReplyThinking } from './replyThinking';
 import { replyQuestions } from '../approval/replyQuestions';
 import { ReplyChanges, reviewOwner } from '../changes/replyChanges';
 import { type LastSeenStore, ProviderChoice } from '../providers/providerChoice';
@@ -1548,6 +1547,15 @@ export class ChatPanelController {
       running.parts = withSent(running.parts, part);
       this.#waiting.tell(record, [part]);
     };
+    const thinking = new ReplyThinking(
+      id,
+      started,
+      this.#elapsed,
+      post,
+      () =>
+        // The thinking follows the tool requests asked for so far.
+        running.parts.filter((part) => part.kind === 'tool').length,
+    );
     // Read by the steps above only once the reply runs.
     const running: RunningReply = {
       id,
@@ -1572,7 +1580,7 @@ export class ChatPanelController {
       text,
       started,
       parts: [],
-      blocks: new Map(),
+      blocks: thinking.blocks,
       waiting: questions.waiting,
       say: questions.say,
       asking: questions.asking,
@@ -1581,7 +1589,6 @@ export class ChatPanelController {
     };
     record.running = running;
     this.#tellActivity(record);
-    const { blocks } = running;
     let reply = '';
     /** The parts, for a reply in which a tool was asked for. */
     const steps = (): { parts?: readonly ReplyPart[] } =>
@@ -1591,72 +1598,6 @@ export class ChatPanelController {
     let lost = false;
     /** The same, since the chat went on in another window. */
     let wentOn: ChatWentOnError | undefined;
-    /** The time the request took, kept with the chat so that a reopened chat shows it again. */
-    let elapsedMs = 0;
-    const since = (from: number): number =>
-      // Rounded down, like a timer: a time is never shown longer than it was.
-      Math.max(0, Math.floor(this.#elapsed() - from));
-    const measure = (): void => {
-      elapsedMs = since(started);
-    };
-    // Anything late or out of order in the thinking is ignored. The core
-    // measures and reports all of this with its answer. What is gathered
-    // here is used only when no answer of the core arrives, as when it
-    // stops in the middle of a reply.
-    const onThinking = (step: ThinkingStep): void => {
-      const block = blocks.get(step.block);
-      if (step.step === 'start') {
-        if (block === undefined) {
-          // The thinking follows the tool requests asked for so far.
-          const afterCall = running.parts.filter((part) => part.kind === 'tool').length;
-          blocks.set(step.block, { summary: '', from: this.#elapsed(), afterCall });
-          post({ type: 'thinking', id, block: step.block, step: 'start', afterCall });
-        }
-      } else if (block === undefined || block.elapsedMs !== undefined) {
-        return;
-      } else if (step.step === 'text') {
-        block.summary += step.text;
-        post({ type: 'thinking', id, block: step.block, step: 'text', text: step.text });
-      } else {
-        // The time of a stretch of thinking is the core's.
-        block.elapsedMs = step.elapsedMs;
-        post({
-          type: 'thinking',
-          id,
-          block: step.block,
-          step: 'end',
-          elapsedMs: block.elapsedMs,
-        });
-      }
-    };
-    /** The thinking of the request, with every block that is still open ended now. */
-    const thought = (): { thinking?: ThinkingNote[] } => {
-      const notes = [...blocks.values()].map((block) => ({
-        summary: block.summary,
-        elapsedMs: block.elapsedMs ?? since(block.from),
-        afterCall: block.afterCall,
-      }));
-      return notes.length === 0 ? {} : { thinking: notes };
-    };
-    let notes: { thinking?: ThinkingNote[] };
-    /** What the core measured replaces what was measured here. */
-    const useTiming = (told: { elapsedMs?: number; thinking?: readonly ThinkingNote[] }): void => {
-      if (told.elapsedMs !== undefined) {
-        elapsedMs = told.elapsedMs;
-        // The core's list is in the order the blocks started, as is the one
-        // here: each of its notes keeps the place its block had in the reply.
-        const placed = [...blocks.values()];
-        notes =
-          told.thinking === undefined
-            ? {}
-            : {
-                thinking: told.thinking.map((note, at) => {
-                  const afterCall = note.afterCall ?? placed[at]?.afterCall;
-                  return afterCall === undefined ? note : { ...note, afterCall };
-                }),
-              };
-      }
-    };
     try {
       let ended: ReplyEnd;
       try {
@@ -1667,7 +1608,7 @@ export class ChatPanelController {
             reply = textOf(running.parts);
             post({ type: 'text', id, text: piece });
           },
-          onThinking,
+          thinking.hear,
           note,
           questions.onChange,
           questions.onCommand,
@@ -1710,17 +1651,16 @@ export class ChatPanelController {
       record.notSaved = ended.notSaved === undefined ? undefined : notSavedWords(ended.notSaved);
       record.taken ||= ended.notSaved === 'taken';
       record.rules = ended.rules;
-      measure();
-      notes = thought();
-      useTiming(ended);
+      thinking.measure();
+      thinking.use(ended);
       outcome = { text: reply, stopReason };
       made = this.#replyChanges.noteOf(record, ended.changes, ended.turn);
       record.entries.push({
         kind: 'reply',
         text: reply,
         stopReason,
-        elapsedMs,
-        ...notes,
+        elapsedMs: thinking.elapsedMs,
+        ...thinking.notes,
         ...steps(),
         ...made,
       });
@@ -1731,10 +1671,9 @@ export class ChatPanelController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The request failed.';
       this.#waiting.release(record, 'failed');
-      measure();
-      notes = thought();
+      thinking.measure();
       if (error instanceof ChatError) {
-        useTiming(error.timing);
+        thinking.use(error.timing);
         record.savedId = error.chatId ?? record.savedId;
         // Only an answer of the engine says how saving stands: a failure on
         // the way, such as a core that stopped, leaves the line as it was.
@@ -1765,12 +1704,18 @@ export class ChatPanelController {
         record.entries.push({ kind: 'error', text: message });
       } else {
         // What was written, thought and done before the failure stays readable.
-        if (reply !== '' || notes.thinking !== undefined || usedTools(running.parts)) {
+        if (reply !== '' || thinking.notes.thinking !== undefined || usedTools(running.parts)) {
           const failed = error instanceof ChatError ? error : undefined;
           made = this.#replyChanges.noteOf(record, failed?.changes, failed?.turn);
-          record.entries.push({ kind: 'reply', text: reply, ...notes, ...steps(), ...made });
+          record.entries.push({
+            kind: 'reply',
+            text: reply,
+            ...thinking.notes,
+            ...steps(),
+            ...made,
+          });
         }
-        record.entries.push({ kind: 'error', text: message, elapsedMs });
+        record.entries.push({ kind: 'error', text: message, elapsedMs: thinking.elapsedMs });
       }
     }
     record.running = undefined;
@@ -1823,8 +1768,8 @@ export class ChatPanelController {
               type: 'error',
               id,
               message: outcome.error,
-              elapsedMs,
-              ...notes,
+              elapsedMs: thinking.elapsedMs,
+              ...thinking.notes,
               ...steps(),
               ...standing,
               ...made,
@@ -1835,8 +1780,8 @@ export class ChatPanelController {
         type: 'end',
         id,
         stopReason: outcome.stopReason,
-        elapsedMs,
-        ...notes,
+        elapsedMs: thinking.elapsedMs,
+        ...thinking.notes,
         ...steps(),
         ...standing,
         ...made,
