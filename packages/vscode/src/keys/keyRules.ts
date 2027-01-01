@@ -1,5 +1,3 @@
-import { keyOwner } from '../panelProtocol';
-
 // The rules for a key and for the address it is sent to. They are plain
 // functions with nothing of the editor in them, so that the page a key is
 // typed in and the extension that saves it go by the very same rules. The
@@ -99,6 +97,26 @@ export interface KeyWords {
   readonly words: string;
   /** Whether what is typed can be taken as a key. */
   readonly ok: boolean;
+}
+
+/** The company a key is of, as far as the way it begins says. */
+export type KeyOwner = 'anthropic' | 'openai';
+
+/**
+ * Whose key this is, from the way it begins, or nothing when that does not
+ * say. Only beginnings that one company alone uses count: a plain `sk-` is
+ * used by several, and a guess would send a key to the wrong one.
+ */
+export function keyOwner(key: string): KeyOwner | undefined {
+  const text = key.trim();
+  if (text.startsWith('sk-ant-')) {
+    return 'anthropic';
+  }
+  // Keys that can ask a model. A key for managing an account is not one.
+  if (['sk-proj-', 'sk-svcacct-'].some((start) => text.startsWith(start))) {
+    return 'openai';
+  }
+  return undefined;
 }
 
 /**

@@ -1,8 +1,14 @@
 import type { ModelProvider } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type KeySaveHost, latestOnly, saveKey } from './apiKeyFlow';
-import { ANTHROPIC_ADDRESS, OPENAI_ADDRESS, keyServer, keyWords, labelProblem } from './keyRules';
-import { keyOwner } from '../panelProtocol';
+import {
+  ANTHROPIC_ADDRESS,
+  OPENAI_ADDRESS,
+  keyServer,
+  keyWords,
+  labelProblem,
+  keyOwner,
+} from './keyRules';
 
 // Put together here, so that no line of this file looks like a real key.
 const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'test'].join('-');

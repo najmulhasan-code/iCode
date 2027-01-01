@@ -11,8 +11,8 @@ import {
   keyWords,
   placeAddress,
   writtenAddress,
+  keyOwner,
 } from './keyRules';
-import { keyOwner } from '../panelProtocol';
 
 // How a key a person typed is saved. The key is typed in the form of the
 // panel, which says while it is typed where the key will be sent. What the
