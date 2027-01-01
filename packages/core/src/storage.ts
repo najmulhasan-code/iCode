@@ -1,17 +1,11 @@
 import { posix, win32 } from 'node:path';
 
-// Where the saved chats of this machine are, and whether the engine may
+// Where iCode keeps its own files on this machine, and whether the engine may
 // use that place.
 //
-// The place is privileged configuration. It is given once, by the
-// extension host, which derives it from the storage folder VS Code gives
-// the extension. That it is derived so is the host's part of the contract:
-// nothing here can prove whose folder a path leads to. What is checked here
-// is what a path and a disk can show.
-//
-// The database is not in the given folder itself but in a folder inside
-// it with a fixed name, and it is used only when the database there says
-// of itself that it is iCode's (chatDb.ts).
+// The place is privileged configuration. It is given once, by the extension
+// host: a folder of the person, and never one that a page or a project names.
+// What is checked here is what a path and a disk can show.
 
 /** Why saved chats cannot be used here. No reason names a path. */
 export type StorageRefusal =
@@ -19,30 +13,10 @@ export type StorageRefusal =
   | 'root-not-absolute'
   /** The folder is named in a form that leads to another machine or a device. */
   | 'root-network'
-  /** Nothing is there, or what is there is a file or a link. */
+  /** What is there is a file, or a link that leads nowhere. */
   | 'root-not-a-folder'
-  /** Where the store must be, a file or a link is. */
+  /** Where the folder of the chats must be, a file or a link is. */
   | 'store-not-a-folder'
-  /** The database there is another program's. */
-  | 'store-not-ours'
-  /** The workspace is not named by 64 hexadecimal digits. */
-  | 'workspace'
-  /** The runtime has no SQLite, or it cannot be loaded. */
-  | 'sqlite-unavailable'
-  /** The SQLite of the runtime is older than the store is used with. */
-  | 'sqlite-too-old'
-  /** Where the database or a file beside it must be, a folder or a link is. */
-  | 'store-not-a-file'
-  /** The database is of a newer iCode than this one. */
-  | 'store-newer'
-  /** A file is there that says of itself neither that it is iCode's nor whose it is. */
-  | 'store-unidentified'
-  /** The database is iCode's and is not whole, or cannot be read as a database. */
-  | 'store-damaged'
-  /** The database could not be set to write as the store needs. */
-  | 'store-settings'
-  /** Another connection held the database for longer than is waited. */
-  | 'store-busy'
   /** The disk failed while the place was looked at or made. */
   | 'failed';
 

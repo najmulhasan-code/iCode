@@ -36,9 +36,7 @@ jobs:
       - run: sudo apt-get install --yes ripgrep
       - run: npm test
         env:
-          # The store's tests must run here, and must not be skipped unseen.
-          ICODE_REQUIRE_SQLITE: '1'
-          # The same for the tests of the search tools.
+          # The tests of the search tools must run here, and must not be skipped unseen.
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 
@@ -80,7 +78,6 @@ jobs:
       - run: rg --version
       - run: npm test
         env:
-          ICODE_REQUIRE_SQLITE: '1'
           ICODE_RG: rg
           ICODE_REQUIRE_RG: '1'
 

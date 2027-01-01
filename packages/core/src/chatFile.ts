@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { constants } from 'node:fs';
-import { type FileHandle, lstat, mkdir, open, unlink } from 'node:fs/promises';
+import { type FileHandle, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import {
   EMPTY_STATE,
   JOURNAL_FORMAT,
@@ -46,7 +46,7 @@ import { StorageRefused, checkedRoot, inside, itself } from './storage.js';
 /** The folder of all chats, inside the folder that is given. */
 export const CHATS_FOLDER = 'chats';
 /** The group of the chats that were held with no folder open. */
-export const NO_FOLDER = 'no-folder';
+const NO_FOLDER = 'no-folder';
 /** How the name of the file of a chat ends. */
 export const CHAT_FILE_END = '.jsonl';
 
@@ -72,7 +72,7 @@ export type ChatFileRefusal =
   | 'missing'
   /** The file has no readable first line, so it is no chat. */
   | 'empty'
-  /** A newer iCode made it, or added to it. */
+  /** A newer iCode made it, or added to it. Nothing was written. */
   | 'newer'
   /** A line or the chat would be, or is, larger than is allowed. */
   | 'too-large'
@@ -134,7 +134,7 @@ function codeOf(error: unknown): string | undefined {
 }
 
 /** A failure of the disk, as what is answered. */
-function refusalOf(error: unknown): ChatFileRefusal {
+export function refusalOf(error: unknown): ChatFileRefusal {
   const code = codeOf(error);
   if (code === 'ENOENT' || code === 'ENOTDIR') {
     return 'missing';
@@ -201,7 +201,7 @@ async function isFolder(path: string): Promise<boolean> {
  * still there after a power cut. Windows has no such step, and neither have
  * some shared folders: a chat is saved there all the same.
  */
-async function forceFolder(path: string): Promise<void> {
+export async function forceFolder(path: string): Promise<void> {
   if (process.platform === 'win32') {
     return;
   }
@@ -233,11 +233,29 @@ async function makeFolder(path: string, parent: string): Promise<boolean> {
 }
 
 /**
+ * The folder that is given, or where it leads: a person can keep it in
+ * another place and leave a link. The link is followed once, here, and no
+ * link inside it ever is.
+ */
+async function rootOf(given: string, platform: string): Promise<string> {
+  try {
+    if ((await lstat(itself(given))).isSymbolicLink()) {
+      return checkedRoot(await realpath(itself(given)), platform);
+    }
+  } catch (error) {
+    if (codeOf(error) !== 'ENOENT') {
+      throw error;
+    }
+  }
+  return given;
+}
+
+/**
  * The place of the chats of some folders, made ready: the folder that is
  * given and the folder of all chats are made when they are not there. The
  * folder of the group comes with its first chat.
  *
- * @param root A folder of iCode's own, as a whole path. The folder it is in must be there.
+ * @param root A folder of iCode's own, or a link to one, as a whole path. The folder it is in must be there.
  * @param folders The open folders as the disk spells them, in any order.
  * @throws StorageRefused with the reason, which names no path.
  */
@@ -247,26 +265,27 @@ export async function openChatGroup(
   platform: string = process.platform,
 ): Promise<ChatGroup> {
   const given = checkedRoot(root, platform);
-  const group: ChatGroup = { root: given, name: groupName(folders), folders: [...folders].sort() };
   try {
-    const parent = given.slice(0, given.lastIndexOf('/'));
-    if (!(await makeFolder(itself(given), itself(parent)))) {
+    const place = await rootOf(given, platform);
+    const group = { root: place, name: groupName(folders), folders: [...folders].sort() };
+    const parent = place.slice(0, place.lastIndexOf('/'));
+    if (!(await makeFolder(itself(place), itself(parent)))) {
       throw new StorageRefused('root-not-a-folder');
     }
-    if (!(await makeFolder(chatsOf(group), itself(given)))) {
+    if (!(await makeFolder(chatsOf(group), itself(place)))) {
       throw new StorageRefused('store-not-a-folder');
     }
+    return group;
   } catch (error) {
     throw error instanceof StorageRefused ? error : new StorageRefused('failed', codeOf(error));
   }
-  return group;
 }
 
 const LINE_FEED = Uint8Array.of(0x0a);
 
 /** A link is not followed, where the system can be told so while it opens a file. */
 const NO_LINK = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
-const TO_READ = constants.O_RDONLY | NO_LINK;
+export const TO_READ = constants.O_RDONLY | NO_LINK;
 /** Every write goes to the end of the file, so it can never go over what something else wrote. */
 const TO_ADD = constants.O_RDWR | constants.O_APPEND | NO_LINK;
 
@@ -525,6 +544,11 @@ export class ChatFile {
    * ends before that line.
    */
   readonly damage: string | undefined;
+  /**
+   * Whether a newer iCode added to the chat. It is read only then as well,
+   * and its reading ends before the first line this iCode does not know.
+   */
+  readonly newer: boolean;
   #tail: ChatTail | undefined;
   readonly #path: string;
   readonly #sizes: Required<ChatFileSizes>;
@@ -541,15 +565,15 @@ export class ChatFile {
     name: string,
     content: Content,
     sizes: Required<ChatFileSizes>,
-    damage?: string,
-    tail?: ChatTail,
+    found: Partial<Pick<Found, 'damage' | 'tail' | 'newer'>> = {},
   ) {
     this.group = group;
     this.name = name;
     this.#path = pathOf(group, name);
     this.#content = content;
-    this.damage = damage;
-    this.#tail = tail;
+    this.damage = found.damage;
+    this.newer = found.newer ?? false;
+    this.#tail = found.tail;
     this.#sizes = sizes;
   }
 
@@ -680,7 +704,7 @@ export class ChatFile {
       sums: [],
       state: EMPTY_STATE,
     });
-    if (found.newer) {
+    if (found.newer && records.length === 0) {
       return { outcome: 'newer' };
     }
     const reading = readSession(records);
@@ -691,7 +715,7 @@ export class ChatFile {
     const damage = reading.damage ?? found.damage;
     return {
       outcome: 'done',
-      value: new ChatFile(group, name, content, sizes, damage, found.tail),
+      value: new ChatFile(group, name, content, sizes, { ...found, damage }),
     };
   }
 
@@ -711,8 +735,8 @@ export class ChatFile {
     if (this.#over !== undefined) {
       return { outcome: this.#over };
     }
-    if (this.damage !== undefined) {
-      return { outcome: 'damaged' };
+    if (this.damage !== undefined || this.newer) {
+      return { outcome: this.newer ? 'newer' : 'damaged' };
     }
     const next = withLines(this.#content, lines, this.#code);
     if (typeof next === 'string') {

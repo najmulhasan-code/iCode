@@ -170,14 +170,28 @@ describe('the place of the chats', () => {
     expect(await openChatGroup(root, ['/work/site'])).toEqual(first);
   });
 
+  it('is where a link leads that the person left in its place', async () => {
+    const elsewhere = join(base, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, join(base, 'link'), 'junction');
+
+    const linked = await openChatGroup(join(base, 'link'), ['/work/site']);
+    const chat = done(await ChatFile.create(linked, { at: AT }));
+
+    expect(await readdir(join(elsewhere, 'chats', linked.name))).toEqual([`${chat.name}.jsonl`]);
+    expect((await ChatFile.open(linked, chat.name)).outcome).toBe('done');
+  });
+
   it.each([
     ['a path that is not whole', () => 'home', 'root-not-absolute'],
     ['a file', () => join(base, 'file'), 'root-not-a-folder'],
-    ['a link', () => join(base, 'link'), 'root-not-a-folder'],
+    ['a link that leads nowhere', () => join(base, 'link'), 'root-not-a-folder'],
+    ['a link to a file', () => join(base, 'to-file'), 'root-not-a-folder'],
     ['a folder in one that is not there', () => join(base, 'none', 'home'), 'failed'],
   ])('is refused in %s', async (_name, root, why) => {
     await writeFile(join(base, 'file'), '');
-    await symlink(join(base, 'home'), join(base, 'link'), 'junction');
+    await symlink(join(base, 'nowhere'), join(base, 'link'), 'junction');
+    await symlink(join(base, 'file'), join(base, 'to-file'), 'junction');
 
     const refused: unknown = await openChatGroup(root(), []).catch((error: unknown) => error);
 
@@ -679,7 +693,7 @@ describe('a file that is no whole chat of this version', () => {
     expect(await ChatFile.open(group, chat.name)).toEqual({ outcome: 'newer' });
   });
 
-  it('is told as one of a newer iCode when that added a line of a kind of its own', async () => {
+  it('is read up to a line that a newer iCode added, and takes no more', async () => {
     const chat = await begun();
     const later = encodeLine(
       { seq: chat.state.next, t: 'later-kind' as JournalKind, body: { more: true } },
@@ -690,8 +704,10 @@ describe('a file that is no whole chat of this version', () => {
 
     // A window that had the chat open before writes nothing after it.
     expect(await chat.append([end(0)])).toEqual({ outcome: 'conflict' });
+    const read = await reopened(chat);
+    expect([kinds(read), read.newer, read.damage]).toEqual(['header turn-start', true, undefined]);
+    expect(await read.append([end(0)])).toEqual({ outcome: 'newer' });
     expect(await readFile(fileOf(chat))).toEqual(held);
-    expect(await ChatFile.open(group, chat.name)).toEqual({ outcome: 'newer' });
   });
 
   it('goes on past a line of an unknown kind that came second', async () => {

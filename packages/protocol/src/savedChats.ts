@@ -3,30 +3,30 @@ import {
   type StopReason,
   TOOL_STATES,
   type ThinkingNote,
+  isChatId,
   isThinkingNote,
   type ToolState,
 } from './chat.js';
 
 /**
- * Request from a client: a page of the chats the core saved for the
- * workspace it was given at `initialize`, the latest first. Answered from
- * what the store keeps beside each chat: no chat is read whole for a list.
+ * Request from a client: a page of the chats the core saved for the folders
+ * it was given at `initialize`, the latest first. No chat is read whole for
+ * a list.
  */
 export const CHATS_LIST_METHOD = 'chats/list';
 
 /**
  * Request from a client: read a saved chat, check it, and make it a
  * conversation of this connection that goes on saving into the same chat.
- * Only a chat of the list, or one this connection saved, is opened. A
- * chat that is already a conversation here is refused as in use.
+ * A chat that is already a conversation here is refused as in use.
  */
 export const CHATS_OPEN_METHOD = 'chats/open';
 
 /**
- * Request from a client: delete a saved chat of the list. A chat that is
- * a conversation of this connection is refused as in use while a reply
- * runs; otherwise that conversation ends with it. A chat that is already
- * gone is answered as deleted.
+ * Request from a client: delete a saved chat. A chat that is a conversation
+ * of this connection is refused as in use while a reply runs; otherwise that
+ * conversation ends with it. A chat that is being answered in another window
+ * is refused as held. One that is already gone is answered as deleted.
  */
 export const CHATS_DELETE_METHOD = 'chats/delete';
 
@@ -49,14 +49,9 @@ export interface SavedChatItem {
   readonly chatId: string;
   /** The beginning of the first thing the person wrote. Empty when nothing was. */
   readonly title: string;
-  /** How many turns have ended. */
-  readonly turns: number;
   /** When it last changed, in milliseconds since 1970. */
   readonly lastAt: number;
-  /**
-   * A turn had not ended when the chat was last written: another window may
-   * still be writing it, or ended without saying so.
-   */
+  /** A window is writing in it. */
   readonly open?: true;
 }
 
@@ -100,6 +95,17 @@ export type PastPart =
       readonly output?: string;
     };
 
+const PAST_NOTICES = [
+  'interrupted',
+  'outcome-unknown',
+  'open',
+  'not-saved',
+  'last-damaged',
+  'damaged',
+  'newer',
+] as const;
+export type PastNotice = (typeof PAST_NOTICES)[number];
+
 /**
  * What a saved chat shows of one past turn, in order: what the person
  * wrote, then how the turn went.
@@ -121,12 +127,15 @@ export type PastEntry =
    * - `interrupted`: the turn ended before its reply did, as when the
    *   editor closed.
    * - `outcome-unknown`: a copied chat in which the turn was running.
-   * - `open`: the turn is still running, or was, in another window.
+   * - `open`: the turn is still running in another window.
    * - `not-saved`: saving stopped in this turn, for the reason `why`.
+   * - `last-damaged`: what was written last cannot be read, and is left out.
+   * - `damaged`: what was written from here on cannot be read.
+   * - `newer`: what was written from here on is a newer iCode's to read.
    */
   | {
       readonly kind: 'notice';
-      readonly notice: 'interrupted' | 'outcome-unknown' | 'open' | 'not-saved';
+      readonly notice: PastNotice;
       readonly why?: string;
     };
 
@@ -142,6 +151,11 @@ export interface ChatsOpenResult {
    * memory only.
    */
   readonly saving: { readonly state: 'on' } | { readonly state: 'stopped'; readonly why: string };
+  /**
+   * Another window is answering in the chat. A message sent here all the
+   * same takes the chat from it, and its reply stops.
+   */
+  readonly elsewhere?: true;
 }
 
 export interface ChatsDeleteParams {
@@ -150,10 +164,6 @@ export interface ChatsDeleteParams {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isChatId(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
 function isTime(value: unknown): value is number {
@@ -180,7 +190,6 @@ export function isChatsListResult(value: unknown): value is ChatsListResult {
         isChatId(item.chatId) &&
         typeof item.title === 'string' &&
         item.title.length <= MAX_CHAT_TITLE &&
-        isTime(item.turns) &&
         isTime(item.lastAt) &&
         (item.open === undefined || item.open === true),
     ) &&
@@ -195,8 +204,6 @@ export function isChatsOpenParams(value: unknown): value is ChatsOpenParams {
 export function isChatsDeleteParams(value: unknown): value is ChatsDeleteParams {
   return isRecord(value) && isChatId(value.chatId);
 }
-
-const NOTICES: readonly string[] = ['interrupted', 'outcome-unknown', 'open', 'not-saved'];
 
 function isPastPart(value: unknown): value is PastPart {
   if (!isRecord(value)) {
@@ -239,7 +246,7 @@ function isPastEntry(value: unknown): value is PastEntry {
     case 'error':
       return typeof value.failure === 'string';
     case 'notice':
-      return typeof value.notice === 'string' && NOTICES.includes(value.notice);
+      return PAST_NOTICES.includes(value.notice as PastNotice);
     default:
       return false;
   }
@@ -254,6 +261,7 @@ export function isChatsOpenResult(value: unknown): value is ChatsOpenResult {
     Array.isArray(value.entries) &&
     value.entries.every(isPastEntry) &&
     isRecord(saving) &&
-    (saving.state === 'on' || (saving.state === 'stopped' && typeof saving.why === 'string'))
+    (saving.state === 'on' || (saving.state === 'stopped' && typeof saving.why === 'string')) &&
+    (value.elsewhere === undefined || value.elsewhere === true)
   );
 }

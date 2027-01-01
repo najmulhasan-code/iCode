@@ -17,8 +17,9 @@ describe('isInitializeParams', () => {
     ['a client without a version', { protocolVersion: 1, client: { name: 'a' } }],
     ['a storage that is no object', { ...WHOLE, storage: '/folder' }],
     ['a storage that is nothing', { ...WHOLE, storage: null }],
-    ['a storage without a workspace', { ...WHOLE, storage: { root: '/folder' } }],
-    ['a storage whose root is no text', { ...WHOLE, storage: { root: 1, workspace: 'w' } }],
+    ['a storage without folders', { ...WHOLE, storage: { root: '/folder' } }],
+    ['a storage whose folder is no text', { ...WHOLE, storage: { root: '/folder', folders: [1] } }],
+    ['a storage whose root is no text', { ...WHOLE, storage: { root: 1, folders: [] } }],
     ['a workspace that is no object', { ...WHOLE, workspace: '/folder' }],
     ['a workspace without folders', { ...WHOLE, workspace: { folders: [] } }],
     ['a workspace whose folder is no text', { ...WHOLE, workspace: { folders: [1] } }],
@@ -39,8 +40,8 @@ describe('isInitializeParams', () => {
     expect(isInitializeParams({ ...WHOLE, approvals })).toBe(true);
   });
 
-  it('accepts a storage with a root and a workspace', () => {
-    expect(isInitializeParams({ ...WHOLE, storage: { root: '/folder', workspace: 'w' } })).toBe(
+  it('accepts a storage with a root and folders', () => {
+    expect(isInitializeParams({ ...WHOLE, storage: { root: '/folder', folders: ['/one'] } })).toBe(
       true,
     );
   });

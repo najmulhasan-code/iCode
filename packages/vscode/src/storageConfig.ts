@@ -1,17 +1,25 @@
-import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import type { StorageConfig } from '@icode/protocol';
 
 /**
- * Where the core may keep what it saves for the folders that are open: the
- * folder the editor gives this extension, and a name for this set of
- * folders. The name is a hash, so that what is kept for one project is
- * found again for the same project, and is apart from every other. The
- * order in which the folders are listed does not change it.
+ * Where the core keeps its own files, and for which folders. They are in the
+ * home folder of the person, and not in a folder of the editor, so that the
+ * chats stay when the extension is removed and every editor finds the same.
  *
- * @param root The storage folder, which must be there.
+ * @param chosen The folder named by `ICODE_HOME`, when that is set.
+ * @param home The home folder of the person.
  * @param folders The open folders on this disk, as whole paths.
+ * @param spelledAs Gives a folder as the disk spells it, so that one project
+ *   has one name however the editor was given its path.
  */
-export function storageConfig(root: string, folders: readonly string[]): StorageConfig {
-  const identity = JSON.stringify([...folders].sort());
-  return { root, workspace: createHash('sha256').update(identity).digest('hex') };
+export async function storageConfig(
+  chosen: string | undefined,
+  home: string,
+  folders: readonly string[],
+  spelledAs: (folder: string) => Promise<string>,
+): Promise<StorageConfig> {
+  return {
+    root: chosen === undefined || chosen === '' ? join(home, '.icode') : chosen,
+    folders: await Promise.all(folders.map((folder) => spelledAs(folder).catch(() => folder))),
+  };
 }

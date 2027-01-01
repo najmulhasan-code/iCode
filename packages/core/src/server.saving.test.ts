@@ -1,12 +1,11 @@
 import { type Message, PROTOCOL_VERSION, isResponse, parseMessage } from '@icode/protocol';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Tool } from './agentLoop.js';
-import { MIN_SQLITE, type SqliteModule } from './chatDb.js';
-import { ChatStore } from './chatStore.js';
+import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
+import { ChatLocks } from './chatLock.js';
 import { openBuiltinTools } from './builtinTools.js';
 import { ModelError } from './model.js';
 import {
@@ -16,44 +15,47 @@ import {
   RULES_MARK,
   readProjectRules,
 } from './projectRules.js';
+import { type JournalKind, encodeLine } from './journal.js';
+import { turnEndBody, turnStartBody } from './sessionRecords.js';
 import { Workspace } from './workspace.js';
-import { type ServerOptions, type ToolSet, serve } from './server.js';
+import { type ToolSet, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
-/** Whether this runtime has the SQLite the store needs. The runtime VS Code ships has. */
-const supported = await import('node:sqlite').then(
-  (module) => {
-    const probe = new (module as SqliteModule).DatabaseSync(':memory:');
-    const found = String(probe.prepare('select sqlite_version() as v').get()?.v).split('.');
-    probe.close();
-    const sign = MIN_SQLITE.map((least, at) => Math.sign(Number(found[at] ?? 0) - least)).find(
-      (one) => one !== 0,
-    );
-    return sign !== -1;
-  },
-  () => false,
-);
-
-describe.skipIf(!supported)('a conversation saved by the engine as it goes', () => {
-  // The worker runs the built file: the test script builds first.
-  const workerFile = fileURLToPath(new URL('../dist/chatWorker.js', import.meta.url));
-  const WORKSPACE = 'c'.repeat(64);
+describe('a conversation saved by the engine as it goes', () => {
+  const FOLDERS = ['/work/site'];
   const roots: string[] = [];
-  const stores: ChatStore[] = [];
   afterAll(async () => {
-    for (const store of stores) {
-      await store.close();
-    }
     for (const root of roots) {
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
+  /** A file, where no chat can be saved. */
+  const noFolder = async (): Promise<string> => {
+    const folder = await mkdtemp(join(tmpdir(), 'icode-engine-none-'));
+    roots.push(folder);
+    await writeFile(join(folder, 'file'), '');
+    return join(folder, 'file');
+  };
+
+  /** The one chat saved in a folder, and its group. */
+  const savedChat = async (root: string): Promise<ChatFile> => {
+    const group: ChatGroup = await openChatGroup(root, FOLDERS);
+    const files = (await readdir(join(root, 'chats', group.name))).filter((name) =>
+      name.endsWith('.jsonl'),
+    );
+    expect(files).toHaveLength(1);
+    const saved = await ChatFile.open(group, (files[0] ?? '').replace(/\.jsonl$/, ''));
+    if (saved.outcome !== 'done') {
+      throw new Error(`expected a saved chat, got ${saved.outcome}`);
+    }
+    return saved.value;
+  };
+
   /** A client connected to a core that saves chats in a folder of its own. */
   async function connect(
     replies: readonly ScriptedReply[],
     tools: readonly Tool[],
-    openChats: ServerOptions['openChats'] = (at) => ChatStore.open({ root: at, workerFile }),
     // The folder of an earlier connection, as after the editor restarts.
     again?: string,
     // The project rules of an open workspace, which then gives the tools,
@@ -111,7 +113,6 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       },
       info: { name: 'test-core', version: '0' },
       log: (text) => logged.push(text),
-      openChats,
       ...(rules === undefined
         ? {}
         : {
@@ -142,7 +143,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       params: {
         protocolVersion: PROTOCOL_VERSION,
         client: { name: 'test', version: '0' },
-        storage: { root, workspace: WORKSPACE },
+        storage: { root, folders: FOLDERS },
         ...(rules === undefined ? {} : { workspace: { folders: [root] } }),
         ...(approvals ? { approvals } : {}),
       },
@@ -198,9 +199,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     });
     expect(methods.indexOf('chat/saved')).toBeLessThan(methods.indexOf('chat/delta'));
 
-    const unsaved = await connect([{ steps: [{ text: 'Hi.' }] }], [], () =>
-      Promise.reject(new Error('no store')),
-    );
+    const unsaved = await connect([{ steps: [{ text: 'Hi.' }] }], [], await noFolder());
     await unsaved.chat(3, 'Hello');
     await unsaved.end();
     expect(
@@ -228,23 +227,13 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     });
     expect(await client.chat(4, 'Sure?')).toMatchObject({ result: { stopReason: 'end' } });
     await client.end();
-    const store = await ChatStore.open({ root: client.root, workerFile });
-    stores.push(store);
-    const listed = await store.listChats(WORKSPACE);
-    const id = listed.outcome === 'done' ? listed.value.entries[0]?.chat : undefined;
-    const saved = await store.readChat(id ?? '');
-    if (saved.outcome !== 'done') {
-      throw new Error(
-        `expected a saved chat, got ${saved.outcome}: ${client.logged.join(' | ')} ${JSON.stringify(client.received.filter((m) => isResponse(m) && m.id === 1))}`,
-      );
-    }
+    const saved = await savedChat(client.root);
     const asked = client.model.asked[2]?.messages ?? [];
 
-    expect(listed.outcome === 'done' ? listed.value.entries.length : 0).toBe(1);
     // The last request held every saved message but the reply to it.
-    expect(saved.value.reading.messages.slice(0, -1)).toEqual(asked);
-    expect(saved.value.reading.messages.at(-1)).toMatchObject({ role: 'assistant' });
-    expect(saved.value.reading.display.map(({ kind }) => kind)).toEqual([
+    expect(saved.reading.messages.slice(0, -1)).toEqual(asked);
+    expect(saved.reading.messages.at(-1)).toMatchObject({ role: 'assistant' });
+    expect(saved.reading.display.map(({ kind }) => kind)).toEqual([
       'user',
       'reply',
       'tool',
@@ -259,19 +248,6 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     changes: false,
     run: () => Promise.resolve({ content: '1: x' }),
   };
-  const savedChat = async (root: string) => {
-    const store = await ChatStore.open({ root, workerFile });
-    stores.push(store);
-    const listed = await store.listChats(WORKSPACE);
-    const saved = await store.readChat(
-      listed.outcome === 'done' ? (listed.value.entries[0]?.chat ?? '') : '',
-    );
-    if (saved.outcome !== 'done') {
-      throw new Error(`expected a saved chat, got ${saved.outcome}`);
-    }
-    return saved.value;
-  };
-
   it('does not save the text of an earlier reply again with the end of the turn', async () => {
     const client = await connect(
       [
@@ -291,12 +267,10 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
   });
 
   it('tells the client that nothing is saved when the saved chats cannot be opened', async () => {
-    const client = await connect([{ steps: [{ text: 'Hi.' }] }], [], () =>
-      Promise.reject(new Error('no database here')),
-    );
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }], [], await noFolder());
 
     expect(client.initialized).toMatchObject({
-      result: { savedChats: { state: 'off', why: 'refused', reason: 'failed' } },
+      result: { savedChats: { state: 'off', why: 'refused', reason: 'root-not-a-folder' } },
     });
     expect(await client.chat(3, 'Hello')).toMatchObject({
       result: { stopReason: 'end', notSaved: 'unavailable' },
@@ -309,7 +283,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const first = await connect([{ steps: [{ text: 'It says x.' }] }], []);
     await first.chat(3, 'What is in a.ts?');
     await first.end();
-    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], undefined, first.root);
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], first.root);
     const listed = await client.ask(10, 'chats/list');
     const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
     const opened = await client.ask(11, 'chats/open', { chatId });
@@ -319,7 +293,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const saved = await savedChat(client.root);
 
     expect(listed).toMatchObject({
-      result: { chats: [{ chatId, title: 'What is in a.ts?', turns: 1 }] },
+      result: { chats: [{ chatId, title: 'What is in a.ts?' }] },
     });
     expect(opened).toMatchObject({
       result: {
@@ -376,7 +350,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const no: ScriptedReply = { steps: [{ text: 'no' }] };
     const done: ScriptedReply = { steps: [{ text: 'Fine.' }] };
     const begin = (replies: readonly ScriptedReply[], again?: string) =>
-      connect(replies, [hook], undefined, again, undefined, true);
+      connect(replies, [hook], again, undefined, true);
     const first = await begin([edits, no, done]);
     const turn = first.chat(3, 'Finish it.');
     await first.answer(4, 0, { decision: 'refuse', said: 'never touch the hooks' });
@@ -409,16 +383,10 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       cut: false,
       unread: [],
     };
-    const first = await connect(
-      [{ steps: [{ text: 'With pnpm.' }] }],
-      [],
-      undefined,
-      undefined,
-      rules,
-    );
+    const first = await connect([{ steps: [{ text: 'With pnpm.' }] }], [], undefined, rules);
     const told = await first.chat(3, 'How do I install?');
     await first.end();
-    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], undefined, first.root, rules);
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], first.root, rules);
     const listed = await client.ask(10, 'chats/list');
     const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
     await client.ask(11, 'chats/open', { chatId });
@@ -460,18 +428,11 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       ],
       [],
       undefined,
-      undefined,
       opened,
     );
     const told = await first.chat(3, 'What is in the web app?');
     await first.end();
-    const client = await connect(
-      [{ steps: [{ text: 'Yes.' }] }],
-      [],
-      undefined,
-      first.root,
-      opened,
-    );
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], first.root, opened);
     const listed = await client.ask(10, 'chats/list');
     const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
     await client.ask(11, 'chats/open', { chatId });
@@ -502,8 +463,15 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
   });
 
   /** A chat of one task in which the provider refused the second request, and the model wrote a note. */
-  const longTask = async (openChats?: ServerOptions['openChats']) => {
-    const long: Tool = { ...reading, run: () => Promise.resolve({ content: 'x'.repeat(20_000) }) };
+  const longTask = async (meanwhile?: (root: string) => Promise<void>) => {
+    let root = '';
+    const long: Tool = {
+      ...reading,
+      run: async () => {
+        await meanwhile?.(root);
+        return { content: 'x'.repeat(20_000) };
+      },
+    };
     const replies: ScriptedReply[] = [
       { steps: [{ tool: 'read_file', input: { path: 'a.ts' } }] },
       { steps: [], fail: new ModelError('context_overflow', 'too long') },
@@ -511,7 +479,9 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       { steps: [{ text: 'Done.' }], usage: { inputTokens: 40, outputTokens: 2 } },
       { steps: [{ text: 'Yes.' }], usage: { inputTokens: 50, outputTokens: 2 } },
     ];
-    return { client: await connect(replies, [long], openChats), long };
+    const client = await connect(replies, [long]);
+    root = client.root;
+    return { client, long };
   };
 
   it('goes on from the note in the middle of a task and after a restart, and shows the whole chat', async () => {
@@ -519,7 +489,7 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     const told = await first.chat(3, 'Call me Kim, and fix a.ts.');
     await first.chat(4, 'Sure?');
     await first.end();
-    const client = await connect([{ steps: [{ text: 'Kim.' }] }], [long], undefined, first.root);
+    const client = await connect([{ steps: [{ text: 'Kim.' }] }], [long], first.root);
     const listed = await client.ask(10, 'chats/list');
     const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
     const opened = await client.ask(11, 'chats/open', { chatId });
@@ -571,7 +541,6 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
       [long, hook],
       undefined,
       undefined,
-      undefined,
       true,
     );
     await client.chat(3, 'Fix a.ts.');
@@ -618,54 +587,174 @@ describe.skipIf(!supported)('a conversation saved by the engine as it goes', () 
     ]);
   });
 
-  it('writes nothing of the note into a chat another window took over while it was written', async () => {
-    let own: ChatStore | undefined;
-    const { client } = await longTask(async (at) => {
-      own = await ChatStore.open({ root: at, workerFile });
-      const store = own;
-      // The other window comes right before the note is stored.
-      const append = store.appendShortening.bind(store);
-      store.appendShortening = async (...args) => {
-        const other = await ChatStore.open({ root: at, workerFile });
-        stores.push(other);
-        const theirs = await other.readChat(args[0].identity.chat);
-        if (theirs.outcome === 'done') {
-          await other.takeOver(
-            theirs.value,
-            { turn: 0, outcome: 'interrupted', why: 'core-stopped' },
-            { turn: 1, user: 'Mine now.', request: { adapter: 'given', builder: 1 } },
-          );
-        }
-        return append(...args);
-      };
-      return store;
-    });
-    const answer = await client.chat(3, 'Fix a.ts.');
-    await client.end();
-    const saved = await savedChat(client.root);
+  /** Goes on in the one chat of a folder from another window, as a person who was told and goes ahead. */
+  const goOnElsewhere = async (root: string): Promise<void> => {
+    const chat = await savedChat(root);
+    const taken = await new ChatLocks().take(chat.group, chat.name, { evenHeld: true });
+    const open = chat.state.openTurn;
+    const added = await chat.append([
+      ...(open === undefined
+        ? []
+        : [
+            [
+              'turn-end',
+              turnEndBody({ turn: open, outcome: 'interrupted', why: 'core-stopped' }),
+            ] as const,
+          ]),
+      [
+        'turn-start',
+        turnStartBody({
+          turn: chat.state.turns,
+          user: 'Mine now.',
+          request: { adapter: 'given', builder: 1 },
+        }),
+      ],
+    ]);
+    expect([taken.outcome, added.outcome]).toEqual(['done', 'done']);
+  };
 
-    // The turn was stopped here, and the chat is the other window's, whole.
+  it('stops in a chat another window went on with, and writes nothing more into it', async () => {
+    const { client } = await longTask(goOnElsewhere);
+    const answer = await client.chat(3, 'Fix a.ts.');
+    const next = await client.chat(4, 'And b.ts.');
+    await client.end();
+    const saved = await connect([], [], client.root);
+    const opened = await saved.ask(10, 'chats/open', { chatId: chatIn(answer) });
+    await saved.end();
+
     expect(answer).toMatchObject({ result: { stopReason: 'cancelled', notSaved: 'taken' } });
-    expect(saved.reading.shortening).toBeUndefined();
-    expect(saved.reading.display.map(({ kind }) => kind)).toContain('user');
-    expect(saved.reading.turns).toHaveLength(2);
+    // The next message is not taken into what is no longer the chat.
+    expect(next).toMatchObject({ error: { code: -32017 } });
+    expect(opened).toMatchObject({
+      result: {
+        elsewhere: true,
+        entries: [
+          { kind: 'user', text: 'Fix a.ts.' },
+          { kind: 'notice', notice: 'interrupted' },
+          { kind: 'user', text: 'Mine now.' },
+          { kind: 'notice', notice: 'open' },
+        ],
+      },
+    });
   });
 
-  it('deletes a saved chat, and opens none that its list did not give', async () => {
+  const chatIn = (answer: Message): string =>
+    (answer as unknown as { result: { chatId: string } }).result.chatId;
+
+  it('asks the model nothing when another window answers in the chat, and opens it again as it is', async () => {
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }, { steps: [{ text: 'Yes.' }] }], []);
+    const chatId = chatIn(await client.chat(3, 'Hello'));
+    await goOnElsewhere(client.root);
+    const refused = await client.chat(4, 'Still there?');
+    const asked = client.model.asked.length;
+    const opened = await client.ask(5, 'chats/open', { chatId });
+    // The person was told that another window answers, and goes ahead.
+    const sent = await client.chat(6, 'Still there?', 'c2');
+    await client.end();
+
+    expect(refused).toMatchObject({ error: { code: -32017 } });
+    expect(asked).toBe(1);
+    expect(opened).toMatchObject({ result: { conversationId: 'c2', elsewhere: true } });
+    expect(sent).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect(
+      (await savedChat(client.root)).reading.turns.map(({ start, end }) => [
+        start.user,
+        end?.outcome,
+      ]),
+    ).toEqual([
+      ['Hello', 'reply'],
+      ['Mine now.', 'interrupted'],
+      ['Still there?', 'reply'],
+    ]);
+  });
+
+  it('opens a chat after a crash in the middle of a write, says so, and goes on in it', async () => {
+    const first = await connect([{ steps: [{ text: 'Hi.' }] }], []);
+    const chatId = chatIn(await first.chat(3, 'Hello'));
+    await first.end();
+    const { group } = await savedChat(first.root);
+    await appendFile(
+      join(first.root, 'chats', group.name, `${chatId}.jsonl`),
+      '{"seq":4,"t":"turn-start","body":{"turn":1,"us',
+    );
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], first.root);
+    const opened = await client.ask(10, 'chats/open', { chatId });
+    const sent = await client.chat(11, 'Still there?', 'c2');
+    await client.end();
+
+    expect((opened as unknown as { result: { entries: unknown[] } }).result.entries.at(-1)).toEqual(
+      { kind: 'notice', notice: 'last-damaged' },
+    );
+    expect(sent).toMatchObject({ result: { stopReason: 'end', chatId } });
+    expect((await savedChat(first.root)).reading.turns).toHaveLength(2);
+  });
+
+  it('opens a chat a newer iCode went on with for reading, and writes nothing into it', async () => {
+    const first = await connect([{ steps: [{ text: 'Hi.' }] }], []);
+    const chatId = chatIn(await first.chat(3, 'Hello'));
+    await first.end();
+    const { group, state } = await savedChat(first.root);
+    const file = join(first.root, 'chats', group.name, `${chatId}.jsonl`);
+    const later = { seq: state.next, t: 'later-kind' as JournalKind, body: {} };
+    await appendFile(file, encodeLine(later, state.sum).bytes);
+    const held = await readFile(file);
+    const client = await connect([{ steps: [{ text: 'Yes.' }] }], [], first.root);
+    const opened = await client.ask(10, 'chats/open', { chatId });
+    const sent = await client.chat(11, 'Still there?', 'c2');
+    await client.end();
+
+    expect(opened).toMatchObject({
+      result: {
+        entries: [{ kind: 'user' }, { kind: 'reply' }, { kind: 'notice', notice: 'newer' }],
+        saving: { state: 'stopped', why: 'newer' },
+      },
+    });
+    expect(sent).toMatchObject({ result: { stopReason: 'end', notSaved: 'newer' } });
+    expect(await readFile(file)).toEqual(held);
+  });
+
+  it('opens no chat of a newer iCode, and leaves an empty file out of the list', async () => {
     const client = await connect([{ steps: [{ text: 'Hi.' }] }], []);
-    await client.chat(3, 'Hello');
-    const unlisted = await client.ask(4, 'chats/open', { chatId: 'a'.repeat(32) });
-    const listed = await client.ask(5, 'chats/list');
-    const chatId = (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]?.chatId;
+    const chatId = chatIn(await client.chat(3, 'Hello'));
+    const { group } = await savedChat(client.root);
+    const folder = join(client.root, 'chats', group.name);
+    const newer = encodeLine({ seq: 0, t: 'header', body: { format: 2 } }, '');
+    await writeFile(join(folder, '2030-01-02-0304-aaaa.jsonl'), newer.bytes);
+    await writeFile(join(folder, '2030-01-02-0304-bbbb.jsonl'), '');
+    const listed = await client.ask(4, 'chats/list');
+    const ofNewer = await client.ask(5, 'chats/open', { chatId: '2030-01-02-0304-aaaa' });
+    const empty = await client.ask(6, 'chats/open', { chatId: '2030-01-02-0304-bbbb' });
+    await client.end();
+
+    expect(
+      (listed as unknown as { result: { chats: { chatId: string }[] } }).result.chats
+        .map((chat) => chat.chatId)
+        .sort(),
+    ).toEqual(['2030-01-02-0304-aaaa', chatId].sort());
+    expect(ofNewer).toMatchObject({ error: { code: -32013, data: { why: 'newer' } } });
+    expect(empty).toMatchObject({ error: { code: -32013, data: { why: 'damaged' } } });
+  });
+
+  it('deletes a saved chat, and not one another window answers in', async () => {
+    const client = await connect([{ steps: [{ text: 'Hi.' }] }], []);
+    const chatId = chatIn(await client.chat(3, 'Hello'));
+    const { group } = await savedChat(client.root);
+    const other = await new ChatLocks().take(group, chatId);
+    const held = await client.ask(4, 'chats/delete', { chatId });
+    if (other.outcome === 'done') {
+      other.value.letGo();
+    }
     const deleted = await client.ask(6, 'chats/delete', { chatId });
     const after = await client.ask(7, 'chats/list');
     const gone = await client.chat(8, 'Still there?');
+    const reopened = await client.ask(9, 'chats/open', { chatId });
     await client.end();
 
-    expect(unlisted).toMatchObject({ error: { code: -32013, data: { why: 'missing' } } });
+    expect(held).toMatchObject({ error: { code: -32013, data: { why: 'held' } } });
     expect(deleted).toMatchObject({ result: {} });
     expect(after).toMatchObject({ result: { chats: [] } });
     // The conversation ended with its chat.
     expect(gone).toMatchObject({ error: { code: -32006 } });
+    expect(reopened).toMatchObject({ error: { code: -32013, data: { why: 'missing' } } });
   });
 });

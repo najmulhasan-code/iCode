@@ -34,10 +34,10 @@ import {
 
 describe('isChatSavedParams', () => {
   it('takes a request id and the id of a saved chat, and nothing else', () => {
-    const chatId = 'a'.repeat(32);
+    const chatId = '2026-01-02-0304-abcd';
     expect(isChatSavedParams({ requestId: 3, chatId })).toBe(true);
     expect(isChatSavedParams({ requestId: 'r', chatId })).toBe(true);
-    expect(isChatSavedParams({ requestId: 3, chatId: 'A'.repeat(32) })).toBe(false);
+    expect(isChatSavedParams({ requestId: 3, chatId: chatId.toUpperCase() })).toBe(false);
     expect(isChatSavedParams({ chatId })).toBe(false);
     expect(isChatSavedParams(null)).toBe(false);
   });
