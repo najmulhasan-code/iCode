@@ -3,7 +3,6 @@
 import type { PastEntry, PastPart, StopReason, ThinkingNote } from '@icode/protocol';
 import type { ChatFile } from './chatFile.js';
 
-/** A reply of a past turn while its parts are gathered. */
 interface Gathering {
   readonly kind: 'reply';
   readonly parts: PastPart[];
@@ -28,7 +27,6 @@ export function pastEntries(
   const entries: PastEntry[] = [];
   let turn: number | undefined;
   let reply: Gathering | undefined;
-  /** The number of the next tool of the turn. */
   let call = 0;
   /** The reply of the turn, begun when the turn has none since its last other entry. */
   const replyOf = (): Gathering => {

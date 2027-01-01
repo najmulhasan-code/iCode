@@ -18,7 +18,6 @@ import { inside } from '../storage.js';
 // or when its count stood still in several looks. So a computer that slept,
 // or whose clock was set, takes no chat from anyone.
 
-/** How the name of the file ends that says who writes in a chat. */
 export const CHAT_LOCK_END = '.lock';
 
 export const CHAT_LOCK = {
@@ -30,7 +29,6 @@ export const CHAT_LOCK = {
   looks: 4,
 } as const;
 
-/** What a chat is for a window that wants to write in it. */
 export type ChatUse =
   /** No window writes in it. */
   | 'free'
@@ -51,7 +49,6 @@ const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)
 const isShut = (error: unknown): boolean =>
   ['EACCES', 'EPERM', 'EBUSY'].includes(String(codeOf(error)));
 
-/** What the file holds, or nothing when it is not there. */
 function textIn(path: string): string | undefined {
   try {
     // A link is not followed: what it leads to is no lock.
