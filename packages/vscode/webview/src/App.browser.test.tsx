@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
+import { flushSync } from 'react-dom';
 import { App } from './App';
 import { SAY_STEP_AFTER_MS } from './chat/screenReader';
 import { QUIET_AFTER_MS } from './tools/boxes';
@@ -1142,6 +1143,45 @@ describe('the end of the conversation', () => {
       expect(places.filter((moved) => !(Math.abs(moved) < 1.5))).toEqual([]);
     },
   );
+
+  it('stays in sight when something in it goes and more comes in one moment', async () => {
+    const { ask, store } = await open();
+    const id = await ask('first');
+    const log = page.getByRole('log').element();
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const step = (call: number) =>
+      ({ type: 'tool', id, call, name: 'create_file', target: `${String(call)}.ts` }) as const;
+    const says = (times: number): void => {
+      store.receive({ type: 'text', id, text: 'One line.\n\n'.repeat(times) });
+    };
+    says(60);
+    const tail = Array.from({ length: 12 }, (_, at) => `line ${String(at)}`).join('\n');
+    for (const call of [0, 1, 2]) {
+      store.receive({ ...step(call), step: 'writing', lines: 12, tail });
+    }
+    await expect.poll(() => heads().length).toBe(3);
+    await expect.poll(below).toBeLessThan(2);
+
+    // The page was just moved to its end, and that is not told yet.
+    says(5);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(below()).toBeLessThan(2);
+    const high = log.scrollHeight;
+    // It is measured between what goes and what comes: the browser then moves it up by itself.
+    flushSync(() => {
+      for (const call of [0, 1, 2]) {
+        store.receive({ ...step(call), step: 'end', state: 'refused' });
+      }
+    });
+    expect(log.scrollHeight).toBeLessThan(high);
+    flushSync(() => {
+      says(30);
+    });
+    expect(log.scrollHeight).toBeGreaterThan(high);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(below()).toBeLessThan(2);
+  });
 
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
     const { ask, store, box } = await open();

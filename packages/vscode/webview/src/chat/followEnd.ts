@@ -73,6 +73,20 @@ export function useFollow(
       );
     }
   }, [request, sends, chat, toEnd, scroller, content]);
+  // When something goes, the browser moves the page up to its new end by
+  // itself, and says so only later, when more may have come below. That is
+  // noted after each drawing, so that it is never taken for the person.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (
+      element !== null &&
+      following.current &&
+      element.scrollTop < before.current &&
+      lastTop(element) - element.scrollTop < 2
+    ) {
+      before.current = element.scrollTop;
+    }
+  });
   useLayoutEffect(() => {
     toEnd();
     // Told before the page is painted, so the end never shows out of place.
