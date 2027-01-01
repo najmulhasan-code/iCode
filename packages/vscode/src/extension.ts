@@ -2,6 +2,7 @@ import type { ModelProvider, StopReason } from '@icode/protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { keptSecret } from './accountSecret';
 import { ChatSession, ConversationLostError, type ReplyEnd } from './chatSession';
@@ -127,8 +128,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info(text);
     },
     onNotification: (notification) => routes.chat?.handleNotification(notification),
-    // The editor's own folder for this extension, outside every project.
-    // The core keeps there what it needs to put files back.
+    // Where the core keeps the chats and what it needs to put files back.
     storage: async () => {
       const folders = (vscode.workspace.workspaceFolders ?? [])
         .filter((folder) => folder.uri.scheme === 'file')
@@ -136,13 +136,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       if (folders.length === 0) {
         return undefined;
       }
-      await vscode.workspace.fs.createDirectory(context.globalStorageUri);
-      // As the disk spells each folder, so that one project has one name
-      // however the editor was given its path.
-      const spelled = await Promise.all(
-        folders.map((folder) => realpath(folder).catch(() => folder)),
-      );
-      return storageConfig(context.globalStorageUri.fsPath, spelled);
+      return storageConfig(process.env.ICODE_HOME, homedir(), folders, realpath);
     },
     // Read when the core starts. Folders added later are known to the next core.
     workspace: () =>

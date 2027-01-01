@@ -1,20 +1,29 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { storageConfig } from './storageConfig';
 
 describe('the storage the core is given', () => {
-  it('names the set of open folders by a hash of 64 hexadecimal digits', () => {
-    const given = storageConfig('/storage', ['/work/one', '/work/two']);
+  const asGiven = (folder: string) => Promise.resolve(folder);
 
-    expect(given.root).toBe('/storage');
-    expect(given.workspace).toMatch(/^[0-9a-f]{64}$/);
+  it('is a folder in the home folder of the person, or the one that is set', async () => {
+    const inHome = { root: join('/at-home', '.icode'), folders: ['/work/one'] };
+
+    expect(await storageConfig(undefined, '/at-home', ['/work/one'], asGiven)).toEqual(inHome);
+    expect(await storageConfig('', '/at-home', ['/work/one'], asGiven)).toEqual(inHome);
+    expect((await storageConfig('/elsewhere', '/at-home', [], asGiven)).root).toBe('/elsewhere');
   });
 
-  it('gives the same name to the same folders in another order, and another name to others', () => {
-    const one = storageConfig('/storage', ['/work/one', '/work/two']).workspace;
+  it('names each folder as the disk spells it, and as it was given when the disk does not say', async () => {
+    const spelled = (folder: string): Promise<string> =>
+      folder === '/work/gone' ? Promise.reject(new Error('gone')) : Promise.resolve('/work/Site');
 
-    expect(storageConfig('/storage', ['/work/two', '/work/one']).workspace).toBe(one);
-    expect(storageConfig('/storage', ['/work/one']).workspace).not.toBe(one);
-    // Two folders are not one folder whose name is both of them.
-    expect(storageConfig('/storage', ['/work/one,/work/two']).workspace).not.toBe(one);
+    const { folders } = await storageConfig(
+      '/icode',
+      '/home',
+      ['/work/site', '/work/gone'],
+      spelled,
+    );
+
+    expect(folders).toEqual(['/work/Site', '/work/gone']);
   });
 });

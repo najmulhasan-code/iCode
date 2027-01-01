@@ -52,3 +52,26 @@ export function codeBlocks(text: string): readonly CodeBlock[] {
   close(text.length);
   return blocks;
 }
+
+/** What a code block says, wherever it stands. */
+type Said = Pick<CodeBlock, 'word' | 'text'>;
+
+/** A code block behind a fence that nothing inside can close. */
+function asBlock({ word, text }: Said, indent: string): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map(([run]) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  return [`${fence}${word}`, ...text.split('\n'), fence].map((line) => indent + line).join('\n');
+}
+
+/**
+ * A Markdown text with `now` in the place of its first block that says `was`,
+ * as deep in a list as that one. Undefined when no block says it.
+ */
+export function withBlockReplaced(text: string, was: Said, now: Said): string | undefined {
+  const old = codeBlocks(text).find((block) => block.word === was.word && block.text === was.text);
+  if (old === undefined) {
+    return undefined;
+  }
+  const indent = /^[ \t]*/.exec(text.slice(old.start))?.[0] ?? '';
+  return text.slice(0, old.start) + asBlock(now, indent) + text.slice(old.end);
+}

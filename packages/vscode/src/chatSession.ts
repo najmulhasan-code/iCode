@@ -66,6 +66,7 @@ import {
   RpcError,
   isChatAddResult,
   isChatAddedParams,
+  isChatId,
   isChatApprovalParams,
   isChatCommandApprovalParams,
   SET_MODEL_METHOD,
@@ -137,6 +138,19 @@ export class ConversationLostError extends ChatError {
   }
 }
 
+/**
+ * Another window went on with the saved chat, or deleted it. The message was
+ * not sent, and the conversation is closed: the chat is to be opened again.
+ */
+export class ChatWentOnError extends ConversationLostError {
+  constructor() {
+    super();
+    this.message =
+      'Another window went on with this chat, so your message was not sent. It is back in the message box.';
+    this.name = 'ChatWentOnError';
+  }
+}
+
 /** One turn of a conversation in the core: what is needed to ask the core what it changed. */
 export interface TurnRef {
   readonly generation: number;
@@ -179,6 +193,8 @@ const NOT_SAVED: readonly NotSavedReason[] = [
   'not-configured',
   'unavailable',
   'taken',
+  'damaged',
+  'newer',
   'setting',
   'too-large',
   'full',
@@ -201,7 +217,7 @@ function readNotSaved(value: unknown): NotSavedReason | undefined {
 
 /** The id of a saved chat the core told, when it has the form of one. */
 function readChatId(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+  return isChatId(value) ? value : undefined;
 }
 
 const MESSAGE_BY_FAILURE_KIND: ReadonlyMap<string, string> = new Map([
@@ -239,10 +255,12 @@ function unavailableWords(data: unknown): string {
       return 'This chat is no longer saved.';
     case 'damaged':
       return 'This saved chat is damaged and cannot be opened.';
+    case 'newer':
+      return 'This chat was saved by a newer version of iCode. Update iCode to open it.';
     case 'too-large':
       return 'This saved chat is too large to open.';
     case 'busy':
-      return 'The saved chats are busy. Try again in a moment.';
+      return 'Another program is using this chat. Try again in a moment.';
     default:
       return 'The saved chat could not be opened.';
   }
@@ -342,6 +360,9 @@ function toChatError(error: unknown): ChatError {
         new ChatError(`${words}${reason}`, readRequestTiming(error.data)),
         error.data,
       );
+    }
+    if (error.code === CoreErrorCode.ChatWentOn) {
+      return new ChatWentOnError();
     }
     // Other error answers carry messages written in the core, which are safe to
     // show, and what the core measured when the request had reached a model.
@@ -451,8 +472,6 @@ export class ChatSession {
   #handing: Promise<unknown> = Promise.resolve();
   /** The chats whose reply is being written. */
   readonly #sendingLines = new Set<LineState>();
-  /** The saved chats the engine's lists gave, and the engine run that gave them. */
-  #listed: { readonly generation: number; readonly chats: Set<string> } | undefined;
 
   constructor(dependencies: ChatSessionDependencies) {
     this.#dependencies = dependencies;
@@ -845,7 +864,6 @@ export class ChatSession {
       if (!isChatsListResult(listed)) {
         throw new ChatError('The core did not list the saved chats.');
       }
-      this.#remember(session, listed);
       return listed;
     } catch (error) {
       if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatsOff) {
@@ -864,7 +882,6 @@ export class ChatSession {
   async deleteSaved(chatId: string): Promise<void> {
     try {
       const session = await this.#dependencies.core.session();
-      await this.#lookUp(session, chatId);
       const params: ChatsDeleteParams = { chatId };
       await session.connection.request(CHATS_DELETE_METHOD, params);
     } catch (error) {
@@ -874,10 +891,13 @@ export class ChatSession {
         );
       }
       if (error instanceof RpcError && error.code === CoreErrorCode.SavedChatUnavailable) {
+        const why = (error.data as { why?: unknown } | undefined)?.why;
         throw new ChatError(
-          (error.data as { why?: unknown } | undefined)?.why === 'busy'
-            ? 'The saved chats are busy. Try again in a moment.'
-            : 'The chat could not be deleted.',
+          why === 'held'
+            ? 'This chat is being answered in another window. Delete it when that is done.'
+            : why === 'busy'
+              ? 'Another program is using this chat. Try again in a moment.'
+              : 'The chat could not be deleted.',
         );
       }
       throw toChatError(error);
@@ -894,7 +914,6 @@ export class ChatSession {
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }> {
     try {
       const session = await this.#dependencies.core.session();
-      await this.#lookUp(session, chatId);
       const params: ChatsOpenParams = { chatId };
       const opened = await session.connection.request(CHATS_OPEN_METHOD, params);
       if (!isChatsOpenResult(opened)) {
@@ -999,37 +1018,6 @@ export class ChatSession {
       return await session.connection.request(method, params);
     } catch (error) {
       throw toChatError(error);
-    }
-  }
-
-  /** Notes the chats a list of the engine gave. */
-  #remember(session: CoreSession, listed: ChatsListResult): void {
-    if (this.#listed?.generation !== session.generation) {
-      this.#listed = { generation: session.generation, chats: new Set() };
-    }
-    for (const chat of listed.chats) {
-      this.#listed.chats.add(chat.chatId);
-    }
-  }
-
-  /**
-   * The engine opens and deletes only the saved chats its lists gave. A chat
-   * known from before the engine restarted is looked up in the new engine's
-   * list first, page by page, until it is found or the list ends.
-   */
-  async #lookUp(session: CoreSession, chatId: string): Promise<void> {
-    let after: ChatsCursor | undefined;
-    while (this.#listed?.generation !== session.generation || !this.#listed.chats.has(chatId)) {
-      const params: ChatsListParams = after === undefined ? {} : { after };
-      const listed = await session.connection.request(CHATS_LIST_METHOD, params);
-      if (!isChatsListResult(listed)) {
-        return;
-      }
-      this.#remember(session, listed);
-      if (listed.next === undefined) {
-        return;
-      }
-      after = listed.next;
     }
   }
 

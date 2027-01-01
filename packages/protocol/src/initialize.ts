@@ -17,16 +17,16 @@ export interface PeerInfo {
 }
 
 /**
- * Where the core keeps saved chats. This is privileged configuration: only
- * the program that starts the core gives it, once, from the storage folder
- * its host gives it. It never comes from a page, a workspace setting or a
- * conversation.
+ * Where the core keeps its own files: the saved chats, and what it needs to
+ * take changes back. This is privileged configuration: only the program that
+ * starts the core gives it, once. It never comes from a page, a workspace
+ * setting or a conversation.
  */
 export interface StorageConfig {
-  /** The storage folder, as a whole path of the machine the core runs on. */
+  /** The folder, as a whole path of the machine the core runs on. */
   readonly root: string;
-  /** The hash of the identity of the workspace: 64 hexadecimal digits. */
-  readonly workspace: string;
+  /** The open folders the chats belong to, as the disk spells them. */
+  readonly folders: readonly string[];
 }
 
 /**
@@ -113,6 +113,15 @@ function isPeerInfo(value: unknown): value is PeerInfo {
   return typeof peer.name === 'string' && typeof peer.version === 'string';
 }
 
+/** The folders of a workspace, each named. */
+function areFolders(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_WORKSPACE_FOLDERS &&
+    value.every((folder) => typeof folder === 'string' && folder !== '')
+  );
+}
+
 /** Checks the shape of the params of an initialize request. */
 export function isInitializeParams(value: unknown): value is InitializeParams {
   if (typeof value !== 'object' || value === null) {
@@ -138,10 +147,8 @@ function isWorkspaceConfig(value: unknown): value is WorkspaceConfig {
   }
   const workspace = value as Record<string, unknown>;
   return (
-    Array.isArray(workspace.folders) &&
+    areFolders(workspace.folders) &&
     workspace.folders.length > 0 &&
-    workspace.folders.length <= MAX_WORKSPACE_FOLDERS &&
-    workspace.folders.every((folder) => typeof folder === 'string' && folder !== '') &&
     (workspace.searchProgram === undefined ||
       (typeof workspace.searchProgram === 'string' && workspace.searchProgram !== ''))
   );
@@ -152,7 +159,7 @@ function isStorageConfig(value: unknown): value is StorageConfig {
     return false;
   }
   const storage = value as Record<string, unknown>;
-  return typeof storage.root === 'string' && typeof storage.workspace === 'string';
+  return typeof storage.root === 'string' && areFolders(storage.folders);
 }
 
 /** True when this build can talk to a peer that speaks the given version. */

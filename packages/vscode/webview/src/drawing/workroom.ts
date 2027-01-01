@@ -94,7 +94,8 @@ async function openRoom(script: string): Promise<Room> {
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('aria-hidden', 'true');
   frame.tabIndex = -1;
-  frame.srcdoc = framePage({ css: '', script: START });
+  // A picture is also painted on trial there, as an image made of its own text.
+  frame.srcdoc = framePage({ css: '', script: START, rules: ' img-src data:;' });
   const { port1, port2 } = new MessageChannel();
   const loaded = new Promise((resolve) => {
     frame.addEventListener('load', resolve, { once: true });

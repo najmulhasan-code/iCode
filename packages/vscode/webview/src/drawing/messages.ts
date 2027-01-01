@@ -52,6 +52,8 @@ export interface Drawn {
   /** How far it can shrink with its smallest text still readable. Above 1, it has to grow. */
   readonly leastScale: number;
   readonly ground: string;
+  /** What the picture calls itself, for those who do not see it. */
+  readonly name?: string;
 }
 
 /** Why there is no picture, in words a model can work with. */
@@ -83,11 +85,25 @@ function isSize(value: unknown, most: number): value is number {
   return typeof value === 'number' && value > 0 && value <= most;
 }
 
+/** The most characters of the name of a picture. */
+const LONGEST_NAME = 200;
+
+/** Words out of a picture, which can be any, as one line of plain text. */
+function plainLine(words: unknown, most: number): string | undefined {
+  return typeof words === 'string'
+    ? words
+        .replace(/[\s\p{Cc}]+/gu, ' ')
+        .trim()
+        .slice(0, most) || undefined
+    : undefined;
+}
+
 function readDrawn(value: unknown): Drawn | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { markup, css, width, height, leastScale, ground } = value as Record<string, unknown>;
+  const { markup, css, width, height, leastScale, ground, name } = value as Record<string, unknown>;
+  const called = plainLine(name, LONGEST_NAME);
   return typeof markup === 'string' &&
     typeof css === 'string' &&
     isSize(width, LARGEST_SIDE) &&
@@ -95,7 +111,15 @@ function readDrawn(value: unknown): Drawn | undefined {
     isSize(leastScale, 10) &&
     typeof ground === 'string' &&
     COLOUR.test(ground)
-    ? { markup, css, width, height, leastScale, ground }
+    ? {
+        markup,
+        css,
+        width,
+        height,
+        leastScale,
+        ground,
+        ...(called === undefined ? {} : { name: called }),
+      }
     : undefined;
 }
 
@@ -104,15 +128,8 @@ function readNotDrawn(value: unknown): NotDrawn | undefined {
     return undefined;
   }
   const { why, line } = value as Record<string, unknown>;
-  if (typeof why !== 'string') {
-    return undefined;
-  }
-  // It can hold any words of the picture, so it stays one line of plain text.
-  const short = why
-    .replace(/[\s\p{Cc}]+/gu, ' ')
-    .trim()
-    .slice(0, MAX_DRAWING_PROBLEM);
-  if (short === '') {
+  const short = plainLine(why, MAX_DRAWING_PROBLEM);
+  if (short === undefined) {
     return undefined;
   }
   return Number.isSafeInteger(line) && Number(line) > 0

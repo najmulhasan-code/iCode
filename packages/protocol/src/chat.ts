@@ -61,16 +61,17 @@ export interface ChatSavedParams {
   readonly chatId: string;
 }
 
+/** Whether a value can be the id of a saved chat: when it began, and four letters. */
+export function isChatId(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}-\d{4}-[a-z]{4}$/.test(value);
+}
+
 export function isChatSavedParams(value: unknown): value is ChatSavedParams {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
   const { requestId, chatId } = value as { requestId?: unknown; chatId?: unknown };
-  return (
-    (typeof requestId === 'string' || typeof requestId === 'number') &&
-    typeof chatId === 'string' &&
-    /^[0-9a-f]{32}$/.test(chatId)
-  );
+  return (typeof requestId === 'string' || typeof requestId === 'number') && isChatId(chatId);
 }
 
 /**
@@ -381,11 +382,21 @@ export interface RulesInUse {
  * Why a conversation is not saved:
  * - `not-configured`: the client gave no storage, as when no folder is open.
  * - `unavailable`: the saved chats could not be opened.
- * - `taken`: another window took the chat over, and saves it from then on.
+ * - `taken`: another window took the chat over while the reply was written.
+ * - `damaged`: a line of the chat is not as it was written, so none is added.
+ * - `newer`: a newer version of iCode added to the chat, so this one adds nothing.
  * - `setting`, `too-large`, `full`, `failed`: saving stopped in this chat, for this reason.
  */
 export type NotSavedReason =
-  'not-configured' | 'unavailable' | 'taken' | 'setting' | 'too-large' | 'full' | 'failed';
+  | 'not-configured'
+  | 'unavailable'
+  | 'taken'
+  | 'damaged'
+  | 'newer'
+  | 'setting'
+  | 'too-large'
+  | 'full'
+  | 'failed';
 
 export interface ChatDeltaParams {
   /** Id of the chat request this piece belongs to. */
@@ -1350,8 +1361,9 @@ export const CoreErrorCode = {
   SavedChatsOff: -32012,
   /**
    * A saved chat could not be opened or deleted. `data.why` says why:
-   * `missing` (no such chat in this workspace), `damaged`, `too-large`,
-   * `busy` (try again), or `failed`.
+   * `missing` (no such chat), `damaged` (nothing in it can be read), `newer`
+   * (a newer version of iCode wrote it), `too-large`, `held` (another window
+   * is answering in it), `busy` (try again), or `failed`.
    */
   SavedChatUnavailable: -32013,
   /**
@@ -1367,6 +1379,11 @@ export const CoreErrorCode = {
   FileNotKept: -32015,
   /** A message was added to a conversation in which no reply is being written. */
   NotWorking: -32016,
+  /**
+   * A message was not taken, since another window went on with the saved chat
+   * or deleted it. The conversation is closed: the chat is to be opened again.
+   */
+  ChatWentOn: -32017,
 } as const;
 
 /**

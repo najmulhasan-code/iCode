@@ -9,6 +9,7 @@ import {
   type TokenUsage,
   type ToolState,
   codeBlocks,
+  withBlockReplaced,
 } from '@icode/protocol';
 import { type Shortening, userMessage } from './conversation.js';
 import { withoutBlocks } from './drawings.js';
@@ -740,25 +741,22 @@ function placeRedrawn(
   earlier: readonly string[],
   shown: DisplayEntry[],
 ): string {
-  const before = earlier.flatMap((one) =>
-    codeBlocks(one).map(({ start, end }) => one.slice(start, end)),
-  );
+  const before = earlier.flatMap(codeBlocks);
   const blocks = codeBlocks(text);
   const placed = redrawn.flatMap(({ from, to }) => {
     const was = before[from];
     const now = blocks[to];
-    const at =
-      was === undefined || now === undefined
-        ? -1
-        : shown.findIndex((entry) => entry.kind === 'reply' && entry.text.includes(was));
-    const entry = shown[at];
-    if (was === undefined || now === undefined || entry?.kind !== 'reply') {
+    if (was === undefined || now === undefined) {
       return [];
     }
-    // A function, so that no sign in the drawing has a meaning of its own.
-    const changed = entry.text.replace(was, () => text.slice(now.start, now.end));
-    shown[at] = { ...entry, text: changed };
-    return [now];
+    for (const [at, entry] of shown.entries()) {
+      const changed = entry.kind === 'reply' ? withBlockReplaced(entry.text, was, now) : undefined;
+      if (entry.kind === 'reply' && changed !== undefined) {
+        shown[at] = { ...entry, text: changed };
+        return [now];
+      }
+    }
+    return [];
   });
   return withoutBlocks(text, placed);
 }

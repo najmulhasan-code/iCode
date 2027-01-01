@@ -8,7 +8,7 @@ import {
 } from './savedChats.js';
 
 describe('saved chats requests', () => {
-  const chatId = '0123456789abcdef0123456789abcdef';
+  const chatId = '2026-01-02-0304-abcd';
 
   it('takes only well formed requests and answers', () => {
     expect(isChatsListParams(undefined)).toBe(true);
@@ -17,18 +17,16 @@ describe('saved chats requests', () => {
     expect(isChatsOpenParams({ chatId })).toBe(true);
     expect(isChatsOpenParams({ chatId: '../chats' })).toBe(false);
     expect(isChatsDeleteParams({ chatId: chatId.toUpperCase() })).toBe(false);
-    expect(isChatsListResult({ chats: [{ chatId, title: 'Fix it', turns: 1, lastAt: 5 }] })).toBe(
+    expect(isChatsListResult({ chats: [{ chatId, title: 'Fix it', lastAt: 5 }] })).toBe(true);
+    expect(isChatsListResult({ chats: [{ chatId, title: 'Fix it', lastAt: 5, open: true }] })).toBe(
       true,
     );
     expect(
-      isChatsListResult({ chats: [{ chatId, title: 'Fix it', turns: 1, lastAt: 5, open: true }] }),
-    ).toBe(true);
-    expect(
-      isChatsListResult({ chats: [{ chatId, title: 'Fix it', turns: 1, lastAt: 5, open: false }] }),
+      isChatsListResult({ chats: [{ chatId, title: 'Fix it', lastAt: 5, open: false }] }),
     ).toBe(false);
-    expect(
-      isChatsListResult({ chats: [{ chatId, title: 'x'.repeat(201), turns: 1, lastAt: 5 }] }),
-    ).toBe(false);
+    expect(isChatsListResult({ chats: [{ chatId, title: 'x'.repeat(201), lastAt: 5 }] })).toBe(
+      false,
+    );
     expect(
       isChatsOpenResult({
         conversationId: 'c1',
@@ -41,6 +39,7 @@ describe('saved chats requests', () => {
           { kind: 'notice', notice: 'not-saved', why: 'full' },
         ],
         saving: { state: 'stopped', why: 'full' },
+        elsewhere: true,
       }),
     ).toBe(true);
     expect(

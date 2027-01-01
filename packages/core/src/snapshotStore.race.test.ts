@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -29,8 +30,9 @@ vi.mock('node:fs/promises', async (original) => {
 });
 
 const base = mkdtempSync(join(tmpdir(), 'icode-race-'));
-afterAll(() => {
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+afterAll(async () => {
+  // Without holding up the process: a folder of Windows is free once the last program in it has ended.
+  await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('taking a change back, path by path', { timeout: 60_000 }, () => {

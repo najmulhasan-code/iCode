@@ -54,6 +54,8 @@ async function main(): Promise<void> {
 
   const file = await packedFile();
   const extensions = await mkdtemp(path.join(tmpdir(), 'icode-installed-'));
+  // The tests save and delete chats, and never those of the person.
+  process.env.ICODE_HOME = path.join(extensions, 'icode-home');
   try {
     await runTests({
       // Loaded from where it was installed, in the mode that gives the tests their access.

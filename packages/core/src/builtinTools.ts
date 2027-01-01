@@ -111,6 +111,11 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
               'In Mermaid, put a label with brackets, slashes or other signs in double quotes, and write a double quote inside it as #quot;.',
             ]
           : []),
+        ...(kinds.includes('picture')
+          ? [
+              'In SVG, give the filter of a glow a wide area with x, y, width and height, or its edges are cut off.',
+            ]
+          : []),
         'To change one of these, write its whole block again.',
       ].join(' ');
 }
@@ -229,7 +234,7 @@ export async function openBuiltinTools(
   offer: ToolOffer = { changes: false },
   platform: string = process.platform,
 ): Promise<ToolSet> {
-  const workspace = await Workspace.open(config.folders);
+  const workspace = await Workspace.open(config.folders, undefined, offer.storage);
   const snapshots =
     offer.changes && offer.snapshots !== undefined
       ? await openSnapshots(workspace, offer.snapshots, log)

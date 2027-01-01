@@ -32,9 +32,29 @@ const IN_RULES = /#([\w-]+)/g;
 const pointsFor = (text: string, places: RegExp): string =>
   text.replace(places, (_all, name: string) => `#${nameFor(name)}`);
 
+/**
+ * Rules in which nothing looks like markup, which the purifier would take out
+ * with all rules beside it: `'<angle>'` names a kind of value, and `width<9px`
+ * compares.
+ */
+const withoutMarkup = (rules: string): string =>
+  rules
+    .replace(/<!--|-->/g, '')
+    .replace(/<(?=\d)/g, '< ')
+    .replace(/<(?=[/\w!])/g, '\\3c ');
+
 purifier.addHook('uponSanitizeElement', (node) => {
-  if (node instanceof Element && node.localName === 'style') {
-    node.textContent = pointsFor(node.textContent, IN_RULES);
+  if (!(node instanceof Element)) {
+    return;
+  }
+  if (node.localName === 'style') {
+    node.textContent = withoutMarkup(pointsFor(node.textContent, IN_RULES));
+  }
+  // Beside a remark, a text such as "a <b" would be taken for markup, and go.
+  for (const part of [...node.childNodes]) {
+    if (part instanceof Comment) {
+      part.remove();
+    }
   }
 });
 
@@ -95,6 +115,7 @@ export function clean(markup: string): DocumentFragment {
       'a',
       'area',
       'audio',
+      'feImage',
       'form',
       'image',
       'img',

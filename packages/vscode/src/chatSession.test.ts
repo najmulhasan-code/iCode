@@ -7,7 +7,7 @@
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { ChatError, ChatSession, ConversationLostError } from './chatSession';
+import { ChatError, ChatSession, ChatWentOnError, ConversationLostError } from './chatSession';
 import type { CoreSession } from './coreProcess';
 import type { ModelSettings } from './settings';
 
@@ -459,8 +459,11 @@ describe('ChatSession.cancel', () => {
       (chatId) => saved.push(chatId),
     );
     const id = await prepare(context);
-    const chatId = 'b'.repeat(32);
-    context.fromCore({ method: 'chat/saved', params: { requestId: 999, chatId: 'c'.repeat(32) } });
+    const chatId = '2026-01-02-0304-bbbb';
+    context.fromCore({
+      method: 'chat/saved',
+      params: { requestId: 999, chatId: '2026-01-02-0304-cccc' },
+    });
     context.fromCore({ method: 'chat/saved', params: { requestId: id, chatId: 'not an id' } });
     context.fromCore({ method: 'chat/saved', params: { requestId: id, chatId } });
     context.fromCore({ id, result: { stopReason: 'end' } });
@@ -1112,46 +1115,48 @@ describe('several chats of one window', () => {
   });
 });
 
-describe('ChatSession saved chats after the core started again', () => {
-  // Chat ids are 32 hexadecimal digits.
-  const A = 'a'.repeat(32);
-  const B = 'b'.repeat(32);
-  const item = (chatId: string) => ({ chatId, title: 'a chat', turns: 1, lastAt: 1 });
+describe('ChatSession saved chats that cannot be had', () => {
+  const CHAT = '2026-01-02-0304-abcd';
   const lastId = (sent: Message[]) => (sent.at(-1) as { id: number }).id;
 
-  it('looks a chat up in the list of a new core, page by page, before opening it', async () => {
+  it.each([
+    ['held', /^This chat is being answered in another window\. Delete it when that is done\.$/],
+    ['busy', /Try again/],
+    ['failed', /could not be deleted/],
+  ])('says in plain words that a chat is not deleted: %s', async (why, words) => {
+    const { session, sent, fromCore } = setup();
+    const deleting = session.deleteSaved(CHAT);
+    await settle();
+    expect(sent.at(-1)).toMatchObject({ method: 'chats/delete', params: { chatId: CHAT } });
+    fromCore({ id: lastId(sent), error: { code: -32013, message: 'no', data: { why } } });
+
+    await expect(deleting).rejects.toThrow(words);
+  });
+
+  it('says of a chat of a newer iCode how to open it', async () => {
+    const { session, sent, fromCore } = setup();
+    const opening = session.openSaved(CHAT);
+    await settle();
+    fromCore({ id: lastId(sent), error: { code: -32013, message: 'no', data: { why: 'newer' } } });
+
+    await expect(opening).rejects.toThrow(/newer version of iCode\. Update iCode/);
+  });
+
+  it('tells a message that was not taken, since the chat went on in another window', async () => {
     const context = setup();
-    const { session, sent, state, fromCore, methods } = context;
-    const listing = session.listSaved();
+    const { session, sent, fromCore } = context;
+    const sending = session.chat({ generation: 1, id: 'c1' }).send('hi', () => undefined);
     await settle();
-    fromCore({ id: lastId(sent), result: { chats: [item(A)] } });
-    await listing;
+    for (const message of sent.slice()) {
+      if ('method' in message && message.method === 'model/set' && 'id' in message) {
+        fromCore({ id: message.id, result: {} });
+      }
+    }
+    await settle();
+    expect(sent.at(-1)).toMatchObject({ method: 'chat/send' });
+    fromCore({ id: lastId(sent), error: { code: -32017, message: 'went on' } });
 
-    // The same core opens a chat its list gave at once.
-    const first = session.openSaved(A);
-    await settle();
-    expect(methods()).toEqual(['chats/list', 'chats/open']);
-    fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
-    await expect(first).rejects.toBeInstanceOf(ChatError);
-
-    // A core started again has listed nothing, so the chat is looked up first.
-    state.generation = 2;
-    const second = session.openSaved(A);
-    await settle();
-    fromCore({
-      id: lastId(sent),
-      result: { chats: [item(B)], next: { lastAt: 1, chatId: B } },
-    });
-    await settle();
-    expect(sent.at(-1)).toMatchObject({
-      method: 'chats/list',
-      params: { after: { lastAt: 1, chatId: B } },
-    });
-    fromCore({ id: lastId(sent), result: { chats: [item(A)] } });
-    await settle();
-    expect(sent.at(-1)).toMatchObject({ method: 'chats/open', params: { chatId: A } });
-    fromCore({ id: lastId(sent), error: { code: -32013, message: 'gone', data: { why: 'busy' } } });
-    await expect(second).rejects.toBeInstanceOf(ChatError);
+    await expect(sending).rejects.toBeInstanceOf(ChatWentOnError);
   });
 });
 

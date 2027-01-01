@@ -9,6 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -17,8 +18,9 @@ import { SNAPSHOT_KEEPING, SnapshotStore, sweepStores } from './snapshotStore.js
 // What a store keeps is let go again. The real git program works here.
 
 const base = mkdtempSync(join(tmpdir(), 'icode-keep-'));
-afterAll(() => {
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+afterAll(async () => {
+  // Without holding up the process: a folder of Windows is free once the last program in it has ended.
+  await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const SLOW = { timeout: 60_000 };

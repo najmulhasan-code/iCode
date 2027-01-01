@@ -9,6 +9,9 @@ import { fileName } from './toolWords';
 /** The most changed lines that open in the chat. A longer change opens in the editor. */
 const LINES_IN_PLACE = 20;
 
+/** With more files than these the list takes longer to open, so that it does not rush by. */
+const MANY = 12;
+
 /**
  * The files that changed while a reply was written, at its end: each with the
  * lines put in and taken away. A click shows the lines. The person may have
@@ -28,6 +31,25 @@ export function ChangedFiles({
   const { key, list: told, named, files } = changes;
   const list = key === undefined ? undefined : told;
   const more = list === undefined ? files - named.length : (changes.more ?? 0);
+  const row = (file: ChangedFile, at: number): ReactNode => (
+    <ChangedRow
+      key={`${file.folder ?? ''}\n${file.path}`}
+      file={file}
+      lines={key === undefined ? undefined : known[linesKey(key, at)]}
+      onAsk={() => {
+        if (key !== undefined) {
+          store.askLines(key, at);
+        }
+      }}
+      onOpen={() => {
+        if (key !== undefined) {
+          store.openChange(key, at);
+        }
+      }}
+      actions={actions}
+    />
+  );
+  const rows = list?.map(row) ?? [];
   return (
     <div className="box changed">
       <div className="box-head">
@@ -42,24 +64,15 @@ export function ChangedFiles({
               <Path path={path} />
             </div>
           ))
-        : list.map((file, at) => (
-            <ChangedRow
-              key={`${file.folder ?? ''}\n${file.path}`}
-              file={file}
-              lines={key === undefined ? undefined : known[linesKey(key, at)]}
-              onAsk={() => {
-                if (key !== undefined) {
-                  store.askLines(key, at);
-                }
-              }}
-              onOpen={() => {
-                if (key !== undefined) {
-                  store.openChange(key, at);
-                }
-              }}
-              actions={actions}
-            />
-          ))}
+        : rows.slice(0, named.length)}
+      {/* They are known a moment after the box is there. The row that said how many more there are can stay. */}
+      {rows.length > named.length && (
+        <div
+          className={`comes-in ${more > 0 ? '' : 'from-row'} ${rows.length > MANY ? 'many' : ''}`}
+        >
+          {rows.slice(named.length)}
+        </div>
+      )}
       {more > 0 &&
         (list === undefined ? (
           <div className="changed-row box-count">{`${String(more)} more`}</div>

@@ -6,8 +6,10 @@ import { type ChatEntry, type ReplyPart, type SentPart, textOf, usedTools } from
 const STOPPED_BECAUSE: ReadonlyMap<string, string> = new Map([
   ['setting', 'saving chats is turned off'],
   ['too-large', 'the chat grew too large to save'],
-  ['full', 'the saved chats reached their largest size'],
-  ['failed', 'a write to the saved chats failed'],
+  ['full', 'the disk is full'],
+  ['failed', 'a write to the disk failed'],
+  ['damaged', 'its file is damaged'],
+  ['newer', 'a newer version of iCode went on with it'],
 ]);
 
 /**
@@ -30,9 +32,15 @@ function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
     case 'outcome-unknown':
       return 'How this reply ended is not known.';
     case 'open':
-      return 'This reply had not ended when the chat was last saved. It may still be running in another window.';
+      return 'This reply is still being written in another window.';
     case 'not-saved':
       return `Nothing after this was saved, because ${STOPPED_BECAUSE.get(entry.why ?? '') ?? 'saving stopped'}.`;
+    case 'last-damaged':
+      return 'What was written last in this chat is missing, because it was not saved whole. If you sent a message last, send it again.';
+    case 'damaged':
+      return 'The file of this chat is damaged here. What came after this cannot be read.';
+    case 'newer':
+      return 'A newer version of iCode went on with this chat. Update iCode to read what came after this.';
   }
 }
 
@@ -100,7 +108,7 @@ export function notSavedWords(reason: string): string {
     case 'unavailable':
       return 'This chat is not saved, because the saved chats could not be opened.';
     case 'taken':
-      return 'This chat is now saved by another window. What you send here is not saved.';
+      return 'Another window went on with this chat. When you send a message, it is shown here as it is now.';
     default:
       return `This chat is no longer saved, because ${STOPPED_BECAUSE.get(reason) ?? 'saving stopped'}.`;
   }
