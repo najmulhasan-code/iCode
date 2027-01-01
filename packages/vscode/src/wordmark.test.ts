@@ -8,7 +8,10 @@ const source = readFileSync(
   join(__dirname, '..', 'media', 'brand', 'wordmark', 'icode-wordmark-for-light.svg'),
   'utf8',
 );
-const drawn = readFileSync(join(__dirname, '..', 'webview', 'src', 'App.tsx'), 'utf8');
+const drawn = readFileSync(
+  join(__dirname, '..', 'webview', 'src', 'controls', 'wordmark.tsx'),
+  'utf8',
+);
 
 /** The numbers of a list of coordinates, so that 75.00 and 75 count as one. */
 const numbers = (text: string): number[] => (text.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);

@@ -9,7 +9,8 @@ import {
   isModelDay,
 } from '@icode/protocol';
 import OpenAI from 'openai';
-import { anthropicEndpoint, effortLevels } from './anthropic.js';
+import { anthropicEndpoint } from './anthropic.js';
+import { effortLevels } from './anthropicEffort.js';
 import {
   type RefusedLevels,
   type Told,

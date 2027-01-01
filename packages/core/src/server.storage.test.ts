@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { groupName } from './chats/chatFile.js';
-import { SNAPSHOT_FOLDER, type ServerOptions, type ToolOffer, serve } from './server.js';
+import { SNAPSHOT_FOLDER, type ServerOptions, serve } from './server.js';
+import type { ToolOffer } from './tools/toolSet.js';
 
 const base = await mkdtemp(join(tmpdir(), 'icode-engine-storage-'));
 afterAll(() => rm(base, { recursive: true, force: true, maxRetries: 10 }));

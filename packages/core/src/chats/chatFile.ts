@@ -128,7 +128,8 @@ interface Content {
   readonly bytes: number;
 }
 
-function codeOf(error: unknown): string | undefined {
+/** The code of a failure, as the file system gives one, when it is text. */
+export function codeOf(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : undefined;
 }
