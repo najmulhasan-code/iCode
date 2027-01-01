@@ -753,14 +753,29 @@ describe("a step of results with iCode's notes", () => {
   const step = (role: string, parts: unknown[]) =>
     readStep({ turn: 0, index: 1, message: { role, parts } });
 
-  it('keeps what the person answered with a result, and reads one that holds no answer', () => {
+  it('keeps what the person answered with a result and the files it changed, and reads one that holds neither', () => {
     const said = (more: object) => ({ ...result, result: { ...result.result, ...more } });
-    for (const one of [result, said({ said: 'no' }), said({ said: 'yes', agreed: true })]) {
+    const changed = { files: [{ path: 'a.ts', how: 'edited' }], more: 3 };
+    for (const one of [
+      result,
+      said({ said: 'no' }),
+      said({ said: 'yes', agreed: true }),
+      said({ changed }),
+    ]) {
       expect(step('user', [one])).toMatchObject({ message: { parts: [one] } });
     }
     for (const wrong of [{ said: 7 }, { agreed: true }, { said: 'yes', agreed: 'yes' }]) {
       expect(step('user', [said(wrong)])).toBe(
         'what the person said about a tool request is no text',
+      );
+    }
+    for (const wrong of [
+      [],
+      { files: [{ path: 'a.ts', how: 'lost' }] },
+      { ...changed, more: 'many' },
+    ]) {
+      expect(step('user', [said({ changed: wrong })])).toBe(
+        'the files a tool changed are not a list of files',
       );
     }
   });

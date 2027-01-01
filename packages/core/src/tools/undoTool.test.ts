@@ -203,6 +203,33 @@ describe('the tool that gets back what files held', () => {
     expect('ask' in got ? await got.apply() : undefined).toEqual({
       content: 'a.ts: restored',
       summary: '1 file put back',
+      changed: { files: [{ path: 'a.ts', how: 'undone' }] },
+    });
+  });
+
+  it('notes a file as undone, one that an undo is taken back of as redone, and none that was left', async () => {
+    const work = (path: string) => ({ folder: '/work', path });
+    const { prepare } = setup(
+      [
+        { ...reply(3, ['/work', 'a.ts']), tookBack: [1] },
+        reply(2, ['/lib', 'b.ts'], ['/work', 'c.ts']),
+        reply(1, ['/work', 'a.ts']),
+      ],
+      [
+        { ...work('a.ts'), state: 'restored' },
+        { folder: '/lib', path: 'b.ts', state: 'removed' },
+        { ...work('c.ts'), state: 'left', why: CHANGED_SINCE },
+      ],
+    );
+    const got = await prepare({ replies: [2, 3] });
+
+    expect('ask' in got ? await got.apply() : undefined).toMatchObject({
+      changed: {
+        files: [
+          { path: 'a.ts', how: 'redone' },
+          { path: '/lib/b.ts', how: 'undone' },
+        ],
+      },
     });
   });
 

@@ -5,7 +5,8 @@ import { type FileHandle, access, lstat, open, readFile, rename, unlink } from '
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Proposal, Tool, ToolOutcome } from '../loop/agentLoop.js';
 import { READ_LIMITS, type ReadLedger } from './fileTools.js';
-import type { Workspace } from './workspace.js';
+import { changedFiles } from './tools.js';
+import { type Located, type Workspace, fileName } from './workspace.js';
 
 // The tools that change the files of the workspace. Each works in two
 // steps. It first works out the exact change and makes nothing of it. Then,
@@ -335,6 +336,10 @@ export async function putInPlace(
   }
 }
 
+function nameFor({ folders }: Workspace, { folder, relative }: Located): string {
+  return fileName(folders[0]?.folder ?? folder, folder, relative);
+}
+
 /**
  * The tool that replaces one piece of text in a file with another. The file
  * must have been read in this conversation, be unchanged since, and hold
@@ -583,6 +588,7 @@ export function editFileTool(
             return {
               content: `Edited ${name} from line ${String(lines.line)}: ${words}. You need not read it again to go on editing it.`,
               summary: words,
+              ...changedFiles([{ path: nameFor(workspace, located), how: 'edited' }]),
             };
           }),
         );
@@ -782,6 +788,7 @@ export function createFileTool(
             return {
               content: `Created ${name} with ${words}. You need not read it to go on editing it.`,
               summary: words,
+              ...changedFiles([{ path: nameFor(workspace, located), how: 'made' }]),
             };
           }),
         );
