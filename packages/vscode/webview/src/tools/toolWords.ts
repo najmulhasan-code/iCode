@@ -103,7 +103,9 @@ export function shortPath(path: string): string {
 }
 
 /**
- * How a request stands. `soon`: it is written whole and has not begun.
+ * How a request stands. `soon`: it is written whole and has not begun. A
+ * command is that until the engine tells what it writes, which it does from
+ * the moment it runs: before that, the person may still be asked.
  * `not`: it was never done, because the person or the engine said no.
  */
 export type StepState =
@@ -140,7 +142,9 @@ function openStateOf(note: ToolNote, live: boolean): StepState {
   if (note.command?.waiting === true || note.change?.waiting === true) {
     return 'asked';
   }
-  return note.draft === 'written' ? 'soon' : 'going';
+  return note.draft === 'written' || (note.name === 'run_command' && note.output === undefined)
+    ? 'soon'
+    : 'going';
 }
 
 /** What a request to go back to earlier changes did or would do. Its words are whole without a target. */
@@ -214,7 +218,8 @@ export function verbOf(note: ToolNote, state: StepState): string {
       // Nothing is done while the person is asked, or while their answer is read.
       return `Wants to ${plain}`;
     case 'soon':
-      return `About to ${plain}`;
+      // Whether a command runs is not decided before it does.
+      return `${note.name === 'run_command' ? 'Wants' : 'About'} to ${plain}`;
   }
 }
 

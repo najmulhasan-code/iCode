@@ -21,7 +21,9 @@ describe('the status of a reply', () => {
     expect(words([tool('read_file', { target: 'src/a.ts' })])).toBe('Reading a.ts');
     expect(words([tool('search_text', { target: 'total in .' })])).toBe('Searching for total');
     expect(words([tool('create_file', { target: 'src/a.ts', lines: 3 })])).toBe('Writing a.ts');
-    expect(words([tool('run_command', { target: 'npm test' })])).toBe('Running npm test');
+    expect(words([tool('run_command', { target: 'npm test', output: '' })])).toBe(
+      'Running npm test',
+    );
     expect(words([tool('fetch_page', { target: 'x' })])).toBe('Using fetch_page x');
     expect(words([tool('undo_changes')])).toBe('Looking at earlier changes');
     // That a message is kept for later is said with the message.
@@ -29,6 +31,13 @@ describe('the status of a reply', () => {
     expect(words([tool('run_command', { target: 'npm test', state: 'succeeded' })])).toBe(
       'Thinking',
     );
+  });
+
+  it('says that a command runs only once it does, and the same words until then', () => {
+    const run = { target: 'npm test' };
+    for (const before of [{ draft: 'writing' }, { draft: 'written' }, {}]) {
+      expect(words([tool('run_command', { ...run, ...before })])).toBe('Wants to run npm test');
+    }
   });
 
   it('asks in plain words for what needs a yes', () => {
@@ -71,7 +80,7 @@ describe('the status of a reply', () => {
 
   it('names a long command by its start', () => {
     const long = words([tool('run_command', { target: `echo ${'x'.repeat(99)}` })]);
-    expect(long.length).toBeLessThan(56);
+    expect(long.length).toBeLessThan(60);
     expect(long).toMatch(/…$/);
   });
 

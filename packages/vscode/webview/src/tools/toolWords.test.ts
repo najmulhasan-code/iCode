@@ -23,7 +23,8 @@ describe('the words for a request', () => {
     expect(say({})).toBe('Reading src/a.ts');
     expect(say({ state: 'succeeded' })).toBe('Read src/a.ts');
     expect(say({ name: 'create_file', draft: 'writing' })).toBe('Writing src/a.ts');
-    expect(say({ ...run, draft: 'written' })).toBe('About to run npm test');
+    expect(say({ name: 'create_file', draft: 'written' })).toBe('About to write src/a.ts');
+    expect(say({ ...run, output: '' })).toBe('Running npm test');
     const command = { command: 'npm test', waiting: true, always: false };
     expect(say({ ...run, command })).toBe('Wants to run npm test');
     // Not said to run while the answer is read.

@@ -1267,6 +1267,7 @@ describe('the step at work, for a screen reader', () => {
       name: 'run_command',
       target: 'npm test',
     });
+    store.receive({ type: 'tool', id, call: 1, step: 'output', name: 'run_command', output: '' });
 
     const said = new Set<string>();
     await expect
@@ -3474,6 +3475,7 @@ describe('a question about a command', () => {
     // The answer was read as a yes: now it runs, in the same box.
     const box = document.querySelector('.box');
     store.receive({ ...run, step: 'start', target: 'npm ci' });
+    store.receive({ ...run, step: 'output', output: '' });
     await expect.poll(status).toBe('Running npm ci && npm test');
     expect(document.querySelector('.box')).toBe(box);
   });
@@ -3508,6 +3510,7 @@ describe('a question about a command', () => {
     expect(place()).toEqual(asked);
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
+    store.receive({ ...run, step: 'output', output: '' });
     await expect.poll(status).toBe('Running npm ci && npm test');
     expect(order()).toEqual(all('go'));
     store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });

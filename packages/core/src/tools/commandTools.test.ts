@@ -880,10 +880,19 @@ describe('a command that waits for the person', () => {
 
     const steps = client.steps().filter((one) => one.call === 0);
     // The request is told while the model writes it, and as written whole, before it starts.
-    expect(steps.map((one) => one.step)).toEqual(['writing', 'writing', 'start', 'output', 'end']);
+    // That it runs is told before it wrote anything.
+    expect(steps.map((one) => one.step)).toEqual([
+      'writing',
+      'writing',
+      'start',
+      'output',
+      'output',
+      'end',
+    ]);
     // Two writes close together are told once, as all that was written so far.
-    expect(steps[3]?.output).toBe('one\ntwo\n');
-    expect(steps[4]?.output).toBe('one\ntwo\nthree\n');
+    expect(steps[3]?.output).toBe('');
+    expect(steps[4]?.output).toBe('one\ntwo\n');
+    expect(steps[5]?.output).toBe('one\ntwo\nthree\n');
     await client.end();
   });
 
@@ -945,6 +954,7 @@ describe('a command that waits for the person', () => {
       'writing',
       'start',
       'start',
+      'output',
       'end',
     ]);
     await client.end();
@@ -1100,7 +1110,7 @@ describe('a command that waits for the person', () => {
     // Told as started when it does run, and not while it was read.
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
-    expect(steps.map((one) => one.step).slice(-3)).toEqual(['start', 'start', 'end']);
+    expect(steps.map((one) => one.step).slice(-4)).toEqual(['start', 'start', 'output', 'end']);
     client.say(7, last.approval, '');
     await client.end();
   });
