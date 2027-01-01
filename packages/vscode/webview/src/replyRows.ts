@@ -27,7 +27,7 @@ export type ReplyRow =
   | { readonly kind: 'step'; readonly key: string; readonly step: Step }
   /**
    * The question of a request, once it is answered. Until then the end of the
-   * line asks it, unless the boxes of later requests stand between the two.
+   * line asks it, unless something the model wrote later stands between the two.
    */
   | { readonly kind: 'asked'; readonly key: string; readonly text: string }
   /** What the person answered to the question of a request, or sent while the reply was written. */
@@ -74,11 +74,14 @@ function isShown(step: Step): boolean {
   );
 }
 
-/** How many requests with a box of their own come after this one. */
-export const stepsAfter = (parts: readonly ReplyPart[], call: number): number =>
-  parts
-    .slice(parts.findIndex((part) => part.kind === 'tool' && part.call === call) + 1)
-    .filter((part) => part.kind === 'tool' && !isKeeping(part) && isShown(part)).length;
+/** How many requests that are shown come after this one, or nothing when its box is the last thing shown. */
+export function stepsAfter(parts: readonly ReplyPart[], call: number): number | undefined {
+  const at = parts.findIndex((part) => part.kind === 'tool' && part.call === call);
+  const later = parts.slice(at + 1);
+  const steps = later.filter((part) => part.kind === 'tool' && !isKeeping(part) && isShown(part));
+  const text = later.some((part) => part.kind === 'text' && part.text.trim() !== '');
+  return steps.length > 0 || text ? steps.length : undefined;
+}
 
 /** The rows of a reply, in the order things happened. `live`: it is still being written. */
 export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
@@ -140,7 +143,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         );
       }
     }
-    if (said !== undefined || (part.call === asked && stepsAfter(parts, asked) > 0)) {
+    if (said !== undefined || (part.call === asked && stepsAfter(parts, asked) !== undefined)) {
       // Under its box, where the end of the line asks it too: nothing moves at the answer.
       rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
     }

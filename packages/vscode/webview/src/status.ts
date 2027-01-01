@@ -86,9 +86,9 @@ export function statusOf(
   if (call !== undefined) {
     const asked = steps.find((one) => one.call === call);
     const after = stepsAfter(parts, call);
-    if (after > 0) {
-      // The question stands under its own box, over those of the requests that follow.
-      const words = `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
+    if (after !== undefined) {
+      // The question stands under its own box, over what follows.
+      const words = after === 0 ? '' : `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
       return { about: 'asked', words, color: 'talk', rests: true };
     }
     const words = asked === undefined ? 'Can I go on?' : questionOf(asked);

@@ -87,13 +87,18 @@ describe('the rows of a reply', () => {
     ]);
   });
 
-  it('ask under the box it is about when boxes of later requests follow', () => {
+  it('ask under the box it is about when more follows', () => {
     const command = { command: 'npm ci', waiting: true, always: false };
     const [first, next] = [
       tool(0, 'run_command', { command }),
       tool(1, 'run_command', { draft: 'written', target: 'npm test' }),
     ];
     expect(inShort([first, next])).toEqual(['box 0', 'asked Can I run this command?', 'box 1']);
+    expect(inShort([first, text('Then the tests.')])).toEqual([
+      'box 0',
+      'asked Can I run this command?',
+      'Then the tests.',
+    ]);
     // The same row once it is answered, so it stays where it is.
     const said = tool(0, 'run_command', { command: { ...command, waiting: false, said: 'yes' } });
     const keys = (step: Step) => rowsOf([step, next], true).map(({ key }) => key);
