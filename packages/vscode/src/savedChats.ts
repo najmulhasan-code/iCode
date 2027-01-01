@@ -24,6 +24,9 @@ const SENT_STATES: Readonly<Record<PastSentState | 'read', SentPart['state']>> =
   taken: 'taken',
 };
 
+/** Said of a reply another window writes. */
+export const STILL_WRITTEN = 'This reply is still being written in another window.';
+
 /** The words for a notice of a saved chat. */
 function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
   switch (entry.notice) {
@@ -32,7 +35,7 @@ function noticeWords(entry: Extract<PastEntry, { kind: 'notice' }>): string {
     case 'outcome-unknown':
       return 'How this reply ended is not known.';
     case 'open':
-      return 'This reply is still being written in another window.';
+      return STILL_WRITTEN;
     case 'not-saved':
       return `Nothing after this was saved, because ${STOPPED_BECAUSE.get(entry.why ?? '') ?? 'saving stopped'}.`;
     case 'last-damaged':
@@ -98,6 +101,18 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
         return { kind: 'notice', text: noticeWords(entry) };
     }
   });
+}
+
+/**
+ * What ended here with the conversation when another window went on with its
+ * chat, in words for the person. Nothing when nothing did.
+ */
+export function endedHereWords(commands: boolean, changes: boolean): string | undefined {
+  const ended = [
+    ...(commands ? ['commands still running from here were stopped'] : []),
+    ...(changes ? ['changes made from here can no longer be undone'] : []),
+  ].join(', and ');
+  return ended === '' ? undefined : `${ended.charAt(0).toUpperCase()}${ended.slice(1)}.`;
 }
 
 /** Why a chat is not saved, in words for the line under the message box. */
