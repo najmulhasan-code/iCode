@@ -15,7 +15,7 @@ import { OWN_NUMBERS, type ReplyPart, usedTools } from '../../../src/panelProtoc
 import type { BoxActions } from '../tools/boxes';
 import { ChangedFiles } from '../tools/changes';
 import { Bubble } from './bubble';
-import { CopyReply, LineRow, Question, ReplyRowView, Words } from './replyRowView';
+import { CopyReply, LineRow, ReplyRowView, Words } from './replyRowView';
 import {
   type BackgroundFacts,
   type LineColor,
@@ -25,11 +25,11 @@ import {
   partsOf,
   rowsOf,
 } from './replyRows';
-import { type Status, endingOf, statusOf } from './status';
-import type { ChatState, ChatStore, Pending } from '../store';
+import { Resting, StatusLine } from './statusLine';
+import type { ChatState, ChatStore } from '../store';
 import { type Shown, daysOf, newestOf, tasksOf } from './tasks';
 import { wantsStillness } from '../display/motion';
-import { CLOCK_AFTER_MS, cutShort, formatElapsed } from './timing';
+import { cutShort } from './timing';
 import { Waiting } from './waiting';
 
 export function Thread({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
@@ -689,106 +689,4 @@ function filesOf(entries: readonly Shown[]): string {
   );
   // As text, which is the same while no other file is worked on.
   return [...new Set(paths)].join('\n');
-}
-
-// ---------------------------------------------------------------- the status
-
-/** How long text may stand still before the status no longer says that it is written. */
-export const TEXT_PAUSE_MS = 1500;
-
-/** The dot at the end of the line and the few words beside it, while a reply is written. */
-function StatusLine({ pending }: { pending: Pending }): ReactNode {
-  const { parts, thinking, startedAt, reply } = pending;
-  const facts = useMemo(
-    () => JSON.parse(backgroundFacts([parts])[0] ?? '{}') as BackgroundFacts,
-    [parts],
-  );
-  const now = statusOf(parts, thinking, (call) => facts[String(call)]?.command);
-  const typing = now.words === 'Typing';
-  const [still, setStill] = useState('');
-  useEffect(() => {
-    if (!typing) {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      setStill(reply);
-    }, TEXT_PAUSE_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [typing, reply]);
-  // Text that has stopped coming while the reply goes on: the model thinks.
-  const paused = typing && still === reply && reply !== '';
-  const about = paused ? `${now.about} paused` : now.about;
-  // When the thing at work began. What was there when the chat was shown
-  // began at a time nobody knows here, and has no clock.
-  const [since, setSince] = useState<{ about: string; at: number | undefined }>(() => ({
-    about,
-    at: parts.length === 0 && thinking.length === 0 ? startedAt : undefined,
-  }));
-  if (since.about !== about) {
-    setSince({ about, at: performance.now() });
-  }
-  return (
-    <div className="status" aria-hidden="true">
-      <Dot color={now.color} rests={now.rests} />
-      {now.asks === true ? (
-        <Question text={now.words} />
-      ) : (
-        <div className={`status-words status-${now.color}`}>
-          {paused ? 'Thinking' : now.words}
-          {!now.rests && since.at !== undefined && <Clock key={about} startedAt={since.at} />}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** How long the thing at work has gone on, counting up, once it takes a while. */
-function Clock({ startedAt }: { startedAt: number }): ReactNode {
-  const [now, setNow] = useState(() => performance.now());
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(performance.now());
-    }, 1000);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
-  const elapsed = now - startedAt;
-  return elapsed < CLOCK_AFTER_MS ? null : (
-    <span className="clock">{`, ${formatElapsed(elapsed)}`}</span>
-  );
-}
-
-/**
- * The end of the line of a task that is over, and how it went. It takes the
- * place of the status and stays with the task when the next one begins. A
- * screen reader hears it here, after the reply it is about.
- */
-function Resting({ shown }: { shown: readonly Shown[] }): ReactNode {
-  const ending = endingOf(shown);
-  if (ending === undefined) {
-    return null;
-  }
-  const { words, took } = ending;
-  return (
-    <div
-      className={`status ends-${words === 'Done' ? 'well' : words === 'Failed' ? 'bad' : 'early'}`}
-    >
-      <Dot color="answer" rests />
-      <div className="status-words status-rests">
-        {words}
-        {took !== undefined && <span className="took">{` ${took}`}</span>}
-      </div>
-    </div>
-  );
-}
-
-function Dot({ color, rests }: { color: Status['color']; rests: boolean }): ReactNode {
-  return (
-    <div className="dot-place" aria-hidden="true">
-      <div className={`dot ${rests ? 'rests' : `works status-${color}`}`} />
-    </div>
-  );
 }
