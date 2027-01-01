@@ -11,7 +11,7 @@ import {
   readForChange,
 } from '../tools/editTools.js';
 import type { ReadLedger } from '../tools/fileTools.js';
-import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES } from '@icode/protocol';
+import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES, type RequestId } from '@icode/protocol';
 import { ALREADY_BACK, IN_THE_WAY, NOT_A_FILE } from './snapshotStore.js';
 import {
   type KeptSide,
@@ -22,6 +22,9 @@ import {
   TOO_LARGE_TO_SHOW,
   type TurnSides,
 } from './turnReview.js';
+
+/** The name a turn is kept under: the id of its request, a text and a number apart. */
+export const turnKey = (id: RequestId): string => JSON.stringify(id);
 
 // What a conversation keeps so that the changes of a turn can be taken
 // back: for each file the turn changed, what it held before the turn, and
