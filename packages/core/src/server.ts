@@ -91,7 +91,6 @@ import {
   type TokenUsage,
   type TurnFailedData,
   type WorkspaceConfig,
-  encodeMessage,
   isCancelParams,
   isChatApproveParams,
   isChatSendParams,
@@ -168,6 +167,7 @@ import { StorageRefused } from './storage.js';
 import { isToolName } from './tools/tools.js';
 import type { ConversationTools, ToolOffer, ToolSet } from './tools/toolSet.js';
 import { type Who, switchNote, whoFor } from './context/switchNote.js';
+import { openConnection, whenAborted } from './connection.js';
 
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
 const turnKey = (id: RequestId): string => JSON.stringify(id);
@@ -253,23 +253,6 @@ const PASSING_FAILURES: ReadonlySet<string> = new Set(['rate_limit', 'overloaded
 /** How long a question about a model's limits waits after such a failure. */
 const LIMITS_RETRY_MS = 60_000;
 
-/** Resolves when the signal aborts. */
-function whenAborted(signal: AbortSignal): Promise<'aborted'> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve('aborted');
-    } else {
-      signal.addEventListener(
-        'abort',
-        () => {
-          resolve('aborted');
-        },
-        { once: true },
-      );
-    }
-  });
-}
-
 /**
  * Words about a tool step as they are told to a client: on one line, and no
  * longer than they may be.
@@ -298,6 +281,8 @@ function codeOf(error: unknown): string | undefined {
  */
 export async function serve(options: ServerOptions): Promise<void> {
   const { input, write, info, createModel, openTools } = options;
+  const connection = openConnection(write);
+  const { connectionClosed, running, send, reply, fail, closeConnection } = connection;
   const given = options.tools ?? [];
   /** The tools of this connection: those given, until a workspace is opened. */
   let toolSet: ToolSet = {
@@ -359,7 +344,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
   const decoder = new LineDecoder();
   const createConversationId = options.createConversationId ?? randomUUID;
-  const running = new Map<RequestId, AbortController>();
   /** Whether the client shows a change to the person and answers for them. */
   let approvals = false;
   /** Whether the client sends messages while a reply is written, and starts what is kept as next. */
@@ -402,45 +386,9 @@ export async function serve(options: ServerOptions): Promise<void> {
   /** The conversations of this client. They live as long as the connection. */
   const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
-  /** Aborted when the connection can no longer be used. */
-  const connection = new AbortController();
-  const connectionClosed = whenAborted(connection.signal);
-  let failure: { readonly error: unknown } | undefined;
   let initialized = false;
   /** Set from the moment a valid `initialize` is taken, so that there is one. */
   let initializing = false;
-
-  const closeConnection = (error?: unknown): void => {
-    if (error !== undefined) {
-      failure ??= { error };
-    }
-    connection.abort();
-    for (const controller of running.values()) {
-      controller.abort();
-    }
-  };
-
-  /** Writes are queued so that messages never interleave and each waits for the one before. */
-  let lastWrite: Promise<void> = Promise.resolve();
-  const send = (message: Message): Promise<unknown> => {
-    if (connection.signal.aborted) {
-      return Promise.resolve();
-    }
-    const written = lastWrite.then(async () => {
-      if (!connection.signal.aborted) {
-        await write(encodeMessage(message));
-      }
-    });
-    lastWrite = written.catch((error: unknown) => {
-      closeConnection(error);
-    });
-    // A caller never waits on a connection that has been closed.
-    return Promise.race([lastWrite, connectionClosed]);
-  };
-  const reply = (id: RequestId, result: unknown): Promise<unknown> =>
-    send({ jsonrpc: '2.0', id, result });
-  const fail = (id: RequestId, code: number, message: string): Promise<unknown> =>
-    send({ jsonrpc: '2.0', id, error: { code, message } });
 
   /**
    * Finds the place of the saved chats in the storage the client gave, when
@@ -2227,7 +2175,7 @@ export async function serve(options: ServerOptions): Promise<void> {
       while (tasks.size > 0) {
         await Promise.all(tasks);
       }
-      await lastWrite;
+      await connection.written();
     })();
     // On a connection that failed nothing can be answered, so the requests
     // are not waited for. What is being saved is waited for in every case,
@@ -2241,6 +2189,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     clearTimeout(timer);
     closeConnection();
   }
+  const failure = connection.failure();
   if (failure !== undefined) {
     throw failure.error instanceof Error ? failure.error : new Error(describe(failure.error));
   }
