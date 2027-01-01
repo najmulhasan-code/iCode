@@ -11,11 +11,8 @@ import type { Failure } from './live';
 import type { Still } from './messages';
 import { SceneRunner, type SceneState, nameOf } from './runner';
 
-/** The longest code that is run, in characters. */
-export const LONGEST_CODE = 100_000;
-
 /** What went wrong, for the person who reads the chat. */
-export function wordsFor(failure: Failure): string {
+function wordsFor(failure: Failure): string {
   switch (failure.type) {
     case 'mistake': {
       const { kind, text, line } = failure.mistake;
@@ -30,6 +27,8 @@ export function wordsFor(failure: Failure): string {
       return 'The 3D graphics of this computer stopped, and the scene with them.';
     case 'stuck':
       return 'The 3D scene was ended because it took too long to answer.';
+    case 'long':
+      return 'The code of this 3D scene is too long to run.';
   }
 }
 
@@ -50,6 +49,8 @@ function Picture({ still, name }: { readonly still: Still; readonly name: string
  * What a model wrote as a 3D scene, running in the reply.
  *
  * @param whole Whether all of its code is there. Until then its place is kept free.
+ * @param live Whether its reply is still at work. One that cannot be shown may
+ *   then still be corrected, so its place stays as it was before.
  * @param otherwise The code as text, for when it cannot be shown.
  */
 export function Scene(props: SceneProps): ReactNode {
@@ -60,23 +61,23 @@ export function Scene(props: SceneProps): ReactNode {
 interface SceneProps {
   readonly code: string;
   readonly whole: boolean;
+  readonly live: boolean;
   readonly otherwise: ReactNode;
 }
 
-function OneScene({ code, whole, otherwise }: SceneProps): ReactNode {
+function OneScene({ code, whole, live, otherwise }: SceneProps): ReactNode {
   const place = useRef<HTMLDivElement>(null);
   const runner = useRef<SceneRunner>(undefined);
   const look = useSyncExternalStore(watchLook, currentLook);
   const newest = useRef(look);
   const [state, setState] = useState<SceneState>({ running: false });
-  const long = code.length > LONGEST_CODE;
   useEffect(() => {
     newest.current = look;
     runner.current?.setLook(look);
   }, [look]);
   useEffect(() => {
     const element = place.current;
-    if (!whole || long || element === null) {
+    if (!whole || element === null) {
       return;
     }
     const own = new SceneRunner(element, code, newest.current, setState);
@@ -90,9 +91,10 @@ function OneScene({ code, whole, otherwise }: SceneProps): ReactNode {
       own.end();
       runner.current = undefined;
     };
-  }, [code, whole, long]);
-  const { running, still, failure } = state;
-  const gone = long || (failure !== undefined && !running && still === undefined);
+  }, [code, whole]);
+  const { running, still } = state;
+  const failure = live ? undefined : state.failure;
+  const gone = failure !== undefined && !running && still === undefined;
   const wake = (): void => {
     runner.current?.wake();
   };
@@ -115,7 +117,13 @@ function OneScene({ code, whole, otherwise }: SceneProps): ReactNode {
           {wordsFor(failure)}
         </p>
       )}
-      {(gone || failure !== undefined) && otherwise}
+      {failure !== undefined && otherwise}
+      {!gone && (
+        // What is selected on the page and copied has the code of the scene in it.
+        <span className="picture-text" aria-hidden="true">
+          {code}
+        </span>
+      )}
     </div>
   );
 }

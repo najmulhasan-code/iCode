@@ -15,7 +15,10 @@ import type { Look } from '../../messages';
  * front of it, and has the same size on the screen from near and from far.
  */
 
-/** The usual size of the letters, and the smallest that can be read, in pixels. */
+/**
+ * The usual size of the letters, and the smallest that can be read, in pixels.
+ * Both grow with the text of the chat.
+ */
 const USUAL = 13;
 const LEAST = 11;
 /** The room for the edge around the letters, as a share of their size. */
@@ -73,7 +76,7 @@ export function labelsFor(look: Look): Labels {
   return {
     make(words, { color = look.ink, size = USUAL } = {}) {
       const text = String(words);
-      const canvas = draw(text, color, Math.max(LEAST, size));
+      const canvas = draw(text, color, Math.max(LEAST, size) * look.zoom);
       const map = new CanvasTexture(canvas);
       map.colorSpace = SRGBColorSpace;
       const sprite = new Sprite(

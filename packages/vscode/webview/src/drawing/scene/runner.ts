@@ -1,3 +1,4 @@
+import { wantsStillness } from '../../motion';
 import type { Look } from '../messages';
 import { endProcess } from '../process';
 import { type Failure, type LiveScene, startScene } from './live';
@@ -10,6 +11,8 @@ const AWAY_MS = 20_000;
 const PROOF = 3;
 /** How often a scene starts again after others or itself were stuck. */
 const MOST_STARTS = 3;
+/** The longest code that is run, in characters. */
+export const LONGEST_CODE = 100_000;
 
 /** What there is to see of a scene. */
 export interface SceneState {
@@ -30,11 +33,13 @@ export function nameOf(code: string): string {
   return remark === '' ? '3D scene' : `3D scene: ${remark.slice(0, 200)}`;
 }
 
-function prefersStill(): boolean {
-  return (
-    document.body.classList.contains('vscode-reduce-motion') ||
-    matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+/** What came of the code of each scene that ran: how it failed, or nothing when it did not. */
+const outcomes = new Map<string, Failure | undefined>();
+const REMEMBERED = 50;
+
+/** What came of this code when it ran last, or undefined when it did not run yet. */
+export function outcomeOf(code: string): { readonly failure: Failure | undefined } | undefined {
+  return outcomes.has(code) ? { failure: outcomes.get(code) } : undefined;
 }
 
 /**
@@ -116,7 +121,12 @@ export class SceneRunner {
   /** Has it run, also when another one has to make room. */
   wake(): void {
     const { failure } = this.#state;
-    if (this.#live === undefined && this.#coming === undefined && failure === undefined) {
+    if (this.#live !== undefined || this.#coming !== undefined || failure !== undefined) {
+      return;
+    }
+    if (this.#code.length > LONGEST_CODE) {
+      this.#show({ running: false, failure: { type: 'long' } });
+    } else {
       takeSeat(this.#seat);
     }
   }
@@ -142,6 +152,13 @@ export class SceneRunner {
 
   #show(state: SceneState): void {
     this.#state = state;
+    if (state.running || state.failure !== undefined) {
+      outcomes.delete(this.#code);
+      outcomes.set(this.#code, state.failure);
+      for (const old of [...outcomes.keys()].slice(0, -REMEMBERED)) {
+        outcomes.delete(old);
+      }
+    }
     if (!this.#ended) {
       this.#tell(state);
     }
@@ -156,7 +173,7 @@ export class SceneRunner {
     const order = {
       code: this.#code,
       look: this.#look,
-      still: prefersStill(),
+      still: wantsStillness(),
       name: nameOf(this.#code),
       view: this.#view,
     };

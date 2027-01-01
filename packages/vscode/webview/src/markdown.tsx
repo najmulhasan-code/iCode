@@ -17,6 +17,7 @@ import {
 } from 'streamdown';
 import { CopyButton } from './copy';
 import { Picture } from './drawing/picture';
+import { Scene } from './drawing/scene/scene';
 import { fileOfLink, validateLink } from '../../src/links';
 
 /**
@@ -226,28 +227,27 @@ const OfReply = createContext<OfReply>({
 
 /**
  * Streamdown's code block, with iCode's copy button on top of it. A block
- * whose language stands for a picture is drawn, and stays code when it cannot be.
+ * whose language stands for a drawing is drawn, and stays code when it cannot be.
  */
 function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
   const { streaming, live = false, onCopy } = use(OfReply);
   const source = textOf(props.children);
   const open = useIsCodeFenceIncomplete();
-  const kind = /(?:^|\s)language-(mermaid|picture)(?:\s|$)/.exec(props.className ?? '')?.[1];
+  const kind = /(?:^|\s)language-(mermaid|picture|scene)(?:\s|$)/.exec(props.className ?? '')?.[1];
   const block = (
     <div className="icode-code">
       <DefaultCode {...props} />
       {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(source)} />}
     </div>
   );
+  // Its last line end belongs to the block around it.
+  const text = source.replace(/\n$/, '');
+  const shared = { whole: !open, live, otherwise: block };
+  if (kind === 'scene') {
+    return <Scene code={text} {...shared} />;
+  }
   return kind === 'mermaid' || kind === 'picture' ? (
-    <Picture
-      kind={kind}
-      // Its last line end belongs to the block around it.
-      text={source.replace(/\n$/, '')}
-      whole={!open}
-      live={live}
-      otherwise={block}
-    />
+    <Picture kind={kind} text={text} {...shared} />
   ) : (
     block
   );

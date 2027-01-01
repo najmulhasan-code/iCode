@@ -355,6 +355,10 @@ body {
 
 /* ------------------------------------------------------------ 3D scenes */
 
+.scene {
+  position: relative;
+}
+
 .scene-place {
   position: relative;
   aspect-ratio: 4 / 3;
@@ -394,15 +398,15 @@ body {
 .scene-to-come {
   display: grid;
   place-items: center;
-  color: var(--talk-ink-3);
+  color: var(--talk-quiet);
   background: var(--talk-code);
-  font-size: 13px;
+  font-size: var(--size-small);
 }
 
 .scene-words {
   margin: 6px 0;
   color: var(--talk-ink-2);
-  font-size: 13px;
+  font-size: var(--size-small);
 }
 
 /* ------------------------------------------------------------ controls */

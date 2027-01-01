@@ -1,9 +1,10 @@
 import type { Look, NotDrawn } from '../messages';
 import type { Failure } from './live';
-import { SceneRunner } from './runner';
+import { LONGEST_CODE, SceneRunner, outcomeOf } from './runner';
+import { allStarted } from './seats';
 
 /** What a model has to know about a scene that is not shown, to correct it. */
-export function notDrawn(failure: Failure): NotDrawn {
+function notDrawn(failure: Failure): NotDrawn {
   switch (failure.type) {
     case 'mistake': {
       const { kind, text, line } = failure.mistake;
@@ -13,6 +14,8 @@ export function notDrawn(failure: Failure): NotDrawn {
       return { why: 'nothing that can be seen was added to the scene' };
     case 'stuck':
       return { why: 'its code took too long, as an endless loop does' };
+    case 'long':
+      return { why: `it is longer than ${String(LONGEST_CODE)} characters` };
     case 'no-graphics':
     case 'lost':
       return { why: 'there is no 3D graphics here', textIsFine: true };
@@ -23,8 +26,17 @@ export function notDrawn(failure: Failure): NotDrawn {
 const WIDTH = 320;
 const HEIGHT = 240;
 
-/** Tries a scene out of sight. Resolves with why it cannot be shown, if so. */
-export function tryScene(code: string, look: Look): Promise<NotDrawn | undefined> {
+/**
+ * Says why a scene cannot be shown, if so. Most of them run in the chat when
+ * this is asked, and have told it. One that is out of view is tried here, where
+ * nobody sees it.
+ */
+export async function tryScene(code: string, look: Look): Promise<NotDrawn | undefined> {
+  await allStarted();
+  const known = outcomeOf(code);
+  if (known !== undefined) {
+    return known.failure && notDrawn(known.failure);
+  }
   const place = document.createElement('div');
   place.className = 'scene-trial';
   place.setAttribute('aria-hidden', 'true');

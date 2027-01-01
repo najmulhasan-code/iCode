@@ -83,7 +83,7 @@ canvas:focus-visible{outline:2px solid ${blue};outline-offset:-2px}`,
 export type Failure =
   | Extract<Said, { type: 'mistake' | 'empty' | 'no-graphics' | 'lost' }>
   /** It did not start in time, or it stopped to answer. */
-  | { readonly type: 'stuck' };
+  | { readonly type: 'stuck' | 'long' };
 
 export interface Order {
   readonly code: string;

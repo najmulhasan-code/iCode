@@ -7,9 +7,10 @@ import type { RequestId } from './messages.js';
 
 /**
  * The words that begin a block a client may draw. `mermaid`: a text in the
- * language of Mermaid. `picture`: one SVG, or HTML with CSS.
+ * language of Mermaid. `picture`: one SVG, or HTML with CSS. `scene`:
+ * JavaScript that makes a 3D scene with Three.js.
  */
-export const DRAWING_KINDS = ['mermaid', 'picture'] as const;
+export const DRAWING_KINDS = ['mermaid', 'picture', 'scene'] as const;
 export type DrawingKind = (typeof DRAWING_KINDS)[number];
 
 export interface Drawing {

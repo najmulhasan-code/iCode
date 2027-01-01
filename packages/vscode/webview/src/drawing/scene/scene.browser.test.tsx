@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
+import { Markdown } from '../../markdown';
 import { currentLook } from '../look';
 import { tryScene } from './check';
 import { MOST_RUNNING } from './seats';
@@ -14,10 +15,10 @@ const WAIT = { timeout: 20_000 };
 const BALL = `// A ball
 scene.add(new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshStandardMaterial()));`;
 
-function scene(code: string) {
+function scene(code: string, live = false) {
   return (
     <div style={{ width: 320 }}>
-      <Scene code={code} whole otherwise={<pre>{code}</pre>} />
+      <Scene code={code} whole live={live} otherwise={<pre>{code}</pre>} />
     </div>
   );
 }
@@ -38,6 +39,25 @@ afterEach(() => {
 });
 
 describe('a 3D scene in a reply', () => {
+  it('goes on, in the same frame, while its reply does and when it ends', async () => {
+    const reply = (text: string, streaming: boolean) => (
+      <Markdown
+        text={text}
+        streaming={streaming}
+        live={streaming}
+        onOpenLink={() => undefined}
+        onCopy={() => Promise.resolve(true)}
+      />
+    );
+    const block = `Look:\n\n\`\`\`scene\n${BALL}\n\`\`\`\n\n`;
+    const shown = await render(reply(`${block}This`, true));
+    const frame = await drawn();
+    await shown.rerender(reply(`${block}This is a ball`, true));
+    expect(frames()).toEqual([frame]);
+    await shown.rerender(reply(`${block}This is a ball.`, false));
+    expect(frames()).toEqual([frame]);
+  });
+
   it('is drawn in a frame that is closed off, under the name its code gives', async () => {
     await render(scene(BALL));
     const frame = await drawn();
@@ -48,7 +68,7 @@ describe('a 3D scene in a reply', () => {
   });
 
   it('is not started before all of its code is there', async () => {
-    await render(<Scene code={BALL} whole={false} otherwise="code" />);
+    await render(<Scene code={BALL} whole={false} live otherwise="code" />);
     expect(document.querySelector('.scene-to-come')).not.toBeNull();
     expect(document.querySelector('iframe')).toBeNull();
   });
@@ -62,6 +82,15 @@ describe('a 3D scene in a reply', () => {
     await expect.poll(words, WAIT).toContain(said);
     expect(document.querySelector('pre')?.textContent).toBe(code);
     expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('keeps its place while its reply is at work, when it has a mistake', async () => {
+    const shown = await render(scene('missing();', true));
+    expect(await tryScene('missing();', currentLook())).toMatchObject({ line: 1 });
+    expect(words()).toBeUndefined();
+    expect(document.querySelector('.scene-to-come')).not.toBeNull();
+    await shown.rerender(scene('missing();'));
+    await expect.poll(words, WAIT).toContain('ReferenceError');
   });
 
   it('stays to be turned when its movement stops at a mistake', async () => {
@@ -105,7 +134,7 @@ throw new Error('open: ' + open.join());`;
     await render(
       <div style={{ width: 80 }}>
         {Array.from({ length: count }, (_, at) => (
-          <Scene key={at} code={BALL} whole otherwise="" />
+          <Scene key={at} code={BALL} whole live={false} otherwise="" />
         ))}
       </div>,
     );
