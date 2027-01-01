@@ -306,7 +306,9 @@ export async function serve(options: ServerOptions): Promise<void> {
    * is kept when it ended with text of the model: one that ended, reached
    * the output limit or was stopped by the user keeps the text written so
    * far, and one that failed or was declined is not kept, so the user can
-   * send the message again.
+   * send the message again. Of a stopped reply the text is kept, and what its
+   * provider needs back beside it. Signed thinking that was not finished is
+   * left out, so that it is never sent back.
    */
   const chat = async (
     request: RequestMessage,
@@ -568,7 +570,8 @@ export async function serve(options: ServerOptions): Promise<void> {
           }
         }
       }
-      // Checked again here: a model is not always one of this code base's adapters.
+      // Checked again here, since any implementation of the model interface can
+      // give these counts.
       const counts: TokenUsage | undefined =
         outcome.usage === undefined ? undefined : checkedUsage(outcome.usage);
       // A turn the conversation did not keep, such as a reply without text,

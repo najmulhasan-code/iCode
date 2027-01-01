@@ -190,8 +190,7 @@ export function savedChatsOf(
     );
     // Who wrote the last reply the conversation holds, as the live engine
     // would know it, so that a change of model is told. A model without a
-    // name gets a key no model chosen now has: a note too many does less
-    // harm than one missing.
+    // name gets a key that no chosen model has, so the note is always told.
     const lastReply = reading.messages.findLastIndex(({ role }) => role === 'assistant');
     const wrote = reading.turns.find(({ start }) => start.turn === reading.turnOf[lastReply]);
     if (wrote !== undefined) {
@@ -266,6 +265,7 @@ export function savedChatsOf(
     get place() {
       return chats;
     },
+    /** Why no chat is saved, when none is. */
     get off() {
       return chatsOff;
     },
