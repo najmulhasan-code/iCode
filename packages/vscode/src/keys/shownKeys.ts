@@ -1,6 +1,6 @@
-// The saved keys, and the keys and servers found on the computer, as the page
-// lists them. This file has no dependency on Node or on VS Code: the page, which runs
-// in a browser, uses it as the extension does.
+// The saved keys, and the keys and model servers found on the computer, as the
+// page lists them. This file has no dependency on Node or on VS Code, since
+// the page, which runs in a browser, uses it too.
 
 /** The kinds of provider a key can be for. */
 export const KEY_PROVIDERS = ['anthropic', 'openai-compatible'] as const;

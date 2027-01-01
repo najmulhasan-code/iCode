@@ -1,8 +1,8 @@
 import type { ChatTurnLinesResult, FileChange, LineCount } from '@icode/protocol';
 
-// The files a reply changed, as the page shows them.
-// This file has no dependency on Node or on VS Code: the page, which runs
-// in a browser, uses it as the extension does.
+// The files a reply changed, as the page shows them. This file has no
+// dependency on Node or on VS Code, since the page, which runs in a browser,
+// uses it too.
 
 /** What a reply changed in the person's files, as a chat says it in one line under the reply. */
 export interface ChangesNote {

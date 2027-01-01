@@ -1,8 +1,8 @@
 import { isAmount } from '../changes/shownChanges';
 
-// The messages of a chat that wait, as the page shows them, and how many and
-// how long they may be. This file has no dependency on Node or on VS Code: the page, which runs
-// in a browser, uses it as the extension does.
+// The messages of a chat that wait, as the page shows them, and the most and
+// the longest that may wait. This file has no dependency on Node or on VS
+// Code, since the page, which runs in a browser, uses it too.
 
 /** A message the person sent while a reply is written, for as long as it waits. */
 export interface SentNote {

@@ -1,9 +1,9 @@
 import type { EffortLevel } from '@icode/protocol';
 import { LONGEST_KEY_TEXT } from '../keys/shownKeys';
 
-// The models and levels a person picks from, and the ones in use.
-// This file has no dependency on Node or on VS Code: the page, which runs
-// in a browser, uses it as the extension does.
+// The models and levels a person picks from, and the ones in use. This file
+// has no dependency on Node or on VS Code, since the page, which runs in a
+// browser, uses it too.
 
 /** How much a model can be asked to think, the least first. Each model has some of these or none. */
 const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[];

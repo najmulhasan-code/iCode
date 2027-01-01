@@ -1,10 +1,10 @@
 import type { ProposedChange, ToolState } from '@icode/protocol';
 import { isAmount } from '../changes/shownChanges';
 
-// A reply as the page shows it, part by part: pieces of text, tool requests and
-// messages sent meanwhile, and how each step of a reply changes them.
-// This file has no dependency on Node or on VS Code: the page, which runs
-// in a browser, uses it as the extension does.
+// A reply as the page shows it, part by part: text, tool requests and messages
+// sent meanwhile, and how each step of a reply changes them. This file has no
+// dependency on Node or on VS Code, since the page, which runs in a browser,
+// uses it too.
 
 /**
  * A change to a file that a tool request would make, as a chat shows it.
