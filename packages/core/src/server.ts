@@ -128,7 +128,7 @@ import { pastEntries } from './chats/savedChatsView.js';
 import { leadFor } from './context/shortening.js';
 import { Conversation, type Written, personsWords } from './context/conversation.js';
 import { takenBackNote } from './loop/keptMessages.js';
-import { SentMessages, doNextTool } from './loop/sentMessages.js';
+import { doNextTool } from './loop/sentMessages.js';
 import {
   INTERNAL_FAILURE,
   type Redrawn,
@@ -166,6 +166,7 @@ import type { ConversationTools, ToolOffer, ToolSet } from './tools/toolSet.js';
 import { type Who, switchNote, whoFor } from './context/switchNote.js';
 import { openConnection, whenAborted } from './connection.js';
 import { contextSizes } from './context/contextSizes.js';
+import { openConversations } from './conversations.js';
 
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
 const turnKey = (id: RequestId): string => JSON.stringify(id);
@@ -275,26 +276,21 @@ export async function serve(options: ServerOptions): Promise<void> {
   const { input, write, info, createModel, openTools } = options;
   const connection = openConnection(write);
   const { connectionClosed, running, send, reply, fail, closeConnection } = connection;
+  const open = openConversations(options.createConversationId ?? randomUUID);
+  const { conversations, toolsOf, deleting, preparing, repliedBy, sentOf, newConversationId } =
+    open;
   const given = options.tools ?? [];
   /** The tools of this connection: those given, until a workspace is opened. */
   let toolSet: ToolSet = {
     names: given.map((tool) => tool.definition.name),
     forConversation: () => ({ tools: given }),
   };
-  /** The tools of each conversation, made when it first needs them. */
-  const toolsOf = new WeakMap<Conversation, ConversationTools>();
-  /** The conversations whose saved chat is being deleted. No turn starts in them meanwhile. */
-  const deleting = new WeakSet<Conversation>();
-  /** The conversations whose turn reads the project rules before it begins. */
-  const preparing = new WeakSet<Conversation>();
   let model = options.model;
   /** Who each model is. A model given by the options has no name. */
   const whoIs = new WeakMap<Model, Who>();
   if (options.model !== undefined) {
     whoIs.set(options.model, { key: JSON.stringify(['given']) });
   }
-  /** Who wrote the last reply that each conversation kept. */
-  const repliedBy = new WeakMap<Conversation, Who>();
   /** How a request to each model is described in a saved chat. */
   const described = new WeakMap<Model, RequestDescription>();
   /** Where the chats of this connection are saved, once that place was looked at. */
@@ -335,7 +331,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   const log = options.log ?? (() => undefined);
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
   const decoder = new LineDecoder();
-  const createConversationId = options.createConversationId ?? randomUUID;
   /** Whether the client shows a change to the person and answers for them. */
   let approvals = false;
   /** Whether the client sends messages while a reply is written, and starts what is kept as next. */
@@ -344,20 +339,6 @@ export async function serve(options: ServerOptions): Promise<void> {
   let drawingKinds: readonly DrawingKind[] = [];
   /** The questions about drawings that wait for the client, each by its name. */
   const drawingChecks = new Map<string, (problems: readonly DrawingProblem[]) => void>();
-  /** What the person sent into each conversation while it worked. */
-  const sentIn = new WeakMap<Conversation, SentMessages>();
-  const sentOf = (conversation: Conversation): SentMessages => {
-    // Numbers go on from those the conversation holds, so that each names one message.
-    const sent =
-      sentIn.get(conversation) ??
-      new SentMessages(
-        conversation.messages
-          .flatMap(({ parts }) => parts)
-          .reduce((most, part) => Math.max(most, part.kind === 'text' ? (part.sent ?? 0) : 0), 0),
-      );
-    sentIn.set(conversation, sent);
-    return sent;
-  };
   /** Has the model told something with the next message, also when the chat is opened again. */
   const tellNext = (conversation: Conversation, note: string): void => {
     conversation.note(note);
@@ -375,8 +356,6 @@ export async function serve(options: ServerOptions): Promise<void> {
    * so an answer that comes after finds nothing.
    */
   const waiting = new Map<string, (decision: ApprovalDecision | 'read') => void>();
-  /** The conversations of this client. They live as long as the connection. */
-  const conversations = new Map<string, Conversation>();
   const tasks = new Set<Promise<void>>();
   let initialized = false;
   /** Set from the moment a valid `initialize` is taken, so that there is one. */
@@ -567,15 +546,6 @@ export async function serve(options: ServerOptions): Promise<void> {
         listing = undefined;
       }
     }
-  };
-
-  /** A name for a new conversation of this connection. */
-  const newConversationId = (): string => {
-    let conversationId = createConversationId();
-    while (conversations.has(conversationId)) {
-      conversationId = createConversationId();
-    }
-    return conversationId;
   };
 
   const createConversation = (request: RequestMessage): void => {
