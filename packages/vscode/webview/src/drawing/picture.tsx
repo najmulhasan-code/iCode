@@ -55,9 +55,12 @@ ${drawn.css}`,
     [drawn, look],
   );
   return (
-    <div className="picture-view" tabIndex={width > room ? 0 : undefined}>
+    <div
+      className="picture-view"
+      {...(width > room && { role: 'group', 'aria-label': 'Wide picture', tabIndex: 0 })}
+    >
       <iframe
-        title="Picture"
+        title={drawn.name ?? 'Picture'}
         sandbox=""
         tabIndex={-1}
         srcDoc={page}

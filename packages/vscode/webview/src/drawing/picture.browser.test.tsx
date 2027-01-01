@@ -191,6 +191,28 @@ describe('a picture in a reply', () => {
     FIRST_MS,
   );
 
+  it(
+    'keeps a text beside a remark, and rules with a sign that looks like markup',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>@property --turn{syntax:'<angle>';inherits:false;initial-value:9deg}
+@media (width<9000px){p{color:rgb(250,251,252)}}</style><p>When a &lt;b<!-- a remark --></p>
+<svg viewBox="0 0 90 20"><text y="15">Hello<!-- a remark --></text></svg>`,
+        ),
+      });
+      const drawing = await opened();
+      const text = drawing.querySelector('p');
+
+      expect(text?.textContent).toBe('When a <b');
+      expect(text && getComputedStyle(text).color).toBe('rgb(250, 251, 252)');
+      expect(text && getComputedStyle(text).getPropertyValue('--turn')).toBe('9deg');
+      expect(drawing.querySelector('text')?.textContent).toBe('Hello');
+    },
+    FIRST_MS,
+  );
+
   it.each(['#a', ' #a', '#%61'])(
     'cannot grow by copies of copies, with an address such as "%s"',
     async (start) => {
@@ -236,6 +258,93 @@ describe('a picture in a reply', () => {
       expect(maskOf('inner')).toBe('none');
       expect(maskOf('copied')).toBe('none');
       expect(maskOf('outer')).toContain('#');
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'cannot put markers into markers either',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<svg viewBox="0 0 50 50"><marker id="one"><path d="M0 0h9"/></marker>
+<marker id="two"><path id="inner" d="M0 0h9h9" marker-mid="url(#one)"/></marker>
+<path id="outer" d="M0 9h9h9" stroke="#08c" marker-mid="url(#two)"/></svg>`,
+        ),
+      });
+      const drawing = await opened();
+      const markerOf = (id: string): string | undefined => {
+        const part = drawing.getElementById(id);
+        return part ? getComputedStyle(part).markerMid : undefined;
+      };
+
+      expect(markerOf('inner')).toBe('none');
+      expect(markerOf('outer')).toContain('#two');
+    },
+    FIRST_MS,
+  );
+
+  it.each([
+    [
+      'markers on thousands of points',
+      `<svg viewBox="0 0 50 50"><marker id="m">${'<path d="M0 0h9v9" stroke="red"/>'.repeat(300)}</marker>
+<path d="M0 0${'h1v1h-1v-1'.repeat(700)}" marker-mid="url(#m)"/></svg>`,
+    ],
+    [
+      'blurs over large areas',
+      `<style>b{position:absolute;left:0;top:0;width:3000px;height:3000px;filter:blur(80px);background:red}</style>
+<p>Blurs</p>${'<b></b>'.repeat(20)}`,
+    ],
+  ])(
+    'is not shown with %s, which would hold up all that is painted with it',
+    async (_name, text) => {
+      const [problem] = await problemsOf([{ kind: 'picture', text }]);
+
+      expect(problem?.problem).toMatch(/^it (?:takes too long to paint|took longer than)/);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'keeps its shadows and glows, and no animation brings a filter that was not there',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<style>@keyframes more{to{filter:blur(90px);opacity:.5}}div{width:90px;height:40px}
+#glow{filter:drop-shadow(0 0 8px #08c)}#moves{animation:more 1s -1s forwards}</style>
+<div id="glow">Glow</div><div id="moves">Moves</div>`,
+        ),
+      });
+      const drawing = await opened();
+      const styleOf = (id: string): CSSStyleDeclaration | undefined => {
+        const part = drawing.getElementById(id);
+        return part ? getComputedStyle(part) : undefined;
+      };
+
+      expect(styleOf('glow')?.filter).toContain('drop-shadow');
+      expect(styleOf('moves')?.opacity).toBe('0.5');
+      expect(styleOf('moves')?.filter).toBe('none');
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'tells its own name to those who do not see it, and that there is more beside it',
+    async () => {
+      await reply({
+        text: block(
+          'picture',
+          `<svg viewBox="0 0 900 60"><title>Sales
+ by year</title><text y="20">2024</text></svg>`,
+        ),
+        width: 280,
+      });
+      await pictureShown();
+
+      expect(frames()[0]?.title).toBe('Sales by year');
+      await expect.element(page.getByRole('group', { name: 'Wide picture' })).toBeVisible();
     },
     FIRST_MS,
   );
@@ -484,6 +593,53 @@ describe('a drawing that a library laid out', () => {
 });
 
 describe('the size of a picture', () => {
+  const circle = '<circle cx="12" cy="12" r="10"/>';
+  const words =
+    '<rect width="100" height="50" fill="#ddd"/><text x="5" y="30" font-size="7">A</text>';
+  it.each([
+    [
+      'as attributes',
+      `<svg viewBox="0 0 24 24" width="240" height="240">${circle}</svg>`,
+      240,
+      240,
+    ],
+    ['as one attribute', `<svg viewBox="0 0 24 24" height="120">${circle}</svg>`, 120, 120],
+    ['as a style', `<svg viewBox="0 0 100 50" style="width:300px">${words}</svg>`, 300, 150],
+    [
+      'as a rule',
+      `<style>svg{max-width:200px}</style><svg viewBox="0 0 100 50">${words}</svg>`,
+      200,
+      100,
+    ],
+    ['without a view', `<svg width="200" height="90">${circle}</svg>`, 200, 90],
+    ['by what is in it', `<svg><rect width="100" height="50"/></svg>`, 100, 50],
+    ['larger than the panel', `<svg viewBox="0 0 100 50" width="800">${words}</svg>`, 400, 200],
+    ['as all of the width', `<svg viewBox="0 0 24 24" width="100%">${circle}</svg>`, 400, 400],
+    ['not at all, with a text', `<svg viewBox="0 0 100 50">${words}</svg>`, 200, 100],
+    [
+      'in small units',
+      `<svg viewBox="0 0 10 5" width="300"><text y="3" font-size="1">A</text></svg>`,
+      300,
+      150,
+    ],
+    [
+      'stretched',
+      `<svg viewBox="0 0 100 100" width="100%" height="60" preserveAspectRatio="none"><path d="M0 99L99 0"/></svg>`,
+      400,
+      60,
+    ],
+  ])(
+    'is the one it says %s',
+    async (_name, text, width, height) => {
+      await reply({ text: block('picture', text), width: 400 });
+      await pictureShown();
+      const { offsetWidth, offsetHeight } = frames()[0] ?? {};
+
+      expect([offsetWidth, offsetHeight]).toEqual([width, height]);
+    },
+    FIRST_MS,
+  );
+
   it(
     'turns a flow that is too wide, so that it fits a narrow panel',
     async () => {

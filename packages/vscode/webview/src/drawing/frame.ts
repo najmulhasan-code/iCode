@@ -17,7 +17,7 @@ export function pageNonce(): string {
 
 /** Makes text safe as the content of a style element: it cannot end the element. */
 function insideStyle(css: string): string {
-  return css.replaceAll('<', '\\3c ');
+  return css.replaceAll('</', '<\\/');
 }
 
 /** The styles that hold in the frame that draws as well as in the one that shows. */
@@ -35,7 +35,7 @@ body{margin:0;color:${ink};font:14px/1.5 ${font}}`;
  */
 export const COPIED_INTO_FORM = 'data-in-form';
 export const FORMS = 'mask,pattern,clipPath,marker,filter';
-const NO_NESTING = `@layer{:is(${FORMS}) *,[${COPIED_INTO_FORM}],[${COPIED_INTO_FORM}] *{mask:none!important;filter:none!important;clip-path:none!important}}`;
+export const NO_NESTING = `@layer{:is(${FORMS}) *,[${COPIED_INTO_FORM}],[${COPIED_INTO_FORM}] *{mask:none!important;filter:none!important;clip-path:none!important;marker:none!important}}`;
 
 /** The document of a frame. */
 export function framePage(parts: {
@@ -48,7 +48,8 @@ export function framePage(parts: {
   const { css, markup = '', script } = parts;
   // The policy of the chat page asks for its value, but a script with that value
   // could then fetch others. This one holds as well, and allows no address at all.
-  const scripts = script === undefined ? '' : ` script-src 'unsafe-inline';`;
+  // Where a script draws, it also paints its picture on trial, as an image made of its own text.
+  const scripts = script === undefined ? '' : ` script-src 'unsafe-inline'; img-src data:;`;
   return `<!doctype html>
 <html lang="en">
 <head>

@@ -75,12 +75,50 @@ export function show(parts: DocumentFragment): void {
   document.body.replaceChildren(parts);
 }
 
+/** What can make a part many times slower to paint than its shape alone. */
+const COSTLY = [
+  'filter',
+  'backdrop-filter',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+] as const;
+
+/**
+ * Rules that keep what is costly as it is now, without any animation. What is
+ * painted on trial is then what is shown: an animation can move and colour a
+ * part, but it cannot bring a filter that was not there. They stand in a layer
+ * before all styles of the picture, so none of those is stronger.
+ */
+function keepCostly(): string {
+  const still = document.createElement('style');
+  still.textContent = '*{animation:none!important}';
+  document.head.append(still);
+  // Without such an element, a clip is a simple shape, and can change.
+  const names = document.querySelector('clipPath') === null ? COSTLY : [...COSTLY, 'clip-path'];
+  const rule = (value: (name: string) => string): string =>
+    `{${names.map((name) => `${name}:${value(name)}!important`).join(';')}}`;
+  const rules = [...document.body.querySelectorAll('*')].flatMap((element, at) => {
+    const styles = getComputedStyle(element);
+    const value = (name: string): string => styles.getPropertyValue(name) || 'none';
+    if (names.every((name) => value(name) === 'none')) {
+      return [];
+    }
+    element.setAttribute('data-costly', String(at));
+    return [`[data-costly="${String(at)}"]${rule(value)}`];
+  });
+  still.remove();
+  return `@layer{:not([data-costly])${rule(() => 'none')}${rules.join('')}}`;
+}
+
 /**
  * Takes all styles out of the page, as one stylesheet. A style of an element
  * becomes a rule for that element alone, which is stronger than any rule that
  * finds it by its id, as the style itself was.
  */
 export function takeStyles(): string {
+  const kept = keepCostly();
   const sheets = [...document.body.querySelectorAll('style')].map((sheet) => {
     sheet.remove();
     return sheet.textContent;
@@ -91,5 +129,5 @@ export function takeStyles(): string {
     element.setAttribute('data-own', String(at));
     return rule;
   });
-  return [...sheets, ...own].join('\n');
+  return [kept, ...sheets, ...own].join('\n');
 }
