@@ -29,10 +29,13 @@ export interface Look {
   readonly grey: string;
 }
 
+/** The drawings that become a still picture. A scene runs in a frame of its own. */
+export type PictureKind = Exclude<DrawingKind, 'scene'>;
+
 /** One picture to draw. */
 export interface Order {
   readonly id: number;
-  readonly kind: DrawingKind;
+  readonly kind: PictureKind;
   readonly text: string;
   /** The width there is for it, in pixels, before it is made larger with the text of the chat. */
   readonly width: number;

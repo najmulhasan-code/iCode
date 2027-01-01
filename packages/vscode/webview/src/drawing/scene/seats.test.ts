@@ -66,18 +66,32 @@ describe('the scenes that run', () => {
     expect(log).toEqual(['slow is going', 'd starts', 'a gives up', 'e starts']);
   });
 
-  it('all start again, one by one, when it is not known which one is stuck', () => {
+  it('all start again, one by one, when it is not known which one is stuck', async () => {
     const log: string[] = [];
     const [a, b] = run(['a', 'b'], log) as [Seat, Seat];
     log.length = 0;
     expect(seats.isStuck(a)).toBe(false);
     expect(log).toEqual(['a leaves', 'b leaves']);
-    vi.runAllTimers();
+    await vi.runAllTimersAsync();
     expect(log.slice(2)).toEqual(['a starts']);
     expect(seats.hasToProve()).toBe(true);
     // The others are silent as well while the one that starts is stuck.
     expect(seats.isStuck(b)).toBe(false);
     expect(seats.isStuck(a)).toBe(true);
+  });
+
+  it('are waited for by who wants to know what came of them', async () => {
+    const log: string[] = [];
+    const [a, b] = [scene('a', log), scene('b', log)];
+    seats.takeSeat(a);
+    seats.takeSeat(b);
+    void seats.allStarted().then(() => log.push('all started'));
+    await Promise.resolve();
+    expect(log).toEqual(['a starts']);
+    seats.started(a);
+    seats.started(b);
+    await Promise.resolve();
+    expect(log).toEqual(['a starts', 'b starts', 'all started']);
   });
 
   it('that is alone and does not answer is the one that is stuck', () => {

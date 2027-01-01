@@ -1,4 +1,4 @@
-import { endProcess, keepFrames } from '../process';
+import { type FrameKeeper, endProcess, keepFrames, othersAtWork } from '../process';
 
 /**
  * How many scenes run at the same time. Each one holds a library and a part of
@@ -26,6 +26,8 @@ let starting: Seat | undefined;
 /** Whether no scene may start, since the frames are leaving. */
 let closed = false;
 let provesAll = false;
+/** Those who wait until every scene that is wanted has started. */
+let quiet: (() => void)[] = [];
 
 function startNext(): void {
   if (starting !== undefined || closed) {
@@ -33,6 +35,11 @@ function startNext(): void {
   }
   starting = waiting.shift();
   if (starting === undefined) {
+    const told = quiet;
+    quiet = [];
+    for (const tell of told) {
+      tell();
+    }
     return;
   }
   const next = starting;
@@ -69,6 +76,14 @@ export function leaveSeat(seat: Seat): void {
   started(seat);
 }
 
+/** Resolves when no scene starts or waits to start. */
+export function allStarted(): Promise<void> {
+  return new Promise((resolve) => {
+    quiet.push(resolve);
+    startNext();
+  });
+}
+
 /** Whether a scene has to answer for a while before the next one starts. */
 export function hasToProve(): boolean {
   return provesAll;
@@ -76,16 +91,18 @@ export function hasToProve(): boolean {
 
 /**
  * A scene does not answer. All of them are silent when one of them is stuck,
- * so it is known which one only when it is alone, or the one that starts. If
- * not, all start again one by one, and each has to prove itself.
+ * or the frame that draws pictures is. So it is known which one only when it
+ * is alone, or the one that starts. If not, the picture is tried first, then
+ * all start again one by one, and each has to prove itself.
  *
  * @returns Whether this one is stuck.
  */
 export function isStuck(seat: Seat): boolean {
-  if (starting === seat || (starting === undefined && taken.length === 1)) {
+  const others = othersAtWork(keeper);
+  if (!others && (starting === seat || (starting === undefined && taken.length === 1))) {
     return true;
   }
-  if (starting === undefined) {
+  if (others || starting === undefined) {
     provesAll = true;
     endProcess();
   }
@@ -93,7 +110,8 @@ export function isStuck(seat: Seat): boolean {
 }
 
 let back: Seat[] = [];
-keepFrames({
+const keeper: FrameKeeper = {
+  atWork: () => taken.length > 0,
   leave: () => {
     closed = true;
     back = [...taken, ...waiting];
@@ -111,4 +129,5 @@ keepFrames({
     back = [];
     startNext();
   },
-});
+};
+keepFrames(keeper);
