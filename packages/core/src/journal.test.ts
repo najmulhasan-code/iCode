@@ -238,7 +238,6 @@ describe('reading a journal', () => {
     ['a cut that does not say how many bytes', [HEADER, ['cut', {}]]],
     ['a line after the one that said saving stopped', [HEADER, ['stopped', {}], ['note', {}]]],
     ['a line after the one that sealed the file', [HEADER, ['sealed', {}], ['note', {}]]],
-    ['a line of a kind that is none', [HEADER, ['later-kind' as JournalKind, {}]]],
   ])('refuses %s, though every line is well written and chained', (_name, written) => {
     const reading = readJournal(fileOf(written));
 
@@ -282,7 +281,7 @@ describe('reading a journal', () => {
     });
   });
 
-  it('refuses a line of a kind it does not know', () => {
+  it('takes a whole line of a kind it does not know as one of a newer iCode', () => {
     const header = text(fileOf([HEADER]));
     const sum = /"sum":"([0-9a-f]{16})"/.exec(header)?.[1] ?? '';
     const base = '{"seq":1,"t":"something-new","body":{}}';
@@ -290,9 +289,13 @@ describe('reading a journal', () => {
     const bytes = utf8(`${header}${base.slice(0, -1)},"sum":"${next.slice(0, 16)}"}\n`);
 
     expect(readJournal(bytes)).toMatchObject({
-      end: 'damaged',
-      reason: 'a line is of an unknown kind',
+      end: 'newer',
+      records: [{ t: 'header' }],
+      validBytes: header.length,
     });
+    // With a check value that does not fit, it is a damaged line like any other.
+    bytes[bytes.length - 4] = bytes.at(-4) === 0x30 ? 0x31 : 0x30;
+    expect(readJournal(bytes).end).toBe('damaged');
   });
 
   it('refuses a line that is good JSON but not written as this code writes it', () => {

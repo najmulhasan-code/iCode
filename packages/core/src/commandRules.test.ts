@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alwaysAsked,
   type CommandShell,
-  commandParts,
+  commandLine,
   dangerous,
   decideCommand,
   lookedAt,
@@ -18,43 +18,45 @@ const ASK = { decision: 'ask', ordinary: expect.any(Boolean) as unknown };
 describe('the parts of a command line', () => {
   it('are its plain commands, each as the words the shell passes on', () => {
     for (const shell of BOTH) {
-      expect(commandParts('npm test', shell)).toEqual([['npm', 'test']]);
-      expect(commandParts('  npm\ttest  ', shell)).toEqual([['npm', 'test']]);
-      expect(commandParts('npm test && git status', shell)).toEqual([
+      expect(commandLine('npm test', shell)?.parts).toEqual([['npm', 'test']]);
+      expect(commandLine('  npm\ttest  ', shell)?.parts).toEqual([['npm', 'test']]);
+      expect(commandLine('npm test && git status', shell)?.parts).toEqual([
         ['npm', 'test'],
         ['git', 'status'],
       ]);
-      expect(commandParts('a||b|c', shell)).toEqual([['a'], ['b'], ['c']]);
-      expect(commandParts('node --max-old-space-size=4096 ./a/b.js', shell)).toEqual([
+      expect(commandLine('a||b|c', shell)?.parts).toEqual([['a'], ['b'], ['c']]);
+      expect(commandLine('node --max-old-space-size=4096 ./a/b.js', shell)?.parts).toEqual([
         ['node', '--max-old-space-size=4096', './a/b.js'],
       ]);
     }
   });
 
   it('are joined by a semicolon in a POSIX shell only, and by one ampersand in the Windows shell only', () => {
-    expect(commandParts('a; b', 'posix')).toEqual([['a'], ['b']]);
-    expect(commandParts('a; b', 'cmd')).toBeUndefined();
-    expect(commandParts('a & b', 'cmd')).toEqual([['a'], ['b']]);
+    expect(commandLine('a; b', 'posix')?.parts).toEqual([['a'], ['b']]);
+    expect(commandLine('a; b', 'cmd')?.parts).toBeUndefined();
+    expect(commandLine('a & b', 'cmd')?.parts).toEqual([['a'], ['b']]);
     // In a POSIX shell this would leave a running in the background.
-    expect(commandParts('a & b', 'posix')).toBeUndefined();
+    expect(commandLine('a & b', 'posix')?.parts).toBeUndefined();
   });
 
   it('take a quoted stretch as part of one word, with the quotes gone', () => {
     for (const shell of BOTH) {
-      expect(commandParts('git commit -m "fix: a b (c) & d"', shell)).toEqual([
+      expect(commandLine('git commit -m "fix: a b (c) & d"', shell)?.parts).toEqual([
         ['git', 'commit', '-m', 'fix: a b (c) & d'],
       ]);
-      expect(commandParts('echo a"b c"d ""', shell)).toEqual([['echo', 'ab cd', '']]);
+      expect(commandLine('echo a"b c"d ""', shell)?.parts).toEqual([['echo', 'ab cd', '']]);
     }
-    expect(commandParts("echo 'a | b' \"it's\"", 'posix')).toEqual([['echo', 'a | b', "it's"]]);
+    expect(commandLine("echo 'a | b' \"it's\"", 'posix')?.parts).toEqual([
+      ['echo', 'a | b', "it's"],
+    ]);
     // The Windows shell has no single quotes: this would be three words and a pipe.
-    expect(commandParts("echo 'a | b'", 'cmd')).toBeUndefined();
-    expect(commandParts('echo "it\'s"', 'cmd')).toBeUndefined();
+    expect(commandLine("echo 'a | b'", 'cmd')?.parts).toBeUndefined();
+    expect(commandLine('echo "it\'s"', 'cmd')?.parts).toBeUndefined();
   });
 
   it('take a backslash as part of a path in the Windows shell only', () => {
-    expect(commandParts('type src\\a.ts', 'cmd')).toEqual([['type', 'src\\a.ts']]);
-    expect(commandParts('cat src\\a.ts', 'posix')).toBeUndefined();
+    expect(commandLine('type src\\a.ts', 'cmd')?.parts).toEqual([['type', 'src\\a.ts']]);
+    expect(commandLine('cat src\\a.ts', 'posix')?.parts).toBeUndefined();
   });
 
   it.each([
@@ -90,7 +92,7 @@ describe('the parts of a command line', () => {
     ['only spaces', '   '],
   ])('are not read when the line holds %s', (_, command) => {
     for (const shell of BOTH) {
-      expect(commandParts(command, shell)).toBeUndefined();
+      expect(commandLine(command, shell)?.parts).toBeUndefined();
     }
   });
 });
@@ -197,21 +199,53 @@ describe('a command that only looks', () => {
   it('gives a file named after a move from every folder it may be read in', () => {
     expect(
       pathsLookedAt(
-        [
-          ['cd', 'a'],
-          ['cd', 'b'],
-          ['cat', 'x'],
-          ['npm', 'test'],
-        ],
+        {
+          parts: [
+            ['cd', 'a'],
+            ['cd', 'b'],
+            ['cat', 'x'],
+            ['npm', 'test'],
+          ],
+          piped: new Set(),
+        },
         'posix',
       ),
     ).toEqual([['a'], ['b', 'a/b'], ['x', 'a/x', 'b/x', 'a/b/x'], undefined]);
   });
 
+  it.each([
+    'gci src | gc',
+    'gci -File | Get-Content -Raw',
+    'gci src | gci | gci | cat',
+    'echo src | dir',
+    'gc list.txt | ls',
+    'gci src | sls todo',
+    'gci src | echo | sls -Pattern todo',
+    'gci src | gc -Encoding utf8',
+  ])('asks every time about what is handed the files it reads in PowerShell: %s', (command) => {
+    const allowed = commandLine(command, 'powershell')?.parts ?? [];
+    for (const list of [[], allowed]) {
+      expect(decideCommand(command, 'powershell', list)).toEqual({
+        decision: 'ask',
+        ordinary: false,
+      });
+    }
+  });
+
+  it.each([
+    'gc a.ts | sls todo',
+    'gci src | measure',
+    'gci src; gc a.ts | sls todo',
+    'echo src; gci',
+    'pwd; ls',
+  ])('runs what names every file it reads in PowerShell: %s', (command) => {
+    expect(decideCommand(command, 'powershell', [])).toEqual({ decision: 'run' });
+  });
+
   it('asks about the parts after many moves, and is quick about it', () => {
     const moves = Array.from({ length: 40 }, (_, at) => ['cd', `d${String(at)}`]);
     const started = Date.now();
-    const read = pathsLookedAt([...moves, ['cat', 'x']], 'posix');
+    const read = pathsLookedAt({ parts: [...moves, ['cat', 'x']], piped: new Set() }, 'posix');
     expect(Date.now() - started).toBeLessThan(1000);
     expect(read.at(-1)).toBeUndefined();
   });
@@ -722,9 +756,9 @@ describe('a command for bash or zsh', () => {
 
   it('is not read when a word starts with an equals sign, which zsh makes the path of a program', () => {
     for (const command of ['npm test =rm', "npm test '=rm'", '=npm test']) {
-      expect(commandParts(command, 'posix'), command).toBeUndefined();
+      expect(commandLine(command, 'posix')?.parts, command).toBeUndefined();
     }
-    expect(commandParts('npm test a=b', 'posix')).toEqual([['npm', 'test', 'a=b']]);
+    expect(commandLine('npm test a=b', 'posix')?.parts).toEqual([['npm', 'test', 'a=b']]);
   });
 
   it('never allows for good what changes how the rest runs', () => {
@@ -744,15 +778,15 @@ describe('a command for PowerShell', () => {
   const allowed = [['npm', 'test']];
 
   it('is read in parts joined by ; and |, with quotes of both kinds and Windows paths', () => {
-    expect(commandParts('npm test; ls -la src | more', 'powershell')).toEqual([
+    expect(commandLine('npm test; ls -la src | more', 'powershell')?.parts).toEqual([
       ['npm', 'test'],
       ['ls', '-la', 'src'],
       ['more'],
     ]);
-    expect(commandParts('git commit -m "fix: a (b) & c" \'it d\'', 'powershell')).toEqual([
+    expect(commandLine('git commit -m "fix: a (b) & c" \'it d\'', 'powershell')?.parts).toEqual([
       ['git', 'commit', '-m', 'fix: a (b) & c', 'it d'],
     ]);
-    expect(commandParts('type src\\a.ts', 'powershell')).toEqual([['type', 'src\\a.ts']]);
+    expect(commandLine('type src\\a.ts', 'powershell')?.parts).toEqual([['type', 'src\\a.ts']]);
     expect(decideCommand('ls -Force src; dir', 'powershell', [])).toEqual({ decision: 'run' });
     expect(decideCommand('npm test', 'powershell', allowed)).toEqual({ decision: 'run' });
   });
@@ -780,7 +814,7 @@ describe('a command for PowerShell', () => {
       'node -x.y',
       'node -x:y',
     ]) {
-      expect(commandParts(command, 'powershell'), command).toBeUndefined();
+      expect(commandLine(command, 'powershell')?.parts, command).toBeUndefined();
       expect(decideCommand(command, 'powershell', allowed), command).toEqual(ASK);
     }
   });

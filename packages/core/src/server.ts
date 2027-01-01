@@ -218,6 +218,11 @@ export interface ToolOffer {
   readonly snapshots?: string;
   /** The kinds of drawings the client draws in a reply. */
   readonly drawings?: readonly DrawingKind[];
+  /**
+   * The folder where iCode keeps its own files, as the client gave it: no
+   * tool reaches it. Also when the saved chats in it could not be opened.
+   */
+  readonly storage?: string;
 }
 
 /**
@@ -641,6 +646,9 @@ export async function serve(options: ServerOptions): Promise<void> {
             changes: request.params.approvals === true,
             commands: request.params.approvals === true && request.params.commands === true,
             ...(drawingKinds.length === 0 ? {} : { drawings: drawingKinds }),
+            ...(typeof request.params.storage?.root === 'string'
+              ? { storage: request.params.storage.root }
+              : {}),
             // Beside the saved chats, and only where those could be opened:
             // the storage is then one that was checked.
             ...(savedChats.state === 'on' && request.params.storage !== undefined

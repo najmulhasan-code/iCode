@@ -23,7 +23,7 @@ import {
   groupName,
   openChatGroup,
 } from './chatFile.js';
-import { type JournalLine, MAX_LINE_BYTES, encodeLine } from './journal.js';
+import { type JournalKind, type JournalLine, MAX_LINE_BYTES, encodeLine } from './journal.js';
 import { textMessage } from './model.js';
 import {
   pendingBody,
@@ -677,6 +677,36 @@ describe('a file that is no whole chat of this version', () => {
     await appendFile(fileOf(chat), 'something of its own\n');
 
     expect(await ChatFile.open(group, chat.name)).toEqual({ outcome: 'newer' });
+  });
+
+  it('is told as one of a newer iCode when that added a line of a kind of its own', async () => {
+    const chat = await begun();
+    const later = encodeLine(
+      { seq: chat.state.next, t: 'later-kind' as JournalKind, body: { more: true } },
+      chat.state.sum,
+    );
+    await appendFile(fileOf(chat), later.bytes);
+    const held = await readFile(fileOf(chat));
+
+    // A window that had the chat open before writes nothing after it.
+    expect(await chat.append([end(0)])).toEqual({ outcome: 'conflict' });
+    expect(await readFile(fileOf(chat))).toEqual(held);
+    expect(await ChatFile.open(group, chat.name)).toEqual({ outcome: 'newer' });
+  });
+
+  it('goes on past a line of an unknown kind that came second', async () => {
+    const chat = await begun();
+    const second = encodeLine(
+      { seq: chat.state.next, t: 'later-kind' as JournalKind, body: {} },
+      chat.state.sum,
+    );
+    done(await chat.append([step(0, 'first')]));
+    await appendFile(fileOf(chat), second.bytes);
+
+    const read = await reopened(chat);
+    expect([read.damage, read.tail]).toEqual([undefined, undefined]);
+    done(await read.append([end(0)]));
+    expect(kinds(await reopened(chat))).toBe('header turn-start step turn-end');
   });
 
   it.each([

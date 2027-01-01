@@ -388,16 +388,20 @@ describe('the place for snapshots of the workspace', () => {
 
   it('is a folder of its own in the storage, named by the workspace', async () => {
     expect(await offered(STORAGE)).toEqual([
-      { changes: true, commands: false, snapshots: join(ROOT, SNAPSHOT_FOLDER, WORKSPACE) },
+      {
+        changes: true,
+        commands: false,
+        storage: ROOT,
+        snapshots: join(ROOT, SNAPSHOT_FOLDER, WORKSPACE),
+      },
     ]);
   });
 
-  it('is not given without a storage, or with one that cannot be used', async () => {
+  it('is not given without a storage, or with one that cannot be used, which is still kept from tools', async () => {
+    const closed = { changes: true, commands: false, storage: ROOT };
     expect(await offered(undefined)).toEqual([{ changes: true, commands: false }]);
-    expect(await offered(STORAGE, true)).toEqual([{ changes: true, commands: false }]);
-    expect(await offered({ root: ROOT, workspace: '../elsewhere' })).toEqual([
-      { changes: true, commands: false },
-    ]);
+    expect(await offered(STORAGE, true)).toEqual([closed]);
+    expect(await offered({ root: ROOT, workspace: '../elsewhere' })).toEqual([closed]);
   });
 });
 

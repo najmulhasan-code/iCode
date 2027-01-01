@@ -330,12 +330,14 @@ const SUM_SUFFIX = /,"sum":"([0-9a-f]{16})"\}$/;
 /**
  * Reads one line, without its line feed, and checks it against the line
  * before. The answer is the record with its check value, or a reason in
- * words why this is not a line of the journal.
+ * words why this is not a line of the journal. A line of a kind this code
+ * does not know, with the right check value, was written by a newer iCode:
+ * it is whole, and has its check value alone.
  */
 export function decodeLine(
   line: Uint8Array,
   previousSum: string,
-): { record: JournalRecord; sum: string } | string {
+): { record: JournalRecord; sum: string } | { record: undefined; sum: string } | string {
   // The writer never writes one, and a decoder would drop it without a word,
   // so bytes would be in the file that no check value covers.
   if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) {
@@ -365,8 +367,11 @@ export function decodeLine(
   if (!isRecordObject(value) || !isCount(value.seq) || !isRecordObject(value.body)) {
     return 'a line has not the shape of a record';
   }
-  if (typeof value.t !== 'string' || !(JOURNAL_KINDS as readonly string[]).includes(value.t)) {
-    return 'a line is of an unknown kind';
+  if (typeof value.t !== 'string') {
+    return 'a line has not the shape of a record';
+  }
+  if (!(JOURNAL_KINDS as readonly string[]).includes(value.t)) {
+    return { record: undefined, sum };
   }
   // The same copy the writer takes: what the writer would refuse, such as
   // content nested too deep, is no line of a journal, and what is given
@@ -393,7 +398,7 @@ export type JournalEnd =
   | 'partial'
   /** A whole line follows that is not a line of this journal. */
   | 'damaged'
-  /** The header states a newer format than this code knows. */
+  /** The header states a newer format than this code knows, or a whole line follows of a kind it does not. */
   | 'newer'
   /** There is no header: the file holds no session. */
   | 'empty';
@@ -447,6 +452,9 @@ export function readJournal(bytes: Uint8Array): JournalReading {
     const decoded = decodeLine(bytes.subarray(offset, feed), state.sum);
     if (typeof decoded === 'string') {
       return done('damaged', decoded);
+    }
+    if (decoded.record === undefined) {
+      return done('newer');
     }
     const after = advance(state, decoded.record);
     if (typeof after === 'string') {
