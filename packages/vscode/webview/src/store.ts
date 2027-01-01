@@ -1268,6 +1268,8 @@ export class ChatStore {
     const { chatKey, draft } = this.#state;
     // The final unsent text of the chat this page leaves.
     const left = chatKey === null ? null : { key: chatKey, draft, returned: this.#returned };
+    // The box can be typed in before the page is told its first chat, and that text has no chat yet.
+    const early = chatKey === null ? draft : '';
     this.#returned = [];
     // What was sent there just before has reached the extension by now, which keeps it with that chat.
     this.#own = [];
@@ -1280,7 +1282,7 @@ export class ChatStore {
     this.#set({
       chatKey: data.key,
       entries: data.entries,
-      draft: data.carry ? draft : data.draft,
+      draft: data.carry ? draft : [data.draft, early].filter((text) => text !== '').join('\n'),
       context: data.context ?? null,
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
@@ -1289,6 +1291,9 @@ export class ChatStore {
       changedLines: {},
       focusComposer: this.#state.focusComposer + 1,
     });
+    if (early !== '') {
+      this.#reportDraft();
+    }
   }
 
   /** A reply the chat shown is writing, as far as it has come, to go on showing. */
