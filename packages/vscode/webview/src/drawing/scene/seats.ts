@@ -13,8 +13,8 @@ export interface Seat {
   readonly start: () => void;
   /** Its scene has to make room for another one, and leaves its picture. */
   readonly giveUp: () => void;
-  /** Its scene goes at once, to start again. */
-  readonly leave: () => void;
+  /** Its scene goes at once, to start again. `found` says that another one was the stuck one. */
+  readonly leave: (found: boolean) => void;
 }
 
 /** Those that run, the one that came last at the end. */
@@ -102,11 +102,22 @@ export function isStuck(seat: Seat): boolean {
   if (!others && (starting === seat || (starting === undefined && taken.length === 1))) {
     return true;
   }
-  if (others || starting === undefined) {
+  // Without a proof, the one that starts may only be held up by one that runs.
+  if (others || starting === undefined || !provesAll) {
     provesAll = true;
     endProcess();
   }
   return false;
+}
+
+/** Whether the frames leave because of a scene that is known to be stuck. */
+let found = false;
+
+/** Ends the process after a scene that is stuck was ended. The others are not to blame. */
+export function endStuck(): void {
+  found = true;
+  endProcess();
+  found = false;
 }
 
 let back: Seat[] = [];
@@ -117,7 +128,7 @@ const keeper: FrameKeeper = {
     back = [...taken, ...waiting];
     waiting = [];
     for (const seat of taken) {
-      seat.leave();
+      seat.leave(found);
     }
     taken = [];
     going.clear();

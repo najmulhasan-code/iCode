@@ -237,13 +237,59 @@ renderer.setAnimationLoop(() => { steps += 1; if (steps > 3) throw new Error('it
     const stuck = `${BALL}\nsetTimeout(() => { for (;;); }, 300);`;
     await render(
       <>
-        {scene(BALL)}
         {scene(stuck)}
+        {scene(BALL)}
+        {scene(`${stuck}\n// another`)}
       </>,
     );
-    await expect.poll(words, { timeout: 40_000 }).toContain('took too long');
+    const ended = () => document.querySelectorAll('.scene-words').length;
+    await expect.poll(ended, { timeout: 60_000 }).toBe(2);
+    expect(words()).toContain('took too long');
     await expect.poll(() => frames().length, WAIT).toBe(1);
-  }, 60_000);
+    expect(ended()).toBe(2);
+  }, 90_000);
+
+  it('moves by the time that passes, also when its pictures take long', async () => {
+    const code = `${BALL}
+const [start, really] = [performance.now(), Date.now()];
+let steps = 0;
+renderer.setAnimationLoop(() => {
+  for (const from = Date.now(); Date.now() - from < 300;);
+  steps += 1;
+  if (steps === 4) throw new Error('behind by ' + Math.round(Date.now() - really - performance.now() + start));
+});`;
+    await render(scene(code));
+    await expect.poll(words, WAIT).toContain('behind by');
+    expect(Number(/behind by (-?\d+)/.exec(words() ?? '')?.[1])).toBeLessThan(200);
+  });
+
+  it('has no time pass while it rests', async () => {
+    document.body.className = 'vscode-reduce-motion';
+    const code = `${BALL}
+let start;
+setTimeout(() => { start = performance.now(); }, 1000);
+setTimeout(() => { throw new Error('passed: ' + (performance.now() - start)); }, 2000);`;
+    await render(scene(code));
+    await expect.poll(words, WAIT).toContain('passed: 0');
+  });
+
+  it('leaves to its code the clicks and the keys that the code answers', async () => {
+    const code = `${BALL}
+let steps = 0;
+let before;
+renderer.setAnimationLoop(() => { steps += 1; });
+renderer.domElement.addEventListener('click', () => { before = { steps, at: camera.position.x }; });
+addEventListener('keydown', (event) => {
+  event.preventDefault();
+  setTimeout(() => {
+    throw new Error((steps > before.steps + 5 ? 'moves' : 'rests') + ', turned by ' + (camera.position.x - before.at));
+  }, 500);
+});`;
+    await render(scene(code));
+    await userEvent.click(await drawn());
+    await userEvent.keyboard('{ArrowRight}');
+    await expect.poll(words, WAIT).toContain('moves, turned by 0');
+  });
 
   it('gives the focus back with Escape', async () => {
     await render(scene(BALL));

@@ -1,15 +1,14 @@
 import { wantsStillness } from '../../motion';
 import type { Look } from '../messages';
-import { endProcess } from '../process';
 import { type Failure, type LiveScene, startScene } from './live';
 import type { Still, View } from './messages';
-import { type Seat, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
+import { type Seat, endStuck, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
 
 /** A scene that is out of view for this long is ended. Its picture stays. */
 const AWAY_MS = 20_000;
 /** How many answers prove that a scene goes on. */
 const PROOF = 3;
-/** How often a scene starts again after others or itself were stuck. */
+/** How often a scene starts again when it is not found which one was stuck. */
 const MOST_STARTS = 3;
 /** The longest code that is run, in characters. */
 export const LONGEST_CODE = 100_000;
@@ -75,12 +74,12 @@ export class SceneRunner {
     giveUp: () => {
       void this.#stop();
     },
-    leave: () => {
+    leave: (found) => {
       this.#live?.end();
       this.#coming?.end();
       this.#live = undefined;
       this.#coming = undefined;
-      this.#starts += 1;
+      this.#starts = found ? 0 : this.#starts + 1;
       this.#show({
         ...stateBefore(this.#code),
         ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
@@ -277,7 +276,7 @@ export class SceneRunner {
     this.#endFrames();
     this.#show({ running: false, failure });
     if (failure.type === 'stuck') {
-      endProcess();
+      endStuck();
     }
   }
 

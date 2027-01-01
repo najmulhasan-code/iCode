@@ -7,8 +7,8 @@
  * view or resting stops, and its time stands still until it goes on.
  */
 
-/** A longer time than this between two pictures is a pause, and does not count as time. */
-const PAUSE_MS = 250;
+/** The longest time that the camera turns by itself from one picture to the next. */
+const LONGEST_TURN_MS = 250;
 
 export interface Clock {
   /**
@@ -43,16 +43,20 @@ export function takeClock(steps: {
   let ended = false;
   let changed = false;
   let turning = false;
+  let hidden = document.hidden;
+  /** When the time of the scene was last taken, and what it was then. */
   let last = now();
-  let paused = 0;
+  let time = last;
 
+  const timeNow = (): number => (resting || !shown || hidden ? time : time + now() - last);
+  /** Takes the time. Done before it stops or goes on, so that none is lost or added. */
+  const takeTime = (): void => {
+    time = timeNow();
+    last = now();
+  };
   const move = (): void => {
-    const time = now();
-    const passed = time - last;
-    last = time;
-    if (passed > PAUSE_MS) {
-      paused += passed;
-    }
+    const passed = Math.min(now() - last, LONGEST_TURN_MS);
+    takeTime();
     changed = false;
     if (!resting) {
       const due = [...asked.values()];
@@ -65,7 +69,7 @@ export function takeClock(steps: {
         }
       }
     }
-    turning = steps.turn(passed > PAUSE_MS ? 0 : passed / 1000, resting);
+    turning = steps.turn(passed / 1000, resting);
   };
   const next = (): void => {
     const wanted = changed || turning || (!resting && asked.size > 0);
@@ -84,7 +88,11 @@ export function takeClock(steps: {
     next();
   };
 
-  performance.now = () => now() - paused;
+  document.addEventListener('visibilitychange', () => {
+    takeTime();
+    hidden = document.hidden;
+  });
+  performance.now = timeNow;
   window.requestAnimationFrame = (run) => {
     lastId += 1;
     if (!ended) {
@@ -124,10 +132,12 @@ export function takeClock(steps: {
     },
     drawSoon,
     show(now) {
+      takeTime();
       shown = now;
       next();
     },
     rest(now) {
+      takeTime();
       resting = now;
       drawSoon();
     },

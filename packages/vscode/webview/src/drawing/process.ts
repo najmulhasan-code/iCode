@@ -7,8 +7,11 @@
  * everyone who keeps such frames takes them off the page for a moment.
  */
 
-/** How long the page is without frames. */
+/** How long the page is without frames, and how much longer each time that was not enough. */
 const EMPTY_MS = 200;
+/** How long an empty frame may take to load. In a process that is stuck, it never does. */
+const LOAD_MS = 1_000;
+const MOST_TRIES = 10;
 
 export interface FrameKeeper {
   /** Takes its frames off the page. */
@@ -51,15 +54,40 @@ export function othersAtWork(keeper: FrameKeeper): boolean {
   return [...keepers].some((one) => one !== keeper && one.atWork?.() === true);
 }
 
+const pause = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** Whether frames load again. A browser keeps a process for a moment, and gives it to the next frame. */
+async function framesLoad(): Promise<boolean> {
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.hidden = true;
+  const loaded = new Promise<boolean>((resolve) => {
+    frame.addEventListener('load', () => {
+      resolve(true);
+    });
+  });
+  frame.srcdoc = '<!doctype html>';
+  document.body.append(frame);
+  const answer = await Promise.race([loaded, pause(LOAD_MS).then(() => false)]);
+  frame.remove();
+  return answer;
+}
+
 /** Ends the process that is stuck, and with it every frame. */
 export function endProcess(): void {
   if (empty !== undefined) {
     return;
   }
   const renew = async (): Promise<void> => {
-    await new Promise((resolve) => {
-      setTimeout(resolve, EMPTY_MS);
-    });
+    for (let tries = 1; tries <= MOST_TRIES; tries += 1) {
+      await pause(EMPTY_MS * tries);
+      if (await framesLoad()) {
+        break;
+      }
+    }
     for (const keeper of [...keepers]) {
       await keeper.prove?.();
     }
