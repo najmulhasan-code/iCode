@@ -95,6 +95,11 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
               'In Mermaid, put a label with brackets, slashes or other signs in double quotes, and write a double quote inside it as #quot;.',
             ]
           : []),
+        ...(kinds.includes('picture')
+          ? [
+              'In SVG, give the filter of a glow a wide area with x, y, width and height, or its edges are cut off.',
+            ]
+          : []),
         'To change a picture, write its whole block again.',
       ].join(' ');
 }
