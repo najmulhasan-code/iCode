@@ -964,7 +964,9 @@ export class SnapshotStore {
   /**
    * Takes back what happened between two snapshots: each path that differs is
    * put back to what the earlier one holds, or taken away when only the later
-   * one has it, by the rule at the top of this file.
+   * one has it, by the rule at the top of this file. A path that was left out of
+   * the earlier snapshot, is reached through a link or lies in another
+   * repository is left as it is and named.
    *
    * @param keep Asked for each path: why it must be left as it is, such as
    * changes in the editor that are not saved, or nothing.
