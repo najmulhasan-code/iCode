@@ -119,28 +119,33 @@ import {
   type LoopEvent,
   type Tool,
   runTurn,
-} from './agentLoop.js';
-import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './answerReader.js';
-import { type ChatPlace, ChatSaver, type EndOfTurn } from './chatSaving.js';
-import { ChatFile, openChatGroup, refusalOf } from './chatFile.js';
-import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chatFolder.js';
-import { ChatLocks } from './chatLock.js';
-import { type NestedRules, type ProjectRules, rulesInUse, rulesNoteFor } from './projectRules.js';
-import { pastEntries } from './savedChatsView.js';
-import { leadFor } from './shortening.js';
-import { Conversation, type Written, personsWords } from './conversation.js';
-import { takenBackNote } from './keptMessages.js';
-import { SentMessages, doNextTool } from './sentMessages.js';
+} from './loop/agentLoop.js';
+import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './approval/answerReader.js';
+import { type ChatPlace, ChatSaver, type EndOfTurn } from './chats/chatSaving.js';
+import { ChatFile, openChatGroup, refusalOf } from './chats/chatFile.js';
+import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chats/chatFolder.js';
+import { ChatLocks } from './chats/chatLock.js';
+import {
+  type NestedRules,
+  type ProjectRules,
+  rulesInUse,
+  rulesNoteFor,
+} from './context/projectRules.js';
+import { pastEntries } from './chats/savedChatsView.js';
+import { leadFor } from './context/shortening.js';
+import { Conversation, type Written, personsWords } from './context/conversation.js';
+import { takenBackNote } from './loop/keptMessages.js';
+import { SentMessages, doNextTool } from './loop/sentMessages.js';
 import {
   INTERNAL_FAILURE,
   type Redrawn,
   type RequestDescription,
   type ToolFact,
   messagesForRequest,
-} from './sessionRecords.js';
-import { ModelListError } from './modelList.js';
-import { shownReason } from './modelErrors.js';
-import type { FileName, KeptReply, TurnChanges } from './turnChanges.js';
+} from './chats/sessionRecords.js';
+import { ModelListError } from './providers/modelList.js';
+import { shownReason } from './providers/modelErrors.js';
+import type { FileName, KeptReply, TurnChanges } from './changes/turnChanges.js';
 import {
   type KeptSides,
   NOT_OF_TURN,
@@ -151,7 +156,7 @@ import {
   changedLinesOf,
   countOf,
   nowAt,
-} from './turnReview.js';
+} from './changes/turnReview.js';
 import {
   type ChatMessage,
   type Effort,
@@ -162,10 +167,10 @@ import {
   checkedLimits,
   checkedUsage,
   isCount,
-} from './model.js';
-import { oneLine } from './oneLine.js';
+} from './providers/model.js';
+import { oneLine } from './tools/oneLine.js';
 import { StorageRefused } from './storage.js';
-import { isToolName } from './tools.js';
+import { isToolName } from './tools/tools.js';
 
 /** The name a turn is kept under: the id of its request, a text and a number apart. */
 const turnKey = (id: RequestId): string => JSON.stringify(id);

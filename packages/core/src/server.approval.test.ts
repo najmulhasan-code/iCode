@@ -7,7 +7,7 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import type { Tool, ToolOutcome } from './agentLoop.js';
+import type { Tool, ToolOutcome } from './loop/agentLoop.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 

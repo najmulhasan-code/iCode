@@ -9,8 +9,8 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import { CHAT_DRAWS, instructionsFor } from './builtinTools.js';
-import { messageText } from './model.js';
+import { CHAT_DRAWS, instructionsFor } from './tools/builtinTools.js';
+import { messageText } from './providers/model.js';
 import { type ServerOptions, serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 

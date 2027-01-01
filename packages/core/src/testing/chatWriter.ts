@@ -1,8 +1,8 @@
-import { ChatFile, openChatGroup } from '../chatFile.js';
-import { ChatLocks } from '../chatLock.js';
-import type { JournalLine } from '../journal.js';
-import { textMessage } from '../model.js';
-import { stepBody, turnEndBody, turnStartBody } from '../sessionRecords.js';
+import { ChatFile, openChatGroup } from '../chats/chatFile.js';
+import { ChatLocks } from '../chats/chatLock.js';
+import type { JournalLine } from '../chats/journal.js';
+import { textMessage } from '../providers/model.js';
+import { stepBody, turnEndBody, turnStartBody } from '../chats/sessionRecords.js';
 
 // A program that writes turns into a chat that others write into as well.
 // It says each thing on a line of its own: `done` with the text of a line

@@ -13,7 +13,7 @@ import {
   ModelError,
   type ModelEvent,
   type ModelLimits,
-} from './model.js';
+} from './providers/model.js';
 import { serve } from './server.js';
 
 const INITIALIZE = {
