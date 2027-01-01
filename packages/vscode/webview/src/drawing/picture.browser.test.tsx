@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vite
 import { page } from 'vitest/browser';
 import { cleanup, render } from 'vitest-browser-react';
 import { fromVsCode } from '../bridge';
-import { Markdown } from '../markdown';
+import { Markdown } from '../chat/markdown';
 import '../styles.css';
 import { framePage } from './frame';
 import { readColour } from './inside/colour';

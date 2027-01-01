@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { createBridge, fromVsCode } from './bridge';
-import { keepReadable } from './contrast';
+import { keepReadable } from './display/contrast';
 import { ChatStore } from './store';
 import './styles.css';
 

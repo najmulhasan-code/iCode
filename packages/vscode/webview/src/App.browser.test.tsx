@@ -2,20 +2,20 @@ import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { App, SAY_STEP_AFTER_MS } from './App';
-import { QUIET_AFTER_MS } from './boxes';
-import { TEXT_PAUSE_MS } from './conversation';
-import { STAYS } from './replyRows';
+import { QUIET_AFTER_MS } from './tools/boxes';
+import { TEXT_PAUSE_MS } from './chat/conversation';
+import { STAYS } from './chat/replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';
-import { CLOCK_AFTER_MS } from './timing';
+import { CLOCK_AFTER_MS } from './chat/timing';
 
 /** What the page asked of the extension since a point, leaving out that the key list was opened. */
 function sent(posted: readonly unknown[], since: number): unknown[] {
   return posted.slice(since).filter((one) => (one as { type?: unknown }).type !== 'keysOpened');
 }
 
-// These tests run in a real browser. They press real keys, move a real
-// pointer and read the real focus, which a simulated page can only imitate.
+// These tests run in a real browser, with real key presses, pointer moves and
+// focus.
 
 beforeAll(() => {
   // What VS Code gives the page: its size and the few variables that decide sizes.

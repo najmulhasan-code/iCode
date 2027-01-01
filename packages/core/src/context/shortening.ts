@@ -12,12 +12,12 @@ import { readReply } from '../providers/replyReader.js';
 // person's messages and the latest steps as they were. The conversation
 // itself is not touched: it stays whole in memory, on the disk and on the page.
 //
-// All of it is replaced at once. Taking away old results a few at a time
-// would change what earlier requests held again and again, and each time the
-// provider would have to read the whole conversation anew. The latest steps
-// are told as text inside the one message, and no reply of the model stands
-// there as its own: signed thinking holds only after the very messages it was
-// written after, and some providers refuse a reply that lost its thinking.
+// All of it is replaced at once, since the provider has to read the whole
+// conversation anew after every change to what earlier requests held. The
+// latest steps are told as text inside the one message, and no reply of the
+// model stands there as its own: signed thinking holds only after the very
+// messages it was written after, and some providers refuse a reply that lost
+// its thinking.
 
 /** The name under which the person sees it among the steps of a reply. */
 export const SHORTEN_STEP = 'shorten_chat';
@@ -25,9 +25,9 @@ export const SHORTEN_STEP = 'shorten_chat';
 /**
  * When a conversation is made shorter, in two points.
  *
- * At the first it is time and not yet needed: the longer a conversation is,
- * the worse models answer and the more every request costs. So it is done
- * where nothing is under way: when a message of the person begins a turn. It
+ * At the first there is still room, but models answer less well in a long
+ * conversation, and every request carries all of it. So it is done where
+ * nothing is under way: when a message of the person begins a turn. It
  * lies at three quarters of the window, and at 200,000 tokens where the
  * window is larger or not known.
  *

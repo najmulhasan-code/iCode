@@ -38,8 +38,8 @@ import {
   withoutDrafts,
   wordsOf,
 } from '../../src/panelProtocol';
-import type { KeyPlace } from '../../src/keyRules';
-import type { SaveEnd } from '../../src/pictureFile';
+import type { KeyPlace } from '../../src/keys/keyRules';
+import type { SaveEnd } from '../../src/drawing/pictureFile';
 import { problemsOf } from './drawing/check';
 import { type PictureWays, chosenInMenu } from './drawing/ways';
 

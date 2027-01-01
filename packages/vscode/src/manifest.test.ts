@@ -66,7 +66,7 @@ describe('the extension manifest', () => {
     expect(hidden.map(({ command }) => command)).toEqual(acts.map(([command]) => command));
   });
 
-  it('declares a scope for every setting, so a new one cannot be added without a decision', () => {
+  it('declares a scope for every setting', () => {
     for (const [name, property] of Object.entries(manifest.contributes.configuration.properties)) {
       expect(property.scope, name).toBeDefined();
     }
@@ -134,9 +134,8 @@ describe('the extension manifest', () => {
     expect(sidebar).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
   });
 
-  // Every key that suggests itself is the editor's own on some system, and
-  // an extension's key would take it without a word. The person can give
-  // the command a key of their choice.
+  // A key set by an extension silently replaces the one the editor has on it.
+  // The person can give the command a key of their choice.
   it('takes no key of its own', () => {
     expect(manifest.contributes.keybindings).toBeUndefined();
   });

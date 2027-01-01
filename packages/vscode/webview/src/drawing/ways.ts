@@ -1,6 +1,6 @@
 import type { DrawingKind } from '@icode/protocol';
 import { createContext } from 'react';
-import type { SaveEnd } from '../../../src/pictureFile';
+import type { SaveEnd } from '../../../src/drawing/pictureFile';
 import type { PictureAct } from '../../../src/panelProtocol';
 import type { PictureFormat } from './messages';
 

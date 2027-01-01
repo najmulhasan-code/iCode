@@ -8,7 +8,7 @@ import type {
   StopReason,
   ToolState,
 } from '@icode/protocol';
-import type { SaveEnd } from './pictureFile';
+import type { SaveEnd } from './drawing/pictureFile';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which

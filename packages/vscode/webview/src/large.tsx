@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import type { SaveEnd } from '../../src/pictureFile';
+import type { SaveEnd } from '../../src/drawing/pictureFile';
 import type { PictureAsked } from '../../src/panelProtocol';
 import { createBridge, fromVsCode } from './bridge';
 import { type LargeOne, LargeView } from './drawing/large';

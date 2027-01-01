@@ -68,7 +68,7 @@ describe('the grammars of the chat page', () => {
     expect(found).toEqual([]);
   });
 
-  it('are those whose licenses were read: a new version means to read them again', () => {
+  it('are of the version of the package that the notices name', () => {
     const { version } = JSON.parse(
       readFileSync(join(MODULES, '@shikijs', 'langs', 'package.json'), 'utf8'),
     ) as { version: string };

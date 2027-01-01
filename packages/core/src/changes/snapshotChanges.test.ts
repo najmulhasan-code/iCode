@@ -1079,7 +1079,7 @@ describe('a command that only looks', () => {
 });
 
 describe('without a usable place for snapshots', () => {
-  it('what a turn changed is kept in memory, as before', async () => {
+  it('what a turn changed is kept in memory', async () => {
     const root = join(base, 'plain');
     mkdirSync(root);
 

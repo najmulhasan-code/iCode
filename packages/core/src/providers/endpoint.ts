@@ -7,7 +7,7 @@ const MAX_ADDRESS_LENGTH = 2048;
  * The one written form of an API address: its scheme, host, port and path.
  *
  * A provider's blocks go back only to the address that wrote them, so the
- * address is compared and, later, saved with a conversation. The same address
+ * address is compared, and saved with a conversation. The same address
  * must therefore always be written the same way, or a block would be withheld
  * from the address it came from.
  *

@@ -146,8 +146,8 @@ const MAX_PATH_LENGTH = 4096;
 
 /**
  * Names of files and folders that usually hold secrets. A name is matched
- * whole, without regard to case. This list is short on purpose and can be
- * added to; it is no promise that everything secret is on it.
+ * whole, without regard to case. The list does not name everything that can
+ * hold a secret.
  */
 const SECRET_NAMES: readonly RegExp[] = [
   /^\.env(\..+)?$/,

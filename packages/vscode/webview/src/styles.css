@@ -28,9 +28,8 @@
  * smaller still. They follow the size VS Code has for text in chats
  * (chat.fontSize), so that the panel fits the window it is in. The font size
  * of the editor is for code alone and changes nothing here. No size gets
- * smaller than it usually is: light text on a dark ground is the first to
- * become hard to read when it is small. The zoom of the window makes all of it
- * larger.
+ * smaller than it usually is, since small light text on a dark ground is hard
+ * to read. The zoom of the window makes all of it larger.
  */
 :root {
   --size-panel: clamp(14px, calc(var(--chat-font-size, 13px) * 14 / 13), 28px);
@@ -401,8 +400,8 @@ body {
 
 /*
  * With the keyboard the icons show while the focus is in the picture, and not
- * after a click. A scene keeps the focus after it was turned: that alone is no
- * wish for its icons.
+ * after a click. A scene keeps the focus after it was turned, and does not show
+ * its icons for that.
  */
 .picture-tools-around:has(:focus-visible):not(:has(> .scene-place:focus-within)) > .picture-tools,
 .picture-tools-around:hover > .picture-tools,

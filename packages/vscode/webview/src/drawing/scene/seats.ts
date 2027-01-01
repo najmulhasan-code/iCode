@@ -113,7 +113,7 @@ export function isStuck(seat: Seat): boolean {
 /** Whether the frames leave because of a scene that is known to be stuck. */
 let found = false;
 
-/** Ends the process after a scene that is stuck was ended. The others are not to blame. */
+/** Ends the process after a stuck scene was ended, and tells the others that it was found. */
 export function endStuck(): void {
   found = true;
   endProcess();

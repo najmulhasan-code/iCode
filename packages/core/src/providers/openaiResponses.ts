@@ -151,8 +151,8 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
               model: options.model,
               // The standing instructions are the first message, and not the field
               // the API has for them: newer models read that field after the
-              // messages, so it is paid for in full with every request, while
-              // what stands first is read from the cache.
+              // messages, so it is never read from the cache, while what
+              // stands first is.
               input: [
                 ...(request.system === undefined || request.system === ''
                   ? []
