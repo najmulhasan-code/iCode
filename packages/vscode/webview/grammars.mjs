@@ -34,10 +34,8 @@ const SOURCE_FILE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[0-9a-f]{40}\/.
 /**
  * The grammars that are not included. Code in these languages is shown
  * without colours. Some have a license that asks to share the work they are in.
- * Some have none at their source. Of the others the license was read only in
- * another repository than the one they come from: once it is read at their
- * source, they can come back with their notice. The last ones have a notice
- * with the mail address of a person in it, which this repository keeps out.
+ * Some have none at their source. The last ones have a notice with the mail
+ * address of a person in it, which this repository keeps out.
  */
 export const LEFT_OUT = {
   ada: 'GPL-3.0',
@@ -50,14 +48,9 @@ export const LEFT_OUT = {
   'dream-maker': 'none',
   glsl: 'none',
   tcl: 'none',
-  clarity: 'not confirmed',
-  dotenv: 'not confirmed',
-  graphql: 'not confirmed',
-  mdc: 'not confirmed',
-  scheme: 'not confirmed',
-  surrealql: 'not confirmed',
-  talonscript: 'not confirmed',
   'actionscript-3': 'notice with an address',
+  'git-commit': 'notice with an address',
+  graphql: 'notice with an address',
   haml: 'notice with an address',
   mdx: 'notice with an address',
   viml: 'notice with an address',

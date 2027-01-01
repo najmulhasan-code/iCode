@@ -191,6 +191,7 @@ describe('the colours of code', () => {
     ['hcl', 'one = "one" # done'],
     ['terraform', 'variable "one" {} # done'],
     ['tf', 'variable "one" {} # done'],
+    ['dotenv', 'ONE="one" # done'],
     // These can hold code of a language that is left out.
     ['cpp', 'int main() { return 0; } // done'],
     ['elm', 'main = text "one" -- done'],
