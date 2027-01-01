@@ -31,36 +31,32 @@ import { asOnDisk } from '../tools/workspace.js';
 // out of it: what the folder ignores, a new file above a fixed size, a
 // repository inside the folder, and a folder that is a link.
 //
-// Taking a change back is held to one rule: a path is written or removed
-// only when the disk shows, directly before that path is touched, exactly
-// what the change left there. Each path is looked at by itself: what was
-// seen of one is never carried over the work on another. Anything else is left as it is and named. So nothing the person
+// Taking a change back is held to one rule: a path is written or removed only
+// when the disk shows, directly before that path is touched, exactly what the
+// change left there. What was seen of one path is never carried over the work
+// on another. Anything else is left as it is and named. So nothing the person
 // did since is overwritten, and nothing is removed that the snapshot from
 // before could not see.
 //
 // Known limits: a folder that was empty is not kept, so a folder the
 // change made stays behind empty; links are never put back or removed.
 //
-// What is kept is let go again. Each engine holds the snapshots it took
-// with a reference of its own in the store, and nothing else holds them:
-// they are not kept over a restart of the engine. A reference is let go
-// when its engine has ended, or when it took no snapshot for a stated
-// time. Then the git program removes what no reference and no current
-// file needs, once it is older than a short grace. So a file removed from
-// the folder, a secret among them, leaves the store soon after the last
-// engine that saw it has ended. A store whose folder was not opened for
-// the same stated time is removed whole.
+// Each engine holds the snapshots it took with a reference of its own in the
+// store, and they are not kept over a restart of the engine. A reference is let
+// go when its engine has ended, or when it took no snapshot for a stated time.
+// Then the git program removes what no reference and no current file needs,
+// once it is older than a short grace. So a file removed from the folder, a
+// secret among them, leaves the store soon after the last engine that saw it
+// has ended. A store whose folder was not opened for the same stated time is
+// removed whole.
 
 export const SNAPSHOT_LIMITS = {
   /** A new file larger than this is left out of snapshots. */
   maxNewFileBytes: 2 * 1024 * 1024,
-  /** The most time one call of the git program may take. */
   gitTimeoutMs: 120_000,
-  /** The most a call of the git program may write to its output. */
   maxOutputBytes: 256 * 1024 * 1024,
 } as const;
 
-/** How long what is kept is kept. */
 export const SNAPSHOT_KEEPING = {
   /**
    * An engine that took no snapshot for this long lets go of its
@@ -74,7 +70,6 @@ export const SNAPSHOT_KEEPING = {
   graceMs: 24 * 60 * 60 * 1000,
   /** When the store is first tidied after it is opened: not in the way of the first snapshot. */
   firstTidyMs: 60_000,
-  /** How often an open store is tidied again. */
   tidyEveryMs: 24 * 60 * 60 * 1000,
 } as const;
 
@@ -126,7 +121,6 @@ function stillHeld(name: string, lastMs: number, now: number): boolean {
 /** The oldest version of the git program that keeps the person's settings out when told to. */
 const MIN_GIT: readonly [number, number] = [2, 32];
 
-/** One snapshot: the name of its tree, and what was left out of it. */
 export interface Snapshot {
   readonly id: string;
   /**
@@ -145,7 +139,6 @@ export interface Snapshot {
   readonly takenAt?: number;
 }
 
-/** What a snapshot holds at exactly one path. */
 export type SnapshotEntry =
   | { readonly kind: 'file'; readonly id: string; readonly size: number }
   | { readonly kind: 'absent' }
@@ -158,7 +151,6 @@ const AT_ONCE = 64;
 /** The most characters of paths given to one call of the git program. */
 const MAX_PATHS_CHARS = 16 * 1024;
 
-/** What became of one path between two snapshots. */
 export interface ChangedPath {
   /** The path from the folder, with forward slashes. */
   readonly path: string;
@@ -166,16 +158,16 @@ export interface ChangedPath {
   readonly kind: 'added' | 'modified' | 'removed';
 }
 
-/** What became of one path when the change between two snapshots was taken back. */
 export interface RestoredPath {
   readonly path: string;
-  /** Put back to what it held, taken away because it was new, or left as it is. */
   readonly state: 'restored' | 'removed' | 'left';
-  /** Why it was left, in words for the person. */
   readonly why?: string;
 }
 
-/** What takes part while a change is taken back, path by path. Neither may ask this store for anything. */
+/**
+ * Neither may ask this store for anything: its work is done one at a time, and
+ * this is part of it.
+ */
 export interface RestoreHooks {
   /**
    * Asked directly before a path is touched, with what it holds now, or
@@ -196,7 +188,7 @@ const OTHER_REPOSITORY = 'it lies in another repository';
 const NAME_NOT_READ = 'its name cannot be read';
 const NOT_PUT_BACK = 'it could not be put back for now';
 const NOT_REMOVED = 'it could not be removed for now';
-/** What putting a file in place says when the file was no longer what it had been. */
+/** Exactly what `putInPlace` says when the file was no longer what it had been. */
 const CHANGED_MEANWHILE = 'it was changed by something else in the meantime';
 
 const isId = (value: string): boolean => /^[0-9a-f]{40,64}$/.test(value);
@@ -347,7 +339,6 @@ export class SnapshotStore {
     return made;
   }
 
-  /** Marks the store as used now. */
   async #used(): Promise<void> {
     const mark = join(this.#store, 'used');
     const now = new Date();
@@ -441,7 +432,6 @@ export class SnapshotStore {
    */
   readonly #restored = new Map<string, number>();
 
-  /** Runs the git program on the store, and gives what it wrote. */
   #run(args: readonly string[], input?: string, alsoFine?: number): Promise<Buffer> {
     const env: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
@@ -633,7 +623,6 @@ export class SnapshotStore {
     }
   }
 
-  /** Takes a snapshot of the folder as it is now. */
   take(): Promise<Snapshot> {
     return this.#alone(() => this.#take());
   }
@@ -939,7 +928,6 @@ export class SnapshotStore {
     });
   }
 
-  /** The contents the store holds under some names. One it does not hold is left out. */
   contentsOf(ids: readonly string[]): Promise<ReadonlyMap<string, Buffer>> {
     return this.#alone(() => this.#contents(ids));
   }
@@ -974,16 +962,12 @@ export class SnapshotStore {
   }
 
   /**
-   * Takes back what happened between two snapshots: each path that differs
-   * is put back to what the earlier one holds, or taken away when only the
-   * later one has it. A path is touched only when the disk shows now what
-   * the later snapshot holds of it. Whatever was changed since, or was
-   * left out of the earlier snapshot, or is reached through a link or lies
-   * in another repository, is left as it is and named.
+   * Takes back what happened between two snapshots: each path that differs is
+   * put back to what the earlier one holds, or taken away when only the later
+   * one has it, by the rule at the top of this file.
    *
    * @param keep Asked for each path: why it must be left as it is, such as
-   *   changes in the editor that are not saved, or nothing.
-   * @param hooks What is asked before each path is touched, and told after.
+   * changes in the editor that are not saved, or nothing.
    */
   restore(
     before: Snapshot,

@@ -33,9 +33,8 @@ export function changeRequests(
   log: (text: string) => void,
 ) {
   /**
-   * What the files of a turn, or the one asked for, held before it and when
-   * it had ended. Undefined when the request was refused. What is kept of a
-   * turn that ended stays as it is, so another turn may run meanwhile.
+   * What the files of a turn held before it and when it had ended. Undefined when the request was
+   * refused. What is kept of a turn that ended stays as it is, so another turn may run meanwhile.
    */
   const sidesFor = async (
     request: RequestMessage,
@@ -55,7 +54,6 @@ export function changeRequests(
     return kept;
   };
 
-  /** Answers which files a turn changed, and by how many lines. */
   const turnReview = async (request: RequestMessage): Promise<void> => {
     if (!isChatTurnParams(request.params)) {
       await fail(
@@ -94,7 +92,7 @@ export function changeRequests(
     await reply(request.id, result);
   };
 
-  /** The one file of a turn a request asks for. Undefined when the request was refused. */
+  /** Undefined when the request was refused. */
   const fileFor = async (request: RequestMessage): Promise<KeptSides | undefined> => {
     if (!isChatTurnFileParams(request.params)) {
       await fail(
@@ -116,7 +114,6 @@ export function changeRequests(
     return file;
   };
 
-  /** Answers what one file of a turn held before it. */
   const turnFile = async (request: RequestMessage): Promise<void> => {
     const before = (await fileFor(request))?.before;
     if (before === undefined) {
@@ -131,7 +128,6 @@ export function changeRequests(
     await reply(request.id, result);
   };
 
-  /** Answers which lines a turn changed in one of its files. */
   const turnLines = async (request: RequestMessage): Promise<void> => {
     const file = await fileFor(request);
     if (file === undefined) {
@@ -145,7 +141,6 @@ export function changeRequests(
     await reply(request.id, lines);
   };
 
-  /** Runs a request that only looks at the changes of a turn. */
   const showing = async (
     request: RequestMessage,
     show: (request: RequestMessage) => Promise<void>,
