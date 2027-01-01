@@ -1,3 +1,4 @@
+import type { ProposedChange } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
 import { type ReplyPart, textOf, usedTools, withText, withTool, withoutDrafts } from './replyParts';
 
@@ -43,6 +44,33 @@ describe('the parts of a reply', () => {
     expect(withTool(ended, { ...run, step: 'output', output: 'late\n' })).toBe(ended);
     const told = withTool(parts, { ...run, step: 'end', state: 'failed', output: 'all\n' });
     expect(told).toMatchObject([{ state: 'failed', output: 'all\n' }]);
+  });
+
+  it('keep what comes after a question behind it until its own turn', () => {
+    const make = (call: number) => ({ call, name: 'create_file', target: `${String(call)}.ts` });
+    const change = { path: '0.ts' } as unknown as ProposedChange;
+    let parts: readonly ReplyPart[] = [];
+    for (const call of [0, 1, 2]) {
+      parts = withTool(parts, { ...make(call), step: 'writing', written: true });
+    }
+    parts = withTool(parts, { ...make(0), step: 'start' });
+    parts = withTool(parts, { ...make(0), step: 'change', change, waiting: true });
+    const behind = () => parts.map((part) => part.kind === 'tool' && part.behind === true);
+    expect(behind()).toEqual([false, true, true]);
+
+    // Also while the answer is read and the first one is done.
+    parts = withTool(parts, {
+      ...make(0),
+      step: 'change',
+      change,
+      waiting: false,
+      said: 'yes',
+      reading: true,
+    });
+    parts = withTool(parts, { ...make(0), step: 'end', state: 'succeeded' });
+    expect(behind()).toEqual([false, true, true]);
+    parts = withTool(parts, { ...make(1), step: 'start' });
+    expect(behind()).toEqual([false, false, true]);
   });
 
   it('hold a request while the model writes it, and let its count of lines go once it is written', () => {

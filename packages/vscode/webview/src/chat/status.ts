@@ -30,6 +30,8 @@ export interface Status {
   readonly rests: boolean;
   /** The words are the question itself. */
   readonly asks?: true;
+  /** What comes after the answer, under the question. */
+  readonly then?: string;
 }
 
 /** The longest thing a status names. What is longer is cut, since its box has it whole. */
@@ -96,13 +98,14 @@ export function statusOf(
   if (call !== undefined) {
     const asked = steps.find((one) => one.call === call);
     const after = stepsAfter(parts, call);
-    if (after !== undefined) {
-      // The question stands under its own box, over what follows.
-      const words = after === 0 ? '' : `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
-      return { about: 'asked', words, color: 'talk', rests: true };
-    }
-    const words = asked === undefined ? 'Can I go on?' : questionOf(asked);
-    return { about: 'asked', words, color: 'answer', rests: true, asks: true };
+    return {
+      about: 'asked',
+      words: asked === undefined ? 'Can I go on?' : questionOf(asked),
+      color: 'answer',
+      rests: true,
+      asks: true,
+      ...(after === 0 ? {} : { then: `Then ${String(after)} more step${after === 1 ? '' : 's'}` }),
+    };
   }
   // Of a request the model has only begun, nothing can be said: for the
   // person that is thinking still.

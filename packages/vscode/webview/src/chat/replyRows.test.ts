@@ -87,23 +87,20 @@ describe('the rows of a reply', () => {
     ]);
   });
 
-  it('ask under the box it is about when more follows', () => {
+  it('end with the box a question is about, and go on after the answer', () => {
     const command = { command: 'npm ci', waiting: true, always: false };
     const [first, next] = [
       tool(0, 'run_command', { command }),
       tool(1, 'run_command', { draft: 'written', target: 'npm test' }),
     ];
-    expect(inShort([first, next])).toEqual(['box 0', 'asked Can I run this command?', 'box 1']);
-    expect(inShort([first, text('Then the tests.')])).toEqual([
-      'box 0',
-      'asked Can I run this command?',
-      'Then the tests.',
-    ]);
-    // The same row once it is answered, so it stays where it is.
+    expect(inShort([first, next])).toEqual(['box 0']);
+    expect(inShort([first, text('Then the tests.')])).toEqual(['box 0']);
+    // Once it is answered, what has not begun still waits, until its turn comes.
     const said = tool(0, 'run_command', { command: { ...command, waiting: false, said: 'yes' } });
-    const keys = (step: Step) => rowsOf([step, next], true).map(({ key }) => key);
-    expect(keys(said)).toEqual(['call 0', 'question 0', 'answer 0', 'call 1']);
-    expect(keys(first)).toEqual(['call 0', 'question 0', 'call 1']);
+    const keys = (...parts: Step[]) => rowsOf(parts, true).map(({ key }) => key);
+    const answered = ['call 0', 'question 0', 'answer 0'];
+    expect(keys(said, { ...next, behind: true })).toEqual(answered);
+    expect(keys(said, next)).toEqual([...answered, 'call 1']);
     // A reply that ended asks no more.
     expect(inShort([first, next], false)).toEqual(['box 0', 'box 1']);
   });

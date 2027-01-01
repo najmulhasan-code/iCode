@@ -47,7 +47,10 @@ export function StatusLine({ pending }: { pending: Pending }): ReactNode {
     <div className="status" aria-hidden="true">
       <Dot color={now.color} rests={now.rests} />
       {now.asks === true ? (
-        <Question text={now.words} />
+        <div className="status-asks">
+          <Question text={now.words} />
+          {now.then !== undefined && <div className="status-words status-talk">{now.then}</div>}
+        </div>
       ) : (
         <div className={`status-words status-${now.color}`}>
           {paused ? 'Thinking' : now.words}
