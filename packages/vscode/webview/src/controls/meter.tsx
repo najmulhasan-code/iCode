@@ -83,7 +83,7 @@ export function describeContext(context: ContextState): MeterView {
   };
 }
 
-/** Half the circumference trick: a stroke as wide as the disc draws a wedge. */
+/** The length around a circle of half the radius: a stroke as wide as the disc draws a wedge. */
 const WEDGE_LENGTH = 2 * Math.PI * 4;
 
 function Shape({ view }: { view: MeterView }): ReactNode {

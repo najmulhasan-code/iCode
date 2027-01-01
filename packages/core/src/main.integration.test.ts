@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { CREATE, INITIALIZE, chat, runCore } from './testing/runCore.js';
 import { standIn } from './testing/standIn.js';
 
-// These tests start a real core process, which takes about a second by
-// itself and several when every other test runs beside it.
+// These tests start a real core process, which can take several seconds while
+// other tests run beside it.
 describe('the core process', { timeout: 30_000 }, () => {
   it('reaches a model server chosen with model/set and streams its reply', async () => {
     const chunk = (delta: object, finish: string | null) => ({

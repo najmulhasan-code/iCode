@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createAnthropicModel } from './anthropic.js';
 import type { ModelEvent } from './model.js';
 
-// This test calls the real Anthropic API and costs a small amount of money.
-// It is skipped unless both variables are set:
+// This test calls the real Anthropic API. It runs only when both variables
+// are set:
 //
-//   ICODE_LIVE_TESTS=1 ANTHROPIC_API_KEY=<key> npx vitest run packages/core/src/anthropic.live.test.ts
+//   ICODE_LIVE_TESTS=1 ANTHROPIC_API_KEY=<key> npx vitest run packages/core/src/providers/anthropic.live.test.ts
 const apiKey = process.env.ANTHROPIC_API_KEY ?? '';
 const enabled = process.env.ICODE_LIVE_TESTS === '1' && apiKey !== '';
 

@@ -3,10 +3,10 @@ import type { ChatMessage, MessagePart, ModelEvent } from './model.js';
 import { createOpenAIResponsesModel } from './openaiResponses.js';
 import type { ToolDefinition } from '../tools/tools.js';
 
-// This test calls the real Responses API of OpenAI and costs a small amount
-// of money. It is skipped unless all three variables are set.
+// This test calls the real Responses API of OpenAI. It runs only when all
+// three variables are set:
 //
-//   ICODE_LIVE_TESTS=1 OPENAI_API_KEY=<key> OPENAI_MODEL=<model> npx vitest run packages/core/src/openaiResponses.live.test.ts
+//   ICODE_LIVE_TESTS=1 OPENAI_API_KEY=<key> OPENAI_MODEL=<model> npx vitest run packages/core/src/providers/openaiResponses.live.test.ts
 const apiKey = process.env.OPENAI_API_KEY ?? '';
 const modelName = process.env.OPENAI_MODEL ?? '';
 const enabled = process.env.ICODE_LIVE_TESTS === '1' && apiKey !== '' && modelName !== '';

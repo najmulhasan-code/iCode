@@ -703,8 +703,8 @@ export const engineTests: readonly TestCase[] = [
             const sending = extension.submitInChatView('Print one.').finally(() => {
               ended = true;
             });
-            // Nothing runs until the question is answered. It is answered once
-            // it waits, however long this machine takes to ask it.
+            // Nothing runs until the question is answered, and it can be
+            // answered only once it waits.
             let answered = false;
             await waitFor(() => {
               answered ||= extension.answerCommand('yes');

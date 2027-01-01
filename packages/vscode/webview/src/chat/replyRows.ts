@@ -189,9 +189,9 @@ function filesTogether(rows: readonly ReplyRow[]): readonly ReplyRow[] {
 export type LineColor = 'talk' | 'answer' | 'look' | 'command' | 'bad' | 'tool' | 'file' | 'memory';
 
 /**
- * The part of the line beside a row. It tells the truth about how things
- * ended: a command is grey while it runs and has the colour of one that
- * passed only once it did, and what failed is never drawn as if it had not.
+ * The part of the line beside a row, which shows how things ended: a command
+ * is grey while it runs and has the colour of one that passed only once it
+ * did, and what failed has a colour of its own.
  */
 export function lineOf(
   row: ReplyRow,
