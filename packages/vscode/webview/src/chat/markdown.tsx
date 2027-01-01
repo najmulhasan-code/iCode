@@ -147,6 +147,22 @@ function judgeLinks(node: PageNode): void {
   }
 }
 
+/** What a text is made of at its outermost, besides code, which always reads from left to right. */
+const OUTERMOST = /^(?:p|h[1-6]|ul|ol|blockquote|table)$/;
+
+/**
+ * Each outermost part is laid out in the direction of its own first words.
+ * That of a list or a table holds for all of it, so that its numbers and its
+ * columns stand in one order.
+ */
+function layByFirstWords({ children = [] }: PageNode): void {
+  for (const { tagName, properties } of children) {
+    if (properties !== undefined && OUTERMOST.test(tagName ?? '')) {
+      properties.dir = 'auto';
+    }
+  }
+}
+
 /** The file of a link that `judgeLinks` kept, from the address the hardener made of it. */
 const fileKept = (href: string): ReturnType<typeof fileOfLink> =>
   href.startsWith('/') ? fileOfLink(href.slice(1)) : undefined;
@@ -165,6 +181,7 @@ export const REHYPE_PLUGINS: RehypePlugin[] = [
       imageBlockPolicy: 'remove',
     },
   ] as RehypePlugin,
+  () => layByFirstWords as (tree: unknown) => void,
 ];
 
 /** Keeps only links on anchors, and only those that can be opened. */
@@ -233,7 +250,7 @@ function CodeBlock(props: ComponentProps<typeof DefaultCode>): ReactNode {
   const open = useIsCodeFenceIncomplete();
   const kind = /(?:^|\s)language-(mermaid|picture|scene)(?:\s|$)/.exec(props.className ?? '')?.[1];
   const block = (
-    <div className="icode-code">
+    <div className="icode-code" dir="ltr">
       <DefaultCode {...props} />
       {!streaming && <CopyButton label="Copy code" onCopy={() => onCopy(source)} />}
     </div>
@@ -299,7 +316,11 @@ function InlineCode({ children }: { children: ReactNode }): ReactNode {
   const { files = '', onOpenFile } = use(OfReply);
   const inLink = use(InLink);
   const file = onOpenFile === undefined || inLink ? undefined : fileNamed(textOf(children), files);
-  const words = <code className="icode-inline-code">{children}</code>;
+  const words = (
+    <code className="icode-inline-code" dir="ltr">
+      {children}
+    </code>
+  );
   return file === undefined ? (
     words
   ) : (

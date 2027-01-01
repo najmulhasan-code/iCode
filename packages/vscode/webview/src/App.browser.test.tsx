@@ -969,6 +969,76 @@ describe('the conversation', () => {
   });
 });
 
+describe('a language written from right to left', () => {
+  /** The place of some words on the page, by the element they are in. */
+  const placeOf = (selector: string, words: string): DOMRect => {
+    for (const element of document.querySelectorAll(selector)) {
+      const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        const at = texts.currentNode.textContent?.indexOf(words) ?? -1;
+        if (at >= 0) {
+          const range = document.createRange();
+          range.setStart(texts.currentNode, at);
+          range.setEnd(texts.currentNode, at + words.length);
+          return range.getBoundingClientRect();
+        }
+      }
+    }
+    throw new Error(`Not on the page: ${words}`);
+  };
+  const isRightOf = (selector: string, one: string, other: string): void => {
+    expect(placeOf(selector, one).left).toBeGreaterThanOrEqual(placeOf(selector, other).right - 1);
+  };
+
+  it('is laid out from the right in replies, lists, tables and messages, and code from the left', async () => {
+    const { store, box } = await open();
+    const [first, last] = ['الملف', 'هنا'];
+    show(store, [
+      { kind: 'user', text: `${first} a.ts ${last}\nplain words` },
+      {
+        kind: 'reply',
+        text: [
+          `${first} \`--all\` ${last}`,
+          `- ${first} \`b.ts\` ${last}\n- word`,
+          `> ${first} c.ts ${last}`,
+          `| ${first} | ${last} |\n|---|---|\n| 1 | 2 |`,
+          '`d.ts` is fine.',
+        ].join('\n\n'),
+        stopReason: 'end',
+      },
+    ]);
+    await expect.poll(() => textsOf('.words p').at(-1)).toBe('d.ts is fine.');
+    const words = document.querySelector('.words')?.getBoundingClientRect();
+
+    for (const [selector, name] of [
+      ['.bubble-words', 'a.ts'],
+      ['blockquote', 'c.ts'],
+    ] as const) {
+      isRightOf(selector, first, name);
+      isRightOf(selector, name, last);
+    }
+    isRightOf('.words p', first, last);
+    isRightOf('li', first, last);
+    isRightOf('th', first, last);
+    isRightOf('td', '1', '2');
+    // The options of a command keep their dashes before them.
+    isRightOf('.words p code', 'all', '--');
+    // It begins at the right, and the numbers of a list stand there.
+    expect(placeOf('.words p', first).right).toBeCloseTo(words?.right ?? 0, 0);
+    expect(placeOf('li', first).right).toBeLessThan((words?.right ?? 0) - 15);
+    expect(placeOf('li', first).right).toBeCloseTo(placeOf('li', 'word').right, -1);
+    // What is read from the left stays there, also below it.
+    isRightOf('.words p', 'is fine.', 'd.ts');
+    expect(placeOf('.words p', 'd.ts').left).toBeLessThan((words?.left ?? 0) + 10);
+    expect(placeOf('.bubble-words', 'plain').left).toBeLessThan(
+      placeOf('.bubble-words', first).left,
+    );
+
+    await box.fill(`${first} a.ts`);
+    expect(getComputedStyle(box.element()).direction).toBe('rtl');
+  });
+});
+
 describe('the end of the conversation', () => {
   const steps = [step(0, 'create_file', 'src/a.ts'), { kind: 'text', text: 'It is made.' }];
   const changes = { files: 2, named: ['src/a.ts', 'src/b.ts'] };

@@ -17,6 +17,16 @@
   font-size: 0.92em;
 }
 
+/*
+ * Inside a list, a quote or a table each part puts its own words in order, by
+ * the first of them, and stands on the side that the whole begins at.
+ */
+.icode-markdown [dir='auto'] :is(p, li, th, td) {
+  /* The standard name of this value is not known to the browser of the editor. */
+  text-align: -webkit-match-parent;
+  unicode-bidi: plaintext;
+}
+
 /* A heading is bold text of the same size: a reply reads as talk, not as a page. */
 .icode-markdown [data-streamdown^='heading-'] {
   margin: 0;
@@ -46,7 +56,7 @@
 }
 
 .icode-markdown :is(ol, ul) {
-  padding-left: 1.6em;
+  padding-inline-start: 1.6em;
   list-style: talk-number outside;
 }
 
@@ -151,6 +161,8 @@
   color: var(--vscode-textLink-foreground);
   cursor: pointer;
   text-underline-offset: 2px;
+  /* An address or a path keeps its order in a sentence that is read the other way. */
+  unicode-bidi: plaintext;
 }
 
 .words .icode-link {

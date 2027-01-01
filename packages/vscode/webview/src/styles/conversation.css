@@ -308,6 +308,8 @@
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  /* Each line by its own first words, as in the message box. */
+  unicode-bidi: plaintext;
 }
 
 .bubble-words.whole {
