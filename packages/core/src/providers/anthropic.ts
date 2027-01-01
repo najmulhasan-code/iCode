@@ -783,9 +783,9 @@ function toStopReason(
     case null:
     default:
       // No tools were offered, or no context management is requested, so
-      // these cannot be a normal end of a reply. A value this code does not know is treated the
-      // same way.
-      // The reason is the server's text and is left out of the message.
+      // these cannot be a normal end of a reply. A value this code does not
+      // know is treated the same way. The reason is the server's text and is
+      // left out of the message.
       throw new ModelError('unexpected', 'the reply ended with an unexpected stop reason');
   }
 }

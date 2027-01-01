@@ -35,7 +35,8 @@ function readPath(info: unknown, keys: readonly string[]): unknown {
 
 /**
  * The effort plan of a model, from what the provider says about it. The
- * levels it says the model takes, when it takes any. Else a budget for High when it says the model takes thinking with a budget, and its output
+ * levels it says the model takes, when it takes any. Else a budget for High
+ * when it says the model takes thinking with a budget, and its output
  * ceiling leaves room for one: half of what a reply may hold, at most
  * 16,000 and at least the 1,024 the API asks for. Else nothing.
  */
