@@ -1,18 +1,111 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type IconName, LineIcon } from './icons';
 
-type CopyState = 'idle' | 'copying' | 'copied' | 'failed';
+type State = 'idle' | 'busy' | 'done' | 'failed';
 
-const WORD_BY_STATE: Record<CopyState, string> = {
-  idle: 'Copy',
-  copying: 'Copying',
-  copied: 'Copied',
-  failed: 'Could not copy',
-};
+/** How something that an icon does has ended: done, given up by the person, or failed for a reason. */
+export type Ended = 'done' | 'left' | { readonly failed: string };
+
+/** How long an icon says what came of it. A reason takes longer to read. */
+const SAID_MS = 1_800;
+const FAILED_MS = 5_000;
+
+/** Something to do, and what came of it for as long as that is said. */
+export interface Act {
+  readonly state: State;
+  readonly why: string;
+  readonly start: () => void;
+}
+
+export function useAct(run: () => Promise<Ended>): Act {
+  const [now, setNow] = useState<{ state: State; why: string }>({ state: 'idle', why: '' });
+  const latest = useRef(run);
+  const busy = useRef(false);
+  useEffect(() => {
+    latest.current = run;
+  });
+  useEffect(() => {
+    if (now.state !== 'done' && now.state !== 'failed') {
+      return undefined;
+    }
+    const timer = setTimeout(
+      () => {
+        setNow({ state: 'idle', why: '' });
+      },
+      now.state === 'done' ? SAID_MS : FAILED_MS,
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [now]);
+  const start = useCallback(() => {
+    if (busy.current) {
+      return;
+    }
+    busy.current = true;
+    setNow({ state: 'busy', why: '' });
+    void latest
+      .current()
+      .catch((): Ended => ({ failed: '' }))
+      .then((ended) => {
+        busy.current = false;
+        setNow(
+          typeof ended === 'object'
+            ? { state: 'failed', why: ended.failed }
+            : { state: ended === 'done' ? 'done' : 'idle', why: '' },
+        );
+      });
+  }, []);
+  return { ...now, start };
+}
+
+/** The words of an icon: what it does, and what came of it. */
+export interface ActWords {
+  readonly does: string;
+  readonly done: string;
+  readonly failed: string;
+}
 
 /**
- * The word that copies something. It says "Copied" only once the extension
- * confirms that the text reached the clipboard, and says so when it did not.
+ * An icon that does something. It has no words of its own: they show beside
+ * it when it is pointed at or reached by a key, and when it has failed. It
+ * says that something is done only once that is known.
  */
+export function ActIcon({
+  icon,
+  words,
+  act: { state, why, start },
+  className = '',
+}: {
+  icon: IconName;
+  words: ActWords;
+  act: Act;
+  className?: string;
+}): ReactNode {
+  const said =
+    state === 'done'
+      ? words.done
+      : state === 'failed'
+        ? `${words.failed}${why === '' ? '' : `: ${why}`}`
+        : words.does;
+  return (
+    <button
+      type="button"
+      aria-label={said}
+      // It keeps the focus while it is at work, which a disabled one would lose.
+      aria-disabled={state === 'busy'}
+      onClick={start}
+      className={`act-icon ${state === 'done' || state === 'failed' ? `said ${state}` : ''} ${className}`}
+      // Drawn by the style, so that the words are no part of the text around
+      // the icon when that is marked and copied, or read.
+      data-words={said}
+    >
+      <LineIcon name={state === 'done' ? 'done' : state === 'failed' ? 'failed' : icon} />
+    </button>
+  );
+}
+
+/** The icon that copies a text. It shows a check only once the extension confirms the copy. */
 export function CopyButton({
   label,
   onCopy,
@@ -20,33 +113,13 @@ export function CopyButton({
   label: string;
   onCopy: () => Promise<boolean>;
 }): ReactNode {
-  const [state, setState] = useState<CopyState>('idle');
-  useEffect(() => {
-    if (state !== 'copied' && state !== 'failed') {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      setState('idle');
-    }, 1800);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [state]);
+  const act = useAct(async () => ((await onCopy()) ? 'done' : { failed: '' }));
   return (
-    <button
-      type="button"
-      aria-label={state === 'idle' ? label : WORD_BY_STATE[state]}
-      disabled={state === 'copying'}
-      onClick={() => {
-        setState('copying');
-        void onCopy().then((ok) => {
-          setState(ok ? 'copied' : 'failed');
-        });
-      }}
-      className={`copy-button ${state === 'idle' ? '' : 'said'}`}
-      // Drawn by the style, so that the word is no part of the text around it
-      // when that is marked and copied, or read.
-      data-word={WORD_BY_STATE[state]}
+    <ActIcon
+      icon="copy"
+      words={{ does: label, done: 'Copied', failed: 'Could not copy' }}
+      act={act}
+      className="copy-button"
     />
   );
 }

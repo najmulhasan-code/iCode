@@ -62,6 +62,8 @@ export function listen(
     readonly clicked: () => void;
     readonly leave: () => void;
     readonly menu: (x: number, y: number) => void;
+    /** The pointer has come over the scene, or has left it. */
+    readonly over: (over: boolean) => void;
   },
 ): void {
   const keys: Readonly<Record<string, () => void>> = {
@@ -130,6 +132,14 @@ export function listen(
     },
     { capture: true, passive: true },
   );
+  for (const [type, over] of [
+    ['pointerenter', true],
+    ['pointerleave', false],
+  ] as const) {
+    document.documentElement.addEventListener(type, () => {
+      tell.over(over);
+    });
+  }
   // A right click asks for the menu of the page. Dragging with Shift moves the view.
   window.addEventListener(
     'contextmenu',

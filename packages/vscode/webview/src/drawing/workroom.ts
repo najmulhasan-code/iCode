@@ -1,11 +1,14 @@
 import { framePage } from './frame';
 import {
+  type FileOrder,
   LONGEST_TEXT,
   type Look,
+  type MadeFile,
   type Order,
   type PictureKind,
   type Result,
   readAnswer,
+  readFileAnswer,
 } from './messages';
 import {
   type FrameKeeper,
@@ -24,12 +27,14 @@ import {
  * library. A picture that is not done in time ends with its frame, which runs
  * apart from the page and so cannot hold it up. When a scene runs as well, it
  * can be the scene that holds up the picture, so the picture is tried once more
- * without any. The next picture gets a new frame. After a while without orders the frame goes, and its memory with it.
+ * without any. The next picture gets a new frame. After a while without orders the
+ * frame goes, and its memory with it.
  */
 
 /** The longest time for the libraries to load, and for one picture to be drawn. */
 const LOAD_MS = 30_000;
 export const DRAW_MS = 8_000;
+const FILE_MS = 20_000;
 /** How long a frame without orders stays. */
 const IDLE_MS = 60_000;
 /** How many pictures are remembered. */
@@ -55,10 +60,8 @@ let frameOfRoom: HTMLIFrameElement | undefined;
 
 type Wanted = Omit<Order, 'id'>;
 
-interface Waiting {
-  readonly wanted: Wanted;
-  readonly done: (result: Result) => void;
-}
+/** One piece of work for the frame, which does one after the other. */
+type Work = () => Promise<void>;
 
 let room: Promise<Room> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +73,7 @@ let busy = false;
 let interrupt: (() => void) | undefined;
 /** Lets a picture that was interrupted be drawn again, and resolves when that is over. */
 let again: (() => Promise<void>) | undefined;
-const queue: Waiting[] = [];
+const queue: Work[] = [];
 /** What came of each picture, by what was asked for. */
 const finished = new Map<string, Result>();
 
@@ -140,6 +143,8 @@ const keeper: FrameKeeper = {
   prove: () => again?.() ?? Promise.resolve(),
 };
 keepFrames(keeper);
+
+const CANNOT_MAKE: MadeFile = { notMade: 'this window cannot make files of pictures' };
 
 const CANNOT_DRAW: Result = {
   notDrawn: { why: 'Pictures cannot be drawn in this window.', textIsFine: true },
@@ -220,6 +225,79 @@ async function drawOnce(wanted: Wanted, script: string): Promise<Result> {
   );
 }
 
+type WantedFile = Omit<FileOrder, 'id'>;
+
+const TOO_LONG: MadeFile = { notMade: 'it takes too long' };
+
+/** Makes a file, and once more when all frames had to go before it was done. */
+async function make(order: WantedFile): Promise<MadeFile> {
+  let script: string;
+  try {
+    ({ default: script } = await import('./inside/pictures?frame-script'));
+  } catch {
+    return CANNOT_MAKE;
+  }
+  for (let times = 0; times < 2; times += 1) {
+    while (framesAreGone()) {
+      await framesAreBack();
+    }
+    const interrupted = new Promise<undefined>((resolve) => {
+      interrupt = () => {
+        resolve(undefined);
+      };
+    });
+    const made = await Promise.race([makeOnce(order, script), interrupted]);
+    interrupt = undefined;
+    if (made !== undefined) {
+      return made;
+    }
+  }
+  return TOO_LONG;
+}
+
+async function makeOnce(order: WantedFile, script: string): Promise<MadeFile> {
+  const opening = (room ??= openRoom(script));
+  let open: Room;
+  try {
+    open = await opening;
+  } catch {
+    if (room === opening) {
+      room = undefined;
+    }
+    return CANNOT_MAKE;
+  }
+  const { frame, port } = open;
+  // It is laid out in a room of its own size, as on the page.
+  frame.style.width = `${String(order.drawn.width)}px`;
+  frame.style.height = `${String(order.drawn.height)}px`;
+  lastId += 1;
+  const id = lastId;
+  const answer = nextMessage(port, FILE_MS);
+  port.postMessage({ ...order, id } satisfies FileOrder);
+  const said = await answer;
+  frame.style.height = '';
+  const read = readFileAnswer(said, id, order.format);
+  if (read === undefined && room === opening) {
+    closeRoom();
+    if (said === undefined) {
+      // It may still be at work, and would hold up every other frame. This one is not made again.
+      interrupt = undefined;
+      endProcess();
+    }
+  }
+  return read ?? (said === undefined ? TOO_LONG : { notMade: 'it is too large' });
+}
+
+/** Makes a file of a picture that is drawn. The person waits for it, so it goes before pictures to draw. */
+export function fileOf(order: Omit<FileOrder, 'id'>): Promise<MadeFile> {
+  return new Promise((resolve) => {
+    queue.unshift(async () => {
+      resolve(await make(order));
+    });
+    void work();
+  });
+}
+
 async function work(): Promise<void> {
   if (busy) {
     return;
@@ -227,13 +305,7 @@ async function work(): Promise<void> {
   busy = true;
   clearTimeout(idle);
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    const name = nameOf(next.wanted);
-    const result = finished.get(name) ?? (await draw(next.wanted));
-    finished.set(name, result);
-    for (const old of [...finished.keys()].slice(0, -REMEMBERED)) {
-      finished.delete(old);
-    }
-    next.done(result);
+    await next();
   }
   busy = false;
   idle = setTimeout(closeRoom, IDLE_MS);
@@ -272,7 +344,16 @@ export function drawPicture(
   }
   lastWidth = width;
   return new Promise((resolve) => {
-    const waiting = { wanted: { kind, text, width, look }, done: resolve };
+    const wanted = { kind, text, width, look };
+    const waiting = async (): Promise<void> => {
+      const name = nameOf(wanted);
+      const result = finished.get(name) ?? (await draw(wanted));
+      finished.set(name, result);
+      for (const old of [...finished.keys()].slice(0, -REMEMBERED)) {
+        finished.delete(old);
+      }
+      resolve(result);
+    };
     queue.push(waiting);
     unwanted?.addEventListener('abort', () => {
       const at = queue.indexOf(waiting);

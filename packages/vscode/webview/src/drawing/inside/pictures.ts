@@ -1,4 +1,5 @@
-import type { Answer, NotDrawn, Order, Result } from '../messages';
+import type { Answer, FileOrder, NotDrawn, Order, Result } from '../messages';
+import { makeFile } from './file';
 import { drawMermaid } from './mermaid';
 import { drawOwn } from './own';
 import { problemOf } from './problem';
@@ -43,8 +44,26 @@ async function draw(order: Order): Promise<Result> {
   }
 }
 
+/** Makes a file of a picture, and sends it without a copy of it staying here. */
+async function make(order: FileOrder): Promise<void> {
+  const { id } = order;
+  try {
+    const file = await makeFile(order);
+    port.postMessage({ id, file }, typeof file === 'string' ? [] : [file]);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : 'it cannot be put into an image';
+    port.postMessage({ id, notDrawn: { why } });
+  } finally {
+    document.body.replaceChildren();
+  }
+}
+
 styleThroughObjects();
-port.onmessage = ({ data }: MessageEvent<Order>) => {
+port.onmessage = ({ data }: MessageEvent<Order | FileOrder>) => {
+  if ('format' in data) {
+    void make(data);
+    return;
+  }
   void draw(data).then((result) => {
     port.postMessage({ id: data.id, result } satisfies Answer);
   });

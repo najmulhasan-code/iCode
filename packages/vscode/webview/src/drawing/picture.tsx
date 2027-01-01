@@ -1,5 +1,8 @@
 import {
+  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
+  use,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -8,12 +11,15 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { pictureName } from '../../../src/pictureName';
 import { baseStyles, framePage } from './frame';
 import { wantsStillness } from '../motion';
 import { currentLook, watchLook } from './look';
 import type { Drawn, Look, PictureKind, Result } from './messages';
 import { framesAreGone, watchFrames } from './process';
-import { drawPicture, resultBefore } from './workroom';
+import { type Offer, PictureTools } from './tools';
+import { PictureWays } from './ways';
+import { drawPicture, fileOf, resultBefore } from './workroom';
 
 /** The narrowest width that a picture is laid out for, in pixels. */
 const NARROWEST = 160;
@@ -39,10 +45,22 @@ export function scaleOf({ width, leastScale }: Drawn, room: number): number {
   return fits >= least * FITTING ? Math.max(fits, Math.min(least, room / width)) : least;
 }
 
-/** A finished picture, in a frame where no script runs. One that is too wide moves sideways. */
-function Shown({ drawn, look, room }: { drawn: Drawn; look: Look; room: number }): ReactNode {
-  const { zoom } = look;
-  const scale = scaleOf(drawn, room / zoom) * zoom;
+/**
+ * The frame of a finished picture, in which no script runs.
+ *
+ * @param zoom How much larger than usual the text in it is laid out.
+ */
+export function StillFrame({
+  drawn,
+  look,
+  scale,
+  zoom = 1,
+}: {
+  drawn: Drawn;
+  look: Look;
+  scale: number;
+  zoom?: number;
+}): ReactNode {
   const size = {
     width: Math.floor(drawn.width * scale),
     height: Math.ceil(drawn.height * scale),
@@ -56,24 +74,64 @@ html{overflow:hidden;zoom:${String(zoom)}}
 ${drawn.css}`,
         markup: drawn.markup,
       }),
-    [drawn, look],
+    [drawn, look, zoom],
   );
+  return gone ? (
+    <div style={size} />
+  ) : (
+    <iframe title={drawn.name ?? 'Picture'} sandbox="" tabIndex={-1} srcDoc={page} style={size} />
+  );
+}
+
+/** What can be done with a flat picture that is drawn. */
+export function offerOf(kind: PictureKind, text: string, drawn: Drawn, look: Look): Offer {
+  return {
+    name: pictureName(kind, text),
+    png: () => fileOf({ format: 'png', drawn, look }),
+    svg: () => fileOf({ format: 'svg', drawn, look }),
+  };
+}
+
+/** How far the pointer may move in a click, in pixels. A longer way marks text or moves the picture. */
+const CLICK = 4;
+
+/** A finished picture. One that is too wide moves sideways, and a click opens it large. */
+function Shown({
+  drawn,
+  look,
+  room,
+  open,
+}: {
+  drawn: Drawn;
+  look: Look;
+  room: number;
+  open: (() => void) | undefined;
+}): ReactNode {
+  const { zoom } = look;
+  const scale = scaleOf(drawn, room / zoom) * zoom;
+  const pressed = useRef<{ x: number; y: number }>(undefined);
+  const click = ({ clientX, clientY }: MouseEvent): void => {
+    const from = pressed.current;
+    const still = from !== undefined && Math.hypot(clientX - from.x, clientY - from.y) <= CLICK;
+    // The end of marking a text is no wish to see the picture larger.
+    if (still && window.getSelection()?.isCollapsed !== false) {
+      open?.();
+    }
+  };
   return (
     <div
-      className="picture-view"
-      {...(size.width > room && { role: 'group', 'aria-label': 'Wide picture', tabIndex: 0 })}
+      className={`picture-view ${open === undefined ? '' : 'opens'}`}
+      {...(Math.floor(drawn.width * scale) > room && {
+        role: 'group',
+        'aria-label': 'Wide picture',
+        tabIndex: 0,
+      })}
+      onPointerDown={({ clientX, clientY }: PointerEvent) => {
+        pressed.current = { x: clientX, y: clientY };
+      }}
+      onClick={click}
     >
-      {gone ? (
-        <div style={size} />
-      ) : (
-        <iframe
-          title={drawn.name ?? 'Picture'}
-          sandbox=""
-          tabIndex={-1}
-          srcDoc={page}
-          style={size}
-        />
-      )}
+      <StillFrame drawn={drawn} look={look} scale={scale} zoom={zoom} />
     </div>
   );
 }
@@ -183,6 +241,7 @@ export function Picture({
   readonly otherwise: ReactNode;
 }): ReactNode {
   const place = useRef<HTMLDivElement>(null);
+  const ways = use(PictureWays);
   const look = useSyncExternalStore(watchLook, currentLook);
   const { room, settled } = useRoom(place, look.zoom);
   const [last, setLast] = useState<Finished>();
@@ -213,6 +272,12 @@ export function Picture({
   // While it is drawn for another width or theme, the picture that is there stays.
   const shown =
     known === undefined ? (last?.text === text ? last : undefined) : { result: known, look };
+  const open =
+    ways?.open === undefined
+      ? undefined
+      : (): void => {
+          ways.open?.({ kind, text, width: settled });
+        };
   const toCome = shown === undefined || (live && 'notDrawn' in shown.result);
   useGrowth(place, toCome);
   return (
@@ -220,7 +285,14 @@ export function Picture({
       {toCome ? (
         <div className="picture-to-come">Drawing</div>
       ) : 'drawn' in shown.result ? (
-        <Shown drawn={shown.result.drawn} look={shown.look} room={room} />
+        <PictureTools
+          offer={{
+            ...offerOf(kind, text, shown.result.drawn, shown.look),
+            ...(open === undefined ? {} : { open }),
+          }}
+        >
+          <Shown drawn={shown.result.drawn} look={shown.look} room={room} open={open} />
+        </PictureTools>
       ) : (
         otherwise
       )}

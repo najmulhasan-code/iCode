@@ -1,8 +1,10 @@
+import { remarkOf } from '../../../../src/pictureName';
 import { wantsStillness } from '../../motion';
 import type { Look } from '../messages';
 import { type Failure, type LiveScene, startScene } from './live';
 import type { Still, View } from './messages';
 import { type Seat, endStuck, hasToProve, isStuck, leaveSeat, started, takeSeat } from './seats';
+import { pngOf } from './still';
 
 /** A scene that is out of view for this long is ended. Its picture stays. */
 const AWAY_MS = 20_000;
@@ -24,11 +26,7 @@ export interface SceneState {
 
 /** What a scene is called: the remark that its code starts with. */
 export function nameOf(code: string): string {
-  const remark =
-    /^\s*\/[/*]+[ \t]*([^\n]*)/
-      .exec(code)?.[1]
-      ?.replace(/\*\/.*/, '')
-      .trim() ?? '';
+  const remark = remarkOf(code);
   return remark === '' ? '3D scene' : `3D scene: ${remark.slice(0, 200)}`;
 }
 
@@ -41,6 +39,8 @@ const pictures = new Map<string, Still>();
 const PICTURES = 12;
 /** When the first one is taken. Just after the start, the graphics card still has work to do. */
 const FIRST_PICTURE_MS = 3_000;
+/** How often a scene that has to end is asked for its picture, when there is none yet. */
+const MOST_ASKED = 4;
 
 /** What there is to see of a scene before it runs. */
 export function stateBefore(code: string): SceneState {
@@ -85,6 +85,11 @@ export class SceneRunner {
         ...(this.#starts >= MOST_STARTS && { failure: { type: 'stuck' } }),
       });
     },
+  };
+  readonly #elsewhere = ({ target }: Event): void => {
+    if (!this.#place.contains(target as Node)) {
+      this.#over(false);
+    }
   };
   #look: Look;
   #state: SceneState;
@@ -164,9 +169,16 @@ export class SceneRunner {
     return still;
   }
 
-  /** The scene as it is shown now, as a PNG, or undefined when it does not run. */
+  /**
+   * The scene as it is shown now, as a PNG. One that does not run gives its last
+   * picture. Undefined when there is none, or when the scene does not answer.
+   */
   save(): Promise<ArrayBuffer | undefined> {
-    return this.#live?.save() ?? Promise.resolve(undefined);
+    const { still } = this.#state;
+    return (
+      this.#live?.save() ??
+      (still === undefined ? Promise.resolve(undefined) : pngOf(still, this.#look.ground))
+    );
   }
 
   end(): void {
@@ -176,7 +188,22 @@ export class SceneRunner {
     this.#endFrames();
   }
 
+  /**
+   * Marks the scene while the pointer is over it. The page does not always hear
+   * that the pointer went into a frame, so the frame says it. When the pointer is
+   * seen anywhere else on the page, it has left.
+   */
+  #over(over: boolean): void {
+    this.#place.toggleAttribute('data-over', over);
+    if (over) {
+      document.addEventListener('pointermove', this.#elsewhere);
+    } else {
+      document.removeEventListener('pointermove', this.#elsewhere);
+    }
+  }
+
   #endFrames(): void {
+    this.#over(false);
     this.#coming?.end();
     this.#live?.end();
     this.#coming = undefined;
@@ -222,6 +249,8 @@ export class SceneRunner {
         this.#live = coming;
         this.#coming = undefined;
         coming.frame.classList.add('scene-drawn');
+        // The new frame says so itself when the pointer is over it.
+        this.#over(false);
         if (focused) {
           coming.frame.focus();
         }
@@ -256,6 +285,9 @@ export class SceneRunner {
           new MouseEvent('contextmenu', { ...at, bubbles: true, cancelable: true, button: 2 }),
         );
       },
+      over: (over) => {
+        this.#over(over);
+      },
     });
     this.#coming = coming;
   }
@@ -289,9 +321,14 @@ export class SceneRunner {
 
   async #stop(): Promise<void> {
     const live = this.#live;
-    const still = await this.#picture();
-    if (this.#ended || this.#live !== live) {
-      return;
+    let still: Still | undefined;
+    // On a busy computer a picture can be late. Without any, nothing would be left to see,
+    // so it is asked for again.
+    for (let asked = 0; still === undefined && asked < MOST_ASKED; asked += 1) {
+      still = (await this.#picture()) ?? stateBefore(this.#code).still;
+      if (this.#ended || this.#live !== live) {
+        return;
+      }
     }
     this.#endFrames();
     this.#view = still?.view ?? this.#view;

@@ -53,6 +53,19 @@ describe('the extension manifest', () => {
     expect(manifest.contributes.configuration.properties[name]?.scope).toBe('application');
   });
 
+  it('offers what can be done with a picture only in the menu of a picture', () => {
+    const { menus } = manifest.contributes;
+    const acts = (menus['webview/context'] ?? []).map(({ command, when }) => [command, when]);
+    expect(acts).toEqual([
+      ['icode.openPicture', 'icodePicture && icodePictureLarge'],
+      ['icode.copyPicture', 'icodePicture'],
+      ['icode.savePicturePng', 'icodePicture'],
+      ['icode.savePictureSvg', 'icodePicture && icodePictureSvg'],
+    ]);
+    const hidden = (menus.commandPalette ?? []).filter(({ when }) => when === 'false');
+    expect(hidden.map(({ command }) => command)).toEqual(acts.map(([command]) => command));
+  });
+
   it('declares a scope for every setting, so a new one cannot be added without a decision', () => {
     for (const [name, property] of Object.entries(manifest.contributes.configuration.properties)) {
       expect(property.scope, name).toBeDefined();

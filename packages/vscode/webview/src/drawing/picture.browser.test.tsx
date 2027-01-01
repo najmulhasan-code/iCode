@@ -132,6 +132,12 @@ describe('a closed-off frame', () => {
     });
   });
 
+  it('shows no image, also none that holds its own content, unless it is one that draws', () => {
+    expect(framePage({ css: '' })).toContain("default-src 'none'");
+    expect(framePage({ css: '' })).not.toContain('img-src');
+    expect(framePage({ css: '', script: '' })).not.toContain('img-src');
+  });
+
   it('fetches no other script, not even with import()', async () => {
     const { said } = await inFrame(`
       addEventListener('securitypolicyviolation', ({ effectiveDirective }) =>

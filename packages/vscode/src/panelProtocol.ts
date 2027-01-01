@@ -8,6 +8,7 @@ import type {
   StopReason,
   ToolState,
 } from '@icode/protocol';
+import type { SaveEnd } from './pictureFile';
 
 // The messages between the extension and the chat page, and what they carry.
 // This file has no dependency on Node or on VS Code, so that the page, which
@@ -1006,6 +1007,17 @@ export interface RulesLine {
   readonly note?: string;
 }
 
+/** What can be done with a picture from its menu. */
+export const PICTURE_ACTS = ['large', 'copy', 'png', 'svg'] as const;
+export type PictureAct = (typeof PICTURE_ACTS)[number];
+
+/** The person chose this in the menu of a picture, which the editor shows. Every page is told; one has it. */
+export interface PictureAsked {
+  readonly type: 'pictureAsked';
+  readonly picture: string;
+  readonly act: PictureAct;
+}
+
 export type PanelMessage =
   | { readonly type: 'text'; readonly id: number; readonly text: string }
   /**
@@ -1194,4 +1206,7 @@ export type PanelMessage =
   /** The page is a chat tab: it shows its own buttons for a new chat and the chat list. */
   | { readonly type: 'inTab' }
   /** Whether the text of copy request `id` reached the clipboard. */
-  | { readonly type: 'copied'; readonly id: number; readonly ok: boolean };
+  | { readonly type: 'copied'; readonly id: number; readonly ok: boolean }
+  /** How the saving of a picture ended that the page asked for as `id`. */
+  | { readonly type: 'pictureSaved'; readonly id: number; readonly end: SaveEnd }
+  | PictureAsked;

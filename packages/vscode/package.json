@@ -116,9 +116,69 @@
         "title": "New Chat in Tab",
         "category": "iCode",
         "icon": "$(empty-window)"
+      },
+      {
+        "command": "icode.openPicture",
+        "title": "Open large",
+        "category": "iCode"
+      },
+      {
+        "command": "icode.copyPicture",
+        "title": "Copy picture",
+        "category": "iCode"
+      },
+      {
+        "command": "icode.savePicturePng",
+        "title": "Save picture as PNG",
+        "category": "iCode"
+      },
+      {
+        "command": "icode.savePictureSvg",
+        "title": "Save picture as SVG",
+        "category": "iCode"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "icode.openPicture",
+          "when": "false"
+        },
+        {
+          "command": "icode.copyPicture",
+          "when": "false"
+        },
+        {
+          "command": "icode.savePicturePng",
+          "when": "false"
+        },
+        {
+          "command": "icode.savePictureSvg",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "icode.openPicture",
+          "when": "icodePicture && icodePictureLarge",
+          "group": "picture@1"
+        },
+        {
+          "command": "icode.copyPicture",
+          "when": "icodePicture",
+          "group": "picture@2"
+        },
+        {
+          "command": "icode.savePicturePng",
+          "when": "icodePicture",
+          "group": "picture@3"
+        },
+        {
+          "command": "icode.savePictureSvg",
+          "when": "icodePicture && icodePictureSvg",
+          "group": "picture@4"
+        }
+      ],
       "editor/title": [
         {
           "command": "icode.open",

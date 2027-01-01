@@ -56,6 +56,17 @@ export interface Drawn {
   readonly name?: string;
 }
 
+/** The files that a picture can be saved as. */
+export type PictureFormat = 'png' | 'svg';
+
+/** A picture that is drawn already, to be made into a file. */
+export interface FileOrder {
+  readonly id: number;
+  readonly format: PictureFormat;
+  readonly drawn: Drawn;
+  readonly look: Look;
+}
+
 /** Why there is no picture, in words a model can work with. */
 export interface NotDrawn {
   readonly why: string;
@@ -154,4 +165,37 @@ export function readAnswer(value: unknown): Answer | undefined {
     : reason === undefined
       ? undefined
       : { id, result: { notDrawn: reason } };
+}
+
+/** The largest file that is taken out of the frame, in bytes. */
+export const LARGEST_FILE = 64 * 1024 * 1024;
+
+const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** Whether these are the bytes of a PNG, by what every PNG begins with. */
+export function isPng(bytes: Uint8Array): boolean {
+  return PNG_START.every((byte, at) => bytes[at] === byte);
+}
+
+/** What comes of an order for a file. */
+export type MadeFile = { readonly file: ArrayBuffer | string } | { readonly notMade: string };
+
+/** Reads the answer to an order for a file, or gives undefined when it is not one. */
+export function readFileAnswer(
+  value: unknown,
+  id: number,
+  format: PictureFormat,
+): MadeFile | undefined {
+  if (typeof value !== 'object' || value === null || (value as { id?: unknown }).id !== id) {
+    return undefined;
+  }
+  const { file, notDrawn } = value as Record<string, unknown>;
+  if (format === 'png' && file instanceof ArrayBuffer && file.byteLength <= LARGEST_FILE) {
+    return isPng(new Uint8Array(file)) ? { file } : undefined;
+  }
+  if (format === 'svg' && typeof file === 'string' && file.length <= LARGEST_FILE) {
+    return file.startsWith('<svg ') ? { file } : undefined;
+  }
+  const reason = readNotDrawn(notDrawn);
+  return reason === undefined ? undefined : { notMade: reason.why };
 }

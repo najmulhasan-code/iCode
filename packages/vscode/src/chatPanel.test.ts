@@ -2398,6 +2398,65 @@ describe('the list of models and the pages that come and go', () => {
   });
 });
 
+describe('pictures of a chat', () => {
+  async function withPictures() {
+    const saved: unknown[] = [];
+    const opened: unknown[] = [];
+    let end: (how: 'saved' | 'left' | 'failed') => void = () => undefined;
+    const controller = new ChatPanelController(fakeChat().backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        savePicture: (message) => {
+          saved.push(message.data);
+          return new Promise((resolve) => {
+            end = resolve;
+          });
+        },
+        openPicture: (message) => opened.push(message.text),
+      },
+    });
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    return {
+      controller,
+      port,
+      saved,
+      opened,
+      finish: (how: 'saved' | 'left') => {
+        end(how);
+      },
+    };
+  }
+
+  it('are saved for the page, which hears how that ended', async () => {
+    const { controller, port, saved, finish } = await withPictures();
+    controller.handle(port, {
+      type: 'savePicture',
+      id: 4,
+      format: 'png',
+      data: 'bytes',
+      name: 'a',
+    });
+    controller.handle(port, { type: 'savePicture', data: 'no number' });
+    expect(saved).toEqual(['bytes']);
+    expect(port.posted).toEqual([]);
+    finish('left');
+    await settle();
+    expect(port.posted).toEqual([{ type: 'pictureSaved', id: 4, end: 'left' }]);
+  });
+
+  it('are opened large, and hear what is chosen in their menu', async () => {
+    const { controller, port, opened } = await withPictures();
+    controller.handle(port, { type: 'openPicture', kind: 'picture', text: '<svg/>', width: 300 });
+    expect(opened).toEqual(['<svg/>']);
+    const asked = { type: 'pictureAsked', picture: 'p1', act: 'copy' } as const;
+    controller.tellPicture(asked);
+    expect(port.posted).toEqual([asked]);
+  });
+});
+
 describe('copying and links asked for by the page', () => {
   async function withActions(copy: (text: string) => Promise<void> = () => Promise.resolve()) {
     const copied: string[] = [];
