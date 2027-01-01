@@ -308,7 +308,7 @@ function Welcome({ store, state }: { store: ChatStore; state: ChatState }): Reac
       (state.keys.local ?? []).filter((one) => one.needsKey !== true).length >
       0;
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--vscode-descriptionForeground)]">
+    <div className={`welcome ${needsKey ? 'asks' : ''}`}>
       <Wordmark className="h-8 w-auto" />
       {needsKey ? (
         <>
@@ -344,6 +344,9 @@ const MODES: Readonly<Record<ChangeMode, { name: string; icon: string; says: str
   ask: { name: 'Ask', icon: 'eye', says: 'iCode asks about each change to a file first.' },
 };
 
+/** How long a sheet that still asks for what it shows stays out of sight. The styles wait as long. */
+const SHEET_WAITS_MS = 200;
+
 /**
  * A small sheet that opens just above the message box. It closes when the
  * person presses Escape, presses anywhere else in the page, or moves the
@@ -366,6 +369,16 @@ function Sheet({
   children: ReactNode;
 }): ReactNode {
   const sheet = useRef<HTMLDivElement>(null);
+  // One that was in sight with its full height closes up in steps around what came.
+  const [seen, setSeen] = useState(!waits);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSeen(true);
+    }, SHEET_WAITS_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, []);
   // The latest one is called, and the listeners are set once.
   const close = useRef(onClose);
   useEffect(() => {
@@ -407,7 +420,7 @@ function Sheet({
   return (
     <div
       ref={sheet}
-      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
+      className={`${waits ? 'waits' : ''} ${roomy ? 'roomy' : ''} ${seen ? 'seen' : ''} sheet z-10 mx-3 mb-0.5 flex flex-col overflow-y-auto rounded-lg border border-[var(--vscode-editorWidget-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-editorWidget-background,var(--vscode-input-background))] text-[var(--vscode-editorWidget-foreground,var(--vscode-foreground))]`}
     >
       {children}
     </div>
@@ -1582,7 +1595,8 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
   const stopped = useRef(-Infinity);
   const placeholder = asking
     ? 'Yes, no, or something else'
-    : state.entries.length === 0
+    : // From the first message on, whatever is written is part of a talk that goes on.
+      state.entries.length === 0 && !working
       ? 'What should iCode do?'
       : 'Reply to iCode';
   const [sheet, setSheet] = useState<'mode' | null>(null);
@@ -1739,12 +1753,20 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                 store.closeKeys();
                 setSheet(sheet === 'mode' ? null : 'mode');
               }}
-              className="text-button composer-choice mr-auto flex shrink-0 items-center gap-1"
+              className="text-button composer-choice flex shrink-0 items-center gap-1"
             >
               <Icon name={MODES[state.mode].icon} />
               <span className="choice-word">{MODES[state.mode].name}</span>
             </button>
           )}
+          {/*
+            Its room is all of the row that is free, and is there before it is:
+            the name of the model does not move for it.
+          */}
+          <span className="meter-room">
+            {/* Keyed by the chat, so open details never carry over to another chat. */}
+            <ContextMeter key={state.chatKey ?? -1} context={state.context} />
+          </span>
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               ref={modelButton}
@@ -1776,17 +1798,15 @@ function Composer({ store, state }: { store: ChatStore; state: ChatState }): Rea
                   store.closeModels();
                 }
               }}
-              className="text-button composer-choice flex min-w-0 items-baseline gap-1.5"
+              className="text-button composer-choice flex min-w-0 items-baseline gap-2"
             >
               {/* In a narrow panel the name gives way, and the level stays whole. */}
               <span className="min-w-0 truncate">{state.access.model}</span>
               {level !== undefined && (
-                <span className="soft-word shrink-0">{LEVEL_WORDS[level].word}</span>
+                <span className="choice-level shrink-0">{LEVEL_WORDS[level].word}</span>
               )}
             </button>
           )}
-          {/* Keyed by the chat, so open details never carry over to another chat. */}
-          <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           {/*
             One button: Stop while a reply is written, and Send as soon as
             there is something to send. Escape stops the reply either way.
@@ -1957,7 +1977,7 @@ function History({ store, state }: { store: ChatStore; state: ChatState }): Reac
               id={`history-item-${String(item.key)}`}
               role="option"
               aria-selected={index === history.highlighted}
-              className="history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
+              className="chat-row history-item group flex cursor-pointer items-center gap-1 px-4 py-1.5"
               onClick={() => {
                 if (confirming !== item.key) {
                   store.pick(item.key);

@@ -756,6 +756,7 @@ function CommandBox({
   const stand = standOf(note, state, fact);
   const ended = note.state !== undefined;
   const hidden = ended && lines.length > (passed ? 1 : OUTPUT_LINES);
+  const count = whole ? `${String(lines.length)} lines` : 'more';
   const typed = command.split('\n');
   const toggle = (): void => {
     actions.hold();
@@ -764,26 +765,30 @@ function CommandBox({
   return (
     <div className={`box terminal ${state === 'asked' ? 'asked' : ''}`}>
       <div className="command-head">
-        <span className="prompt" aria-hidden="true">
-          $
-        </span>
-        <span className="command" role="group" aria-label="Command" dir="ltr">
-          {typed.map((line, at) => (
-            <span key={at} className="command-line">
-              <Pieces pieces={linePieces(line)} />
-            </span>
-          ))}
+        <span className="typed">
+          <span className="prompt" aria-hidden="true">
+            $
+          </span>
+          <span className="command" role="group" aria-label="Command" dir="ltr">
+            {typed.map((line, at) => (
+              <span key={at} className="command-line">
+                <Pieces pieces={linePieces(line)} />
+              </span>
+            ))}
+          </span>
         </span>
         {hidden && (passed || open) && (
           // Beside the command and not around it, so its text can be marked and copied.
           <button
             type="button"
             className="more"
+            aria-label={open ? 'less' : count}
             aria-expanded={open}
             aria-controls={id}
+            data-other={open ? count : 'less'}
             onClick={toggle}
           >
-            {open ? 'less' : whole ? `${String(lines.length)} lines` : 'more'}
+            {open ? 'less' : count}
           </button>
         )}
       </div>
