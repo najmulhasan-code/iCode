@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { emptyLastGroup, mayLock } from './chatColumn';
-import type { ChatPanelController, PanelPort } from '../chats/chatPanel';
+import type { ChatPanelController } from '../chats/chatPanel';
+import type { PanelPort } from './openPages';
 import { renderChatHtml } from './chatView';
 import { PageLoads } from './pageLoads';
 import { ownType } from './tabType';

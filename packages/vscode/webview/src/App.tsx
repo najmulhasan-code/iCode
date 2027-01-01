@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
-import { type RulesLine, usedTools } from '../../src/panelProtocol';
+import { usedTools } from '../../src/chats/replyParts';
+import type { RulesLine } from '../../src/panelProtocol';
 import { IconButton } from './controls/controls';
 import { Thread } from './chat/conversation';
 import { PictureWays } from './drawing/ways';

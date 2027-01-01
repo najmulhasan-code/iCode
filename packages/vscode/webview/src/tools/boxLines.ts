@@ -1,6 +1,6 @@
 import type { ProposedChange } from '@icode/protocol';
-import type { ToolNote } from '../../../src/panelProtocol';
 import { plainOutput } from './toolWords';
+import type { ToolNote } from '../../../src/chats/replyParts';
 
 // What is in the box of a step: the file as the model writes it, the lines
 // that a change takes away and puts in, what a command wrote, or the files

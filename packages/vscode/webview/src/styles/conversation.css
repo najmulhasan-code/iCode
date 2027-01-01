@@ -1,0 +1,560 @@
+/* The conversation: its tasks and the line beside them, the words, what waits, and the status. */
+
+.conversation {
+  container-type: inline-size;
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+  font-size: var(--size-talk);
+  line-height: var(--row-talk);
+  /* The narrow bar of the editor, with room kept for it so that nothing moves when it comes. */
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
+}
+
+.conversation > div {
+  padding: 20px 8px 18px 16px;
+}
+
+@container (max-width: 340px) {
+  .conversation > div {
+    padding: 20px 4px 18px 10px;
+  }
+}
+
+.conversation :is(button, [tabindex]):focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--line-file);
+  outline-offset: 1px;
+}
+
+/* A word that shows more or opens a file. It looks like the text around it. */
+.conversation :is(.more, .file-link) {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.conversation :is(.more, .file-link:not(.path)):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ------------------------------------------------------- tasks and the line */
+
+/* Wider than what is in it, so that a mark around a control is never cut off. */
+.task {
+  position: relative;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
+@container (max-width: 340px) {
+  .task {
+    margin: 0 -4px;
+    padding: 0 4px;
+  }
+}
+
+/* Room under the end of the line, before what comes next. */
+.task:not(.past):has(+ .task) {
+  padding-bottom: 20px;
+}
+
+/* Far from the screen it is not laid out. The size it had is kept, so the place of the page stays. */
+.task.past {
+  /* The word that copies the reply stands in this room, and in that under a line. */
+  padding-bottom: calc(var(--row-small) + 6px);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.day {
+  padding: 0 0 12px 26px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+}
+
+.line-row {
+  display: flex;
+  gap: 14px;
+}
+
+.line {
+  display: flex;
+  flex: 0 0 12px;
+  justify-content: center;
+}
+
+.line > span {
+  width: 4px;
+}
+
+.work > .line-row:first-child > .line > span,
+.past .work > div:first-child > div:first-child > div > .line-row:first-child > .line > span,
+.past .work > div:first-child > div:first-child > div > .comes-in:first-child .line > span {
+  border-radius: 3px 3px 0 0;
+}
+
+.past .work > div:last-child > div:last-child > div > .comes-in:last-child .line > span,
+.past .work > div:last-child > div:last-child > div > .line-row:last-child > .line > span {
+  border-radius: 0 0 3px 3px;
+}
+
+.line-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: var(--row-small);
+}
+
+.rises .line-body,
+.rises .box-row {
+  animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/*
+ * What the person sent comes with the page as it glides up. A question that
+ * was answered was in sight already, at this very place.
+ */
+.rises .work > .line-row:first-child > .line-body,
+.rises .line-body:has(> .question) {
+  animation: none;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.line-talk {
+  background: var(--line-talk);
+}
+
+.line-answer {
+  background: var(--line-answer);
+}
+
+.line-look {
+  background: var(--line-look);
+}
+
+.line-command {
+  background: var(--line-command);
+}
+
+.line-file {
+  background: var(--line-file);
+}
+
+.line-memory {
+  background: var(--line-memory);
+}
+
+.line-tool {
+  background: var(--line-tool);
+}
+
+.line-bad {
+  background: var(--line-bad);
+}
+
+/* What folds and opens, without its height being known. */
+.roll {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.55s cubic-bezier(0.3, 0.8, 0.2, 1);
+}
+
+.roll.open {
+  grid-template-rows: 1fr;
+}
+
+.roll > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.roll.open > div {
+  overflow-clip-margin: 6px;
+}
+
+/* What comes in above words that are being read opens slowly, so that the eye can follow them. */
+.comes-in {
+  overflow: clip;
+  interpolate-size: allow-keywords;
+}
+
+.rises .comes-in {
+  animation: opens 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.rises .comes-in.many {
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.rises .comes-in .line-body {
+  animation: none;
+}
+
+/* In the place of a row that was there. */
+.rises .comes-in.from-row {
+  animation-name: opens-from-row;
+}
+
+@keyframes opens {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes opens-from-row {
+  from {
+    height: calc(var(--row-small) + 8px);
+    opacity: 0;
+  }
+}
+
+/* ----------------------------------------------------------- a folded task */
+
+.kept {
+  position: relative;
+  display: flex;
+  gap: 14px;
+}
+
+.kept.opens {
+  cursor: pointer;
+}
+
+.kept.opens:hover .words {
+  color: var(--talk-hover);
+}
+
+.stripe {
+  display: flex;
+  flex: 0 0 12px;
+  flex-direction: column;
+  align-items: center;
+  min-height: var(--row-talk);
+}
+
+.stripe > span {
+  flex: 1;
+  width: 4px;
+}
+
+.stripe > span:first-child {
+  border-radius: 2px 2px 0 0;
+}
+
+.stripe > span:last-child {
+  border-bottom-right-radius: 2px;
+  border-bottom-left-radius: 2px;
+}
+
+.conversation .stripe:focus-visible {
+  outline: none;
+}
+
+.kept:has(> .stripe:focus-visible) {
+  border-radius: 4px;
+  outline: 2px solid var(--line-file);
+  outline-offset: 4px;
+}
+
+.kept-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.past .work {
+  /* The word that copies the reply reaches into it, over the empty top of the first line. */
+  padding-top: calc(var(--row-small) - 6px);
+}
+
+/* ------------------------------------------------------------- the words */
+
+.bubble-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bubble-row.past {
+  padding-bottom: 8px;
+}
+
+.bubble {
+  max-width: min(21.5em, 100%);
+  padding: 9px 15px;
+  border-radius: 18px 18px 4px;
+  color: var(--talk-ground);
+  background: var(--talk-ink);
+  font-weight: 500;
+}
+
+.bubble-words {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bubble-words.whole {
+  display: block;
+}
+
+.conversation .bubble .more {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.words {
+  overflow-wrap: anywhere;
+}
+
+.kept-words > * + .notice {
+  margin-top: 10px;
+}
+
+/* Its direction never reaches what is beside it. */
+.question {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
+.question strong {
+  font-weight: 700;
+}
+
+.notice {
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+}
+
+.reply-rows {
+  position: relative;
+}
+
+.copy-reply {
+  position: absolute;
+  right: 0;
+  bottom: calc((var(--row-small) - 24px) / 2);
+  height: 24px;
+}
+
+.kept > .copy-reply {
+  bottom: calc((-1 * var(--row-small) - 24px) / 2);
+}
+
+/* A reply ends where the box for the next message begins, so its words stand above it. */
+.copy-reply > .copy-button::after {
+  top: auto;
+  bottom: calc(100% + 3px);
+}
+
+.conversation .copy-button {
+  opacity: 0;
+}
+
+:is(.reply-rows, .kept, .icode-code):is(:hover, :focus-within) > .copy-button,
+:is(.reply-rows, .kept):is(:hover, :focus-within) > .copy-reply > .copy-button,
+.conversation .copy-button.said {
+  opacity: 1;
+}
+
+/* -------------------------------------------------------------- what waits */
+
+.waits-item {
+  padding: 16px 0 0 26px;
+}
+
+.waits-item + .waits-item {
+  padding-top: 10px;
+}
+
+.waits-word,
+.waits-foot,
+.bubble-note {
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  text-align: right;
+}
+
+.waits-word {
+  padding: 0 6px 4px;
+}
+
+.waits-foot,
+.bubble-note {
+  padding: 3px 6px 0;
+}
+
+.waits-foot {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  gap: 0 10px;
+  justify-content: flex-end;
+  min-height: calc(var(--row-small) + 3px);
+}
+
+.waits > .bubble {
+  padding: 8px 14px;
+  border: 1px solid var(--talk-waits);
+  color: var(--talk-ink);
+  background: transparent;
+  font-weight: 400;
+}
+
+.waits-press .bubble {
+  cursor: pointer;
+}
+
+.waits-press .bubble:hover {
+  border-color: var(--talk-quiet);
+}
+
+.waits-words {
+  display: flex;
+  gap: 10px;
+  order: -1;
+  opacity: 0;
+}
+
+.waits-words button {
+  font: inherit;
+  color: inherit;
+}
+
+.waits-words button:hover {
+  color: var(--talk-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.waits-item:is(:hover, :focus-within) .waits-words {
+  opacity: 1;
+}
+
+/* Nothing hovers there, so the words are always in sight. */
+@media (hover: none) {
+  .waits-words {
+    opacity: 1;
+  }
+}
+
+/* Why one more was not sent. It is still in the message box. */
+.waits-not {
+  padding: 10px 6px 0 26px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  text-align: right;
+  text-wrap: balance;
+}
+
+/* ------------------------------------------------------------- the status */
+
+.status {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-height: 24px;
+}
+
+/* A question stands where its row will, once it is answered. */
+.status > .question {
+  flex: 1;
+  align-self: flex-start;
+}
+
+/* At the first line of the words, where the line above it ends. */
+.dot-place {
+  display: flex;
+  flex: 0 0 12px;
+  align-items: center;
+  align-self: flex-start;
+  height: max(24px, var(--row-talk));
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border: 3px solid currentcolor;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.dot.works {
+  animation: beat 1.2s ease-in-out infinite;
+}
+
+.dot.rests {
+  color: var(--talk-ink);
+  background: var(--talk-ground);
+}
+
+/* A reply that ended by itself closes the line. One that did not leaves it open. */
+.ends-well > .dot-place > .dot {
+  background: currentcolor;
+}
+
+.ends-bad > .dot-place > .dot {
+  color: var(--line-bad);
+}
+
+.ends-bad > .status-words {
+  color: var(--word-bad);
+}
+
+@keyframes beat {
+  50% {
+    transform: scale(1.35);
+  }
+}
+
+.status-words {
+  min-width: 0;
+  font-size: var(--size-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.status-rests,
+.status-answer {
+  color: var(--talk-ink);
+}
+
+.status-talk,
+.status-tool {
+  color: var(--talk-quiet);
+}
+
+.status-look {
+  color: var(--word-look);
+}
+
+.status-file {
+  color: var(--word-file);
+}
+
+.status-memory {
+  color: var(--word-memory);
+}
+
+.clock,
+.took {
+  font-variant-numeric: tabular-nums;
+}
+
+.took {
+  color: var(--talk-quiet);
+  font-weight: 400;
+}

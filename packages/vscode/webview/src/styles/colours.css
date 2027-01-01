@@ -1,0 +1,88 @@
+/*
+ * The colours of the conversation, in one place, for dark themes and for
+ * light ones. The line down the left has a colour for each kind of work, so
+ * these are fixed, and a part of the line means the same in every theme.
+ * There is one colour for what is read and one grey for the rest, and every
+ * colour of a word has a contrast of at least 7 to 1 on each ground it is on.
+ */
+:root {
+  --talk-ground: #17181c;
+  --talk-ink: #eceef2;
+  /* All that stands beside the talk: names, counts, notes, what a command writes. */
+  --talk-quiet: #b9bec9;
+  --talk-hover: #ffffff;
+  --talk-box: #20232a;
+  --talk-box-hover: #2a2e37;
+  --talk-code: #1a1c22;
+  --talk-terminal: #060708;
+  /* Around a message that waits. */
+  --talk-waits: #596070;
+  --talk-rule: #343840;
+  --line-talk: #6b717d;
+  --line-answer: #eceef2;
+  --line-look: #f0956b;
+  --line-command: #7ee0a1;
+  --line-file: #79aef7;
+  --line-tool: #c3c8d2;
+  --line-bad: #ffa49c;
+  --line-memory: #b79cf2;
+  --word-look: #f5b08f;
+  --word-file: #9dc4fa;
+  --word-memory: #cbb8f5;
+  --word-value: #ffcf5a;
+  --word-command: #7ee0a1;
+  --word-bad: #ffa49c;
+  --added-ground: #173324;
+  --added-ink: #b4f0c7;
+  --removed-ground: #3a1f20;
+  --removed-ink: #ffb3ac;
+}
+
+.vscode-light,
+.vscode-high-contrast-light {
+  --talk-ground: #ffffff;
+  --talk-ink: #1d1f24;
+  --talk-quiet: #434a56;
+  --talk-hover: #000000;
+  --talk-box: #eff1f4;
+  --talk-box-hover: #e2e6ec;
+  --talk-code: #f7f8fa;
+  --talk-terminal: #e6e9ee;
+  --talk-waits: #a0a7b3;
+  --talk-rule: #d5d9e0;
+  --line-talk: #9aa1ad;
+  --line-answer: #1d1f24;
+  --line-look: #c2511f;
+  --line-command: #127a43;
+  --line-file: #2467c9;
+  --line-tool: #555c69;
+  --line-bad: #b3261e;
+  --line-memory: #7a52cc;
+  --word-look: #8a360f;
+  --word-file: #184b96;
+  --word-memory: #5b38a3;
+  --word-value: #6b4a00;
+  --word-command: #0a5329;
+  --word-bad: #941c15;
+  --added-ground: #d9f3e2;
+  --added-ink: #0a5229;
+  --removed-ground: #fbe0de;
+  --removed-ink: #8a1e17;
+}
+
+/* A theme of high contrast keeps its own ground, and has a border around every box. */
+.vscode-high-contrast,
+.vscode-high-contrast-light {
+  --talk-ground: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(
+    .box:not(.quiet),
+    .bubble,
+    .picture-tools,
+    .icode-markdown [data-streamdown='code-block'],
+    .icode-markdown [data-streamdown='table-wrapper']
+  ) {
+  border: 1px solid var(--vscode-contrastBorder);
+}

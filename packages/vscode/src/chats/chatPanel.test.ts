@@ -11,39 +11,29 @@ import {
   type StopReason,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import {
-  type ChatBackend,
-  ChatPanelController,
-  type PanelActions,
-  type PanelMessage,
-  type PanelPort,
-  type ShownChanges,
-  type WorkingCount,
-  reviewOwner,
-} from './chatPanel';
+import { ChatPanelController, type PanelMessage } from './chatPanel';
+import { reviewOwner } from '../changes/replyChanges';
+import type { ChatBackend, PanelActions, ShownChanges, WorkingCount } from './panelInterfaces';
+import type { Level } from '../providers/pickList';
+import type { PanelPort } from '../views/openPages';
 import {
   ChatError,
-  type ChatLine,
   ChatWentOnError,
   ConversationLostError,
   SavedChatInUseError,
-  type ConversationRef,
-  type DrawingPlace,
-  type ReplyEnd,
-  type ThinkingStep,
+} from './chatErrors';
+import type {
+  ChatLine,
+  ConversationRef,
+  DrawingPlace,
+  ReplyEnd,
+  ThinkingStep,
 } from './chatSession';
+import { type ToolStep, withText } from './replyParts';
+import { MAX_MESSAGE_CHARS, MAX_WAITING, wordsOf } from './shownWaiting';
 import type { ChangeDecision, ChangeQuestion } from '../approval/changeDecisions';
 import type { CommandDecision, CommandQuestion } from '../approval/commandDecisions';
-import {
-  type ChangeMode,
-  type Level,
-  MAX_MESSAGE_CHARS,
-  MAX_WAITING,
-  OWN_NUMBERS,
-  type ToolStep,
-  withText,
-  wordsOf,
-} from '../panelProtocol';
+import { type ChangeMode, OWN_NUMBERS } from '../panelProtocol';
 
 type ShowMessage = Extract<PanelMessage, { type: 'show' }>;
 
@@ -2631,7 +2621,7 @@ describe('the tools of the model', () => {
     });
   });
 
-  it('leave a reply without tools as it always was', async () => {
+  it('leave a reply without tools unchanged', async () => {
     const context = await setup();
     await exchange(context, 1, 'hello', 'Hello.');
 

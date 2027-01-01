@@ -1,0 +1,44 @@
+/* The page itself: its sizes of text, and its ground. */
+
+/*
+ * Three sizes. What is read is the largest: the talk, and the message box. The
+ * panel around it is a little smaller, and what stands beside something else
+ * smaller still. They follow the size VS Code has for text in chats
+ * (chat.fontSize), so that the panel fits the window it is in. The font size
+ * of the editor is for code alone and changes nothing here. No size gets
+ * smaller than it usually is, since small light text on a dark ground is hard
+ * to read. The zoom of the window makes all of it larger.
+ */
+:root {
+  --size-panel: clamp(14px, calc(var(--chat-font-size, 13px) * 14 / 13), 28px);
+  --size-talk: calc(var(--size-panel) * 15 / 14);
+  --size-small: calc(var(--size-panel) * 0.92);
+  /* The height of a line, in whole pixels, so that no gap shows between marked lines of code. */
+  --row-talk: round(calc(var(--size-talk) * 1.55), 1px);
+  --row-small: round(calc(var(--size-small) * 1.55), 1px);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Anything that can be pressed shows the pointing hand, as in the rest of VS Code. */
+@layer base {
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--vscode-foreground);
+  /* The same ground as the conversation, so no edge shows around the message box. */
+  background: var(--talk-ground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--size-panel);
+  line-height: 1.55;
+}

@@ -8,8 +8,8 @@ import {
   ownAddress,
   writtenAddress,
 } from './connections';
+import type { OldKeyPlace } from './shownKeys';
 import type { LocalServer } from '../providers/localServers';
-import type { OldKeyPlace } from '../panelProtocol';
 
 // What a person does with their saved keys from the list in the panel. The
 // panel only asks. Whatever removes a key, or says where a key goes, is

@@ -5,17 +5,14 @@ import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { keptSecret } from './keys/accountSecret';
-import { ChatSession, ConversationLostError, type ReplyEnd } from './chats/chatSession';
-import {
-  ChatPanelController,
-  type ChatSummary,
-  type NewChatResult,
-  type OpenResult,
-  type SubmitResult,
-  type WorkingCount,
-} from './chats/chatPanel';
+import { ConversationLostError } from './chats/chatErrors';
+import { ChatSession, type ReplyEnd } from './chats/chatSession';
+import { ChatPanelController, type NewChatResult, type OpenResult } from './chats/chatPanel';
+import type { WorkingCount } from './chats/panelInterfaces';
+import type { ChatSummary } from './chats/chatList';
+import type { Level } from './providers/pickList';
+import type { SubmitResult } from './views/openPages';
 import { ChatTabs } from './views/chatTab';
-import type { Level } from './panelProtocol';
 import { ChatViewProvider } from './views/chatView';
 import { latestOnly, saveKey } from './keys/apiKeyFlow';
 import type { KeyPlace } from './keys/keyRules';

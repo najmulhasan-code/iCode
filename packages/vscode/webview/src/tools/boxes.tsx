@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { ToolNote } from '../../../src/panelProtocol';
 import {
   type CodeLine,
   type CodeLines,
@@ -37,6 +36,7 @@ import {
   stateOf,
   verbOf,
 } from './toolWords';
+import type { ToolNote } from '../../../src/chats/replyParts';
 
 /** Text of a file or a command, with every character that would not be seen named by its number. */
 export function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode {

@@ -4,7 +4,7 @@ import { render } from 'vitest-browser-react';
 import { App } from './App';
 import { SAY_STEP_AFTER_MS } from './chat/screenReader';
 import { QUIET_AFTER_MS } from './tools/boxes';
-import { TEXT_PAUSE_MS } from './chat/conversation';
+import { TEXT_PAUSE_MS } from './chat/statusLine';
 import { STAYS } from './chat/replyRows';
 import { ChatStore, type PageMessage } from './store';
 import './styles.css';

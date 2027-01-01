@@ -1,0 +1,380 @@
+/* The boxes of what the tools did: looks, files and commands. */
+
+.box {
+  padding: 9px 14px 11px;
+  border-radius: 10px;
+  background: var(--talk-box);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+}
+
+/* A look that is over: one line, with the names it was about. */
+.box.look {
+  transition:
+    background-color 0.4s,
+    padding 0.4s;
+}
+
+.box.look > .roll {
+  transition-duration: 0.4s;
+}
+
+.box.quiet {
+  padding: 0;
+  background: transparent;
+}
+
+.box-head,
+.box-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.box-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.box-title .what {
+  unicode-bidi: isolate;
+}
+
+.box-count {
+  flex-shrink: 0;
+  color: var(--talk-quiet);
+}
+
+.box-row,
+.box > .more,
+.box .roll .more {
+  color: var(--talk-quiet);
+}
+
+.box-row.out {
+  overflow: hidden;
+  font-family: var(--vscode-editor-font-family, monospace);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.verb.look {
+  color: var(--word-look);
+}
+
+.verb.file {
+  color: var(--word-file);
+}
+
+.verb.memory {
+  color: var(--word-memory);
+  font-weight: 400;
+}
+
+.verb.tool,
+.verb.quiet {
+  color: var(--talk-quiet);
+}
+
+.verb.bad,
+.why.bad,
+.in-out .bad {
+  color: var(--word-bad);
+}
+
+.why {
+  color: var(--talk-quiet);
+  overflow-wrap: anywhere;
+}
+
+/* A long path gives up its beginning. The name of the file is always there. */
+.conversation .path {
+  display: flex;
+  min-width: 0;
+}
+
+.conversation button.path:hover {
+  color: var(--talk-ink);
+}
+
+.path-front {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ files */
+
+.box.file,
+.box.changed {
+  padding: 0;
+  overflow: hidden;
+}
+
+.box.file > .box-head {
+  padding: 9px 14px;
+}
+
+.box.file > .why {
+  padding: 7px 14px;
+}
+
+.box.file > .why + .why {
+  padding-top: 0;
+}
+
+.code {
+  padding: 9px 0;
+  color: var(--talk-ink);
+  background: var(--talk-code);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  unicode-bidi: isolate;
+}
+
+/* It always holds whole lines. A long one is reached by moving sideways. */
+.code-window {
+  display: flex;
+  flex-direction: column;
+  overflow: auto hidden;
+  transition: height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  scrollbar-width: none;
+}
+
+.code-window.open {
+  overflow-y: auto;
+}
+
+.code-lines {
+  width: max-content;
+  min-width: 100%;
+  margin-top: auto;
+}
+
+.code-line {
+  min-height: var(--row-small);
+  padding: 0 14px;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.code-line .word {
+  color: var(--word-file);
+}
+
+.code-line .value {
+  color: var(--word-value);
+}
+
+.code-line.added {
+  color: var(--added-ink);
+  background: var(--added-ground);
+}
+
+.code-line.removed {
+  color: var(--removed-ink);
+  background: var(--removed-ground);
+}
+
+.caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.1em;
+  background: var(--line-file);
+  vertical-align: -2px;
+}
+
+/* A change that waits for an answer: nothing of a long line is out of sight. */
+.code-whole {
+  max-height: 360px;
+  overflow: auto;
+}
+
+.code-whole:not(.sideways) .code-line {
+  padding-left: calc(14px + 2ch);
+  overflow-wrap: anywhere;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+}
+
+.code-whole.sideways > .code-line {
+  width: max-content;
+  min-width: 100%;
+}
+
+.box.changed {
+  padding: 9px 0 7px;
+}
+
+.box.changed > .box-head {
+  padding: 0 14px 3px;
+}
+
+.changed-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 14px;
+  color: var(--talk-quiet);
+  text-align: left;
+}
+
+button.changed-row:hover {
+  background: var(--talk-box-hover);
+}
+
+.conversation .changed-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.box.changed .code {
+  margin: 3px 0 5px;
+  padding: 8px 0;
+}
+
+/* Lines that lie apart in the file stand apart here. */
+.code-part + .code-part {
+  margin-top: 9px;
+}
+
+.changed-why {
+  padding: 4px 14px;
+  color: var(--talk-quiet);
+}
+
+.conversation .changed-why .more {
+  color: var(--talk-quiet);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A file the person says yes or no to is named whole. */
+.whole-path {
+  overflow-wrap: anywhere;
+}
+
+/* ----------------------------------------------------------------- commands */
+
+.box.terminal {
+  padding: 12px 14px;
+  background: var(--talk-terminal);
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow-wrap: anywhere;
+}
+
+/* Beside a command that fills the line the count has no room, and gets a line of its own. */
+.command-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 9px;
+  width: 100%;
+  font-weight: 700;
+  text-align: left;
+}
+
+.command-head > .more {
+  color: var(--talk-quiet);
+  flex-shrink: 0;
+  align-self: flex-start;
+  font-weight: 400;
+}
+
+/* As wide as the longer of its two words, so that it stays where it is when it is pressed. */
+.command-head > .more::after {
+  content: attr(data-other);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.typed {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 9px;
+  min-width: 0;
+}
+
+.prompt {
+  color: var(--word-command);
+}
+
+.command {
+  flex: 1;
+  min-width: 0;
+  /* A long one scrolls, so that what follows it stays in sight. */
+  max-height: 240px;
+  overflow-y: auto;
+  unicode-bidi: isolate;
+}
+
+/* Where a line goes on in the next, it is set in: a new line of the command is not. */
+.command-line {
+  display: block;
+  min-height: var(--row-small);
+  white-space: pre-wrap;
+}
+
+.command-line:not(:only-child) {
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.output {
+  color: var(--talk-quiet);
+  white-space: pre-wrap;
+}
+
+.output > .more {
+  display: block;
+  color: var(--talk-quiet);
+}
+
+.stand {
+  color: var(--talk-quiet);
+}
+
+.stand.bad {
+  color: var(--word-bad);
+}
+
+.in-out {
+  display: grid;
+  grid-template-columns: 2.7em minmax(0, 1fr);
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow-wrap: anywhere;
+}
+
+.in-out > dt {
+  color: var(--talk-quiet);
+}
+
+.in-out > dd {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+}
+
+/* A character that would not be seen, named by its number. */
+.odd {
+  margin: 0 1px;
+  padding: 0 2px;
+  border: 1px solid currentcolor;
+  border-radius: 3px;
+}

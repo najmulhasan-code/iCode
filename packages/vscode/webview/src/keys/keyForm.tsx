@@ -1,5 +1,4 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import { keyOwner } from '../../../src/panelProtocol';
 import {
   KEY_PLACES,
   KNOWN_SERVERS,
@@ -13,6 +12,7 @@ import {
   keyWords,
   nameProblem,
   writtenAddress,
+  keyOwner,
 } from '../../../src/keys/keyRules';
 
 /** The look of a line to type in. */

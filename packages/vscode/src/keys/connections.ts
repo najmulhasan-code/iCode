@@ -15,8 +15,8 @@ import {
   KNOWN_SERVERS,
   isThisComputer,
   keyServer,
+  keyOwner,
 } from './keyRules';
-import { keyOwner } from '../panelProtocol';
 import { type Environment, KEY_VARIABLES, environmentKey } from './environmentKeys';
 import { NO_KEY } from '../providers/localServers';
 

@@ -15,7 +15,7 @@ import { deleteChat as deleteChatFile, listChats as listChatFiles } from './chat
 import { ChatLocks } from './chatLock.js';
 import { type ChatPlace, ChatSaver } from './chatSaving.js';
 import { pastEntries } from './savedChatsView.js';
-import { messagesForRequest } from './sessionRecords.js';
+import { messagesForRequest } from './rebuiltChat.js';
 import type { Connection } from '../connection.js';
 import { Conversation } from '../context/conversation.js';
 import type { OpenConversations } from '../conversations.js';

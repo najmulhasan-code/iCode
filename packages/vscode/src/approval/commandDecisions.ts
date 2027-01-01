@@ -1,5 +1,5 @@
 import type { ProposedCommand, TurnFile } from '@icode/protocol';
-import type { CommandAnswer } from '../panelProtocol';
+import type { CommandAnswer } from '../chats/replyParts';
 
 /** A command the engine wants to run, as it asks the client about it. */
 export interface CommandQuestion {

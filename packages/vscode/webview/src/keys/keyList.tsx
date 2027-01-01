@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import type { KeysNote } from '../../../src/panelProtocol';
 import { addressProblem, hostOf, nameProblem, writtenAddress } from '../../../src/keys/keyRules';
+import type { KeysNote } from '../../../src/keys/shownKeys';
 import { Icon, IconButton } from '../controls/controls';
 import type { ChatStore } from '../store';
 import { FIELD } from './keyForm';

@@ -1,5 +1,27 @@
-import type { ChatSummary } from './chatPanel';
-import type { ChatListItem } from '../panelProtocol';
+import type { ChatActivity, ChatListItem } from '../panelProtocol';
+
+/** A chat as the chat list shows it. */
+export interface ChatSummary {
+  readonly key: number;
+  /** The first message, or the unsent text when nothing was sent. */
+  readonly text: string;
+  /** When it was last used, in milliseconds since 1970. */
+  readonly lastUsed: number;
+  readonly current: boolean;
+  /** Nothing was sent in it: it holds only unsent text. */
+  readonly notSent: boolean;
+  /** iCode's engine has lost its history, so it can be read but not continued. */
+  readonly lost: boolean;
+  /**
+   * Another window is in it: `working`, it writes a reply in it; `taken`,
+   * it took this window's chat over.
+   */
+  readonly elsewhere?: 'working' | 'taken';
+  /** A saved chat, not the current one, that may be deleted. */
+  readonly deletable?: boolean;
+  /** Set while a reply of the chat is being written, or waits for the person. */
+  readonly state?: ChatActivity;
+}
 
 /** The longest name a chat gets in the list, in characters. */
 const TITLE_LENGTH = 60;

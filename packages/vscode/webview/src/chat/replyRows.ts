@@ -1,4 +1,5 @@
-import type { ChatEntry, ReplyPart, SentPart, ToolNote } from '../../../src/panelProtocol';
+import type { ReplyPart, SentPart, ToolNote } from '../../../src/chats/replyParts';
+import type { ChatEntry } from '../../../src/panelProtocol';
 import { askedAbout } from '../store';
 import {
   aboutOf,

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatDescription, chatListItems, chatTitle, timeAgo } from './chatList';
-import type { ChatSummary } from './chatPanel';
+import { type ChatSummary, chatDescription, chatListItems, chatTitle, timeAgo } from './chatList';
 
 function chat(fields: Partial<ChatSummary>): ChatSummary {
   return {

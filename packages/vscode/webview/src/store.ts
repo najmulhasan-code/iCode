@@ -1,45 +1,55 @@
 import {
-  CHAT_ACTIVITIES,
-  CHANGE_MODES,
-  type ChangeMode,
   type ChangedLines,
   type ChangesNote,
-  type ChatEntry,
-  type ChatListItem,
-  type ContextState,
-  type KeyProvider,
-  type KeysNote,
-  type ModelAccess,
-  type ModelsNote,
-  OWN_NUMBERS,
-  type PickedModel,
-  type OldKeyPlace,
   isChangedLines,
   isChangesNote,
-  isKeysNote,
-  isLevel,
-  isLevels,
-  isModelsNote,
+} from '../../src/changes/shownChanges';
+import {
   isSentPart,
-  isWaitingNote,
-  type PanelMessage,
   type ReplyPart,
-  type ReturnedText,
-  type RunningNote,
-  type RulesLine,
-  type SentNote,
-  type ThinkingNote,
-  type WaitingNote,
   textOf,
-  whyNotSent,
   withSent,
   withText,
   withTool,
   withoutDrafts,
+} from '../../src/chats/replyParts';
+import {
+  isWaitingNote,
+  type ReturnedText,
+  type SentNote,
+  type WaitingNote,
+  whyNotSent,
   wordsOf,
+} from '../../src/chats/shownWaiting';
+import {
+  type KeyProvider,
+  type KeysNote,
+  type OldKeyPlace,
+  isKeysNote,
+} from '../../src/keys/shownKeys';
+import {
+  CHAT_ACTIVITIES,
+  CHANGE_MODES,
+  type ChangeMode,
+  type ChatEntry,
+  type ChatListItem,
+  type ContextState,
+  OWN_NUMBERS,
+  type PanelMessage,
+  type RunningNote,
+  type RulesLine,
+  type ThinkingNote,
 } from '../../src/panelProtocol';
 import type { KeyPlace } from '../../src/keys/keyRules';
 import type { SaveEnd } from '../../src/drawing/pictureFile';
+import {
+  type ModelAccess,
+  type ModelsNote,
+  type PickedModel,
+  isLevel,
+  isLevels,
+  isModelsNote,
+} from '../../src/providers/pickList';
 import { problemsOf } from './drawing/check';
 import { type PictureWays, chosenInMenu } from './drawing/ways';
 
