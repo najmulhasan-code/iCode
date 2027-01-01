@@ -310,14 +310,17 @@ body {
   position: relative;
 }
 
-/* On a ground of its own, so that the icons are clear on every picture. */
+/*
+ * On a ground of its own, so that the icons are clear on every picture. It
+ * stands in the space above the picture as far as the words there allow, so
+ * that it covers little of the first shape in a narrow chat.
+ */
 .picture-tools {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: -11px;
+  right: 0;
   z-index: 1;
   display: flex;
-  padding: 1px;
   border: 1px solid var(--talk-rule);
   border-radius: 6px;
   background: var(--talk-ground);
@@ -328,6 +331,11 @@ body {
 .picture-tools:has(.said),
 .vscode-context-menu-visible .picture-tools-around:hover > .picture-tools {
   opacity: 1;
+}
+
+.picture-tools .act-icon {
+  width: 24px;
+  height: 22px;
 }
 
 /* A reason is long: it starts at the edge of all the icons, so that a narrow chat does not cut it. */

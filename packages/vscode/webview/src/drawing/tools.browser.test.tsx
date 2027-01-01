@@ -10,7 +10,7 @@ const WAIT = { timeout: 40_000 };
 const TEXT =
   '<svg viewBox="0 0 200 100"><title>A box</title><rect width="90" height="90" fill="red"/></svg>';
 
-async function shown(end: 'saved' | 'left' | 'failed' = 'saved') {
+async function shown(end: 'saved' | 'left' | 'failed' = 'saved', words = '') {
   const saved: SavedFile[] = [];
   const open = vi.fn();
   const ways: PictureWays = {
@@ -24,7 +24,7 @@ async function shown(end: 'saved' | 'left' | 'failed' = 'saved') {
     <PictureWays value={ways}>
       <div style={{ width: 320 }}>
         <Markdown
-          text={`\`\`\`picture\n${TEXT}\n\`\`\``}
+          text={`${words}\n\n\`\`\`picture\n${TEXT}\n\`\`\``}
           streaming={false}
           onOpenLink={() => undefined}
           onCopy={() => Promise.resolve(true)}
@@ -59,6 +59,17 @@ describe('what can be done with a picture', () => {
     await userEvent.keyboard('{Tab}');
     await expect.element(icon('Copy picture')).toHaveFocus();
     expect(document.querySelector('.picture-tools')?.textContent).toBe('');
+  });
+
+  it('stands above the picture as far as the words there allow', async () => {
+    const above = 'Words that are long enough to go on to the very end of the line above it.';
+    await shown('saved', above);
+    const words = document.createRange();
+    words.selectNodeContents(page.getByText(above).element());
+    const bar = page.getByRole('group').element().getBoundingClientRect();
+    const picture = page.getByTitle('Picture').element().getBoundingClientRect();
+    expect(bar.top).toBeGreaterThanOrEqual(words.getBoundingClientRect().bottom);
+    expect(bar.bottom - picture.top).toBeLessThan(bar.height * 0.6);
   });
 
   it('puts a PNG on the clipboard, and shows a check', async () => {
