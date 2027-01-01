@@ -15,13 +15,7 @@ import {
   CHAT_TURN_FILE_METHOD,
   CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
-  type ChatTurnFileResult,
-  type ChatTurnParams,
-  type ChatTurnReviewResult,
-  type ReviewFile,
   isChatCloseParams,
-  isChatTurnFileParams,
-  isChatTurnParams,
   CHAT_DELTA_METHOD,
   CHAT_DRAWINGS_METHOD,
   CHAT_DRAWN_METHOD,
@@ -53,9 +47,7 @@ import {
   LineDecoder,
   MAX_LIVE_OUTPUT_CHARS,
   MAX_CHANGE_PATH,
-  MAX_NAMED_FILES,
   MAX_WRITING_TAIL_CHARS,
-  isPathFromFolder,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
   type Message,
@@ -65,7 +57,6 @@ import {
   type PeerInfo,
   type ProposedChange,
   ProtocolError,
-  type RequestId,
   type RequestMessage,
   type RequestTiming,
   SET_MODEL_METHOD,
@@ -102,7 +93,6 @@ import {
 } from '@icode/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { setImmediate as otherWork } from 'node:timers/promises';
 import {
   type ApprovalDecision,
   type ApprovalRequest,
@@ -126,18 +116,6 @@ import {
 } from './chats/sessionRecords.js';
 import { ModelListError } from './providers/modelList.js';
 import { shownReason } from './providers/modelErrors.js';
-import type { FileName } from './changes/turnChanges.js';
-import {
-  type KeptSides,
-  NOT_OF_TURN,
-  NOT_THERE_BEFORE,
-  type TurnSides,
-  beforeOf,
-  changeOf,
-  changedLinesOf,
-  countOf,
-  nowAt,
-} from './changes/turnReview.js';
 import {
   type ChatMessage,
   type Effort,
@@ -156,18 +134,12 @@ import { contextSizes } from './context/contextSizes.js';
 import { openConversations } from './conversations.js';
 import { codeOf } from './chats/chatFile.js';
 import { savedChatsOf } from './chats/savedChats.js';
-
-/** The name a turn is kept under: the id of its request, a text and a number apart. */
-const turnKey = (id: RequestId): string => JSON.stringify(id);
+import { changeRequests } from './changes/changeRequests.js';
+import { changedByTurn } from './changes/changedByTurn.js';
+import { turnKey } from './changes/turnChanges.js';
 
 /** The folder for snapshots of workspaces, inside the storage the client gave. */
 export const SNAPSHOT_FOLDER = 'snapshots';
-
-/**
- * How long the answer to a turn waits to learn what the turn changed in
- * the files. When that takes longer, the answer says nothing of it.
- */
-const CHANGES_WAIT_MS = { ended: 10_000, stopped: 2000 } as const;
 
 /**
  * How long a turn waits to learn whether its drawings came out. A client that
@@ -483,6 +455,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     void reply(request.id, result);
   };
 
+  const { turnReview, turnFile, turnLines, showing } = changeRequests(connection, open, log);
   const { limits, askLimits, contextAfter } = contextSizes(options.now ?? Date.now, log);
   const elapsed = options.elapsed ?? (() => performance.now());
 
@@ -1023,50 +996,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       });
     askLimits(model);
     let changes: ConversationTools['changes'];
-    /**
-     * What the turn changed in the files, for its answer. The turn is over
-     * for the files from here on: what it changed is worked out now.
-     */
-    const changedBy = async (): Promise<{ changes?: ChangedByTurn }> => {
-      if (changes === undefined) {
-        return {};
-      }
-      try {
-        changes.end(turnKey(request.id));
-        // The answer is not held up for long by this, and never for good:
-        // a turn that was stopped must end.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<undefined>((resolve) => {
-          timer = setTimeout(
-            () => {
-              resolve(undefined);
-            },
-            options.changesWaitMs ??
-              (controller.signal.aborted ? CHANGES_WAIT_MS.stopped : CHANGES_WAIT_MS.ended),
-          );
-        });
-        const kept = await Promise.race([changes.files(turnKey(request.id)), late]);
-        clearTimeout(timer);
-        if (kept === undefined) {
-          log('what a turn changed was not known in time for its answer');
-          return {};
-        }
-        return kept.length === 0
-          ? {}
-          : {
-              changes: {
-                files: kept.length,
-                // One a client cannot read, such as a name with a line break, is counted only.
-                named: kept
-                  .filter(({ path }) => isPathFromFolder(path))
-                  .slice(0, MAX_NAMED_FILES)
-                  .map(({ folder, path }) => ({ root: folder, path })),
-              },
-            };
-      } catch {
-        return {};
-      }
-    };
     /** What every answer to the turn tells at its end: what it changed, and the chat it is saved in. */
     const told = async (): Promise<{
       changes?: ChangedByTurn;
@@ -1074,7 +1003,13 @@ export async function serve(options: ServerOptions): Promise<void> {
       notSaved?: NotSavedReason;
       rules?: RulesInUse;
     }> => {
-      const changed = await changedBy();
+      const changed = await changedByTurn(
+        changes,
+        turnKey(request.id),
+        controller.signal,
+        options.changesWaitMs,
+        log,
+      );
       const chatId = saver?.chat;
       // The rules of folders below the roots the model holds now, told
       // before this turn or in it.
@@ -1403,137 +1338,6 @@ export async function serve(options: ServerOptions): Promise<void> {
       await toolsOf.get(conversation)?.end?.();
     }
     await reply(request.id, {});
-  };
-
-  /**
-   * What the files of a turn, or the one asked for, held before it and when
-   * it had ended. Undefined when the request was refused. What is kept of a
-   * turn that ended stays as it is, so another turn may run meanwhile.
-   */
-  const sidesFor = async (
-    request: RequestMessage,
-    { conversationId, requestId }: ChatTurnParams,
-    only?: FileName,
-  ): Promise<TurnSides | undefined> => {
-    const conversation = conversations.get(conversationId);
-    if (conversation === undefined) {
-      await fail(request.id, CoreErrorCode.UnknownConversation, 'there is no such conversation');
-      return undefined;
-    }
-    const kept = await toolsOf.get(conversation)?.changes?.sides?.(turnKey(requestId), only);
-    if (kept === undefined || (only === undefined && kept.files.length === 0)) {
-      await fail(request.id, CoreErrorCode.NothingKept, 'no changes of this turn are kept');
-      return undefined;
-    }
-    return kept;
-  };
-
-  /** Answers which files a turn changed, and by how many lines. */
-  const turnReview = async (request: RequestMessage): Promise<void> => {
-    if (!isChatTurnParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        'chat/turnReview needs a conversation and a turn',
-      );
-      return;
-    }
-    const kept = await sidesFor(request, request.params);
-    if (kept === undefined) {
-      return;
-    }
-    const files: ReviewFile[] = [];
-    let { more } = kept;
-    for (const sides of kept.files) {
-      const { folder, path } = sides;
-      // One a client cannot read, such as a name with a line break, is counted only.
-      if (!isPathFromFolder(path)) {
-        more += 1;
-        continue;
-      }
-      const lines = countOf(sides);
-      files.push({
-        root: folder,
-        path,
-        change: changeOf(sides),
-        ...(lines === undefined ? {} : { lines }),
-        before: beforeOf(sides),
-        now: await nowAt(folder, path),
-      });
-      // Other requests are answered between two files.
-      await otherWork();
-    }
-    const result: ChatTurnReviewResult = { files, more };
-    await reply(request.id, result);
-  };
-
-  /** The one file of a turn a request asks for. Undefined when the request was refused. */
-  const fileFor = async (request: RequestMessage): Promise<KeptSides | undefined> => {
-    if (!isChatTurnFileParams(request.params)) {
-      await fail(
-        request.id,
-        ErrorCode.InvalidParams,
-        `${request.method} needs a conversation, a turn and a file`,
-      );
-      return undefined;
-    }
-    const { root: folder, path } = request.params;
-    const kept = await sidesFor(request, request.params, { folder, path });
-    if (kept === undefined) {
-      return undefined;
-    }
-    const [file] = kept.files;
-    if (file === undefined) {
-      await fail(request.id, CoreErrorCode.FileNotKept, NOT_OF_TURN);
-    }
-    return file;
-  };
-
-  /** Answers what one file of a turn held before it. */
-  const turnFile = async (request: RequestMessage): Promise<void> => {
-    const before = (await fileFor(request))?.before;
-    if (before === undefined) {
-      return;
-    }
-    if (before.state !== 'file') {
-      const why = before.state === 'absent' ? NOT_THERE_BEFORE : before.why;
-      await fail(request.id, CoreErrorCode.FileNotKept, why);
-      return;
-    }
-    const result: ChatTurnFileResult = { content: Buffer.from(before.bytes).toString('base64') };
-    await reply(request.id, result);
-  };
-
-  /** Answers which lines a turn changed in one of its files. */
-  const turnLines = async (request: RequestMessage): Promise<void> => {
-    const file = await fileFor(request);
-    if (file === undefined) {
-      return;
-    }
-    const lines = changedLinesOf(file);
-    if ('why' in lines) {
-      await fail(request.id, CoreErrorCode.FileNotKept, lines.why);
-      return;
-    }
-    await reply(request.id, lines);
-  };
-
-  /** Runs a request that only looks at the changes of a turn. */
-  const showing = async (
-    request: RequestMessage,
-    show: (request: RequestMessage) => Promise<void>,
-  ): Promise<void> => {
-    try {
-      await show(request);
-    } catch {
-      // Nothing of the failure is told: it could hold a path.
-      log('the changes of a turn could not be looked at');
-      await fail(
-        request.id,
-        ErrorCode.InternalError,
-        'the changes of the turn could not be looked at',
-      );
-    }
   };
 
   /** Takes what the person decided about a change that waits. */
