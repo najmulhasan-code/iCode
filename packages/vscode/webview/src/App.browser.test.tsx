@@ -82,6 +82,12 @@ const known = { kind: 'known', usedTokens: 860_000, limitTokens: 1_000_000 } as 
 const numbers = () => page.getByText('860,000 of 1,000,000 tokens');
 const meter = () => page.getByRole('meter', { name: 'Context' });
 
+/**
+ * More places than this in a row are a movement: a jump has two. How many there
+ * are between depends on how many frames the computer draws.
+ */
+const MOVES = 2;
+
 describe('the Enter key in the text box', () => {
   it('sends the message and adds no line, however long the key is held', async () => {
     const { box, sends } = await open();
@@ -737,7 +743,7 @@ describe('a finished task', () => {
 
     // It moves one way, in many small steps, and nothing in it changes.
     expect(tops.every((top, at) => top <= (tops[at - 1] ?? start.top) + 0.5)).toBe(true);
-    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(MOVES);
     expect(start.top - (tops.at(-1) ?? 0)).toBeGreaterThan(40);
     expect(place().height).toBe(start.height);
     expect(document.querySelector('.task.past')).toBeNull();
@@ -999,7 +1005,7 @@ describe('the end of the conversation', () => {
       tops.push(top());
     }
     expect(tops.every((at, frame) => at >= (tops[frame - 1] ?? at) - 0.5)).toBe(true);
-    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(5);
+    expect(new Set(tops.map(Math.round)).size).toBeGreaterThan(MOVES);
     expect((tops.at(-1) ?? 0) - (tops[0] ?? 0)).toBeGreaterThan(40);
   });
 
@@ -1021,7 +1027,7 @@ describe('the end of the conversation', () => {
       await new Promise(requestAnimationFrame);
     }
     expect(heights.every((at, frame) => at >= (heights[frame - 1] ?? at) - 0.5)).toBe(true);
-    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(MOVES);
     expect((heights.at(-1) ?? 0) - (heights[0] ?? 0)).toBeGreaterThan(100);
   });
 
@@ -2233,7 +2239,7 @@ describe('the model, chosen above the message box', () => {
       heights.push(height());
     }
     expect(heights.every((at, frame) => at <= (heights[frame - 1] ?? at) + 0.5)).toBe(true);
-    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(5);
+    expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(MOVES);
     expect(heights.at(-1)).toBeLessThan((heights[0] ?? 0) / 2);
   });
 
