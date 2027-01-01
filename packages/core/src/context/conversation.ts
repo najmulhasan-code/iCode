@@ -21,10 +21,7 @@ export function userMessage(
   return { role: 'user', parts: [...(joined?.parts ?? []), ...said] };
 }
 
-/**
- * Where a conversation was made shorter for the model. The conversation
- * itself stays whole.
- */
+/** The conversation itself stays whole. */
 export interface Shortening {
   /**
    * The message of the user it was made at, by its place among the messages.
@@ -41,7 +38,6 @@ function isOfResults(part: MessagePart): boolean {
   return part.kind === 'tool-result' || (part.kind === 'text' && part.note === true);
 }
 
-/** The messages of a conversation as the model is sent them. */
 function sentMessages(
   messages: readonly ChatMessage[],
   shortening: Shortening | undefined,
@@ -225,7 +221,6 @@ export class Conversation {
     return conversation;
   }
 
-  /** The notes waiting to be told with the next message of the user. */
   get pending(): readonly string[] {
     return this.#notes;
   }
@@ -239,12 +234,10 @@ export class Conversation {
     this.#notes.push(text);
   }
 
-  /** Whether a turn has begun and not yet ended. */
   get busy(): boolean {
     return this.#current !== undefined;
   }
 
-  /** The turns that have been kept so far. */
   get messages(): readonly ChatMessage[] {
     return this.#messages;
   }
@@ -264,8 +257,7 @@ export class Conversation {
     // follow one another.
     const before = this.#messages.at(-1);
     const joins = before?.role === 'user';
-    // Notes come before what the person wrote, each as a text of its own.
-    // An empty line after each: a model is given the texts of a message as one.
+    // An empty line after each note: a model is given the texts of a message as one.
     const pending = this.#notes.length;
     const notes = [...this.#notes, ...once];
     const user = userMessage(joins ? before : undefined, notes, text);

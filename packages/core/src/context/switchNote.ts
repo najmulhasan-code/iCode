@@ -10,10 +10,8 @@ export interface Who {
   readonly name?: string;
 }
 
-/** The most characters of a model name told in a note. */
 const MAX_NOTED_NAME = 100;
 
-/** Who a model chosen with `params` is. */
 export function whoFor(params: SetModelParams): Who {
   if (params.model !== undefined) {
     return { key: params.model, name: params.model };

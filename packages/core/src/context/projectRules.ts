@@ -19,7 +19,6 @@ import type { Workspace } from '../tools/workspace.js';
 // of their own (see NestedRules). Only folders in the list read at the start
 // of the turn are told: a file a command made during the turn is not.
 
-/** The file of the rules, at the root of each folder of the workspace. */
 const RULES_FILE = 'AGENTS.md';
 
 /** The most bytes of rules told in all: 32 KiB keeps them a small part of the context. */
@@ -28,7 +27,6 @@ export const MAX_RULES_BYTES = 32 * 1024;
 /** How every note of project rules begins: the mark the model is told of. */
 export const RULES_MARK = 'Project rules (AGENTS.md)';
 
-/** A folder of the workspace. */
 export interface RulesFolder {
   /** The folder as the client gave it. */
   readonly root: string;
@@ -36,12 +34,10 @@ export interface RulesFolder {
   readonly folder: string;
 }
 
-/** The rules of one folder of the workspace. */
 export interface FolderRules extends RulesFolder {
   readonly text: string;
 }
 
-/** The rules of the workspace as they are now, and what of them could not be told. */
 export interface ProjectRules {
   readonly folders: readonly FolderRules[];
   /** Whether the last rules were cut to the limit. */
@@ -72,13 +68,11 @@ export interface NestedFolder {
   readonly label: string;
 }
 
-/** The most bytes of the rules of one folder below a root. */
 const MAX_NESTED_BYTES = 16 * 1024;
 
 /** The most bytes of the rules of folders below the roots told in one chat. */
 const MAX_NESTED_TOTAL = 64 * 1024;
 
-/** The most folders below the roots that are listed, and so can be told. */
 const MAX_NESTED_FOLDERS = 100;
 
 /** How the line that lists the folders below the roots with rules of their own begins. */
@@ -117,7 +111,6 @@ function isPlainPath(path: string): boolean {
   return path !== '';
 }
 
-/** The name of a folder by which the model and the person know it. */
 function nameOf(folder: string): string {
   const path = /^[A-Za-z]:|\\/.test(folder) ? win32 : posix;
   return path.basename(folder) || folder;
@@ -185,8 +178,7 @@ async function readRules(
 }
 
 /**
- * Reads the rules of each folder of the workspace, in the order of the
- * folders, within the limit for all. What does not fit is cut at the end
+ * The limit holds for all folders together. What does not fit is cut at the end
  * of a line, and the folders after it are left out.
  */
 export async function readProjectRules(
@@ -284,7 +276,6 @@ export function rulesBody(rules: ProjectRules): string {
   return parts.join('\n\n');
 }
 
-/** A note of the rules: the first told in a chat, or one that says they changed. */
 export function rulesNote(body: string, changed: boolean): string {
   if (body === '') {
     return `${RULES_MARK} changed. There are none now.`;
@@ -520,7 +511,6 @@ export class NestedRules {
     return typeof read === 'string' ? read : toLines(read.text, MAX_NESTED_BYTES);
   }
 
-  /** The bytes of the rules of folders told in the chat until now. */
   #toldBytes(): number {
     let bytes = 0;
     for (const body of this.#told.values()) {
