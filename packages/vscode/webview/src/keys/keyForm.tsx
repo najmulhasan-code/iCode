@@ -102,7 +102,6 @@ export function KeyForm({
   };
   const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-      // Never a message sent by the form around the sheet.
       event.preventDefault();
       save();
     }
