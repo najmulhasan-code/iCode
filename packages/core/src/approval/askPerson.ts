@@ -255,6 +255,58 @@ export function approvalsOf(
     return { accept: true, said, ...when };
   };
   /**
+   * Asks about the changes of several files in one question. A file the
+   * client turns away, such as one that is not saved, is left out of it. What
+   * the person wrote counts for the files that waited then, and is read once.
+   */
+  const approveTogether = async (
+    all: readonly [ApprovalRequest, ...ApprovalRequest[]],
+    signal: AbortSignal,
+  ): Promise<readonly ApprovalDecision[]> => {
+    const asks = all.flatMap((asked) => {
+      const shown = shownOf(asked);
+      return shown?.change === undefined || shown.mustAsk ? [] : [{ asked, shown }];
+    });
+    if (asks.length < all.length) {
+      log('changes could not be shown together, and were not made');
+      return all.map(() => NOT_SHOWN);
+    }
+    const whatIsAsked = JSON.stringify(asks.map(({ shown }) => shown));
+    if (isUnanswered(whatIsAsked, all[0].key)) {
+      return all.map(() => ({ accept: false, unanswered: true }));
+    }
+    const answers = await Promise.all(
+      asks.map(async ({ asked, shown }) => {
+        const answer = await askClient(asked, shown, signal);
+        const decision: ApprovalDecision = answer === 'read' ? { accept: false } : answer;
+        return { asked, shown, decision };
+      }),
+    );
+    const read = new Map<string, ApprovalDecision>();
+    for (const { asked, decision } of answers) {
+      const said = theirWords(decision);
+      if (said === undefined || read.has(asked.key)) {
+        continue;
+      }
+      const same = answers.filter((one) => theirWords(one.decision) === said);
+      const meant = await readTheirs(
+        decision,
+        asked,
+        same.map(({ shown }) => shown),
+        whatIsAsked,
+        signal,
+      );
+      for (const one of same) {
+        // Their words stand with the first of the files they are about.
+        read.set(one.asked.key, one.asked === asked ? meant : { accept: meant.accept });
+        if (meant.accept) {
+          startsNow(one.asked);
+        }
+      }
+    }
+    return answers.map(({ asked, decision }) => read.get(asked.key) ?? decision);
+  };
+  /**
    * Asks the person about a change, through the client, and waits for
    * the answer. A client that would not ask them about work they asked for
    * has their messages read first, and is asked again. The wait ends as a
@@ -265,7 +317,11 @@ export function approvalsOf(
   const approve = async (
     asked: ApprovalRequest,
     signal: AbortSignal,
-  ): Promise<ApprovalDecision> => {
+    more: readonly ApprovalRequest[],
+  ): Promise<ApprovalDecision | readonly ApprovalDecision[]> => {
+    if (more.length > 0) {
+      return approveTogether([asked, ...more], signal);
+    }
     const shown = shownOf(asked);
     if (shown === undefined) {
       log('a change could not be shown, and was not made');

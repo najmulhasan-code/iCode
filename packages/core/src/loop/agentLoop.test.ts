@@ -1607,6 +1607,80 @@ describe('a change the person approves first', () => {
     ]);
   });
 
+  /** A tool whose changes are asked about together, but for a file named `hook`. It fails on `gone`. */
+  function files(failing = 'none') {
+    const made: string[] = [];
+    const tool: Tool = {
+      definition: { name: 'create_file', description: 'Makes.', inputSchema: { type: 'object' } },
+      changes: true,
+      run: () => Promise.resolve({ content: 'never' }),
+      target: ({ path }) => String(path),
+      askedTogether: (ask) => ask !== 'hook',
+      prepare: ({ path }) =>
+        Promise.resolve(
+          path === 'gone'
+            ? { content: 'Not made.', failed: true }
+            : {
+                ask: path,
+                apply: () => {
+                  const failed = path === failing;
+                  made.push(...(failed ? [] : [String(path)]));
+                  return Promise.resolve({ content: failed ? 'Changed since.' : 'Made.', failed });
+                },
+              },
+        ),
+    };
+    return Object.assign(tool, { made });
+  }
+  const writes = (...paths: readonly string[]): ScriptedReply => ({
+    steps: paths.map((path) => ({ tool: 'create_file', input: { path } })),
+  });
+  /** Gives the same decision for everything that is asked at once, and keeps what each question held. */
+  const answeringAll = (decision: ApprovalDecision) => {
+    const asked: unknown[][] = [];
+    const approve = (
+      first: ApprovalRequest,
+      _: AbortSignal,
+      more: readonly ApprovalRequest[],
+    ): Promise<readonly ApprovalDecision[]> => {
+      asked.push([first, ...more].map(({ ask }) => ask));
+      return Promise.resolve([decision, ...more.map(() => decision)]);
+    };
+    return Object.assign(approve, { asked });
+  };
+
+  it('is asked about together with those of other files right after it, but for what needs its own question', async () => {
+    const tool = files('b');
+    const approve = answeringAll({ accept: true });
+
+    const { outcome } = await turn(
+      [writes('a', 'gone', 'b', 'c', 'hook', 'd', 'e', 'd'), DONE],
+      [tool],
+      { approve },
+    );
+
+    expect(approve.asked).toEqual([['a', 'b', 'c'], ['hook'], ['d', 'e'], ['d']]);
+    // One that changed while the question waited is left, and the others are made.
+    expect(tool.made).toEqual(['a', 'c', 'hook', 'd', 'e', 'd']);
+    expect(resultsOf(outcome.messages[1]).map(({ content }) => content)).toEqual([
+      'Made.',
+      'Not made.',
+      'Changed since.',
+      ...['Made.', 'Made.', 'Made.', 'Made.', 'Made.'],
+    ]);
+  });
+
+  it('is not made, and nor is any other asked about with it, after one no', async () => {
+    const tool = files();
+    const approve = answeringAll({ accept: false, said: 'no', meant: 'no' });
+
+    const { outcome } = await turn([writes('a', 'b', 'c'), DONE], [tool], { approve });
+
+    expect(approve.asked).toEqual([['a', 'b', 'c']]);
+    expect(tool.made).toEqual([]);
+    expect(states(outcome.invocations)).toEqual(Array(3).fill('create_file refused'));
+  });
+
   it('is not made when it may no longer go ahead after the yes, and the model is told why', async () => {
     const edit = editing();
     const order: string[] = [];

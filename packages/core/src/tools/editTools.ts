@@ -496,6 +496,12 @@ function knownAfter(
   return rangesOf(known);
 }
 
+/** Guarded files, and changes that cannot be taken back, keep a question of their own. */
+const askedTogether: NonNullable<Tool['askedTogether']> = (ask) => {
+  const { undoable, guarded, left } = ask as ProposedChange;
+  return undoable && !guarded && left === undefined;
+};
+
 /**
  * The tool that replaces one piece of text in a file with another. The file
  * must have been read in this conversation, be unchanged since, and hold
@@ -557,6 +563,7 @@ export function editFileTool(
       return Promise.resolve(failed('Not edited: a change is made only after it was worked out.'));
     },
     joins: (before, input) => before.path === input.path,
+    askedTogether,
     async prepare(input, signal, more = []): Promise<Proposal | ToolOutcome> {
       const located = await workspace.locate(input.path, 'write');
       if ('refused' in located) {
@@ -778,7 +785,7 @@ export function createFileTool(
     definition: {
       name: 'create_file',
       description:
-        'Makes a new text file in the workspace with the content given. The folder must be there already, and the file must not: to change a file that is there, use edit_file. Give a large file a reply of its own: a reply that is cut off for its length writes none of its files.',
+        'Makes a new text file in the workspace with the content given. The folder must be there already, and the file must not: to change a file that is there, use edit_file. Make and edit the files of a task right after one another in one reply: the person is then asked about all of them once. Give a large file a reply of its own: a reply that is cut off for its length writes none of its files.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -815,6 +822,7 @@ export function createFileTool(
       // The loop makes a change only through `prepare`.
       return Promise.resolve(failed('Not created: a change is made only after it was worked out.'));
     },
+    askedTogether,
     async prepare(input): Promise<Proposal | ToolOutcome> {
       const located = await workspace.locate(input.path, 'write');
       if ('refused' in located) {

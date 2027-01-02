@@ -185,6 +185,11 @@ export interface Tool {
     before: Readonly<Record<string, unknown>>,
     input: Readonly<Record<string, unknown>>,
   ): boolean;
+  /**
+   * Whether what it worked out may be asked about in one question with the
+   * changes of other files right before and after it. Left out: never.
+   */
+  askedTogether?(ask: unknown): boolean;
 }
 
 export type InvocationState =
@@ -398,9 +403,14 @@ export interface TurnOptions {
    * Asks the person about a change, and waits as long as they take. The
    * signal aborts when the turn is stopped, and the wait is then over as a
    * refusal, whatever is answered afterwards. Without it no tool that
-   * prepares a change makes one.
+   * prepares a change makes one. `more` are changes asked about in the same
+   * question: there is then one decision for each, in their order.
    */
-  readonly approve?: (asked: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
+  readonly approve?: (
+    asked: ApprovalRequest,
+    signal: AbortSignal,
+    more: readonly ApprovalRequest[],
+  ) => Promise<ApprovalDecision | readonly ApprovalDecision[]>;
   /**
    * Told each message the turn adds, as it is added and in order: a reply
    * that asks for tools before the first of them runs, and the message of
@@ -1032,6 +1042,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     };
     /** The requests that are one change with another, by the key of that one: they end as it does. */
     const asOne = new Map<string, readonly ToolRequest[]>();
+    /** The changes that were asked about with one before them, by the key of their request. */
+    const ahead = new Map<string, { readonly proposal: Proposal; readonly decision: unknown }>();
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
@@ -1066,6 +1078,21 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(one, state, AS_ONE, 'as one with the step before it');
       }
     };
+    const tellStarted = async (request: ValidRequest, tool: Tool): Promise<void> => {
+      let target: unknown;
+      try {
+        target = tool.target?.(request.input);
+      } catch {
+        // A tool that cannot word its target is run all the same.
+      }
+      await tell({
+        type: 'tool-started',
+        step,
+        key: request.key,
+        name: request.name,
+        ...(typeof target === 'string' ? { target } : {}),
+      });
+    };
     /** `more`: the requests after it that are one change with it. */
     const runOne = async (
       request: ToolRequest,
@@ -1081,19 +1108,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           await settle(request, 'cancelled', STOPPED_BEFORE);
           return;
         }
-        let target: unknown;
-        try {
-          target = tool.target?.(request.input);
-        } catch {
-          // A tool that cannot word its target is run all the same.
+        if (!ahead.has(request.key)) {
+          await tellStarted(request, tool);
         }
-        await tell({
-          type: 'tool-started',
-          step,
-          key: request.key,
-          name: request.name,
-          ...(typeof target === 'string' ? { target } : {}),
-        });
         // Asked again: the stop may have come while that was told.
         if (isStopped()) {
           await settle(request, 'cancelled', STOPPED_BEFORE);
@@ -1289,6 +1306,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       tool: Tool,
       prepare: NonNullable<Tool['prepare']>,
     ): Promise<void> => {
+      const known = ahead.get(first.key);
+      if (known !== undefined) {
+        await carryOut(first, tool, known.proposal, known.decision);
+        return;
+      }
       let request = first;
       // Working it out changes nothing, so it can be left behind at a stop.
       const prepared = await within(tool, true, (own) =>
@@ -1344,44 +1366,41 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         request = asked;
         asOne.set(request.key, others);
         if (request !== first) {
-          const target = tool.target?.(request.input);
-          await tell({
-            type: 'tool-started',
-            step,
-            key: request.key,
-            name: request.name,
-            ...(target === undefined ? {} : { target }),
-          });
+          await tellStarted(request, tool);
         }
       }
       if (options.approve === undefined) {
         await settle(request, 'refused', NOBODY_TO_ASK);
         return;
       }
-      const isCommand = (proposal.ask as { kind?: unknown } | undefined)?.kind === 'command';
-      const isHeld = (): boolean => isCommand && options.sent?.waiting === true;
-      if (isHeld()) {
+      if (isHeld(proposal)) {
         await hold(request);
         return;
       }
+      const others =
+        request === first && tool.askedTogether?.(proposal.ask) === true
+          ? await workedOutAfter(more.at(-1) ?? first, tool.target?.(first.input))
+          : [];
       // The person takes the time they take: this wait has no limit but the stop.
       const approve = options.approve;
-      let decision: ApprovalDecision | 'aborted';
+      const asking = ({ key, name }: ValidRequest, { ask }: Proposal): ApprovalRequest => ({
+        key,
+        name,
+        step,
+        ask,
+        heard: (said, after) => {
+          answers.set(request.key, { said });
+          answeredAt(request, after);
+        },
+      });
+      let decided: ApprovalDecision | readonly ApprovalDecision[] | 'aborted';
       try {
-        decision = await orStopped(
+        decided = await orStopped(
           Promise.resolve().then(() =>
             approve(
-              {
-                key: request.key,
-                name: request.name,
-                step,
-                ask: proposal.ask,
-                heard: (said, after) => {
-                  answers.set(request.key, { said });
-                  answeredAt(request, after);
-                },
-              },
+              asking(request, proposal),
               signal,
+              others.map((other) => asking(other.request, other.proposal)),
             ),
           ),
           signal,
@@ -1390,6 +1409,76 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'refused', NOT_ASKED, 'not asked');
         return;
       }
+      const decisions: readonly unknown[] = [decided].flat();
+      others.forEach((other, at) => {
+        ahead.set(other.request.key, { proposal: other.proposal, decision: decisions[at + 1] });
+      });
+      await carryOut(request, tool, proposal, decisions[0]);
+    };
+
+    /** A command waits while a message of the person does: it may be about it. */
+    const isCommand = ({ ask }: Proposal): boolean =>
+      (ask as { kind?: unknown } | undefined)?.kind === 'command';
+    const isHeld = (proposal: Proposal): boolean =>
+      isCommand(proposal) && options.sent?.waiting === true;
+
+    /**
+     * The changes of other files right after a request that can be asked about
+     * with it, each worked out. One that could not be is left for its turn,
+     * and says then why.
+     */
+    const workedOutAfter = async (
+      last: ValidRequest,
+      file: string | undefined,
+    ): Promise<readonly { readonly request: ValidRequest; readonly proposal: Proposal }[]> => {
+      const found: { request: ValidRequest; proposal: Proposal }[] = [];
+      const files = new Set([file]);
+      let at = requests.indexOf(last) + 1;
+      while (at < Math.min(requests.length, MAX_TOOL_REQUESTS)) {
+        const request = requests[at];
+        const tool = tools.find(({ definition }) => definition.name === request?.name);
+        if (
+          request?.state !== 'valid' ||
+          tool?.prepare === undefined ||
+          tool.askedTogether === undefined ||
+          wrongWith(tool, request) !== undefined ||
+          files.has(tool.target?.(request.input))
+        ) {
+          break;
+        }
+        const more = joinedAfter(at, request, tool);
+        const prepare = tool.prepare.bind(tool);
+        const prepared = await within(tool, true, (own) =>
+          prepare(
+            request.input,
+            own,
+            more.map(({ input }) => input),
+          ),
+        );
+        if (typeof prepared === 'string') {
+          break;
+        }
+        const proposal = prepared.got as Partial<Proposal> | null;
+        if (typeof proposal?.apply === 'function') {
+          if (!tool.askedTogether(proposal.ask)) {
+            break;
+          }
+          await tellStarted(request, tool);
+          found.push({ request, proposal: proposal as Proposal });
+        }
+        files.add(tool.target?.(request.input));
+        at += 1 + more.length;
+      }
+      return found;
+    };
+
+    /** Does what the person decided about a change or a command that was worked out. */
+    const carryOut = async (
+      request: ValidRequest,
+      tool: Tool,
+      proposal: Proposal,
+      decision: unknown,
+    ): Promise<void> => {
       // The stop is what is asked, and not what came back: an answer and a
       // stop can come together, and then the stop counts.
       if (isStopped()) {
@@ -1446,7 +1535,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             meant === 'no'
               ? ['refused', SAID_NO]
               : ['not yet', meant === 'other' ? SAID_OTHER : SAID_UNREAD];
-          const not = `${isCommand ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
+          const not = `${isCommand(proposal) ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
           await settle(request, 'refused', `${not}.${said}. ${then}`, short);
           return;
         }
@@ -1476,7 +1565,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       const apply = proposal.apply.bind(proposal);
       const begun = { yes: false, over: false, held: false };
       const mayBegin = (): boolean => {
-        begun.held ||= isHeld();
+        begun.held ||= isHeld(proposal);
         return !begun.held;
       };
       // Told without waiting: the work goes on while the person is told.

@@ -7,7 +7,7 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import type { Tool, ToolOutcome } from './loop/agentLoop.js';
+import type { Proposal, Tool, ToolOutcome } from './loop/agentLoop.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -443,6 +443,61 @@ describe('a change that waits for the person', () => {
     expect(second.approval).not.toBe(first.approval);
     expect([first.call, second.call]).toEqual([0, 1]);
     expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
+  it('is asked about with those of other files at once, and their one message is read for all of them', async () => {
+    const edit = editing();
+    const tool: Tool = {
+      ...edit,
+      askedTogether: () => true,
+      target: ({ path }) => String(path),
+      prepare: async (input, signal) => {
+        const proposal = await edit.prepare?.(input, signal);
+        return { ...(proposal as Proposal), ask: { ...CHANGE, path: String(input.path) } };
+      },
+    };
+    const steps = ['a.ts', 'b.ts', 'c.ts'].map((path) => ({ tool: 'edit_file', input: { path } }));
+    const client = connect(
+      [{ steps }, { steps: [{ text: 'yes' }] }, { steps: [{ text: 'Done.' }] }],
+      [tool],
+    );
+    client.chat(3);
+
+    const [first, second, third] = [
+      await client.question(0),
+      await client.question(1),
+      await client.question(2),
+    ];
+    const said = 'yes, all of them, dont ask me for each file';
+    for (const [at, { approval }] of [first, third].entries()) {
+      const params = { approval, decision: 'refuse', said };
+      client.send({ jsonrpc: '2.0', id: 4 + at, method: 'chat/approve', params });
+    }
+    const unsaved = [{ root: '/work', path: 'b.ts' }];
+    client.send({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'chat/approve',
+      params: { approval: second.approval, decision: 'unsaved', unsaved },
+    });
+    await client.response(3);
+
+    const part = client.model.asked[1]?.messages[0]?.parts[0];
+    expect(JSON.parse(part?.kind === 'text' ? part.text : '')).toEqual({
+      question: null,
+      files: [
+        { file: 'a.ts', change: 'edited' },
+        { file: 'c.ts', change: 'edited' },
+      ],
+      message: said,
+    });
+    expect(edit.applied).toBe(2);
+    expect(toolEnds(client.received).map(({ state }) => state)).toEqual([
+      'succeeded',
+      'refused',
+      'succeeded',
+    ]);
     await client.end();
   });
 
