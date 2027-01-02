@@ -78,7 +78,8 @@ function aboutOf(request: ToolRequest | undefined): NonNullable<PersonsMessage['
  * iCode's own, as `userMessage` puts it, and what they sent while the model
  * worked. And what they answered when they were asked about a tool request,
  * with what that was about: words alone could pass for a yes to the next. A
- * bare yes is left out, since it was for that one request alone.
+ * bare yes is left out, since it was for that one request alone. Once a
+ * command ran well, every earlier answer about it is `done`.
  *
  * A message kept as a job of its own asks for nothing from then on: when the
  * job starts, its words come back as a message. `kept` are the numbers of
@@ -87,7 +88,8 @@ function aboutOf(request: ToolRequest | undefined): NonNullable<PersonsMessage['
  *
  * With `withKept`, a message that is kept, or was and is not needed any more,
  * stands in its place all the same: what it forbids holds from the moment it
- * is written. Not one the person took back, `taken` being the numbers of
+ * is written. So does an answer whose request the person stopped: it can
+ * forbid, and allows nothing. Not one the person took back, `taken` being the numbers of
  * those the messages may not say yet, nor one that began.
  */
 export function personsWords(
@@ -108,6 +110,8 @@ export function personsWords(
     );
   };
   const asked = new Map<string, ToolRequest>();
+  /** The answers so far about each command, by its line. */
+  const answers = new Map<string, { done?: true }[]>();
   const isTheirs = (part: MessagePart | undefined): boolean =>
     part?.kind === 'text' && part.note !== true && part.sent === undefined;
   const newest = messages.findLastIndex(
@@ -127,12 +131,31 @@ export function personsWords(
     return inOrder(parts).flatMap((part): Written[] => {
       const at = `${String(index)} ${String(parts.indexOf(part))}`;
       if (part.kind === 'tool-result') {
-        const { said, agreed, requestKey } = part.result;
-        if (said === undefined || (agreed === true && isPlainYes(said))) {
+        const { said, agreed, stopped, requestKey, failed } = part.result;
+        const request = asked.get(requestKey);
+        const { command } = request?.state === 'valid' ? request.input : {};
+        const before = typeof command === 'string' ? (answers.get(command.trim()) ?? []) : [];
+        if (!failed) {
+          for (const message of before) {
+            message.done = true;
+          }
+        }
+        if (
+          said === undefined ||
+          ((agreed === true || stopped === true) && isPlainYes(said)) ||
+          (stopped === true && withKept === undefined)
+        ) {
           return [];
         }
-        const answer = aboutOf(asked.get(requestKey));
-        return [{ at, message: { text: said, answer, ...(agreed ? { done: true } : {}) } }];
+        const message: PersonsMessage & { done?: true } = {
+          text: said,
+          answer: aboutOf(request),
+          ...(agreed === true ? { done: true } : {}),
+        };
+        if (typeof command === 'string') {
+          answers.set(command.trim(), [...before, message]);
+        }
+        return [{ at, message }];
       }
       if (part.kind !== 'text') {
         return [];

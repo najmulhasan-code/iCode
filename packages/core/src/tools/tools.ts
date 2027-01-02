@@ -108,6 +108,8 @@ export interface ToolResult {
   readonly said?: string;
   /** Set when those words were a clear yes to this request. */
   readonly agreed?: true;
+  /** Set when the person stopped the request after they wrote them: they allow nothing any more. */
+  readonly stopped?: true;
   /** Kept beside the content, and not told to the model with it. */
   readonly changed?: ChangedFiles;
 }

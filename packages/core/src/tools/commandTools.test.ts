@@ -1026,6 +1026,7 @@ describe('a command that waits for the person', () => {
 
   it.each([
     ['keeps a refusal', 'no, never delete that file', true],
+    ['lets a yes in other words allow nothing', 'yep, go for it', true],
     ['forgets a bare yes', 'yes', false],
   ])('stopped while the answer is read %s for the next message', async (_, said, kept) => {
     const { made, runs } = tool();
@@ -1033,7 +1034,9 @@ describe('a command that waits for the person', () => {
       wants('rm old.txt'),
       { steps: [{ text: 'no' }] },
       wants('rm old.txt'),
-      { steps: [{ text: 'no' }] },
+      // Read without the stopped answer, and after a yes with it: then it can only forbid.
+      { steps: [{ text: 'yes' }] },
+      ...(kept ? [{ steps: [{ text: 'no' }] }] : []),
       { steps: [{ text: 'Fine.' }] },
     ]);
     let reading: (() => void) | undefined;
@@ -1071,14 +1074,17 @@ describe('a command that waits for the person', () => {
     client.read(6, (await client.question(1)).approval);
     const last = await client.question(2);
 
-    const read = base.asked[3]?.messages[0]?.parts[0];
-    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [
-        { text: 'Go.' },
-        ...(kept ? [{ text: said, answer: { command: 'rm old.txt' } }] : []),
-        { text: 'Go on.' },
-      ],
-    });
+    const messagesOf = (at: number): unknown => {
+      const read = base.asked[at]?.messages[0]?.parts[0];
+      const data = JSON.parse(read?.kind === 'text' ? read.text : '') as Record<string, unknown>;
+      return data.messages;
+    };
+    expect(messagesOf(3)).toMatchObject([{ text: 'Go.' }, { text: 'Go on.' }]);
+    if (kept) {
+      const stopped = { text: said, answer: { command: 'rm old.txt' } };
+      expect(messagesOf(4)).toMatchObject([{ text: 'Go.' }, stopped, { text: 'Go on.' }]);
+    }
+    expect(last.wanted).toBe(!kept);
     expect(JSON.stringify(base.asked[2]?.messages).includes(said)).toBe(kept);
     expect(runs).toEqual([]);
     client.say(7, last.approval, '');

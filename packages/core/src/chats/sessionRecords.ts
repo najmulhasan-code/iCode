@@ -543,10 +543,11 @@ function readPart(value: unknown): MessagePart | string {
     ) {
       return 'a tool result does not say what it answers, what it holds and whether it failed';
     }
-    const { said, agreed } = result;
+    const { said, agreed, stopped } = result;
     if (
       (said !== undefined && typeof said !== 'string') ||
-      (agreed !== undefined && (agreed !== true || said === undefined))
+      (agreed !== undefined && (agreed !== true || said === undefined)) ||
+      (stopped !== undefined && (stopped !== true || said === undefined))
     ) {
       return 'what the person said about a tool request is no text';
     }
@@ -562,6 +563,7 @@ function readPart(value: unknown): MessagePart | string {
         failed: result.failed,
         ...(said === undefined ? {} : { said }),
         ...(agreed === undefined ? {} : { agreed }),
+        ...(stopped === undefined ? {} : { stopped }),
         ...(changed === undefined ? {} : { changed }),
       },
     };

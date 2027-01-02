@@ -760,11 +760,17 @@ describe("a step of results with iCode's notes", () => {
       result,
       said({ said: 'no' }),
       said({ said: 'yes', agreed: true }),
+      said({ said: 'go for it', stopped: true }),
       said({ changed }),
     ]) {
       expect(step('user', [one])).toMatchObject({ message: { parts: [one] } });
     }
-    for (const wrong of [{ said: 7 }, { agreed: true }, { said: 'yes', agreed: 'yes' }]) {
+    for (const wrong of [
+      { said: 7 },
+      { agreed: true },
+      { stopped: true },
+      { said: 'yes', agreed: 'yes' },
+    ]) {
       expect(step('user', [said(wrong)])).toBe(
         'what the person said about a tool request is no text',
       );

@@ -1034,7 +1034,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         changed?: ChangedFiles | undefined;
       }
     >();
-    const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
+    const answers = new Map<string, { readonly said: string; readonly agreed?: true }>();
     const answeredAt = (request: ToolRequest, after: unknown): void => {
       if (typeof after === 'number') {
         lastSent.set(request.key, after);
@@ -1721,11 +1721,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           // The result is given all the same.
         }
       }
+      const answer = answers.get(request.key);
       return {
         requestKey: request.key,
         content: given,
         failed: state !== 'succeeded',
-        ...answers.get(request.key),
+        // A stop takes back what they agreed to.
+        ...(answer !== undefined && state === 'cancelled'
+          ? { said: answer.said, stopped: true as const }
+          : answer),
         ...(changed === undefined ? {} : { changed }),
       };
     });
