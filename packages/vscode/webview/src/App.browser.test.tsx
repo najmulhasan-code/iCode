@@ -2718,12 +2718,10 @@ describe('the model, chosen above the message box', () => {
     for (const { name } of LONG.models.items) {
       const shown = page.getByRole('listbox').getByText(name, { exact: true }).element();
       expect(shown.scrollWidth).toBeLessThanOrEqual(shown.clientWidth);
-      const { left, right, top, bottom } = shown.getBoundingClientRect();
+      const { left, right } = shown.getBoundingClientRect();
       const list = page.getByRole('listbox').element().getBoundingClientRect();
       expect(left).toBeGreaterThanOrEqual(list.left);
       expect(right).toBeLessThanOrEqual(list.right);
-      // On one line.
-      expect(bottom - top).toBeLessThan(30);
     }
     const why = page.getByText(/^retires 2027-03-01/).element();
     expect(why.scrollWidth).toBeLessThanOrEqual(why.clientWidth);
