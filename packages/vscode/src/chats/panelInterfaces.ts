@@ -1,6 +1,7 @@
 import type {
   ChatTurnLinesResult,
   ChatTurnReviewResult,
+  ChatsCursor,
   ChatsListResult,
   ChatsOpenResult,
 } from '@icode/protocol';
@@ -23,8 +24,11 @@ export interface ChatBackend {
    * chats: in a conversation of the engine, or one its first message begins.
    */
   chat(conversation?: ConversationRef): ChatLine;
-  /** A page of the saved chats of the workspace. Nothing when the engine saves none. */
-  listSaved?(): Promise<ChatsListResult | undefined>;
+  /**
+   * A page of the saved chats of the workspace, the latest first, or what
+   * comes after the page before. Nothing when the engine saves none.
+   */
+  listSaved?(after?: ChatsCursor): Promise<ChatsListResult | undefined>;
   /** The levels of the model in use, or nothing when they are not known. Never rejects. */
   effortLevels?(): Promise<readonly Level[] | undefined>;
   deleteSaved?(chatId: string): Promise<void>;

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
-import { deleteChat, listChats } from './chatFolder.js';
+import { ChatList, deleteChat } from './chatFolder.js';
 import { readImage, saveImage } from './chatImages.js';
 import { ChatLocks } from './chatLock.js';
 import { imageOf } from '../images/images.js';
@@ -35,7 +35,7 @@ describe('the images of a saved chat', () => {
 
     expect(await readdir(join(folder, `${chat}.images`))).toEqual([id]);
     expect(await readImage(group, chat, id)).toEqual(bytes);
-    expect((await listChats(group, new ChatLocks())).chats).toHaveLength(1);
+    expect((await new ChatList(group, new ChatLocks()).page()).chats).toHaveLength(1);
   });
 
   it('are not given when they are gone, or not as they were saved', async () => {

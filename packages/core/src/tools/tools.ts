@@ -58,6 +58,40 @@ export type ToolRequest = {
   | { readonly state: 'invalid' | 'incomplete'; readonly problem: string }
 );
 
+/**
+ * What can happen to a file. `undone`: undo_changes put it back to before an
+ * earlier change. `redone`: it took back what had undone one.
+ */
+export const FILE_CHANGES = ['made', 'edited', 'deleted', 'undone', 'redone'] as const;
+export type FileChange = (typeof FILE_CHANGES)[number];
+
+export interface ChangedFile {
+  /** As the tools name it: from the first folder of the workspace, or a whole path in another. */
+  readonly path: string;
+  readonly how: FileChange;
+}
+
+/** The files a tool changed, as iCode saw it happen. */
+export interface ChangedFiles {
+  readonly files: readonly ChangedFile[];
+  /** How many more there were, when not all are named. */
+  readonly more?: number;
+}
+
+/** The most bytes of names one result keeps: a command can change thousands of files. */
+const MAX_CHANGED_BYTES = 4 * 1024;
+
+/** The files for the result of a tool, as many as are named. Nothing when none changed. */
+export function changedFiles(all: readonly ChangedFile[]): { readonly changed?: ChangedFiles } {
+  let left = MAX_CHANGED_BYTES;
+  const files = all.filter(({ path }) => {
+    left -= Buffer.byteLength(path);
+    return left >= 0;
+  });
+  const more = all.length - files.length;
+  return all.length === 0 ? {} : { changed: { files, ...(more === 0 ? {} : { more }) } };
+}
+
 /** The answer to one tool request. */
 export interface ToolResult {
   /** The key of the request it answers. */
@@ -77,15 +111,19 @@ export interface ToolResult {
   readonly said?: string;
   /** Set when those words were a clear yes to this request. */
   readonly agreed?: true;
+  /** Kept beside the content, and not told to the model with it. */
+  readonly changed?: ChangedFiles;
 }
+
+/** How every result ends whose tool began and was not seen to its end. */
+export const WHAT_IT_DID_IS_NOT_KNOWN = 'What it had done until then is not known.';
 
 /**
  * The result given to a request whose tool was asked for and never
  * answered in the file: the turn ended, or its writer stopped, while it may
  * have run. Every reader gives the same words.
  */
-export const NOT_KNOWN_RESULT =
-  'The turn ended while this tool may have been running. What it had done until then is not known.';
+export const NOT_KNOWN_RESULT = `The turn ended while this tool may have been running. ${WHAT_IT_DID_IS_NOT_KNOWN}`;
 
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
 

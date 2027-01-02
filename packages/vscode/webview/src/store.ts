@@ -39,6 +39,7 @@ import {
   type ChangeMode,
   type ChatEntry,
   type ChatListItem,
+  type OlderChats,
   type ContextState,
   OWN_NUMBERS,
   type PanelMessage,
@@ -93,6 +94,8 @@ export interface HistoryState {
   readonly matching: readonly ChatListItem[];
   /** The highlighted row among `matching`, or -1. */
   readonly highlighted: number;
+  /** What the list still lacks. Nothing when it has every chat. */
+  readonly more: OlderChats | undefined;
 }
 
 export interface ChatState {
@@ -342,6 +345,37 @@ export function askedAbout(parts: readonly ReplyPart[]): number | undefined {
   return asked?.kind === 'tool' ? asked.call : undefined;
 }
 
+/** What has to be given before a message can be sent: a first key, one of the keys there are, or a model. */
+export type Missing = 'key' | 'keys' | 'model';
+
+/** The words of the button that opens what is missing before a message can be sent. */
+export const MISSING_WORDS: Record<Missing, string> = {
+  key: 'Add API key',
+  keys: 'Choose a key',
+  model: 'Choose a model',
+};
+
+export function missingOf({ access, keys }: ChatState): Missing | undefined {
+  if (access === null) {
+    return undefined;
+  }
+  if (access.hasKey) {
+    return access.modelNeeded === true ? 'model' : undefined;
+  }
+  // The model that is picked decides which of the saved keys is used.
+  if (keys?.items.some((item) => item.waiting === undefined && item.hidden !== true) === true) {
+    return 'model';
+  }
+  const offers =
+    keys !== null &&
+    keys.items.length +
+      keys.old.length +
+      (keys.found ?? []).filter((one) => one.problem === undefined).length +
+      (keys.local ?? []).filter((one) => one.needsKey !== true).length >
+      0;
+  return offers ? 'keys' : 'key';
+}
+
 /** The message a reply answers, as an entry of the chat. */
 function messageOf({ text, images, at }: Pending): ChatEntry {
   return { kind: 'user', ...said(text, images), ...(at === undefined ? {} : { at }) };
@@ -449,7 +483,10 @@ export class ChatStore {
         this.#show(data);
         return;
       case 'history':
-        this.#openHistory(data.items);
+        this.#openHistory(data.items, data.more);
+        return;
+      case 'olderChats':
+        this.#addOlderChats(data.items, data.more);
         return;
       case 'chatState':
         this.#noteChatState(data.key, data.state);
@@ -733,15 +770,10 @@ export class ChatStore {
     }
     this.#unread.send = false;
     if (pending === null || call === undefined) {
-      // Without a model the message could only fail. It stays in the box
-      // while the person chooses one.
-      if (
-        this.#state.access?.modelNeeded === true &&
-        pending === null &&
-        !isNothing(this.#inBox())
-      ) {
-        this.closeKeys();
-        this.openModels();
+      // Without a key or a model the message could only fail. It stays in the
+      // box while the person gives what is missing.
+      if (pending === null && !isNothing(this.#inBox()) && missingOf(this.#state) !== undefined) {
+        this.openMissing();
         return false;
       }
       return pending === null
@@ -833,6 +865,19 @@ export class ChatStore {
     this.closeModels();
     this.closeHistory();
     this.#set({ keysOpen: true, keyForm: true });
+  }
+
+  /** Opens the place where what is missing before a message can be sent is given. */
+  openMissing(): void {
+    const missing = missingOf(this.#state);
+    if (missing === 'key') {
+      this.addKey();
+    } else if (missing === 'keys') {
+      this.openKeys();
+    } else if (missing === 'model') {
+      this.closeKeys();
+      this.openModels();
+    }
   }
 
   /** The person left the form for a new key, back to the list of keys. */
@@ -1329,15 +1374,24 @@ export class ChatStore {
     // A failure says where the context stands only when it changed that.
     const context = data.context ?? this.#state.context;
     if (data.withdraw === true) {
-      // The message was not sent. It goes back into the composer, and the reason is shown.
+      // Nothing came of the message. It goes back into the composer, and the reason is shown.
       this.#returned.push(pending.id);
-      const entries: ChatEntry[] = [...this.#state.entries, { kind: 'error', text: data.message }];
+      const tried = data.elapsedMs === undefined ? {} : { elapsedMs: data.elapsedMs };
+      const entries: ChatEntry[] = [
+        ...this.#state.entries,
+        { kind: 'error', text: data.message, ...tried },
+      ];
       this.#set({
         pending: null,
         context,
         ...inBox(joinDraft(pending, this.#inBox())),
         entries,
-        focusComposer: this.#state.focusComposer + 1,
+        ...(data.notSaved === undefined ? {} : { notSaved: data.notSaved }),
+        ...(data.rules === undefined ? {} : { rules: data.rules }),
+        // While it was tried the person can have gone somewhere else in the page.
+        ...(data.elapsedMs === undefined
+          ? { focusComposer: this.#state.focusComposer + 1 }
+          : { replyEnded: this.#state.replyEnded + 1 }),
         toReport: this.#expectOutcome(data.id, entries.length - 1),
       });
       this.#reportDraft();
@@ -1486,11 +1540,37 @@ export class ChatStore {
 
   // ----------------------------------------------------------- the chat list
 
-  #openHistory(items: readonly ChatListItem[]): void {
+  #openHistory(items: readonly ChatListItem[], more: OlderChats | undefined): void {
     // The list takes the place of the chat, so nothing more of it is drawn.
     this.#abandonOutcomes();
     this.#set({
-      history: { items, query: '', matching: items, highlighted: items.length > 0 ? 0 : -1 },
+      history: {
+        items,
+        query: '',
+        matching: items,
+        highlighted: items.length > 0 ? 0 : -1,
+        more,
+      },
+    });
+  }
+
+  /** Puts more chats after those of the list, and those that match after the ones that do. */
+  #addOlderChats(older: readonly ChatListItem[], more: OlderChats | undefined): void {
+    const { history } = this.#state;
+    if (history === null) {
+      return;
+    }
+    const known = new Set(history.items.map((item) => item.key));
+    const added = older.filter((item) => !known.has(item.key));
+    const matching = [...history.matching, ...filterItems(added, history.query)];
+    this.#set({
+      history: {
+        ...history,
+        items: [...history.items, ...added],
+        matching,
+        highlighted: history.highlighted === -1 && matching.length > 0 ? 0 : history.highlighted,
+        more,
+      },
     });
   }
 

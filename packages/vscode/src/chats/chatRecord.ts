@@ -2,7 +2,7 @@ import type { ImageRef, RulesInUse, TurnFile } from '@icode/protocol';
 import type { ChatActivity, ChatEntry, ContextState } from '../panelProtocol';
 import type { ChatLine, TurnRef } from './chatSession';
 import type { ReplyPart, SentPart } from './replyParts';
-import { type ReturnedText, type Said, allOf, joinDraft, said } from './shownWaiting';
+import { type ReturnedText, type Said, allOf, joinDraft, nameOf, said } from './shownWaiting';
 
 // What the extension keeps about one chat: what it shows, its unsent text,
 // the reply it is writing, and the messages that wait for that reply.
@@ -15,6 +15,8 @@ export interface RunningReply extends Said {
   readonly id: number;
   /** The person stopped it. What they send from then on is for the next reply. */
   stopped: boolean;
+  /** The engine has the message in the saved chat. */
+  saved?: true;
   /** When it was accepted, on the clock that only moves forward. */
   readonly started: number;
   /** The reply so far in the order things happened: its text and its tool requests. */
@@ -121,6 +123,7 @@ export interface ChatRecord {
   done: Promise<void>;
   /** What the page and the editor were last told the chat is doing. */
   told?: ChatActivity | undefined;
+  /** When something was last written in it, in milliseconds since 1970. Looking at it does not count. */
   lastUsed: number;
   /** The host the last message of the chat went to. */
   sentTo?: string;
@@ -154,6 +157,12 @@ export interface ChatRecord {
 }
 
 export const NO_DRAFT: Said = { text: '' };
+
+/** The name of a chat: its first message. None while nothing in it was answered. */
+export function firstMessage(record: ChatRecord): string | undefined {
+  const first = record.entries.find((entry) => entry.kind === 'user');
+  return first === undefined ? undefined : nameOf(first);
+}
 
 /** What is unsent in a chat, with the messages not yet given back to the page. */
 export function fullDraft(record: ChatRecord): Said {

@@ -42,6 +42,8 @@ export interface PageState {
   readonly waiting: Map<number, (result: SubmitResult) => void>;
   /** The questions about drawings the page has not answered, each with who waits for it. */
   readonly drawings: Map<number, (problems: unknown) => void>;
+  /** The number of the chat list it was given last. */
+  list?: number;
 }
 
 /**
@@ -49,11 +51,18 @@ export interface PageState {
  * which is there while its page is open. A place shows one chat, and a chat
  * is shown in one place at most.
  */
-export interface Place {
+export interface Place extends TabPlace {
   /** The chat the place shows, or shows once a page is open there. */
   current: ChatRecord;
   page: PageState | undefined;
   readonly side: boolean;
+}
+
+/** What is known of the tab of a place, for the editor to bring it back after a restart. */
+export interface TabPlace {
+  readonly type?: string | undefined;
+  /** The column of the window it is in now. */
+  readonly column?: (() => number | undefined) | undefined;
 }
 
 /** A `show` message that the page has not confirmed yet. */

@@ -63,6 +63,8 @@ export interface ConversationTools {
    * that keep running. Gives whether any did.
    */
   end?(): Promise<boolean>;
+  /** The names of the commands that keep running now. */
+  running?(): ReadonlySet<string>;
   /**
    * What the tools keep of the changes a turn makes to files, when they
    * change files: told when a turn begins and ends.

@@ -199,6 +199,43 @@ describe('what stands in place of a conversation', () => {
     },
   );
 
+  it.each([8, 300])(
+    'names the images that are gone and the files that changed in the room they share, after %i steps',
+    (count) => {
+      const conversation = new Conversation();
+      const turn = conversation.begin('Look at the pages.');
+      const steps = Array.from({ length: count }, (_, at) => {
+        const [request, result] = step(`page${String(at)}.png`, 'An image. '.repeat(20));
+        const part = result?.parts[0];
+        if (request === undefined || part?.kind !== 'tool-result') {
+          throw new Error('the step has no result');
+        }
+        const changed = { files: [{ path: `src/page${String(at)}.ts`, how: 'edited' as const }] };
+        const images = [pictureRef('page')];
+        const seen: ChatMessage = {
+          role: 'user',
+          parts: [{ ...part, result: { ...part.result, images, changed } }],
+        };
+        return [request, seen];
+      }).flat();
+      let before = 0;
+      const made = turn.shorten(steps, (gone, sent) => {
+        before = sent;
+        return leadFor(gone, 'Note.', sent);
+      });
+
+      const lines = (made?.lead.at(-1)?.split('\n') ?? []).filter((line) => line.startsWith('{'));
+      expect(lines.join('\n')).toContain('"images_that_left_your_view":["800 by 600 pixels"]');
+      expect(lines.join('\n')).toContain(`{"file":"src/page${String(count - 1)}.ts"`);
+      // An eighth for the person, an eighth for the steps and a sixteenth for the
+      // work, and never more than 24, 24 and 6 KB.
+      const room = Math.min((before * 5) / 16, 54 * 1024);
+      expect(lines.reduce((sum, line) => sum + Buffer.byteLength(line), 0)).toBeLessThanOrEqual(
+        room,
+      );
+    },
+  );
+
   it('can be made shorter again and again in a small window', () => {
     const conversation = new Conversation();
     for (let count = 0; count < 30; count += 1) {
@@ -234,6 +271,81 @@ describe('what stands in place of a conversation', () => {
     expect(turn.shorten(step('a', 'short'), () => ['As long as before.'])).toBeUndefined();
     turn.endWith(step('a', 'short'), true);
     expect(conversation.begin('Go on.').messages).toHaveLength(3);
+  });
+});
+
+describe('an early wish of the person', () => {
+  const WISH = 'Never use tabs.';
+  const signal = new AbortController().signal;
+  const personsIn = (text: string): string[] =>
+    text
+      .split('\n')
+      .filter((line) => line.startsWith('{"from":"person"'))
+      .map((line) => (JSON.parse(line) as { text: string }).text);
+  const textOf = (messages: readonly ChatMessage[] | undefined): string =>
+    (messages ?? [])
+      .flatMap(({ parts }) => parts)
+      .map((part) => (part.kind === 'text' ? part.text : ''))
+      .join('\n');
+
+  /**
+   * A conversation that begins with the wish and is made shorter twice, each
+   * time after more messages of the person. Gives, for each time, what the
+   * model is asked for the note, as it is sent and as the shortest record, and
+   * what then stands in place of the conversation.
+   */
+  async function twice(later: string, notes: readonly [string, string]) {
+    const conversation = new Conversation();
+    conversation.begin(WISH).endWith(step('first', 'short'), true);
+    const times: { whole: string; record: string; lead: string }[] = [];
+    for (const note of notes) {
+      for (let count = 0; count < 4; count += 1) {
+        conversation.begin(later).endWith(step(`s${String(count)}`, LONG), true);
+      }
+      const turn = conversation.begin('Go on.');
+      const added = step('last', LONG);
+      const messages = [...turn.messages, ...added];
+      const tooLong = { steps: [], fail: new ModelError('context_overflow', 'too long') };
+      const model = createScriptedModel([tooLong, tooLong, tooLong, { steps: [{ text: note }] }]);
+      const wrote = await writeNote(model, { messages }, false, signal, 1000);
+      expect(wrote).toEqual({ note });
+      const made = turn.shorten(added, (gone, sent) => leadFor(gone, note, sent));
+      turn.endWith(added, true);
+      times.push({
+        whole: textOf(model.asked[0]?.messages),
+        record: textOf(model.asked[3]?.messages),
+        lead: made?.lead.at(-1) ?? '',
+      });
+    }
+    return times;
+  }
+
+  it('stands word for word after one and two shortenings while it fits, whatever the notes say', async () => {
+    const [first, second] = await twice('More.', ['Forgot it.', 'Forgot it too.']);
+
+    expect(personsIn(first?.lead ?? '')[0]).toBe(WISH);
+    expect(personsIn(second?.lead ?? '')[0]).toBe(WISH);
+    expect(personsIn(second?.lead ?? '')).toHaveLength(11);
+  });
+
+  it('reaches the model for the note, and goes on in the note, when it no longer fits', async () => {
+    const early = `The person: "${WISH}" ${'n'.repeat(5000)} End of the early note.`;
+    const [first, second] = await twice('w'.repeat(9000), [early, 'A late note.']);
+
+    // Given as their words, and asked for, also in the shortest record.
+    expect(first?.whole).toContain(WISH);
+    expect(personsIn(first?.record ?? '')[0]).toBe(WISH);
+    for (const asked of [first?.whole, first?.record, second?.whole, second?.record]) {
+      expect(asked).toContain('every wish about how it is done that still holds, also an early');
+    }
+    // It is no longer among their messages, and the note stands whole.
+    expect(personsIn(first?.lead ?? '')).not.toContain(WISH);
+    expect(first?.lead).toContain(early);
+    // The second note is written from the first, which is never cut.
+    expect(second?.whole).toContain(early);
+    expect(second?.record).toContain(JSON.stringify(early).slice(1, -1));
+    expect(second?.lead).toContain('A late note.');
+    expect(second?.lead).not.toContain(WISH);
   });
 });
 

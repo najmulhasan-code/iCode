@@ -21,6 +21,20 @@ function isChatTab(tab: ColumnTab, viewType: string): boolean {
   );
 }
 
+/** The types of all chat tabs of the window, as they were given when the tabs were made. */
+export function typesOf(groups: readonly ColumnGroup[], viewType: string): string[] {
+  return groups.flatMap((group) =>
+    group.tabs.flatMap((tab) => {
+      if (!isChatTab(tab, viewType)) {
+        return [];
+      }
+      const { viewType: whole } = tab.input as { viewType: string };
+      const number = /\d+$/.exec(whole.slice(0, -viewType.length - 1))?.[0];
+      return number === undefined ? [] : [`${number}.${viewType}`];
+    }),
+  );
+}
+
 /**
  * The last group when it is empty: the chats open in it, so an empty
  * editor area, or a column left empty by its chats, is used as it
@@ -32,6 +46,11 @@ export function emptyLastGroup<Group extends ColumnGroup>(
 ): Group | undefined {
   const last = groups.at(-1);
   return last?.tabs.length === 0 ? last : undefined;
+}
+
+/** Whether a tab of a chat is still in any group of the window. */
+export function holdsChat(groups: readonly ColumnGroup[], viewType: string): boolean {
+  return groups.some((group) => group.tabs.some((tab) => isChatTab(tab, viewType)));
 }
 
 /**

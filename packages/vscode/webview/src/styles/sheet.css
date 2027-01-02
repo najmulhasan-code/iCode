@@ -20,6 +20,38 @@
   box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgb(0 0 0 / 30%));
 }
 
+/* A form is not a list that goes on: it has all the room there is, to be seen whole. */
+.sheet:has(> .key-form) {
+  max-height: calc(100% - 8px);
+  /* What is typed in is scrolled to above the foot. */
+  scroll-padding-bottom: calc(3.2lh + 24px);
+}
+
+.key-foot {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  padding-bottom: 10px;
+  background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+}
+
+/* Room for two lines, so that the form stands still while an address is typed. */
+.key-foot > .says {
+  min-height: 2lh;
+  margin-bottom: 4px;
+}
+
+.key-provider {
+  width: 100%;
+  font: inherit;
+}
+
+/* The list of a choice is drawn by the browser, which takes only these two from the page. */
+.key-provider option {
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  background: var(--vscode-dropdown-listBackground, var(--vscode-dropdown-background));
+}
+
 :has(> .sheet) {
   anchor-name: --message-form;
 }

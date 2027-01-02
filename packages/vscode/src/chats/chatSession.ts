@@ -549,7 +549,7 @@ export class ChatSession {
       const params = await readModel();
       if (params === undefined) {
         throw new ChatError(
-          'No API key is in use. Add one, or choose one, with the key button at the top of the panel.',
+          'No API key is in use. Add one, or choose one, and send the message again.',
         );
       }
       const effort = this.#dependencies.level?.(params);
