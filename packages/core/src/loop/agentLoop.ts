@@ -1421,6 +1421,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         return;
       }
       if (answer?.unanswered === true) {
+        answered.first = ANSWERED_FIRST;
         talked = true;
         await settle(request, 'refused', UNANSWERED, 'not yet');
         return;

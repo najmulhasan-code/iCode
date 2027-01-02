@@ -2127,9 +2127,15 @@ describe('a change the person approves first', () => {
     ]);
   });
 
-  it.each(['no', 'other', 'unread'] as const)(
+  it.each<[string, ApprovalDecision]>([
+    ...(['no', 'other', 'unread'] as const).map((meant): [string, ApprovalDecision] => [
+      meant,
+      { accept: false, said: 'wait', meant },
+    ]),
+    ['something that is not answered yet', { accept: false, unanswered: true }],
+  ])(
     'changes nothing more in a step once the person answered a command with %s, and still reads',
-    async (meant) => {
+    async (_, decision) => {
       const edit = editing();
       const read = tool('read_file');
       let asked = 0;
@@ -2143,7 +2149,7 @@ describe('a change the person approves first', () => {
         {
           approve: () => {
             asked += 1;
-            return Promise.resolve({ accept: false, said: 'wait', meant });
+            return Promise.resolve(decision);
           },
         },
       );
