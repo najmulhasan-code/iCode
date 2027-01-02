@@ -67,7 +67,7 @@ export function addressProblem(typed: string): string | undefined {
   }
   // The key travels with every request. The core refuses the same.
   if (url.protocol === 'http:' && !isThisComputer(url.hostname)) {
-    return 'The address of a server begins with https://, unless the server is on this computer.';
+    return 'It has to begin with https://, unless the server is on this computer.';
   }
   return undefined;
 }

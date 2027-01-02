@@ -8,6 +8,8 @@ import { FIELD } from './keyForm';
 /** The provider of a key of an earlier version, as a person reads it. */
 const OLD_KEY_NAMES = { anthropic: 'Anthropic', 'openai-compatible': 'OpenAI or another server' };
 
+const CHOOSE_TO_SEND = 'Choose a key to send your message';
+
 const SMALL_BUTTON =
   'text-button rounded border border-[var(--vscode-widget-border,transparent)] px-2 py-0.5 text-[0.92em] hover:bg-[var(--vscode-toolbar-hoverBackground)]';
 
@@ -106,10 +108,13 @@ function TextLine({
  */
 export function KeyList({
   keys,
+  toSend = false,
   says,
   store,
 }: {
   keys: KeysNote;
+  /** A message in the box waits for a key to be chosen. */
+  toSend?: boolean;
   /** Why the keys are not listed, when they are not. */
   says?: string | undefined;
   store: ChatStore;
@@ -131,8 +136,24 @@ export function KeyList({
   const [placing, setPlacing] = useState<string | null>(null);
   const found = keys.found ?? [];
   const local = keys.local ?? [];
+  // Sending the message brought the person here, so the cursor comes along: on
+  // the list as a whole, where an Enter that is still held down chooses nothing.
+  const list = useRef<HTMLDivElement>(null);
+  const brought = useRef(toSend);
+  useEffect(() => {
+    if (brought.current) {
+      list.current?.focus();
+    }
+  }, []);
   return (
-    <div className="flex flex-col p-1">
+    <div
+      ref={list}
+      role="group"
+      aria-label={toSend ? CHOOSE_TO_SEND : 'API keys'}
+      tabIndex={-1}
+      className="flex flex-col p-1 outline-none"
+    >
+      {toSend && says === undefined && <p className="px-2 py-1.5">{CHOOSE_TO_SEND}</p>}
       {says !== undefined && (
         <p role="status" className="px-2 py-1.5 text-[var(--vscode-descriptionForeground)]">
           {says}

@@ -300,7 +300,10 @@ export async function openBuiltinTools(
                 // What a command changes is found by the snapshots around it.
                 ...(bySnapshots === undefined
                   ? {}
-                  : { around: (run, notKept) => bySnapshots.aroundCommand(run, notKept) }),
+                  : {
+                      around: (run, notKept, changed) =>
+                        bySnapshots.aroundCommand(run, notKept, changed),
+                    }),
               }),
               commandOutputTool(mine),
               stopCommandTool(mine),
@@ -309,6 +312,7 @@ export async function openBuiltinTools(
       ],
       ...(changes === undefined ? {} : { changes }),
       end: () => background.stop(owner),
+      running: () => background.runningOf(owner),
     };
   };
   const { tools } = forConversation();
