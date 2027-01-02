@@ -673,6 +673,90 @@ describe('a conversation saved by the engine as it goes', { timeout: 30_000 }, (
     });
   });
 
+  it('tells what was done the same after a second note, whether or not the chat was opened again between', async () => {
+    const tasks = [
+      { command: 'npm test', path: 'a.ts', how: 'edited' },
+      { command: 'rm old.ts', path: 'old.ts', how: 'deleted' },
+    ] as const;
+    const replies = tasks.flatMap(({ command }): ScriptedReply[] => [
+      { steps: [{ tool: 'run_command', input: { command } }] },
+      { steps: [], fail: new ModelError('context_overflow', 'too long') },
+      { steps: [{ text: 'The note.' }] },
+      { steps: [{ text: 'Done.' }] },
+    ]);
+    const command: Tool = {
+      ...reading,
+      definition: { ...reading.definition, name: 'run_command' },
+      run: ({ command: line }) =>
+        Promise.resolve({
+          content: `Exit code 1.\n${'x'.repeat(40_000)}`,
+          failed: true,
+          changed: { files: tasks.filter((task) => task.command === line) },
+        }),
+    };
+    const whole = await connect(replies, [command]);
+    await whole.chat(3, 'First.');
+    await whole.chat(4, 'Second.');
+    await whole.end();
+    const first = await connect(replies.slice(0, 4), [command]);
+    await first.chat(3, 'First.');
+    await first.end();
+    const opened = await connect(replies.slice(4), [command], first.root);
+    const chatId = (await savedChat(first.root)).name;
+    await opened.ask(11, 'chats/open', { chatId });
+    await opened.chat(12, 'Second.', 'c2');
+    await opened.end();
+
+    /** What stands between the note and the latest messages in the last request. */
+    const record = ({ model }: typeof whole): string | undefined => {
+      const part = model.asked.at(-1)?.messages[0]?.parts.at(-1);
+      return part?.kind === 'text'
+        ? part.text.split('</handover>\n\n')[1]?.split('\n\n')[0]
+        : undefined;
+    };
+    expect(record(opened)).toBe(record(whole));
+    expect(record(opened)?.split('\n').slice(1)).toEqual([
+      '{"file":"a.ts","happened":["edited"]}',
+      '{"file":"old.ts","happened":["deleted"]}',
+      '{"command":"npm test","ended":"exit code 1"}',
+      '{"command":"rm old.ts","ended":"exit code 1"}',
+    ]);
+  });
+
+  it('tells of a command in the background that it still runs, as the tools of the conversation know it', async () => {
+    const serving: Tool = {
+      ...reading,
+      definition: { ...reading.definition, name: 'run_command' },
+      run: () =>
+        Promise.resolve({
+          content: `Started. It keeps running as command 1: ${'x'.repeat(20_000)}`,
+        }),
+    };
+    const input = { command: 'npm run dev', in_background: true };
+    const client = await connect(
+      [
+        { steps: [{ tool: 'run_command', input }] },
+        { steps: [], fail: new ModelError('context_overflow', 'too long') },
+        { steps: [{ text: 'The note.' }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [serving],
+      undefined,
+      () =>
+        Promise.resolve({
+          names: ['run_command'],
+          forConversation: () => ({ tools: [serving], running: () => new Set(['command 1']) }),
+        }),
+    );
+    await client.chat(3, 'Start it.');
+    await client.end();
+
+    const part = client.model.asked[3]?.messages[0]?.parts[0];
+    expect(part?.kind === 'text' ? part.text.split('\n') : []).toContain(
+      '{"command":"npm run dev","in_background":"command 1","still_runs":true}',
+    );
+  });
+
   it('takes only what the person wrote for their words after a note, when it reads what they asked for', async () => {
     const long: Tool = { ...reading, run: () => Promise.resolve({ content: 'x'.repeat(20_000) }) };
     const client = await connect(

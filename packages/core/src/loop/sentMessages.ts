@@ -1,4 +1,5 @@
 import type { ImageRef } from '@icode/protocol';
+import { WHAT_IT_DID_IS_NOT_KNOWN } from '../tools/tools.js';
 import type { Tool } from './agentLoop.js';
 
 export interface SentMessage {
@@ -148,8 +149,7 @@ export class SentMessages {
 }
 
 /** The answer to a request whose tool was stopped while it ran. */
-export const STOPPED_DURING =
-  'Stopped by the person while it ran. What it had done until then is not known.';
+export const STOPPED_DURING = `Stopped by the person while it ran. ${WHAT_IT_DID_IS_NOT_KNOWN}`;
 
 export const DO_NEXT = 'do_next';
 

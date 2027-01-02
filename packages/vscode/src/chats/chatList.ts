@@ -5,7 +5,7 @@ export interface ChatSummary {
   readonly key: number;
   /** The first message, or the unsent text when nothing was sent. */
   readonly text: string;
-  /** When it was last used, in milliseconds since 1970. */
+  /** When something was last written in it, in milliseconds since 1970. */
   readonly lastUsed: number;
   readonly current: boolean;
   /** Nothing was sent in it: it holds only unsent text. */

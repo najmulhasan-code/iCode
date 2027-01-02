@@ -10,6 +10,8 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Tool, ToolOutcome } from '../loop/agentLoop.js';
 import { oneLine } from './oneLine.js';
+import { type ChangedFile, changedFiles } from './tools.js';
+import { fileName } from './workspace.js';
 import { UNCERTAIN } from '../changes/snapshotChanges.js';
 import { ALREADY_BACK } from '../changes/snapshotStore.js';
 import {
@@ -108,8 +110,7 @@ export function undoTool(
 ): Tool {
   /** The name of a file. One with a line break is written so that it stays one name. */
   const named = ({ folder, path }: FileName): string => {
-    const name =
-      folder === first ? path : `${folder.replace(/[\\/]+$/, '').replaceAll('\\', '/')}/${path}`;
+    const name = fileName(first, folder, path);
     return /[\r\n]/.test(name) ? JSON.stringify(name) : name;
   };
 
@@ -192,6 +193,26 @@ export function undoTool(
       put === 0 ? 'left as it is' : put === 1 ? '1 file put back' : `${String(put)} files put back`,
       put === 0,
     );
+  };
+
+  /** What the taking back of these replies did to the files. */
+  const changedBy = (
+    done: readonly UndoneFile[],
+    replies: readonly KeptReply[],
+  ): readonly ChangedFile[] => {
+    const byName = new Map(
+      done.filter(({ state }) => state !== 'left').map((file) => [nameOf(file), file]),
+    );
+    return [...byName].map(([name, { folder, path }]) => {
+      // The file is where it was before the oldest of them.
+      const oldest = replies
+        .filter(({ files }) => files.some((file) => nameOf(file) === name))
+        .toSorted((one, other) => one.number - other.number)[0];
+      return {
+        path: fileName(first, folder, path),
+        how: (oldest?.tookBack.length ?? 0) > 0 ? 'redone' : 'undone',
+      };
+    });
   };
 
   /**
@@ -362,7 +383,10 @@ export function undoTool(
           });
           return done === undefined
             ? answer('Nothing was changed: the reply has ended.', 'nothing changed', true)
-            : told([...done, ...unnamed], question !== undefined);
+            : {
+                ...told([...done, ...unnamed], question !== undefined),
+                ...changedFiles(changedBy(done, replies)),
+              };
         },
       };
     },

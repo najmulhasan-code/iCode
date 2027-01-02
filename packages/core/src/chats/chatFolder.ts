@@ -54,78 +54,107 @@ async function titleIn(path: string): Promise<string> {
   return words.slice(0, MAX_CHAT_TITLE).replace(/[\uD800-\uDBFF]$/, '');
 }
 
+/** The order of a list: the chat that was written last first. */
+const inOrder = (a: ChatsCursor, b: ChatsCursor): number =>
+  b.lastAt - a.lastAt || (a.chatId < b.chatId ? 1 : a.chatId > b.chatId ? -1 : 0);
+
 /**
- * A page of the chats of a group, the one that was written last first.
+ * The chats of a group in pages, the one that was written last first.
  *
- * @param after Where the page before ended.
- * @throws Error when the folder cannot be read.
+ * The folder is looked at when a list begins, and the pages that follow keep
+ * to what was found. With thousands of chats a look takes long, and one for
+ * each page would take the time of all of them. And a chat that is written to
+ * meanwhile moves to the front: looked at again, it would be in no page.
  */
-export async function listChats(
-  group: ChatGroup,
-  locks: ChatLocks,
-  after?: ChatsCursor,
-): Promise<ChatsListResult> {
-  const folder = folderOf(group);
-  let names: string[];
-  try {
-    await checkFolders(group);
-    names = await readdir(folder);
-  } catch (error) {
-    if (isMissing(error)) {
-      // The folder comes with the first chat.
-      return { chats: [] };
-    }
-    throw error;
-  }
-  const pathOf = (chatId: string): string => inside(folder, `${chatId}${CHAT_FILE_END}`);
-  const found = await Promise.all(
-    names
-      .filter((name) => name.endsWith(CHAT_FILE_END))
-      .map((name) => name.slice(0, -CHAT_FILE_END.length))
-      .filter(isChatName)
-      .map(async (chatId) => {
-        // One that was deleted since the names were read, or cannot be looked at, is left out.
-        const stats = await lstat(pathOf(chatId)).catch(() => undefined);
-        // An empty file is what a crash left of a chat that was being made.
-        return stats?.isFile() === true && stats.size > 0
-          ? [{ chatId, lastAt: Math.max(0, Math.floor(stats.mtimeMs)) }]
-          : [];
-      }),
-  );
-  const order = (a: ChatsCursor, b: ChatsCursor): number =>
-    b.lastAt - a.lastAt || (a.chatId < b.chatId ? 1 : a.chatId > b.chatId ? -1 : 0);
-  const rest = found
-    .flat()
-    .filter((chat) => after === undefined || order(after, chat) < 0)
-    .sort(order);
-  const page = rest.slice(0, PAGE);
-  const locked = new Set(names.filter((name) => name.endsWith(CHAT_LOCK_END)));
-  const chats = await Promise.all(
-    page.map(async (chat): Promise<SavedChatItem[]> => {
-      try {
-        const title = await titleIn(pathOf(chat.chatId));
-        const open =
-          locked.has(`${chat.chatId}${CHAT_LOCK_END}`) &&
-          (await locks.look(group, chat.chatId)) === 'held';
-        return [{ ...chat, title, ...(open ? { open } : {}) }];
-      } catch (error) {
-        // One that is held by another program for the moment is there all the same.
-        return isMissing(error) ? [] : [{ ...chat, title: '' }];
-      }
-    }),
-  );
-  const last = page.at(-1);
-  return {
-    chats: chats.flat(),
-    ...(last === undefined || rest.length === page.length ? {} : { next: last }),
+export class ChatList {
+  readonly #group: ChatGroup;
+  readonly #locks: ChatLocks;
+  /** What the last look found, until its last page was given. */
+  #found: { readonly order: readonly ChatsCursor[]; readonly locked: ReadonlySet<string> } = {
+    order: [],
+    locked: new Set(),
   };
+
+  constructor(group: ChatGroup, locks: ChatLocks) {
+    this.#group = group;
+    this.#locks = locks;
+  }
+
+  /**
+   * @param after Where the page before ended. Without it a list begins.
+   * @throws Error when the folder cannot be read.
+   */
+  async page(after?: ChatsCursor): Promise<ChatsListResult> {
+    if (after === undefined || this.#found.order.length === 0) {
+      this.#found = await this.#look();
+    }
+    const { order, locked } = this.#found;
+    const from = after === undefined ? 0 : order.findIndex((chat) => inOrder(after, chat) < 0);
+    const page = from === -1 ? [] : order.slice(from, from + PAGE);
+    const last = page.at(-1);
+    const more = last !== undefined && last !== order.at(-1);
+    if (!more) {
+      this.#found = { order: [], locked };
+    }
+    const chats = await Promise.all(page.map((chat) => this.#item(chat, locked)));
+    return { chats: chats.flat(), ...(more ? { next: last } : {}) };
+  }
+
+  async #look(): Promise<{ order: ChatsCursor[]; locked: Set<string> }> {
+    let names: string[];
+    try {
+      await checkFolders(this.#group);
+      names = await readdir(folderOf(this.#group));
+    } catch (error) {
+      if (isMissing(error)) {
+        // The folder comes with the first chat.
+        return { order: [], locked: new Set() };
+      }
+      throw error;
+    }
+    const found = await Promise.all(
+      names
+        .filter((name) => name.endsWith(CHAT_FILE_END))
+        .map((name) => name.slice(0, -CHAT_FILE_END.length))
+        .filter(isChatName)
+        .map(async (chatId) => {
+          // One that was deleted since the names were read, or cannot be looked at, is left out.
+          const stats = await lstat(this.#pathOf(chatId)).catch(() => undefined);
+          // An empty file is what a crash left of a chat that was being made.
+          return stats?.isFile() === true && stats.size > 0
+            ? [{ chatId, lastAt: Math.max(0, Math.floor(stats.mtimeMs)) }]
+            : [];
+        }),
+    );
+    return {
+      order: found.flat().sort(inOrder),
+      locked: new Set(names.filter((name) => name.endsWith(CHAT_LOCK_END))),
+    };
+  }
+
+  /** A chat as the list shows it. None when it was deleted since the look. */
+  async #item(chat: ChatsCursor, locked: ReadonlySet<string>): Promise<SavedChatItem[]> {
+    try {
+      const title = await titleIn(this.#pathOf(chat.chatId));
+      const open =
+        locked.has(`${chat.chatId}${CHAT_LOCK_END}`) &&
+        (await this.#locks.look(this.#group, chat.chatId)) === 'held';
+      return [{ ...chat, title, ...(open ? { open } : {}) }];
+    } catch (error) {
+      // One that is held by another program for the moment is there all the same.
+      return isMissing(error) ? [] : [{ ...chat, title: '' }];
+    }
+  }
+
+  #pathOf(chatId: string): string {
+    return inside(folderOf(this.#group), `${chatId}${CHAT_FILE_END}`);
+  }
 }
 
 /**
  * Deletes a chat for good, and its images after it: what is left when that fails
  * is no chat, and never a chat without its images. One that is gone already is
- * answered as deleted.
- * One that another window writes in is left as it is.
+ * answered as deleted. One that another window writes in is left as it is.
  */
 export async function deleteChat(
   group: ChatGroup,

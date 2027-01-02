@@ -120,6 +120,7 @@ export interface ChatRecord {
   done: Promise<void>;
   /** What the page and the editor were last told the chat is doing. */
   told?: ChatActivity | undefined;
+  /** When something was last written in it, in milliseconds since 1970. Looking at it does not count. */
   lastUsed: number;
   /** The host the last message of the chat went to. */
   sentTo?: string;
@@ -150,6 +151,11 @@ export interface ChatRecord {
   toldTheirs?: boolean;
   /** The project rules the engine gave the model with its last answer, when there were any. */
   rules?: RulesInUse | undefined;
+}
+
+/** The first message of a chat, which names it. None while nothing in it was answered. */
+export function firstMessage(record: ChatRecord): string | undefined {
+  return record.entries.find((entry) => entry.kind === 'user')?.text;
 }
 
 /** Text taken back from a request goes before what the composer already holds. */

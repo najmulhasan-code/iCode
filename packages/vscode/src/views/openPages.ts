@@ -42,6 +42,8 @@ export interface PageState {
   readonly waiting: Map<number, (result: SubmitResult) => void>;
   /** The questions about drawings the page has not answered, each with who waits for it. */
   readonly drawings: Map<number, (problems: unknown) => void>;
+  /** The number of the chat list it was given last. */
+  list?: number;
 }
 
 /**
