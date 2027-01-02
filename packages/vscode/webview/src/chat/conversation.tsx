@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
 import { OWN_NUMBERS } from '../../../src/panelProtocol';
 import type { BoxActions } from '../tools/boxes';
 import { useFollow } from './followEnd';
+import { useLayAhead } from './layAhead';
 import { backgroundFacts, partsOf } from './replyRows';
 import { StatusLine } from './statusLine';
 import type { ChatState, ChatStore } from '../store';
@@ -94,6 +95,7 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
   const tasks = tasksOf(shown);
   const days = daysOf(tasks, Date.now());
   const newest = newestOf(tasks);
+  useLayAhead(scroller, content, state.chatKey, tasks.length);
   return (
     <div
       ref={scroller}
