@@ -1,6 +1,7 @@
 import { type PersonsMessage, isPlainYes } from '../approval/answerReader.js';
 import { inOrder, keptIn } from '../loop/keptMessages.js';
 import { type ChatMessage, type MessagePart, messageText } from '../providers/model.js';
+import { type ToolRequest, toolRequestsOf } from '../tools/tools.js';
 import { bytesOf } from './shortening.js';
 
 /**
@@ -59,13 +60,25 @@ export interface Written {
 
 const NONE: ReadonlySet<number> = new Set();
 
+/** The most characters of what the person was asked about that stand beside their answer. */
+const MAX_ABOUT_CHARS = 2000;
+
+/** What a request was about, as the person's answer to it needs it to be understood. */
+function aboutOf(request: ToolRequest | undefined): NonNullable<PersonsMessage['answer']> {
+  const { question, command, path } = request?.state === 'valid' ? request.input : {};
+  const about = Object.entries({ question, command, file: path }).flatMap(([name, value]) =>
+    typeof value === 'string' ? [[name, value.slice(0, MAX_ABOUT_CHARS)] as const] : [],
+  );
+  return about.length === 0 ? true : Object.fromEntries(about);
+}
+
 /**
  * What the person wrote in the messages of a conversation, in the order they
  * wrote it. Their own messages: the last text of one that is no note of
  * iCode's own, as `userMessage` puts it, and what they sent while the model
  * worked. And what they answered when they were asked about a tool request,
- * unless it was a yes: that was for this one request alone, and could pass
- * for a yes to the next.
+ * with what that was about: words alone could pass for a yes to the next. A
+ * bare yes is left out, since it was for that one request alone.
  *
  * A message kept as a job of its own asks for nothing from then on: when the
  * job starts, its words come back as a message. `kept` are the numbers of
@@ -94,18 +107,24 @@ export function personsWords(
         withKept.taken.has(number))
     );
   };
+  const asked = new Map<string, ToolRequest>();
   return messages.flatMap(({ role, parts }, index) => {
     if (role !== 'user') {
+      for (const request of toolRequestsOf(parts)) {
+        asked.set(request.key, request);
+      }
       return [];
     }
     const last = parts.at(-1);
     return inOrder(parts).flatMap((part): Written[] => {
       const at = `${String(index)} ${String(parts.indexOf(part))}`;
       if (part.kind === 'tool-result') {
-        const { said, agreed } = part.result;
-        return said === undefined || agreed === true
-          ? []
-          : [{ at, message: { text: said, answer: true } }];
+        const { said, agreed, requestKey } = part.result;
+        if (said === undefined || (agreed === true && isPlainYes(said))) {
+          return [];
+        }
+        const answer = aboutOf(asked.get(requestKey));
+        return [{ at, message: { text: said, answer, ...(agreed ? { done: true } : {}) } }];
       }
       if (part.kind !== 'text') {
         return [];

@@ -44,23 +44,45 @@ describe('the words of the person in a conversation', () => {
     ]);
   });
 
-  it('hold what they answered when they were asked, but no yes, and nothing a result only says', () => {
+  it('hold what they answered with what it was about, but no bare yes, and nothing a result only says', () => {
     const result = (content: string, more = {}) => ({
       kind: 'tool-result' as const,
       result: { requestKey: 'a', content, failed: true, ...more },
     });
+    const input = { command: 'npm test', question: 'Run the tests?', timeout_seconds: 5 };
+    const request = {
+      key: 'a',
+      name: 'run_command',
+      state: 'valid' as const,
+      input,
+      inputText: '',
+    };
 
     expect(
       wordsOf([
         { role: 'user', parts: [{ kind: 'text', text: 'Finish it.' }] },
         { role: 'user', parts: [result('Not run.', { said: 'never push' })] },
-        { role: 'user', parts: [result('Exit code 1.', { said: 'fine', agreed: true })] },
+        { role: 'assistant', parts: [{ kind: 'tool-request', request }] },
+        {
+          role: 'user',
+          parts: [result('Exit code 1.', { said: 'fine, no need to ask', agreed: true })],
+        },
+        { role: 'user', parts: [result('Exit code 1.', { said: 'Yes!', agreed: true })] },
         {
           role: 'user',
           parts: [result('Not run. The person said: "push it"'), { kind: 'text', text: 'Go on.' }],
         },
       ]),
-    ).toEqual([{ text: 'Finish it.' }, { text: 'never push', answer: true }, { text: 'Go on.' }]);
+    ).toEqual([
+      { text: 'Finish it.' },
+      { text: 'never push', answer: true },
+      {
+        text: 'fine, no need to ask',
+        answer: { command: 'npm test', question: 'Run the tests?' },
+        done: true,
+      },
+      { text: 'Go on.' },
+    ]);
   });
 
   it('hold what they sent while the model worked, wherever it stands', () => {
