@@ -5,8 +5,11 @@ import {
   type Drawing,
   type DrawingProblem,
   isChatDrawnParams,
+  type ImageRef,
   MAX_CHAT_TITLE,
   type SavedChatItem,
+  isImageId,
+  isImageRefs,
 } from '@icode/protocol';
 import { type ChatSummary, chatListItems } from './chatList';
 import type { ChangesNote } from '../changes/shownChanges';
@@ -15,6 +18,7 @@ import {
   CHANGE_MODES,
   type ChangeMode,
   type ChatActivity,
+  type ChatEntry,
   type OlderChats,
   type PanelMessage,
   type PictureAsked,
@@ -29,6 +33,7 @@ import {
   SavedChatInUseError,
 } from './chatErrors';
 import type { ReplyEnd } from './chatSession';
+import { HeldImages } from './heldImages';
 import { validateLink } from '../links/links';
 import { withRedrawn } from '../drawing/redrawn';
 import {
@@ -63,16 +68,22 @@ import {
   type ChatRecord,
   type RunningReply,
   type SentItem,
+  NO_DRAFT,
   applyDraft,
   firstMessage,
   foldReturns,
   fullDraft,
-  joinDraft,
   sentPart,
 } from './chatRecord';
 import { type KeptChat, type KeptChatsStore, KeptChatsWriter, keptOf, readKept } from './keptChats';
-import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './savedChats';
-import { whyNotSent } from './shownWaiting';
+import {
+  IMAGES_REFUSED,
+  STILL_WRITTEN,
+  chatEntriesOf,
+  endedHereWords,
+  notSavedWords,
+} from './savedChats';
+import { type Said, isNothing, joinDraft, nameOf, said, whyNotSent } from './shownWaiting';
 import { WaitingMessages } from './waitingMessages';
 
 export type { ChatEntry, ChatListItem, PanelMessage } from '../panelProtocol';
@@ -99,11 +110,22 @@ const STOPS_THEIRS =
 /** Said below a reply that was being written when the window ended. */
 const ENDED_WITH_WINDOW = 'This reply was stopped when the window was closed or loaded again.';
 
+/** Said once below a chat whose unsent words came back without their images. */
+const IMAGES_LEFT: ChatEntry = {
+  kind: 'notice',
+  text: 'The images you had not sent were not kept when the window was closed or loaded again. Add them again.',
+};
+
 /** How long the list waits for the saved chats before it shows the chats of this window alone, for now. */
 const SAVED_LIST_WAIT_MS = 2000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The images a page names. */
+function readImages(value: unknown): readonly ImageRef[] {
+  return isImageRefs(value) ? value : [];
 }
 
 /** Saved chats that are not chats of this window, by the key of their row. */
@@ -184,6 +206,7 @@ export class ChatPanelController {
   /** The number of the next question about drawings. */
   #nextAsk = 1;
   readonly #waiting: WaitingMessages;
+  readonly #images = new HeldImages();
   /**
    * Switches run one after another, and each waits until the page confirms
    * it. While one runs, no message is sent. The confirmation carries the
@@ -248,9 +271,14 @@ export class ChatPanelController {
       options.actions,
       options.lastSeen,
     );
-    this.#waiting = new WaitingMessages(this.#pages, this.#now, (...reply) => {
-      this.#begin(...reply);
-    });
+    this.#waiting = new WaitingMessages(
+      this.#pages,
+      this.#now,
+      (...reply) => {
+        this.#begin(...reply);
+      },
+      (message) => this.#images.given(message),
+    );
     this.#side = { current: this.#create(), page: undefined, side: true };
     this.#writer =
       options.keptChats === undefined ? undefined : new KeptChatsWriter(options.keptChats);
@@ -264,7 +292,7 @@ export class ChatPanelController {
       return;
     }
     const keyOf = (one: KeptChat, record?: ChatRecord): number | undefined => {
-      const { chatId, text, lastUsed } = one;
+      const { chatId, text, images, lastUsed } = one;
       if (chatId !== undefined) {
         this.#kept.set(chatId, one);
         return this.#rowOf(one, chatId);
@@ -274,7 +302,10 @@ export class ChatPanelController {
       }
       // Nothing is left of a chat that was not saved but these words.
       const now = record ?? this.#create();
-      now.draft = text;
+      now.draft = { text };
+      if (images === true) {
+        now.entries.push(IMAGES_LEFT);
+      }
       now.lastUsed = lastUsed;
       return now.key;
     };
@@ -382,7 +413,7 @@ export class ChatPanelController {
       await this.#openKept(place, key, chatId);
     }
     this.#sideChat = undefined;
-    if (place.current !== before && fullDraft(before) === '') {
+    if (place.current !== before && isNothing(fullDraft(before))) {
       this.#records.delete(before.key);
     }
   }
@@ -397,10 +428,13 @@ export class ChatPanelController {
         this.#actions?.say?.(error.message);
       }
     }
-    const text = this.#kept.get(chatId)?.text;
+    const { text, images } = this.#kept.get(chatId) ?? {};
     if (place.current === empty && text !== undefined) {
       this.#kept.delete(chatId);
-      empty.draft = joinDraft(text, empty.draft);
+      empty.draft = joinDraft({ text }, empty.draft);
+      if (images === true) {
+        empty.entries.push(IMAGES_LEFT);
+      }
     }
   }
 
@@ -563,7 +597,7 @@ export class ChatPanelController {
         this.#placeOf(left) === undefined &&
         left.running === undefined &&
         left.entries.length === 0 &&
-        fullDraft(left) === ''
+        isNothing(fullDraft(left))
       ) {
         this.#records.delete(left.key);
       }
@@ -614,7 +648,7 @@ export class ChatPanelController {
       record.lost ||
       // Changes that can still be put back live only in the engine.
       record.changedFiles ||
-      fullDraft(record) !== ''
+      !isNothing(fullDraft(record))
     ) {
       return;
     }
@@ -722,6 +756,10 @@ export class ChatPanelController {
       }
     } else if (message.type === 'draft') {
       this.#handleDraft(page, message);
+    } else if (message.type === 'image') {
+      this.#images.add(message.data);
+    } else if (message.type === 'imageWanted') {
+      void this.#giveImage(page, message);
     } else if (message.type === 'switched') {
       this.#handleSwitched(page, message);
     } else if (
@@ -974,7 +1012,7 @@ export class ChatPanelController {
       } else if (previous.lost) {
         // No page carries the text over, so the records do.
         place.current.draft = fullDraft(previous);
-        previous.draft = '';
+        previous.draft = NO_DRAFT;
         previous.returns.clear();
       }
       return 'started';
@@ -1086,7 +1124,7 @@ export class ChatPanelController {
     const record: ChatRecord = {
       key,
       entries: chatEntriesOf(opened.entries),
-      draft: before === undefined ? (kept?.text ?? '') : fullDraft(before),
+      draft: before === undefined ? { text: kept?.text ?? '' } : fullDraft(before),
       returns: new Map(),
       line: this.#chat.chat(conversation),
       running: undefined,
@@ -1106,6 +1144,9 @@ export class ChatPanelController {
     const last = record.entries.at(-1);
     if (kept?.running === true && last?.kind === 'reply' && last.stopReason === 'cancelled') {
       record.entries.push({ kind: 'notice', text: ENDED_WITH_WINDOW });
+    }
+    if (kept?.images === true) {
+      record.entries.push(IMAGES_LEFT);
     }
     this.#records.set(key, record);
     this.#saved.delete(key);
@@ -1168,10 +1209,10 @@ export class ChatPanelController {
    * reply has ended, the message goes. While it is still written, the person
    * is told once what sending does, and the next message goes.
    */
-  #sendAsItIs(record: ChatRecord, id: number, text: string): Promise<void> {
+  #sendAsItIs(record: ChatRecord, id: number, message: Said): Promise<void> {
     const at = this.#now();
     // Kept with the chat until it goes, or is back in the message box.
-    record.returns.set(id, { key: id, text });
+    record.returns.set(id, { key: id, ...message });
     return this.#serialize(async () => {
       const place = this.#placeOf(record);
       const { savedId } = record;
@@ -1196,7 +1237,7 @@ export class ChatPanelController {
             now.entries.pop();
             now.entries.push({ kind: 'notice', text: 'This reply was stopped to go on here.' });
           }
-          this.#begin(now, id, text, at);
+          this.#begin(now, id, message, at);
         });
       } catch (error) {
         record.lost = true;
@@ -1410,13 +1451,13 @@ export class ChatPanelController {
     const place = (port === undefined ? undefined : this.#pages.get(port)?.place) ?? this.#side;
     return (
       [...this.#records.values()]
-        .filter((record) => firstMessage(record) !== undefined || fullDraft(record).trim() !== '')
+        .filter((record) => firstMessage(record) !== undefined || !isNothing(fullDraft(record)))
         .map((record): ChatSummary => {
           const first = firstMessage(record);
           const state = this.#activityOf(record);
           return {
             key: record.key,
-            text: first ?? fullDraft(record),
+            text: first ?? nameOf(fullDraft(record)),
             lastUsed: record.lastUsed,
             current: record === place.current,
             notSent: first === undefined,
@@ -1459,7 +1500,7 @@ export class ChatPanelController {
     const record: ChatRecord = {
       key: this.#nextKey,
       entries: [],
-      draft: '',
+      draft: NO_DRAFT,
       returns: new Map(),
       line: this.#chat.chat(),
       running: undefined,
@@ -1517,7 +1558,8 @@ export class ChatPanelController {
         key: record.key,
         // The message of a reply being written is the page's to draw, with the reply.
         entries: running === undefined ? [...record.entries] : record.entries.slice(0, -1),
-        draft: record.draft,
+        draft: record.draft.text,
+        ...(record.draft.images === undefined ? {} : { draftImages: record.draft.images }),
         carry,
         ...(record.context === undefined ? {} : { context: record.context }),
         ...(record.notSaved === undefined ? {} : { notSaved: record.notSaved }),
@@ -1533,7 +1575,7 @@ export class ChatPanelController {
   #runningNote(running: RunningReply): RunningNote {
     return {
       id: running.id,
-      text: running.text,
+      ...said(running.text, running.images),
       parts: running.parts,
       thinking: [...running.blocks].map(([block, one]) => ({
         block,
@@ -1561,19 +1603,19 @@ export class ChatPanelController {
       left.key === leftRecord.key &&
       typeof left.draft === 'string'
     ) {
-      applyDraft(leftRecord, left.draft, left.returned);
+      applyDraft(leftRecord, left.draft, readImages(left.images), left.returned);
       // A chat that was opened again in its place has it already.
       if (pending.carry && pending.record !== leftRecord) {
         // The page kept its composer text for the new chat.
         pending.record.draft = fullDraft(leftRecord);
-        leftRecord.draft = '';
+        leftRecord.draft = NO_DRAFT;
         leftRecord.returns.clear();
       }
       // A chat left with nothing in it is not kept.
       if (
         this.#placeOf(leftRecord) === undefined &&
         leftRecord.entries.length === 0 &&
-        fullDraft(leftRecord) === ''
+        isNothing(fullDraft(leftRecord))
       ) {
         this.#records.delete(leftRecord.key);
       }
@@ -1587,8 +1629,24 @@ export class ChatPanelController {
     if (typeof chat === 'number' && chat === page.key && typeof text === 'string') {
       const record = this.#records.get(chat);
       if (record !== undefined) {
-        applyDraft(record, text, returned);
+        applyDraft(record, text, readImages(message.images), returned);
       }
+    }
+  }
+
+  /** Gives a page an image of the chat it shows, from here or from the engine. */
+  async #giveImage(page: PageState, { chat, image }: Record<string, unknown>): Promise<void> {
+    if (!isImageId(image)) {
+      return;
+    }
+    let data = this.#images.dataOf(image);
+    const conversation =
+      typeof chat === 'number' ? this.#records.get(chat)?.line.conversation : undefined;
+    if (data === undefined && conversation !== undefined) {
+      data = await this.#chat.image?.(conversation, image);
+    }
+    if (this.#pages.get(page.port) === page) {
+      page.port.post({ type: 'image', image, ...(data === undefined ? {} : { data }) });
     }
   }
 
@@ -1618,23 +1676,24 @@ export class ChatPanelController {
     if (typeof token === 'number') {
       page.tokenByRequest.set(id, token);
     }
-    const trimmed = text.trim();
+    const sent = said(text.trim(), readImages(message.images));
+    const nothing = isNothing(sent);
     // A send also says what the composer holds after it.
     const shown =
       typeof chat === 'number' && chat === page.key ? this.#records.get(chat) : undefined;
     if (shown !== undefined && typeof draft === 'string') {
-      shown.draft = draft;
+      shown.draft = said(draft, readImages(message.draftImages));
     }
     const running = shown?.running;
-    if (shown !== undefined && running !== undefined && trimmed !== '' && token === undefined) {
+    if (shown !== undefined && running !== undefined && !nothing && token === undefined) {
       // Also one the page sent as the first of a reply, when the next reply
       // had just begun here by itself.
-      const why = whyNotSent(trimmed, shown.sent);
+      const why = whyNotSent(sent, shown.sent);
       if (why === undefined) {
-        this.#waiting.add(shown, running, id, trimmed);
+        this.#waiting.add(shown, running, id, sent);
       } else {
         shown.lastSent = Math.max(shown.lastSent, id);
-        this.#waiting.giveBack(shown, [{ key: id, text: trimmed }], { why });
+        this.#waiting.giveBack(shown, [{ key: id, ...sent }], { why });
       }
       return;
     }
@@ -1645,16 +1704,16 @@ export class ChatPanelController {
     // composer, and the record keeps it until the page says it has.
     const refuse = (reason: string): void => {
       if (adds) {
-        if (trimmed !== '' && shown !== undefined) {
+        if (!nothing && shown !== undefined) {
           shown.lastSent = Math.max(shown.lastSent, id);
-          this.#waiting.giveBack(shown, [{ key: id, text: trimmed }], { why: reason });
-        } else if (trimmed !== '') {
-          port.post({ type: 'unanswered', id, text: trimmed });
+          this.#waiting.giveBack(shown, [{ key: id, ...sent }], { why: reason });
+        } else if (!nothing) {
+          port.post({ type: 'unanswered', id, ...sent });
         }
         return;
       }
-      if (shown !== undefined && trimmed !== '') {
-        shown.returns.set(id, { key: id, text: trimmed });
+      if (shown !== undefined && !nothing) {
+        shown.returns.set(id, { key: id, ...sent });
       }
       this.#reports.recordOutcome(page, id, { error: reason });
       const refused: PanelMessage = { type: 'error', id, message: reason, withdraw: true };
@@ -1666,8 +1725,8 @@ export class ChatPanelController {
         this.#pages.postFor(shown, refused);
       }
     };
-    const tooLong = whyNotSent(trimmed, []);
-    if (trimmed === '') {
+    const tooLong = whyNotSent(sent, []) ?? this.#images.whyNotGiven(sent);
+    if (nothing) {
       refuse('The message is empty.');
     } else if (tooLong !== undefined) {
       refuse(tooLong);
@@ -1680,10 +1739,10 @@ export class ChatPanelController {
     } else if (place.current.lost) {
       refuse(place.current.lostWords ?? new ConversationLostError().message);
     } else if (place.current.theirs === true && !adds) {
-      void this.#sendAsItIs(place.current, id, trimmed);
+      void this.#sendAsItIs(place.current, id, sent);
     } else if (adds) {
       place.current.lastSent = Math.max(place.current.lastSent, id);
-      this.#waiting.beginHere(place.current, trimmed);
+      this.#waiting.beginHere(place.current, sent);
     } else {
       const { current } = place;
       const at = this.#now();
@@ -1692,14 +1751,14 @@ export class ChatPanelController {
         // here and has ended since. It then has it among those that wait.
         current.beganHere = false;
         current.lastSent = Math.max(current.lastSent, id);
-        this.#waiting.tellBegan(current, id, trimmed, at);
+        this.#waiting.tellBegan(current, id, sent, at);
       }
-      this.#begin(current, id, trimmed, at);
+      this.#begin(current, id, sent, at);
     }
   }
 
   /** Begins a reply in a chat that writes none. */
-  #begin(record: ChatRecord, id: number, text: string, now: number, kept?: number): void {
+  #begin(record: ChatRecord, id: number, message: Said, now: number, kept?: number): void {
     // A chat is sent whole with its next message. When that goes to
     // another place than its last one did, the person is told, however
     // the chat was reached: after another key was chosen, or from the list.
@@ -1712,9 +1771,9 @@ export class ChatPanelController {
       }
       record.sentTo = to;
     }
-    record.entries.push({ kind: 'user', text, at: now });
+    record.entries.push({ kind: 'user', ...message, at: now });
     record.lastUsed = now;
-    record.done = this.#run(id, text, record, this.#elapsed(), kept).finally(() => {
+    record.done = this.#run(id, message, record, this.#elapsed(), kept).finally(() => {
       this.refreshLevels();
     });
     this.refreshLevels();
@@ -1731,13 +1790,13 @@ export class ChatPanelController {
     if (typeof id !== 'number' || typeof text !== 'string') {
       return;
     }
-    const said = text.trim();
+    const words = text.trim();
     const running =
       typeof chat === 'number' && chat === page.key ? this.#records.get(chat)?.running : undefined;
     const taken =
-      said !== '' && running?.id === id && typeof call === 'number' && running.say(call, said);
-    if (!taken && said !== '') {
-      page.port.post({ type: 'unanswered', id, text: said });
+      words !== '' && running?.id === id && typeof call === 'number' && running.say(call, words);
+    if (!taken && words !== '') {
+      page.port.post({ type: 'unanswered', id, text: words });
     }
   }
 
@@ -1759,7 +1818,7 @@ export class ChatPanelController {
    */
   async #run(
     id: number,
-    text: string,
+    message: Said,
     record: ChatRecord,
     started: number,
     kept?: number,
@@ -1832,7 +1891,7 @@ export class ChatPanelController {
           });
         open.add(settled);
       },
-      text,
+      ...message,
       started,
       parts: [],
       blocks: thinking.blocks,
@@ -1849,6 +1908,7 @@ export class ChatPanelController {
     const steps = (): { parts?: readonly ReplyPart[] } =>
       usedTools(running.parts) ? { parts: running.parts } : {};
     let made: { changes?: ChangesNote } = {};
+    let notice: { notice?: string } = {};
     let outcome: ChatOutcome;
     let lost = false;
     /** Set when nothing came of the message: it goes back to the person, to be sent again. */
@@ -1858,8 +1918,10 @@ export class ChatPanelController {
     try {
       let ended: ReplyEnd;
       try {
+        // Before anything is sent: a message goes with all its images or not at all.
+        const images = this.#images.given(message);
         ended = await record.line.send(
-          text,
+          message.text,
           (piece) => {
             running.parts = withText(running.parts, piece);
             reply = textOf(running.parts);
@@ -1884,6 +1946,7 @@ export class ChatPanelController {
               post({ type: 'redrawn', id, parts: running.parts });
             },
           },
+          images,
         );
       } finally {
         // On every way the request ends, no change waits any longer.
@@ -1923,12 +1986,16 @@ export class ChatPanelController {
         ...steps(),
         ...made,
       });
+      if (ended.imagesRefused === true) {
+        notice = { notice: IMAGES_REFUSED };
+        record.entries.push({ kind: 'notice', text: IMAGES_REFUSED });
+      }
       // An old size is never kept: the model or its limit may have changed
       // since it was counted, and nothing here can tell.
       record.context =
         context === undefined ? { kind: 'unavailable' } : { kind: 'known', ...context };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'The request failed.';
+      const why = error instanceof Error ? error.message : 'The request failed.';
       this.#waiting.release(record, 'failed');
       thinking.measure();
       if (error instanceof ChatError) {
@@ -1948,7 +2015,7 @@ export class ChatPanelController {
           record.rules = error.rules;
         }
       }
-      outcome = { error: message };
+      outcome = { error: why };
       // A failed request leaves an estimate that can no longer be trusted,
       // for the same reason. A chat that had none still has none.
       if (record.context !== undefined) {
@@ -1960,13 +2027,13 @@ export class ChatPanelController {
         wentOn = error instanceof ChatWentOnError ? error : undefined;
         record.lost = true;
         record.entries.pop();
-        record.entries.push({ kind: 'error', text: message });
+        record.entries.push({ kind: 'error', text: why });
       } else if (running.parts.length === 0 && thinking.notes.thinking === undefined) {
         // No key, no network, a limit: the engine keeps nothing of such a
         // message, so it leaves the chat and can be sent again as it is.
         comesBack = true;
         record.entries.pop();
-        record.entries.push({ kind: 'error', text: message, elapsedMs: thinking.elapsedMs });
+        record.entries.push({ kind: 'error', text: why, elapsedMs: thinking.elapsedMs });
       } else {
         // What was written, thought and done before the failure stays readable.
         if (reply !== '' || thinking.notes.thinking !== undefined || usedTools(running.parts)) {
@@ -1980,7 +2047,7 @@ export class ChatPanelController {
             ...made,
           });
         }
-        record.entries.push({ kind: 'error', text: message, elapsedMs: thinking.elapsedMs });
+        record.entries.push({ kind: 'error', text: why, elapsedMs: thinking.elapsedMs });
       }
     }
     record.running = undefined;
@@ -1998,9 +2065,9 @@ export class ChatPanelController {
       // the record holds it as unsent text.
       if (told || [...this.#pages.values()].some((one) => one.key === record.key)) {
         // Written before all that waited for its reply.
-        record.returns.set(id, { key: 0, text });
+        record.returns.set(id, { key: 0, ...message });
       } else {
-        record.draft = joinDraft(text, record.draft);
+        record.draft = joinDraft(message, record.draft);
       }
     }
     const after = (): void => {
@@ -2058,6 +2125,7 @@ export class ChatPanelController {
         ...steps(),
         ...standing,
         ...made,
+        ...notice,
       });
     }
     after();

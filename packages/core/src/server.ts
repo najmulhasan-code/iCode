@@ -442,7 +442,7 @@ export async function serve(options: ServerOptions): Promise<void> {
     try {
       let own = toolsOf.get(conversation);
       if (own === undefined) {
-        own = toolSet.forConversation();
+        own = toolSet.forConversation(conversation.images);
         toolsOf.set(conversation, own);
       }
       changes = own.changes;

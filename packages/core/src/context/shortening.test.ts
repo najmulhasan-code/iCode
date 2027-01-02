@@ -132,6 +132,28 @@ describe('what stands in place of a conversation', () => {
     ]);
   });
 
+  it('names the images that are gone, and holds none of them', () => {
+    const [shot, file] = [pictureRef('shot'), pictureRef('file')];
+    const conversation = new Conversation();
+    conversation.begin('', [], [shot]).end([{ kind: 'text', text: `A form. ${LONG}` }]);
+    const turn = conversation.begin('Make ours like it.');
+    const [request, result] = step('logo.png', 'logo.png, an image of 800 by 600 pixels.');
+    const part = result?.parts[0];
+    if (request === undefined || part?.kind !== 'tool-result') {
+      throw new Error('a step has a request and a result');
+    }
+    const seen: ChatMessage = {
+      role: 'user',
+      parts: [{ ...part, result: { ...part.result, images: [file] } }],
+    };
+    const sent = turn.shorten([request, seen], (gone, bytes) => leadFor(gone, 'The note.', bytes));
+
+    expect(imagesIn(sent?.messages ?? [])).toEqual([]);
+    const gone = '"images_that_left_your_view":["800 by 600 pixels"]';
+    expect(sent?.lead.join('')).toContain(`{"from":"person",${gone},"text":""}`);
+    expect(sent?.lead.join('')).toContain(`{"from":"tool",${gone},"text":"logo.png, an image`);
+  });
+
   it('counts an image by its size, and keeps those of the message that is answered', () => {
     const [old, current] = [pictureRef('old'), pictureRef('current')];
     const conversation = new Conversation();
@@ -174,6 +196,43 @@ describe('what stands in place of a conversation', () => {
       expect(person?.text).not.toMatch(/\p{Surrogate}/u);
       expect(work.at(-1)).toMatchObject({ from: 'tool' });
       expect(Math.max(...lines.map((line) => Buffer.byteLength(line)))).toBeLessThanOrEqual(8192);
+    },
+  );
+
+  it.each([8, 300])(
+    'names the images that are gone and the files that changed in the room they share, after %i steps',
+    (count) => {
+      const conversation = new Conversation();
+      const turn = conversation.begin('Look at the pages.');
+      const steps = Array.from({ length: count }, (_, at) => {
+        const [request, result] = step(`page${String(at)}.png`, 'An image. '.repeat(20));
+        const part = result?.parts[0];
+        if (request === undefined || part?.kind !== 'tool-result') {
+          throw new Error('the step has no result');
+        }
+        const changed = { files: [{ path: `src/page${String(at)}.ts`, how: 'edited' as const }] };
+        const images = [pictureRef('page')];
+        const seen: ChatMessage = {
+          role: 'user',
+          parts: [{ ...part, result: { ...part.result, images, changed } }],
+        };
+        return [request, seen];
+      }).flat();
+      let before = 0;
+      const made = turn.shorten(steps, (gone, sent) => {
+        before = sent;
+        return leadFor(gone, 'Note.', sent);
+      });
+
+      const lines = (made?.lead.at(-1)?.split('\n') ?? []).filter((line) => line.startsWith('{'));
+      expect(lines.join('\n')).toContain('"images_that_left_your_view":["800 by 600 pixels"]');
+      expect(lines.join('\n')).toContain(`{"file":"src/page${String(count - 1)}.ts"`);
+      // An eighth for the person, an eighth for the steps and a sixteenth for the
+      // work, and never more than 24, 24 and 6 KB.
+      const room = Math.min((before * 5) / 16, 54 * 1024);
+      expect(lines.reduce((sum, line) => sum + Buffer.byteLength(line), 0)).toBeLessThanOrEqual(
+        room,
+      );
     },
   );
 

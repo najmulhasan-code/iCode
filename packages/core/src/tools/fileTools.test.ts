@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_IMAGE_BYTES } from '@icode/protocol';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runTurn } from '../loop/agentLoop.js';
 import { READ_LIMITS, ReadLedger, readFileTool } from './fileTools.js';
 import { textMessage } from '../providers/model.js';
+import { ConversationImages } from '../images/images.js';
+import { picture, pictureRef } from '../testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from '../testing/scriptedModel.js';
 import { Workspace } from './workspace.js';
 
@@ -26,7 +29,8 @@ async function project(files: Readonly<Record<string, string | Uint8Array>>) {
   }
   const workspace = await Workspace.open([root]);
   const ledger = new ReadLedger();
-  const tool = readFileTool(workspace, ledger);
+  const images = new ConversationImages();
+  const tool = readFileTool(workspace, ledger, undefined, images);
   /** Runs the tool without telling it that the result reached a model. */
   const ask = (input: Record<string, unknown>) => tool.run(input, new AbortController().signal);
   /** Runs the tool as a turn does when the result goes to the model whole. */
@@ -55,7 +59,7 @@ async function project(files: Readonly<Record<string, string | Uint8Array>>) {
     const located = await workspace.locate(name, 'read');
     return 'real' in located ? ledger.get(located.real) : undefined;
   };
-  return { root, tool, ask, read, inTurn, receipt };
+  return { root, tool, images, ask, read, inTurn, receipt };
 }
 const numbered = (count: number) =>
   Array.from({ length: count }, (_, index) => `line ${String(index + 1)}`).join('\n');
@@ -180,6 +184,34 @@ describe('read_file', () => {
       content: 'src/a.ts is empty.',
       summary: 'empty',
     });
+  });
+
+  it('gives an image file to see, by what it is and whatever its name says', async () => {
+    const { read, images, receipt } = await project({ 'src/shot.txt': picture('shot') });
+    const image = pictureRef('shot');
+
+    expect(await read({ path: 'src/shot.txt' })).toEqual({
+      content: 'src/shot.txt, an image of 800 by 600 pixels.',
+      summary: 'image, 800 by 600 pixels',
+      images: [image],
+    });
+    expect(images.dataOf(image.id)).toBe(picture('shot').toString('base64'));
+    // Nothing of it was shown that a change of its text could rest on.
+    expect(await receipt('src/shot.txt')).toBeUndefined();
+  });
+
+  it('says how large an image may be when one is larger', async () => {
+    const { read } = await project({
+      'src/wide.png': picture('wide', 9000, 10),
+      'src/heavy.png': Buffer.concat([picture('heavy'), Buffer.alloc(MAX_IMAGE_BYTES)]),
+    });
+
+    for (const path of ['src/wide.png', 'src/heavy.png']) {
+      const outcome = await read({ path });
+      expect(outcome).toMatchObject({ failed: true });
+      expect(outcome.images).toBeUndefined();
+      expect(outcome.content).toContain('at most 8000 pixels on a side and 3670016 bytes');
+    }
   });
 
   it.each([

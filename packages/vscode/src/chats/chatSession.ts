@@ -22,6 +22,7 @@ import {
   CHAT_SAVED_METHOD,
   CHAT_TAKE_METHOD,
   CHAT_TOOL_METHOD,
+  CHAT_IMAGE_METHOD,
   CHAT_TURN_FILE_METHOD,
   CHAT_TURN_LINES_METHOD,
   CHAT_TURN_REVIEW_METHOD,
@@ -29,6 +30,7 @@ import {
   type ChatTurnLinesResult,
   type ChatTurnParams,
   type ChatTurnReviewResult,
+  isChatImageResult,
   isChatTurnFileResult,
   isChatTurnLinesResult,
   isChatTurnReviewResult,
@@ -37,11 +39,13 @@ import {
   CONVERSATION_CREATE_METHOD,
   type CancelParams,
   type ChatAddParams,
+  type ChatImageParams,
   type ChatTakeParams,
   type ChangedByTurn,
   type ChatApproveParams,
   type ChatDeltaParams,
   type ChatSendParams,
+  type GivenImage,
   type ChatSendResult,
   type ChatCloseParams,
   type ContextSize,
@@ -184,6 +188,8 @@ export interface ReplyEnd extends Partial<RequestTiming> {
   readonly notSaved?: NotSavedReason;
   /** The project rules the model was given for the turn, when there are any. */
   readonly rules?: RulesInUse;
+  /** The provider refused images, so the model answered without them. */
+  readonly imagesRefused?: true;
 }
 
 function isCount(value: unknown): value is number {
@@ -236,6 +242,7 @@ type SendRest = [
   kept?: number,
   /** Without it, nobody can tell whether a drawing came out. */
   drawings?: DrawingPlace,
+  images?: readonly GivenImage[],
 ];
 
 /**
@@ -271,7 +278,7 @@ export interface ChatLine {
    * number, or nothing when the core did not take it: the reply had ended,
    * or its own message never left. It is never sent twice.
    */
-  add(text: string): Promise<number | undefined>;
+  add(text: string, images?: readonly GivenImage[]): Promise<number | undefined>;
   /**
    * Takes back a message sent with `add`, also one that is kept for later
    * once the reply has ended. Gives whether the model had not begun on it.
@@ -317,13 +324,17 @@ export class ChatSession {
       cancel: () => {
         this.#cancelLine(state);
       },
-      add: async (text) => {
+      add: async (text, images = []) => {
         await state.sendLeft;
         const { active, conversation } = state;
         if (active === undefined || conversation === undefined) {
           return undefined;
         }
-        const params: ChatAddParams = { conversationId: conversation.id, text };
+        const params: ChatAddParams = {
+          conversationId: conversation.id,
+          text,
+          ...(images.length === 0 ? {} : { images }),
+        };
         const answer = await active.session.connection
           .request(CHAT_ADD_METHOD, params)
           .catch(() => undefined);
@@ -512,11 +523,9 @@ export class ChatSession {
     }
   }
 
-  async #sendOn(
-    line: LineState,
-    text: string,
-    [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, kept, drawings]: SendRest,
-  ): Promise<ReplyEnd> {
+  async #sendOn(line: LineState, text: string, rest: SendRest): Promise<ReplyEnd> {
+    const [onText, onThinking, onTool, onChange, onCommand, onSaved, onAdded, ...more] = rest;
+    const [kept, drawings, images = []] = more;
     // One reply at a time in a chat: its conversation takes one turn at a time.
     if (line.sending) {
       throw new ChatError('A reply is still being written. Wait for it or stop it first.');
@@ -588,6 +597,7 @@ export class ChatSession {
         const chat: ChatSendParams = {
           conversationId: conversation.id,
           text,
+          ...(images.length === 0 ? {} : { images }),
           waitedMs: Math.max(0, Math.floor(clock() - accepted)),
           ...(effort === undefined ? {} : { effort }),
         };
@@ -651,6 +661,7 @@ export class ChatSession {
           ...(changes === undefined ? {} : { changes }),
           ...(changes === undefined || turn === undefined ? {} : { turn }),
           ...(chatId === undefined ? {} : { chatId }),
+          ...(result.imagesRefused === true ? { imagesRefused: true as const } : {}),
           stopReason: result.stopReason,
           ...readRequestTiming(result),
           ...(context === undefined ? {} : { context }),
@@ -794,6 +805,21 @@ export class ChatSession {
       throw new ChatError('The core did not say what the reply changed.');
     }
     return review;
+  }
+
+  /** The bytes of an image of a conversation as base64, or nothing when they cannot be had. */
+  async image(conversation: ConversationRef, image: string): Promise<string | undefined> {
+    try {
+      const session = await this.#dependencies.core.session();
+      if (session.generation !== conversation.generation) {
+        return undefined;
+      }
+      const params: ChatImageParams = { conversationId: conversation.id, image };
+      const answer = await session.connection.request(CHAT_IMAGE_METHOD, params);
+      return isChatImageResult(answer) ? answer.data : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

@@ -1,5 +1,5 @@
 import { type ChatRecord, firstMessage, fullDraft, inOrder } from './chatRecord';
-import { wordsOf } from './shownWaiting';
+import { allOf } from './shownWaiting';
 
 // What a window keeps of its chats until it starts again: which chat each
 // place showed, and what the person wrote that was not sent. The chats
@@ -12,6 +12,8 @@ export interface KeptChat {
   readonly chatId?: string;
   /** What the person wrote in it that was not sent, or was sent and not taken yet. */
   readonly text?: string;
+  /** There were images with it. They are not kept. */
+  readonly images?: true;
   /** A reply was being written in it. */
   readonly running?: true;
   /** Its first message, cut to the length of a name. */
@@ -46,18 +48,18 @@ const MAX_TITLE = 100;
 export function keptOf(record: ChatRecord): KeptChat {
   const { running, savedId } = record;
   const waiting = inOrder(record.sent).filter(({ leaving }) => leaving !== 'remove');
-  const text = wordsOf(
-    [
-      // Not yet in the saved chat: with the window it would be gone.
-      ...(running === undefined || running.saved === true ? [] : [running]),
-      ...waiting,
-      { text: fullDraft(record) },
-    ].filter((one) => one.text.trim() !== ''),
-  );
+  const unsent = [
+    // Not yet in the saved chat: with the window it would be gone.
+    ...(running === undefined || running.saved === true ? [] : [running]),
+    ...waiting,
+    fullDraft(record),
+  ];
+  const { text } = allOf(unsent.filter((one) => one.text.trim() !== ''));
   const title = firstMessage(record)?.slice(0, MAX_TITLE);
   return {
     ...(savedId === undefined ? {} : { chatId: savedId }),
     ...(text === '' ? {} : { text }),
+    ...(unsent.some(({ images }) => images !== undefined) ? { images: true } : {}),
     ...(running === undefined ? {} : { running: true }),
     ...(title === undefined ? {} : { title }),
     lastUsed: record.lastUsed,
@@ -68,9 +70,10 @@ function isKeptChat(value: unknown): value is KeptChat {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { chatId, text, running, title, lastUsed } = value as Record<string, unknown>;
+  const { chatId, text, images, running, title, lastUsed } = value as Record<string, unknown>;
   return (
     [chatId, text, title].every((one) => one === undefined || typeof one === 'string') &&
+    (images === undefined || images === true) &&
     (running === undefined || running === true) &&
     Number.isFinite(lastUsed)
   );

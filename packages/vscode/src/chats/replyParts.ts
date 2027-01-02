@@ -1,4 +1,4 @@
-import type { ProposedChange, ToolState } from '@icode/protocol';
+import { type ImageRef, type ProposedChange, type ToolState, isImageRefs } from '@icode/protocol';
 import { isAmount } from '../changes/shownChanges';
 
 // A reply as the page shows it, part by part: text, tool requests and messages
@@ -167,6 +167,7 @@ export interface SentPart {
   /** The number it is known by in its chat. */
   readonly key: number;
   readonly text: string;
+  readonly images?: readonly ImageRef[];
   readonly state?: 'next' | 'dropped' | 'taken' | 'left';
   /** The person asked for it back when the model had read it already. */
   readonly late?: true;
@@ -182,11 +183,12 @@ export type ReplyPart =
   | SentPart;
 
 export function isSentPart(value: unknown): value is SentPart {
-  const { kind, key, text, state, late } = (value ?? {}) as Record<string, unknown>;
+  const { kind, key, text, images, state, late } = (value ?? {}) as Record<string, unknown>;
   return (
     kind === 'sent' &&
     isAmount(key) &&
     typeof text === 'string' &&
+    (images === undefined || isImageRefs(images)) &&
     [undefined, 'next', 'dropped', 'taken', 'left'].includes(state as undefined) &&
     (late === undefined || late === true)
   );

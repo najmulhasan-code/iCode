@@ -3,6 +3,7 @@ import { usedTools } from '../../src/chats/replyParts';
 import type { RulesLine } from '../../src/panelProtocol';
 import { IconButton } from './controls/controls';
 import { Thread } from './chat/conversation';
+import { ImagesHere } from './images/images';
 import { PictureWays } from './drawing/ways';
 import type { ChatState, ChatStore } from './store';
 import { stopsReply } from './chat/timing';
@@ -21,11 +22,13 @@ export function App({ store }: { store: ChatStore }): ReactNode {
   }, [textSize]);
   return (
     <PictureWays value={store.pictures}>
-      {state.history === null ? (
-        <Chat store={store} state={state} />
-      ) : (
-        <History store={store} state={state} />
-      )}
+      <ImagesHere value={store.images}>
+        {state.history === null ? (
+          <Chat store={store} state={state} />
+        ) : (
+          <History store={store} state={state} />
+        )}
+      </ImagesHere>
     </PictureWays>
   );
 }

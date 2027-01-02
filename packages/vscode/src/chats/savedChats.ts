@@ -1,6 +1,7 @@
 import type { PastEntry, PastSentState } from '@icode/protocol';
 import { failureWords } from './chatErrors';
 import { type ReplyPart, type SentPart, textOf, usedTools } from './replyParts';
+import { said } from './shownWaiting';
 import type { ChatEntry } from '../panelProtocol';
 
 /** Why saving stopped, in words that finish "Nothing after this was saved, because". */
@@ -59,7 +60,7 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
       case 'user':
         return {
           kind: 'user',
-          text: entry.text,
+          ...said(entry.text, entry.images),
           ...(entry.at === undefined ? {} : { at: entry.at }),
         };
       case 'reply': {
@@ -72,7 +73,7 @@ export function chatEntriesOf(past: readonly PastEntry[]): ChatEntry[] {
             return {
               kind: 'sent',
               key,
-              text: part.text,
+              ...said(part.text, part.images),
               ...(state === undefined ? {} : { state }),
             };
           }

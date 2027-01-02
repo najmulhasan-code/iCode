@@ -36,6 +36,8 @@ export interface ChatBackend {
   openSaved?(
     chatId: string,
   ): Promise<{ readonly conversation: ConversationRef; readonly opened: ChatsOpenResult }>;
+  /** The bytes of an image of a conversation as base64, or nothing when they are not there. */
+  image?(conversation: ConversationRef, image: string): Promise<string | undefined>;
   /** Lets the engine go of a conversation; its saved chat stays. */
   close?(conversation: ConversationRef): Promise<void>;
   /** Which files a turn changed, by how many lines, and what is there now. */

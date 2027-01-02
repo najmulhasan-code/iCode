@@ -48,7 +48,7 @@ export const ReplyRowView = memo(function ReplyRowView({
       {row.kind === 'asked' && <Question text={row.text} />}
       {row.kind === 'answered' && (
         <>
-          <Bubble text={row.text} />
+          <Bubble text={row.text} images={row.images} />
           {row.note !== undefined && <p className="bubble-note">{row.note}</p>}
         </>
       )}

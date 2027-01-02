@@ -1731,6 +1731,8 @@ describe('the context meter', () => {
     await exchange('first', { context: known });
     await box.fill('a draft, so that Send can be reached');
     await userEvent.tab();
+    await expect.element(page.getByRole('button', { name: 'Add images' })).toHaveFocus();
+    await userEvent.tab();
 
     await expect.element(meter()).toHaveFocus();
     await expect.element(numbers()).toBeVisible();

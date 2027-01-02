@@ -280,7 +280,51 @@
 
 .bubble-row {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+/* The corners of the words under them, without their ground: an image is seen on its own. */
+.sent-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.sent-images:has(+ .bubble:not([hidden])) {
+  margin-bottom: 6px;
+}
+
+/*
+ * The place of an image has its size before the image is there. The ground is
+ * seen until then, and through what is clear in an image.
+ */
+.chat-image {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+  /* Around the image and never over it: a dark one on a dark ground has an edge this way. */
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+}
+
+.chat-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chat-image .gone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--vscode-descriptionForeground);
 }
 
 /* As far from the left as beside the line, so that its words keep their lines when the task folds. */
@@ -414,7 +458,7 @@
   font-weight: 400;
 }
 
-.waits-press .bubble {
+.waits-press :is(.bubble, .chat-image) {
   cursor: pointer;
 }
 

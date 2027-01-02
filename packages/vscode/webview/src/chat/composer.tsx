@@ -1,8 +1,19 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { IMAGE_TYPES } from '@icode/protocol';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Icon } from '../controls/controls';
 import { ContextMeter } from '../controls/meter';
 import { type ChatState, type ChatStore, MISSING_WORDS, askedAbout, missingOf } from '../store';
 import { composerTakesFocus, enterKey, whenHere } from './timing';
+import { BoxImages } from '../images/images';
+import { filesPasted } from '../images/takeImage';
+import { useDrop } from '../images/useDrop';
 import { Sheet } from '../controls/sheet';
 import { MODES, ModeMenu } from '../controls/modeMenu';
 import { KeyForm } from '../keys/keyForm';
@@ -22,7 +33,21 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
   const working = state.pending !== null;
   // While the reply asks about something, a message is the answer to it.
   const asking = state.pending !== null && askedAbout(state.pending.parts) !== undefined;
-  const canSend = state.chatKey !== null && state.draft.trim() !== '';
+  const { draftImages } = state;
+  // An answer is words: the images wait for the next message.
+  const canSend =
+    state.chatKey !== null && (state.draft.trim() !== '' || (draftImages.length > 0 && !asking));
+  const picker = useRef<HTMLInputElement>(null);
+  const addImages = useCallback(
+    (files: readonly File[]) => {
+      if (files.length > 0) {
+        store.addImages(files);
+        input.current?.focus();
+      }
+    },
+    [store],
+  );
+  const over = useDrop(addImages);
   // Never while the list of keys is open: the cursor in the message would close it.
   const keysShown = useRef(state.keysOpen);
   useEffect(() => {
@@ -75,7 +100,8 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
       ? missingOf(state)
       : undefined;
   // A message waits for a key that is added or chosen now.
-  const toSend = state.access?.hasKey === false && state.draft.trim() !== '';
+  const toSend =
+    state.access?.hasKey === false && (state.draft.trim() !== '' || draftImages.length > 0);
   // What is pressed in this box for a key. Mostly nothing is: the keys are also asked for with
   // the button at the top of the panel, outside this page, and by sending a message without one.
   const keysOpener = useRef<HTMLElement | null>(null);
@@ -182,7 +208,28 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
           />
         </Sheet>
       )}
-      <div className="composer relative flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5">
+      {/* How many there are, for who does not see them come and go. */}
+      <div aria-live="polite" className="sr-only">
+        {draftImages.length === 0
+          ? ''
+          : `${String(draftImages.length)} ${draftImages.length === 1 ? 'image' : 'images'} in this message`}
+      </div>
+      <div
+        className={`composer ${over ? 'over' : ''} relative flex flex-col gap-1 rounded-[10px] border border-[var(--vscode-input-border,var(--vscode-widget-border,transparent))] bg-[var(--vscode-input-background)] px-3 pt-2 pb-1.5`}
+      >
+        {draftImages.length > 0 && (
+          <BoxImages
+            images={draftImages}
+            onRemove={(at) => {
+              store.removeImage(at);
+            }}
+          />
+        )}
+        {state.notAdded !== null && (
+          <p role="alert" className="not-added">
+            {state.notAdded}
+          </p>
+        )}
         <textarea
           ref={input}
           rows={1}
@@ -191,6 +238,13 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
           value={state.draft}
           onChange={(event) => {
             store.setDraft(event.target.value);
+          }}
+          onPaste={(event) => {
+            const files = filesPasted(event.clipboardData);
+            if (files.length > 0) {
+              event.preventDefault();
+              addImages(files);
+            }
           }}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
             const enter = enterKey({
@@ -218,6 +272,29 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
           className="max-h-[200px] w-full resize-none bg-transparent leading-[1.45] text-[var(--vscode-input-foreground)] outline-none placeholder:text-[var(--vscode-input-placeholderForeground)]"
         />
         <div className="composer-row flex items-center justify-end gap-1.5">
+          <input
+            ref={picker}
+            type="file"
+            accept={IMAGE_TYPES.join()}
+            multiple
+            hidden
+            onChange={(event) => {
+              addImages([...(event.target.files ?? [])]);
+              // The same file can be picked again.
+              event.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Add images"
+            title="Add images. You can also paste or drop them."
+            onClick={() => {
+              picker.current?.click();
+            }}
+            className="icon-button add-images flex shrink-0 items-center justify-center"
+          >
+            <Icon name="file-media" />
+          </button>
           {state.mode !== null && (
             <button
               ref={modeButton}

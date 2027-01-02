@@ -1,7 +1,7 @@
-import type { Drawing, StopReason } from '@icode/protocol';
+import type { Drawing, ImageRef, StopReason } from '@icode/protocol';
 import type { ChangedLines, ChangesNote } from './changes/shownChanges';
 import type { ReplyPart, SentPart, ToolStep } from './chats/replyParts';
-import type { ReturnedText, WaitingNote } from './chats/shownWaiting';
+import type { ReturnedText, Said, WaitingNote } from './chats/shownWaiting';
 import type { SaveEnd } from './drawing/pictureFile';
 import type { KeysNote } from './keys/shownKeys';
 import type { ModelAccess, ModelsNote } from './providers/pickList';
@@ -37,12 +37,13 @@ export interface RunningThinking {
   readonly afterCall?: number;
 }
 
-/** A reply that is being written, as far as it has come, for a page that shows its chat. */
-export interface RunningNote {
+/**
+ * A reply that is being written, as far as it has come, for a page that shows its
+ * chat, with the message it answers.
+ */
+export interface RunningNote extends Said {
   /** The number of the request, which the pieces still to come carry. */
   readonly id: number;
-  /** The message it answers. */
-  readonly text: string;
   /** What was written and done so far, in order. */
   readonly parts: readonly ReplyPart[];
   readonly thinking: readonly RunningThinking[];
@@ -86,7 +87,7 @@ export function isPageNumber(value: unknown): value is number {
  */
 export type ChatEntry =
   /** `at`: when it was sent, in milliseconds since 1970 in UTC, when that is known. */
-  | { readonly kind: 'user'; readonly text: string; readonly at?: number }
+  | ({ readonly kind: 'user'; readonly at?: number } & Said)
   | {
       readonly kind: 'reply';
       readonly text: string;
@@ -199,6 +200,8 @@ export type PanelMessage =
       readonly stopReason: StopReason;
       /** The reply in order, when tools were asked for. It replaces what the page gathered. */
       readonly parts?: readonly ReplyPart[];
+      /** What the person should know of the reply, as a quiet line under it. */
+      readonly notice?: string;
       /** How long the request took. */
       readonly elapsedMs?: number;
       /** The thinking of the whole reply, every block ended. It replaces what the page gathered. */
@@ -249,14 +252,13 @@ export type PanelMessage =
    * The extension began a reply by itself in chat `chat`, with a message the
    * person had sent before. The page shows it as one it sent.
    */
-  | {
+  | ({
       readonly type: 'began';
       readonly chat: number;
       readonly id: number;
-      readonly text: string;
       readonly at: number;
       readonly waiting: WaitingNote;
-    }
+    } & Said)
   /**
    * Messages the person had sent, in the order they were written, go back
    * into the composer of chat `chat`, before what is there. The page reports
@@ -275,9 +277,9 @@ export type PanelMessage =
     }
   | { readonly type: 'submit'; readonly text: string; readonly token: number }
   /**
-   * Show this chat. The page answers with `switched`, naming `seq` and the
-   * unsent text of the chat it showed until now. With `carry`, the page keeps
-   * the text in its composer for this chat, instead of `draft`.
+   * Show this chat. The page answers with `switched`, naming `seq` and what was
+   * unsent in the chat it showed until now. With `carry`, the page keeps what its
+   * composer holds for this chat, instead of `draft`.
    */
   | {
       readonly type: 'show';
@@ -285,6 +287,8 @@ export type PanelMessage =
       readonly key: number;
       readonly entries: readonly ChatEntry[];
       readonly draft: string;
+      /** The images that stand unsent in the composer beside that text. */
+      readonly draftImages?: readonly ImageRef[];
       readonly carry: boolean;
       /** Left out for a chat without a reply. */
       readonly context?: ContextState;
@@ -313,6 +317,8 @@ export type PanelMessage =
       readonly file: number;
       readonly lines: ChangedLines;
     }
+  /** An image the page asked for, as base64. Without `data` it is not there any more. */
+  | { readonly type: 'image'; readonly image: string; readonly data?: string }
   /** What chat `key` is doing now: nothing, when `state` is left out. */
   | { readonly type: 'chatState'; readonly key: number; readonly state?: ChatActivity }
   /** Show the chat list in the panel, in place of the chat. */
@@ -329,10 +335,10 @@ export type PanelMessage =
     }
   /**
    * The message the page sent as the answer to a command of request `id`
-   * was no answer: nothing waited for one any more. Its text goes back
-   * into the composer.
+   * was no answer: nothing waited for one any more. It goes back into the
+   * composer.
    */
-  | { readonly type: 'unanswered'; readonly id: number; readonly text: string }
+  | ({ readonly type: 'unanswered'; readonly id: number } & Said)
   /** Move the cursor to the composer. */
   | { readonly type: 'focus' }
   /** The page is a chat tab: it shows its own buttons for a new chat and the chat list. */

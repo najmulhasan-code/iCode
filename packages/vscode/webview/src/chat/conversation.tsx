@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
+import { said } from '../../../src/chats/shownWaiting';
 import { OWN_NUMBERS } from '../../../src/panelProtocol';
 import type { BoxActions } from '../tools/boxes';
 import { useFollow } from './followEnd';
@@ -66,14 +67,14 @@ export function Thread({ store, state }: { store: ChatStore; state: ChatState })
     }
   }, []);
   const { pending } = state;
-  const [asked, at] = [pending?.text, pending?.at];
+  const [asked, images, at] = [pending?.text, pending?.images, pending?.at];
   // Kept as it is while the reply grows, so it is not drawn again each time.
   const question = useMemo(
     (): Shown | undefined =>
       asked === undefined
         ? undefined
-        : { kind: 'user', text: asked, ...(at === undefined ? {} : { at }) },
-    [asked, at],
+        : { kind: 'user', ...said(asked, images), ...(at === undefined ? {} : { at }) },
+    [asked, images, at],
   );
   // The message being answered and its reply stand where their entries will.
   const shown: readonly Shown[] =

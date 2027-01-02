@@ -4,6 +4,8 @@ import {
   type Drawing,
   type DrawingKind,
   type DrawingProblem,
+  type ImageRef,
+  isImageRefs,
 } from '@icode/protocol';
 import { randomUUID } from 'node:crypto';
 import { type NotDrawn, correctNote, notDrawnNote, withoutBlocks } from './drawings.js';
@@ -50,6 +52,11 @@ import {
 export interface ToolOutcome {
   /** What the model is told. Bounded by the tool; cut by the loop if it is not. */
   readonly content: string;
+  /**
+   * Images for the model to see with it, by name: the conversation has their
+   * bytes. They go whole or not at all, and not where the content was cut.
+   */
+  readonly images?: readonly ImageRef[];
   /** Whether the tool could not do what was asked. */
   readonly failed?: boolean;
   /**
@@ -1003,6 +1010,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       {
         state: InvocationState;
         content: string;
+        images?: readonly ImageRef[];
         delivered?: () => void;
         changed?: ChangedFiles | undefined;
       }
@@ -1020,6 +1028,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       summary?: unknown,
       delivered?: unknown,
       output?: unknown,
+      images?: unknown,
       changed?: ChangedFiles,
     ): Promise<void> => {
       if (ended.has(request.key)) {
@@ -1035,6 +1044,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         ...(kept === content && typeof delivered === 'function'
           ? { delivered: delivered as () => void }
           : {}),
+        ...(kept === content && isImageRefs(images) ? { images } : {}),
       });
       await tell({
         type: 'tool-ended',
@@ -1236,6 +1246,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         got.summary,
         got.delivered,
         got.output,
+        got.images,
         got.changed,
       );
     /**
@@ -1500,7 +1511,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     let left = Math.max(0, Math.min(bounds.maxStepResultBytes, room));
     let waiting = requests.length;
     return requests.map((request) => {
-      const { state, content, delivered, changed } = ended.get(request.key) ?? {
+      const { state, content, images, delivered, changed } = ended.get(request.key) ?? {
         state: 'cancelled' as const,
         content: STOPPED_BEFORE,
       };
@@ -1513,7 +1524,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       waiting -= 1;
       const mine = Math.max(MIN_RESULT_BYTES, left - waiting * MIN_RESULT_BYTES);
       let given = content;
-      if (Buffer.byteLength(content) > mine) {
+      const seen = weightOf(images);
+      if (seen > 0 && Buffer.byteLength(content) + seen > mine) {
+        given = NO_ROOM;
+      } else if (Buffer.byteLength(content) > mine) {
         given =
           mine >= 1024
             ? bounded(content, mine)
@@ -1521,7 +1535,8 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
               ? NO_ROOM
               : bounded(content, MIN_RESULT_BYTES);
       }
-      const taken = Buffer.byteLength(given);
+      const shown = images !== undefined && given === content;
+      const taken = Buffer.byteLength(given) + (shown ? seen : 0);
       left = Math.max(0, left - taken);
       since += taken;
       // Told only now, after the last cut: what a tool notes as shown is
@@ -1536,6 +1551,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       return {
         requestKey: request.key,
         content: given,
+        ...(shown ? { images } : {}),
         failed: state !== 'succeeded',
         ...answers.get(request.key),
         ...(changed === undefined ? {} : { changed }),

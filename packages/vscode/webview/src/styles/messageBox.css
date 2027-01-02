@@ -52,6 +52,13 @@
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 }
 
+.add-images {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--vscode-foreground);
+}
+
 /* What is free between the mode and the model, and never less than the disc of the meter needs. */
 .meter-room {
   container: meter-room / inline-size;
@@ -103,6 +110,10 @@
     margin-left: -3px;
   }
 
+  .add-images {
+    width: 18px;
+  }
+
   .meter-room {
     min-width: 14px;
   }
@@ -126,6 +137,13 @@
   /* Smaller still, so that it fits in the wider fonts of other systems too. */
   .composer-choice .choice-level {
     font-size: 0.82em;
+  }
+}
+
+/* At the least width of a side bar the name of the model needs this room. Images can still be pasted and dropped. */
+@container message-row (max-width: 140px) {
+  .add-images {
+    display: none;
   }
 }
 
@@ -292,6 +310,67 @@
 
 .composer:focus-within {
   border-color: var(--vscode-focusBorder);
+}
+
+/* Files are held over the page: they would go here. */
+.composer.over {
+  border-color: var(--vscode-focusBorder);
+  background: color-mix(in srgb, var(--vscode-foreground) 6%, var(--vscode-input-background));
+}
+
+/* The images of the message, at most three rows of them in sight. */
+.box-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-height: 200px;
+  /* Room for the buttons, which reach over the corners, and for the ring of one that has the focus. */
+  margin: 0 -8px 0 -2px;
+  padding: 7px 8px 3px 2px;
+  overflow-y: auto;
+}
+
+.box-images li {
+  position: relative;
+  max-width: 100%;
+}
+
+.box-images .chat-image {
+  border-radius: 6px;
+}
+
+/* On a ground of its own: it lies on images of any colour. */
+.box-images button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-input-background);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-foreground) 25%, transparent);
+}
+
+.box-images button:hover {
+  background: color-mix(in srgb, var(--vscode-foreground) 16%, var(--vscode-input-background));
+}
+
+.box-images button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.vscode-high-contrast .box-images button {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+.not-added {
+  font-size: 0.92em;
+  color: var(--vscode-descriptionForeground);
 }
 
 /* A message is written in the size it will be read in. */

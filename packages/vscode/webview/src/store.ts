@@ -1,3 +1,4 @@
+import { type ImageRef, isImageRefs } from '@icode/protocol';
 import {
   type ChangedLines,
   type ChangesNote,
@@ -14,12 +15,17 @@ import {
   withoutDrafts,
 } from '../../src/chats/replyParts';
 import {
+  allOf,
+  isNothing,
   isWaitingNote,
+  joinDraft,
   type ReturnedText,
+  type Said,
+  said,
   type SentNote,
   type WaitingNote,
   whyNotSent,
-  wordsOf,
+  whyTooMany,
 } from '../../src/chats/shownWaiting';
 import {
   type KeyProvider,
@@ -53,11 +59,12 @@ import {
 } from '../../src/providers/pickList';
 import { problemsOf } from './drawing/check';
 import { type PictureWays, chosenInMenu } from './drawing/ways';
+import { ChatImages } from './images/chatImages';
+import { NotTaken, takeImage } from './images/takeImage';
 
-/** The message being answered: its number, its text, the reply so far, and the test token it came with. */
-export interface Pending {
+/** The message being answered: its number, what it says, the reply so far, and the test token it came with. */
+export interface Pending extends Said {
   readonly id: number;
-  readonly text: string;
   readonly reply: string;
   readonly token?: number | undefined;
   /** When it was sent, on the page's own clock. Only for the running timer. */
@@ -103,6 +110,10 @@ export interface ChatState {
   /** Grows each time the person sends such a message, or could not, so that the page goes to it. */
   readonly sends: number;
   readonly draft: string;
+  /** The images in the composer, in the order they were added. */
+  readonly draftImages: readonly ImageRef[];
+  /** Why something was not added to them, in words. */
+  readonly notAdded: string | null;
   /** How full the chat's context is. Null until a reply has ended. */
   readonly context: ContextState | null;
   /** Why the chat is not saved, in words. Null while it is saved, or nothing is known. */
@@ -170,6 +181,8 @@ const INITIAL: ChatState = {
   notSent: null,
   sends: 0,
   draft: '',
+  draftImages: [],
+  notAdded: null,
   context: null,
   notSaved: null,
   rules: null,
@@ -364,13 +377,13 @@ export function missingOf({ access, keys }: ChatState): Missing | undefined {
 }
 
 /** The message a reply answers, as an entry of the chat. */
-function messageOf({ text, at }: Pending): ChatEntry {
-  return { kind: 'user', text, ...(at === undefined ? {} : { at }) };
+function messageOf({ text, images, at }: Pending): ChatEntry {
+  return { kind: 'user', ...said(text, images), ...(at === undefined ? {} : { at }) };
 }
 
-/** Text taken back from a request goes before what the composer already holds. */
-function joinDraft(text: string, draft: string): string {
-  return draft === '' ? text : `${text}\n${draft}`;
+/** What the composer holds, as its part of the state. */
+function inBox({ text, images }: Said): Pick<ChatState, 'draft' | 'draftImages'> {
+  return { draft: text, draftImages: images ?? [] };
 }
 
 /** Whether a value from the extension is a list of messages that come back. */
@@ -378,8 +391,10 @@ function isReturned(value: unknown): value is readonly ReturnedText[] {
   return (
     Array.isArray(value) &&
     value.every((item: unknown) => {
-      const { key, text } = (item ?? {}) as Record<string, unknown>;
-      return isCount(key) && typeof text === 'string';
+      const { key, text, images } = (item ?? {}) as Record<string, unknown>;
+      return (
+        isCount(key) && typeof text === 'string' && (images === undefined || isImageRefs(images))
+      );
     })
   );
 }
@@ -395,10 +410,13 @@ function filterItems(items: readonly ChatListItem[], query: string): readonly Ch
  * messages. The React view only draws its state and calls its actions.
  *
  * The extension keeps every chat. The page shows the one it is told to show
- * and reports the unsent text of that chat as it changes. Every message sent
- * names the chat it was typed in. Each switch is confirmed with the final
- * unsent text of the chat the page leaves, and with the numbers of the
- * messages that text now holds because they were taken back.
+ * and reports what is unsent in that chat as it changes. Every message sent
+ * names the chat it was typed in. Each switch is confirmed with what is finally
+ * unsent in the chat the page leaves, and with the numbers of the messages
+ * that are in it because they were taken back.
+ *
+ * An image is sent to the extension once, when it is added. From then on it is
+ * only named.
  */
 export class ChatStore {
   #state: ChatState = INITIAL;
@@ -417,6 +435,14 @@ export class ChatStore {
   #nextSave = 1;
   readonly #saves = new Map<number, (end: SaveEnd) => void>();
   #nextCopy = 1;
+
+  /** The images being read, one after another in the order they were added. */
+  #reading: Promise<void> = Promise.resolve();
+  /** How many are not read yet for the composer as it is. Another one after each switch. */
+  #unread = { count: 0, send: false };
+  readonly images = new ChatImages((image) => {
+    this.#post({ type: 'imageWanted', chat: this.#state.chatKey, image });
+  });
 
   readonly #clock: () => number;
 
@@ -506,11 +532,14 @@ export class ChatStore {
         if (typeof data.text === 'string') {
           this.#writtenFor = undefined;
           this.#set({
-            draft: joinDraft(data.text, this.#state.draft),
+            ...inBox(joinDraft(said(data.text, data.images), this.#inBox())),
             focusComposer: this.#state.focusComposer + 1,
           });
           this.#reportDraft();
         }
+        return;
+      case 'image':
+        this.images.hold(data.image, data.data ?? null);
         return;
       case 'waiting':
         if (data.chat === this.#state.chatKey && isWaitingNote(data.waiting)) {
@@ -546,7 +575,7 @@ export class ChatStore {
         }
         return;
       case 'submit':
-        if (!this.#submit(data.text, data.token, false)) {
+        if (!this.#submit({ text: data.text }, data.token, false)) {
           this.#post({ type: 'rejected', token: data.token });
         }
         return;
@@ -656,7 +685,70 @@ export class ChatStore {
     const call = pending === null ? undefined : askedAbout(pending.parts);
     this.#writtenFor =
       pending === null || call === undefined ? undefined : `${String(pending.id)}:${String(call)}`;
-    this.#set({ draft: text, notSent: null });
+    // They go on writing: a Send from before is not meant for what comes now.
+    this.#unread.send = false;
+    this.#set({ draft: text, notSent: null, notAdded: null });
+    this.#reportDraft();
+  }
+
+  /** What stands in the composer. */
+  #inBox(): Said {
+    return said(this.#state.draft, this.#state.draftImages);
+  }
+
+  /**
+   * The person pasted, dropped or picked these files. Each that is an image
+   * goes to the end of those in the composer, once it is read.
+   */
+  addImages(files: readonly File[]): void {
+    const unread = this.#unread;
+    unread.count += files.length;
+    this.#set({ notAdded: null });
+    for (const file of files) {
+      this.#reading = this.#reading.then(async () => {
+        const why = await this.#addImage(file, unread);
+        unread.count -= 1;
+        if (unread !== this.#unread) {
+          return;
+        }
+        if (why !== undefined) {
+          // The person reads that first.
+          unread.send = false;
+          this.#set({ notAdded: why });
+        } else if (unread.count === 0 && unread.send) {
+          this.send();
+        }
+      });
+    }
+  }
+
+  /** Adds one image. Gives why it was not added, when it was not. */
+  async #addImage(file: File, unread: object): Promise<string | undefined> {
+    try {
+      const { image, data } = await takeImage(file);
+      const draftImages = [...this.#state.draftImages, image];
+      const tooMany = whyTooMany(draftImages);
+      if (unread !== this.#unread || tooMany !== undefined) {
+        return tooMany;
+      }
+      this.#post({ type: 'image', data });
+      this.images.hold(image.id, data);
+      this.#set({ draftImages, notSent: null });
+      this.#reportDraft();
+      return undefined;
+    } catch (error) {
+      return error instanceof NotTaken ? error.message : 'This image could not be read.';
+    }
+  }
+
+  /** The person took an image out of the composer again. */
+  removeImage(at: number): void {
+    this.#set({
+      draftImages: this.#state.draftImages.filter((_, index) => index !== at),
+      notSent: null,
+      notAdded: null,
+      focusComposer: this.#state.focusComposer + 1,
+    });
     this.#reportDraft();
   }
 
@@ -665,18 +757,28 @@ export class ChatStore {
    * they wrote is their answer to it: the extension and the engine decide
    * whether it is a yes. While a reply is written and asks nothing, it is
    * one more message for it. Returns false when nothing could be sent.
+   *
+   * An answer is words: images in the composer stay for the next message.
    */
   send(): boolean {
     const { pending, chatKey, draft } = this.#state;
     const call = pending === null ? undefined : askedAbout(pending.parts);
+    if (this.#unread.count > 0 && call === undefined) {
+      // Sent with the image that is still being read.
+      this.#unread.send = true;
+      return false;
+    }
+    this.#unread.send = false;
     if (pending === null || call === undefined) {
       // Without a key or a model the message could only fail. It stays in the
       // box while the person gives what is missing.
-      if (pending === null && draft.trim() !== '' && missingOf(this.#state) !== undefined) {
+      if (pending === null && !isNothing(this.#inBox()) && missingOf(this.#state) !== undefined) {
         this.openMissing();
         return false;
       }
-      return pending === null ? this.#submit(draft, undefined, true) : this.#add(draft);
+      return pending === null
+        ? this.#submit(this.#inBox(), undefined, true)
+        : this.#add(this.#inBox());
     }
     const text = draft.trim();
     if (chatKey === null || text === '') {
@@ -717,7 +819,11 @@ export class ChatStore {
   takeLast(): boolean {
     // The last one sent, also where one kept for later stands below it.
     const last = Math.max(...this.#state.waiting.map(({ key }) => key));
-    if (this.#state.waiting.length === 0 || this.#state.draft !== '') {
+    if (
+      this.#state.waiting.length === 0 ||
+      this.#state.draft !== '' ||
+      this.#state.draftImages.length > 0
+    ) {
       return false;
     }
     this.takeBack(last, true);
@@ -989,26 +1095,26 @@ export class ChatStore {
       this.#post({
         type: 'draft',
         chat: this.#state.chatKey,
-        text: this.#state.draft,
+        ...this.#inBox(),
         returned: this.#returned,
       });
       this.#returned = [];
     }
   }
 
-  #submit(text: string, token: number | undefined, fromComposer: boolean): boolean {
-    const trimmed = text.trim();
+  #submit({ text, images }: Said, token: number | undefined, fromComposer: boolean): boolean {
+    const message = said(text.trim(), images);
     const { pending, chatKey } = this.#state;
-    if (pending !== null || chatKey === null || trimmed === '') {
+    if (pending !== null || chatKey === null || isNothing(message)) {
       return false;
     }
     const id = this.#nextId;
     this.#nextId += 1;
-    const draft = fromComposer ? '' : this.#state.draft;
+    const left = fromComposer ? { text: '' } : this.#inBox();
     this.#set({
       pending: {
         id,
-        text: trimmed,
+        ...message,
         reply: '',
         token,
         startedAt: this.#clock(),
@@ -1016,35 +1122,43 @@ export class ChatStore {
         thinking: [],
         parts: [],
       },
-      draft,
+      ...inBox(left),
     });
     // A message typed into the composer empties it, and the send says so.
-    this.#post({ type: 'send', id, chat: chatKey, text: trimmed, draft, token });
+    this.#post({
+      type: 'send',
+      id,
+      chat: chatKey,
+      ...message,
+      draft: left.text,
+      ...(left.images === undefined ? {} : { draftImages: left.images }),
+      token,
+    });
     return true;
   }
 
   /** One more message for the reply that is being written. It is shown at once as one that waits. */
-  #add(text: string): boolean {
-    const trimmed = text.trim();
+  #add({ text, images }: Said): boolean {
+    const message = said(text.trim(), images);
     const { chatKey } = this.#state;
-    if (chatKey === null || trimmed === '') {
+    if (chatKey === null || isNothing(message)) {
       return false;
     }
-    const why = whyNotSent(trimmed, this.#state.waiting);
+    const why = whyNotSent(message, this.#state.waiting);
     if (why !== undefined) {
       this.#set(this.#told(why));
       return false;
     }
     const id = this.#nextId;
     this.#nextId += 1;
-    const note: SentNote = { key: id, text: trimmed, state: 'unread' };
+    const note: SentNote = { key: id, ...message, state: 'unread' };
     this.#own = [...this.#own, note];
     this.#set({
       waiting: [...this.#state.waiting, note],
       sends: this.#state.sends + 1,
-      draft: '',
+      ...inBox({ text: '' }),
     });
-    this.#post({ type: 'send', id, chat: chatKey, text: trimmed, draft: '', adds: true });
+    this.#post({ type: 'send', id, chat: chatKey, ...message, draft: '', adds: true });
     return true;
   }
 
@@ -1066,14 +1180,17 @@ export class ChatStore {
       this.#withdrawPending();
     } else if (pending !== null) {
       // Sent from here in the same moment: it is then one for this reply.
-      this.#own = [...this.#own, { key: pending.id, text: pending.text, state: 'unread' }];
+      this.#own = [
+        ...this.#own,
+        { key: pending.id, ...said(pending.text, pending.images), state: 'unread' },
+      ];
     }
     this.#set({
       waiting: this.#waitingOf(data.waiting),
       notSent: null,
       pending: {
         id: data.id,
-        text: data.text,
+        ...said(data.text, data.images),
         reply: '',
         startedAt: this.#clock(),
         at: data.at,
@@ -1091,7 +1208,7 @@ export class ChatStore {
     this.#set({
       waiting: this.#waitingOf(waiting),
       notSent: null,
-      draft: this.#withReturned(items),
+      ...inBox(this.#withReturned(items)),
       ...(why === undefined ? {} : this.#told(why)),
       ...(why === undefined && asked !== true
         ? {}
@@ -1113,18 +1230,23 @@ export class ChatStore {
    * back before. Where the person changed one of those already, a later
    * message goes after all of it.
    */
-  #withReturned(items: readonly ReturnedText[]): string {
-    const { draft } = this.#state;
+  #withReturned(items: readonly ReturnedText[]): Said {
+    const draft = this.#inBox();
     const before = this.#cameBack;
-    const head = wordsOf(before);
+    const head = allOf(before).text;
     this.#cameBack = [...before, ...items].toSorted((one, other) => one.key - other.key);
-    if (before.length > 0 && (draft === head || draft.startsWith(`${head}\n`))) {
-      return joinDraft(wordsOf(this.#cameBack), draft.slice(head.length + 1));
-    }
     const last = Math.max(...before.map(({ key }) => key));
-    return before.length > 0 && items.every(({ key }) => key > last)
-      ? wordsOf([{ text: draft }, ...items])
-      : joinDraft(wordsOf(items), draft);
+    const after = before.length > 0 && items.every(({ key }) => key > last);
+    const all = after ? allOf([draft, ...items]) : joinDraft(allOf(items), draft);
+    return before.length > 0 && (draft.text === head || draft.text.startsWith(`${head}\n`))
+      ? said(
+          joinDraft(
+            { text: allOf(this.#cameBack).text },
+            { text: draft.text.slice(head.length + 1) },
+          ).text,
+          all.images,
+        )
+      : all;
   }
 
   /** A step of the model's thinking. Each block starts once and ends once; the rest is ignored. */
@@ -1193,7 +1315,7 @@ export class ChatStore {
         this.#writtenFor = undefined;
         this.#set({
           waiting: this.#state.waiting.filter(({ key }) => key !== data.id),
-          draft: this.#withReturned(own),
+          ...inBox(this.#withReturned(own)),
           ...this.#told(data.message),
           focusComposer: this.#state.focusComposer + 1,
         });
@@ -1234,6 +1356,10 @@ export class ChatStore {
           ...changed,
         },
       ];
+      const reply = entries.length - 1;
+      if (data.notice !== undefined) {
+        entries.push({ kind: 'notice', text: data.notice });
+      }
       this.#set({
         pending: null,
         entries,
@@ -1241,7 +1367,7 @@ export class ChatStore {
         notSaved: data.notSaved ?? null,
         rules: data.rules ?? null,
         replyEnded: this.#state.replyEnded + 1,
-        toReport: this.#expectOutcome(data.id, entries.length - 1),
+        toReport: this.#expectOutcome(data.id, reply),
       });
       return;
     }
@@ -1258,7 +1384,7 @@ export class ChatStore {
       this.#set({
         pending: null,
         context,
-        draft: joinDraft(pending.text, this.#state.draft),
+        ...inBox(joinDraft(pending, this.#inBox())),
         entries,
         ...(data.notSaved === undefined ? {} : { notSaved: data.notSaved }),
         ...(data.rules === undefined ? {} : { rules: data.rules }),
@@ -1302,7 +1428,7 @@ export class ChatStore {
       return;
     }
     this.#returned.push(pending.id);
-    this.#set({ pending: null, draft: joinDraft(pending.text, this.#state.draft) });
+    this.#set({ pending: null, ...inBox(joinDraft(pending, this.#inBox())) });
     if (pending.token !== undefined) {
       this.#post({ type: 'rejected', token: pending.token });
     }
@@ -1320,11 +1446,18 @@ export class ChatStore {
     } else {
       this.#withdrawPending();
     }
-    const { chatKey, draft } = this.#state;
-    // The final unsent text of the chat this page leaves.
-    const left = chatKey === null ? null : { key: chatKey, draft, returned: this.#returned };
-    // The box can be typed in before the page is told its first chat, and that text has no chat yet.
-    const early = chatKey === null ? draft : '';
+    const { chatKey } = this.#state;
+    const { text: draft, ...images } = this.#inBox();
+    // What is unsent in the chat this page leaves.
+    const left =
+      chatKey === null ? null : { key: chatKey, draft, ...images, returned: this.#returned };
+    // The box can be used before the page is told its first chat, and what is in it has no chat yet.
+    const early: Said = chatKey === null ? this.#inBox() : { text: '' };
+    if (!data.carry && chatKey !== null) {
+      // An image still being read was added to the chat that is left.
+      this.#unread = { count: 0, send: false };
+    }
+    this.#unread.send = false;
     this.#returned = [];
     // What was sent there just before has reached the extension by now, which keeps it with that chat.
     this.#own = [];
@@ -1334,10 +1467,13 @@ export class ChatStore {
     // The page's next message takes a number of its own.
     this.#nextId = Math.max(this.#nextId, waiting.taken + 1);
     this.#post({ type: 'switched', seq: data.seq, left });
+    const box = data.carry ? this.#inBox() : joinDraft(said(data.draft, data.draftImages), early);
+    this.images.keepOnly(new Set((box.images ?? []).map(({ id }) => id)));
     this.#set({
       chatKey: data.key,
       entries: data.entries,
-      draft: data.carry ? draft : [data.draft, early].filter((text) => text !== '').join('\n'),
+      ...inBox(box),
+      notAdded: null,
       context: data.context ?? null,
       notSaved: data.notSaved ?? null,
       rules: data.rules ?? null,
@@ -1347,7 +1483,7 @@ export class ChatStore {
       // The window loads the page by itself when it starts: the person can be in a file by then.
       ...(chatKey === null ? {} : { focusComposer: this.#state.focusComposer + 1 }),
     });
-    if (early !== '') {
+    if (!isNothing(early)) {
       this.#reportDraft();
     }
   }
@@ -1369,7 +1505,7 @@ export class ChatStore {
     }
     return {
       id: running.id,
-      text: running.text,
+      ...said(running.text, running.images),
       reply: textOf(running.parts),
       startedAt: this.#clock() - running.elapsedMs,
       at: Date.now() - running.elapsedMs,
