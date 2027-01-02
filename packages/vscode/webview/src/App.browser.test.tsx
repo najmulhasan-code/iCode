@@ -927,7 +927,8 @@ describe('a finished task', () => {
     }
     const top = (): number => one.element().getBoundingClientRect().top;
     const before = top();
-    const first = page.getByText('I look first.');
+    // The last reply shows its work as well, below this one.
+    const first = page.getByText('I look first.').first();
     const press = [() => one.click(), () => userEvent.keyboard('{Enter}')];
     for (const now of press) {
       await now();
