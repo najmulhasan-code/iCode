@@ -391,6 +391,7 @@ describe('ordinary work', () => {
     'npm test',
     'npm run build',
     'node build.js',
+    'node --test server.test.js test/a.test.js',
     'python script.py',
     'git status && npm run lint',
     'git commit -m message',
@@ -420,6 +421,7 @@ describe('ordinary work', () => {
     'nohup pip install x',
     // Given its code as text.
     'node -e code',
+    'node --test --import ./a.js b.test.js',
     'node -pe code',
     'python -c code',
     'python3.12 -c code',
