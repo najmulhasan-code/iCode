@@ -63,6 +63,26 @@ describe('the status of a reply', () => {
     expect(statusOf([...parts, next], [])).toMatchObject({ then: 'Then 1 more step' });
   });
 
+  it('asks once about the changes of several files, and counts only what comes after them', () => {
+    const asked = (call: number, name: string, edits?: number) =>
+      tool(name, { call, change: { waiting: true, change: { path: 'a.ts', edits } } });
+    const waits = { draft: 'written', behind: true };
+    const parts = [
+      asked(0, 'create_file'),
+      asked(1, 'create_file', 2),
+      tool('create_file', { call: 2, ...waits }),
+    ];
+    expect(statusOf(parts, [])).toMatchObject({ words: 'Can I write these 2 files?' });
+    expect(statusOf(parts, [])).not.toHaveProperty('then');
+    expect(statusOf([...parts, tool('run_command', { call: 3, ...waits })], [])).toMatchObject({
+      then: 'Then 1 more step',
+    });
+    expect(words([asked(0, 'edit_file'), asked(1, 'edit_file')])).toBe('Can I edit these 2 files?');
+    expect(words([asked(0, 'edit_file'), asked(1, 'create_file')])).toBe(
+      'Can I write and edit these 2 files?',
+    );
+  });
+
   it('asks in the words of the model where it gave some', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     const question = 'Shall I run the tests?';

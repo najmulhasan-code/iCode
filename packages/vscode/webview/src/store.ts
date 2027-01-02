@@ -7,6 +7,7 @@ import {
 import {
   isSentPart,
   type ReplyPart,
+  type ToolNote,
   textOf,
   withSent,
   withText,
@@ -336,13 +337,17 @@ function isToolStep(data: {
  * send is their answer to it.
  */
 export function askedAbout(parts: readonly ReplyPart[]): number | undefined {
-  const asked = parts.find(
+  return waitingIn(parts)[0]?.call;
+}
+
+/** The requests that wait for the person: one, or the changes of several files they are asked about at once. */
+export function waitingIn(parts: readonly ReplyPart[]): readonly ToolNote[] {
+  return parts.filter(
     (part) =>
       part.kind === 'tool' &&
       part.state === undefined &&
       (part.command?.waiting === true || part.change?.waiting === true),
-  );
-  return asked?.kind === 'tool' ? asked.call : undefined;
+  ) as readonly ToolNote[];
 }
 
 /** What has to be given before a message can be sent: a first key, one of the keys there are, or a model. */

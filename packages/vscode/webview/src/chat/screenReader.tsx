@@ -6,8 +6,8 @@ import { BACKGROUND_HINT } from '../tools/boxes';
 import { linePieces } from '../tools/diffLines';
 import { STAYS } from './replyRows';
 import { statusOf } from './status';
-import { type ChatState, askedAbout } from '../store';
-import { questionOf } from '../tools/toolWords';
+import { type ChatState, waitingIn } from '../store';
+import { questionAbout, questionOf } from '../tools/toolWords';
 
 /** How long a step goes on before a screen reader is told of it. */
 export const SAY_STEP_AFTER_MS = 1500;
@@ -58,8 +58,8 @@ export function waitingWords({ waiting, pending, notSent }: ChatState): string {
 
 /** What a screen reader says while a request needs a yes, if one does. */
 export function questionWords(parts: readonly ReplyPart[]): string | undefined {
-  const call = askedAbout(parts);
-  const asked = parts.filter((part) => part.kind === 'tool').find((part) => part.call === call);
+  const waiting = waitingIn(parts);
+  const [asked] = waiting;
   if (asked?.command !== undefined) {
     // The question as it stands in the chat, with the command it is about.
     const { command, background } = asked.command;
@@ -73,7 +73,9 @@ export function questionWords(parts: readonly ReplyPart[]): string | undefined {
   if (asked?.change === undefined) {
     return undefined;
   }
-  return questionOf(asked, (path) => path);
+  return waiting.length === 1
+    ? questionOf(asked, (path) => path)
+    : `${questionAbout(waiting)} ${waiting.flatMap(({ change }) => change?.change.path ?? []).join(', ')}`;
 }
 
 /** The words of the step that goes on now, for a screen reader, or nothing between steps. */

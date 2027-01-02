@@ -27,7 +27,10 @@ export interface ReplyQuestions {
   readonly onCommand: (question: CommandQuestion) => Promise<CommandDecision>;
   /** Whether a change or a command waits for the person. */
   readonly waiting: () => boolean;
-  /** Takes the person's message as the answer to one tool request, and gives whether it waited. */
+  /**
+   * Takes the person's message as the answer to one tool request, and to
+   * every change that waits with it, and gives whether it waited.
+   */
   readonly say: (call: number, said: string) => boolean;
   /** The tool request the person is asked about now, if any. */
   readonly asking: () => number | undefined;
@@ -65,7 +68,12 @@ export function replyQuestions({
     const step: ToolStep = { call, step: 'soon', name };
     note(step);
   };
-  const noteChange = (question: ChangeQuestion, waiting: boolean, said?: string): void => {
+  const noteChange = (
+    question: ChangeQuestion,
+    waiting: boolean,
+    said?: string,
+    together = 1,
+  ): void => {
     const step: ToolStep = {
       call: question.call,
       step: 'change',
@@ -73,6 +81,7 @@ export function replyQuestions({
       change: question.change,
       waiting,
       ...(said === undefined ? {} : { said, reading: true }),
+      ...(together === 1 ? {} : { together }),
     };
     note(step);
     asksChanged();
@@ -171,9 +180,13 @@ export function replyQuestions({
         command.give({ typed: said });
         noteCommand(command.question, false, said);
       } else if (change !== undefined) {
-        asked.delete(call);
-        change.give({ typed: said });
-        noteChange(change.question, false, said);
+        // Changes that wait together are one question. Their message stands under the last of them.
+        const all = [...asked.values()];
+        asked.clear();
+        for (const [at, { question, give }] of all.entries()) {
+          give({ typed: said });
+          noteChange(question, false, at === all.length - 1 ? said : undefined, all.length);
+        }
       }
       return command !== undefined || change !== undefined;
     },

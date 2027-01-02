@@ -302,6 +302,23 @@ export function endedWell(ended: string): boolean {
   return /\bexit code 0$/.test(ended);
 }
 
+/** The question about everything that waits for one yes. */
+export function questionAbout(
+  waiting: readonly ToolNote[],
+  nameOf: (path: string) => string = fileName,
+): string {
+  const [first] = waiting;
+  if (first === undefined) {
+    return 'Can I go on?';
+  }
+  if (waiting.length === 1) {
+    return questionOf(first, nameOf);
+  }
+  const made = waiting.filter(({ name }) => name === 'create_file').length;
+  const verb = made === waiting.length ? 'write' : made === 0 ? 'edit' : 'write and edit';
+  return `Can I ${verb} these ${String(waiting.length)} files?`;
+}
+
 /**
  * The question of a request that needs a yes: the model's own words, or a
  * plain one where it gave none, with the file by the name it is given.

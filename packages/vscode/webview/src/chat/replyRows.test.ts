@@ -116,6 +116,19 @@ describe('the rows of a reply', () => {
     expect(inShort([first, next], false)).toEqual(['box 0', 'box 1']);
   });
 
+  it('show every file of one question before it, and the answer once under the last', () => {
+    const change = { change: { path: 'src/a.ts' }, waiting: true };
+    const asked = [0, 1].map((call) => tool(call, 'create_file', { change }));
+    expect(inShort([...asked, text('Then the tests.')])).toEqual(['box 0', 'box 1']);
+    const answered = { ...change, waiting: false, together: 2 };
+    expect(
+      inShort([
+        tool(0, 'create_file', { change: answered }),
+        tool(1, 'create_file', { change: { ...answered, said: 'yes' } }),
+      ]),
+    ).toEqual(['box 0', 'box 1', 'asked Can I write these 2 files?', 'answered yes']);
+  });
+
   it('keep every row and its name while the reply grows', () => {
     const parts = [
       tool(0, 'read_file'),

@@ -18,6 +18,8 @@ export interface ChangeNote {
   readonly said?: string;
   /** What they wrote is being read. The change is not made while it is. */
   readonly reading?: true;
+  /** How many changes the person answered at once, when they were more than this one. */
+  readonly together?: number;
 }
 
 /** What can be said about a command: to run it once, to run it and allow it for good, or not to run it. */
@@ -308,10 +310,13 @@ function withStep(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPa
     );
   }
   if (step.step === 'change') {
-    const said = step.said ?? (known?.kind === 'tool' ? known.change?.said : undefined);
+    const before = known?.kind === 'tool' ? known.change : undefined;
+    const said = step.said ?? before?.said;
+    const together = step.together ?? before?.together;
     const change: ChangeNote = {
       change: step.change,
       waiting: step.waiting,
+      ...(together === undefined ? {} : { together }),
       ...(said === undefined ? {} : { said }),
       ...(step.reading === true ? { reading: true } : {}),
     };

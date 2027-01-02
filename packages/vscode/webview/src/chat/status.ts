@@ -1,5 +1,5 @@
 import { type LineColor, type Step, isGoing, isKeeping, stepsAfter } from './replyRows';
-import { askedAbout } from '../store';
+import { waitingIn } from '../store';
 import type { Shown } from './tasks';
 import { CLOCK_AFTER_MS, formatElapsed } from './timing';
 import {
@@ -8,7 +8,7 @@ import {
   isFileStep,
   isKnown,
   isLook,
-  questionOf,
+  questionAbout,
   stateOf,
   verbOf,
 } from '../tools/toolWords';
@@ -94,13 +94,12 @@ export function statusOf(
   commandOf: (call: number) => string | undefined = () => undefined,
 ): Status {
   const steps = parts.filter((part) => part.kind === 'tool').filter((step) => !isKeeping(step));
-  const call = askedAbout(parts);
-  if (call !== undefined) {
-    const asked = steps.find((one) => one.call === call);
-    const after = stepsAfter(parts, call);
+  const waiting = waitingIn(parts);
+  if (waiting.length > 0) {
+    const after = stepsAfter(parts, waiting);
     return {
       about: 'asked',
-      words: asked === undefined ? 'Can I go on?' : questionOf(asked),
+      words: questionAbout(waiting),
       color: 'answer',
       rests: true,
       asks: true,

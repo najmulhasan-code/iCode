@@ -1,6 +1,6 @@
 import type { ReplyPart, SentPart, ToolNote } from '../../../src/chats/replyParts';
 import type { ChatEntry } from '../../../src/panelProtocol';
-import { askedAbout } from '../store';
+import { waitingIn } from '../store';
 import {
   aboutOf,
   endedWell,
@@ -10,6 +10,7 @@ import {
   isKnown,
   isLook,
   putBack,
+  questionAbout,
   questionOf,
   stateOf,
 } from '../tools/toolWords';
@@ -76,20 +77,19 @@ function isShown(step: Step): boolean {
   );
 }
 
-/** How many requests of the reply come after this one, without those that are one change with it. */
-export function stepsAfter(parts: readonly ReplyPart[], call: number): number {
-  const at = parts.findIndex((part) => part.kind === 'tool' && part.call === call);
-  const asked = parts[at];
-  const edits = (asked?.kind === 'tool' ? asked.change?.change.edits : undefined) ?? 1;
-  const later = parts
-    .slice(at + 1)
+/** How many requests of the reply come after those that wait, without the ones that are one change with them. */
+export function stepsAfter(parts: readonly ReplyPart[], waiting: readonly ToolNote[]): number {
+  const open = parts
+    .slice(parts.findIndex((part) => part.kind === 'tool' && part.call === waiting[0]?.call))
     .filter((part) => part.kind === 'tool' && part.state === undefined && !isKeeping(part));
-  return Math.max(0, later.length - (edits - 1));
+  const theirs = waiting.reduce((sum, { change }) => sum + (change?.change.edits ?? 1), 0);
+  return Math.max(0, open.length - theirs);
 }
 
 /**
  * The rows of a reply, in the order things happened. `live`: it is still being
- * written. While the person is asked about a request, its box is the last row:
+ * written. While the person is asked about a request, its box is the last row,
+ * or those of all files they are asked about at once:
  * the question stands right under it at the end of the line, and what the
  * model wrote after it waits for the answer.
  */
@@ -100,7 +100,7 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
   let space = '';
   // Something came between two pieces of text that has no row: they stay two.
   let apart = false;
-  const asked = live ? askedAbout(parts) : undefined;
+  const asked = live ? waitingIn(parts).at(-1)?.call : undefined;
   for (const part of parts) {
     const last = rows.at(-1);
     if (part.kind === 'text') {
@@ -157,7 +157,12 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
     }
     if (said !== undefined) {
       // Under its box, where the end of the line asked it: nothing moves at the answer.
-      rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
+      const together = part.change?.together ?? 1;
+      const answered = parts
+        .slice(0, parts.indexOf(part) + 1)
+        .filter((one): one is Step => one.kind === 'tool' && one.change !== undefined);
+      const text = together === 1 ? questionOf(part) : questionAbout(answered.slice(-together));
+      rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text });
       rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
     }
   }
