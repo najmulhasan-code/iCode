@@ -276,115 +276,122 @@ export function ModelList({
       <p aria-live="polite" className="sr-only">
         {leveled === null ? '' : LEVEL_WORDS[leveled.level].full}
       </p>
-      <ul
-        id="model-rows"
-        role="listbox"
-        aria-label="Models"
-        // The place its words for screen readers are held in, so they do not stretch the sheet.
-        className="model-room relative min-h-0 overflow-y-auto pb-1"
-      >
-        {rows.map((row, index) => (
-          <Fragment key={row.mark}>
-            {heads(index)}
-            <li
-              id={`model-row-${String(index)}`}
-              role="option"
-              aria-selected={index === highlighted}
-              className="history-item model-row flex cursor-pointer items-baseline gap-2 px-3 py-1"
-              // What is cut off, or has no room at all, is read here.
-              title={row.line === undefined ? undefined : Object.values(aboutOf(row.line)).join('')}
-              onClick={(event) => {
-                // The second click of a double click picks nothing: the rows have moved.
-                if (event.detail > 1) {
-                  return;
+      {/* One thing to scroll, with the button at its end: in a low panel all the room is for models. */}
+      <div className="flex min-h-0 flex-col overflow-y-auto">
+        <ul
+          id="model-rows"
+          role="listbox"
+          aria-label="Models"
+          // The place its words for screen readers are held in, so they do not stretch the sheet.
+          className="model-room relative flex-none pb-1"
+        >
+          {rows.map((row, index) => (
+            <Fragment key={row.mark}>
+              {heads(index)}
+              <li
+                id={`model-row-${String(index)}`}
+                role="option"
+                aria-selected={index === highlighted}
+                className="history-item model-row flex cursor-pointer items-baseline gap-2 px-3 py-1"
+                // What is cut off, or has no room at all, is read here.
+                title={
+                  row.line === undefined ? undefined : Object.values(aboutOf(row.line)).join('')
                 }
-                // Another model with levels shows them now, for a level to be picked too.
-                const stay = row.line?.inUse !== true && levelsOf(row.line).length > 0;
-                pick(row, stay);
-                if (stay) {
-                  setMoved(row.mark);
-                  setLeveled(null);
-                  search.current?.focus();
-                }
-              }}
-            >
-              {row.line === undefined ? (
-                <span className="truncate pl-6">
-                  Use the name "{row.id}"{typedFor === undefined ? '' : ` with ${typedFor.label}`}
-                </span>
-              ) : (
-                <>
-                  <span className="flex w-4 shrink-0 justify-center self-center">
-                    {row.line.inUse === true && <Icon name="check" />}
+                onClick={(event) => {
+                  // The second click of a double click picks nothing: the rows have moved.
+                  if (event.detail > 1) {
+                    return;
+                  }
+                  // Another model with levels shows them now, for a level to be picked too.
+                  const stay = row.line?.inUse !== true && levelsOf(row.line).length > 0;
+                  pick(row, stay);
+                  if (stay) {
+                    setMoved(row.mark);
+                    setLeveled(null);
+                    search.current?.focus();
+                  }
+                }}
+              >
+                {row.line === undefined ? (
+                  <span className="truncate pl-6">
+                    Use the name "{row.id}"{typedFor === undefined ? '' : ` with ${typedFor.label}`}
                   </span>
-                  {/* Never cut: models differ in the last letters of their names. */}
-                  <span className="model-name min-w-0 wrap-anywhere">
-                    {row.line.name ?? row.line.id}
-                  </span>
-                  {row.line.inUse === true && <span className="sr-only">, in use, </span>}
-                  {/* The name of the key is a heading for the eye. The words say it of each model. */}
-                  {groups.length > 0 && (
-                    <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
-                  )}
-                  <span
-                    className={`${aboutOf(row.line).words === '' ? '' : 'says-why'} history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]`}
-                  >
-                    {aboutOf(row.line).words}
-                    <span className="model-id">{aboutOf(row.line).id}</span>
-                  </span>
-                  {levelsOf(row.line).length > 0 && (
-                    <span className="sr-only">
-                      , how much it thinks: {LEVEL_WORDS[levelOf(row.line, row.mark)].full}
-                      {query === '' && ', the left and right arrow keys change it'}
+                ) : (
+                  <>
+                    <span className="flex w-4 shrink-0 justify-center self-center">
+                      {row.line.inUse === true && <Icon name="check" />}
                     </span>
-                  )}
-                  {/* The model in use has its levels in a line of their own. */}
-                  {row.line.inUse !== true &&
-                    levelsOf(row.line).length > 0 &&
-                    (index === highlighted || levelOf(row.line, row.mark) !== 'default') && (
-                      <span
-                        aria-hidden="true"
-                        className={`soft-word shrink-0 ${levelOf(row.line, row.mark) === 'default' ? 'is-default' : ''}`}
-                      >
-                        {LEVEL_WORDS[levelOf(row.line, row.mark)].word}
+                    {/* Never cut: models differ in the last letters of their names. */}
+                    <span className="model-name min-w-0 wrap-anywhere">
+                      {row.line.name ?? row.line.id}
+                    </span>
+                    {row.line.inUse === true && <span className="sr-only">, in use, </span>}
+                    {/* The name of the key is a heading for the eye. The words say it of each model. */}
+                    {groups.length > 0 && (
+                      <span className="sr-only">
+                        , of {groups[groupOf(row.line)]?.label ?? ''},{' '}
                       </span>
                     )}
-                </>
-              )}
-            </li>
-            {row.line?.inUse === true && levelsOf(row.line).length > 0 && (
-              <li role="presentation" className="level-room">
-                <LevelLine
-                  levels={levelsOf(row.line)}
-                  chosen={levelOf(row.line, row.mark)}
-                  onPick={(level) => {
-                    onPick(row.id, {
-                      ...(row.line?.key === undefined ? {} : { key: row.line.key }),
-                      level,
-                    });
-                  }}
-                />
+                    <span
+                      className={`${aboutOf(row.line).words === '' ? '' : 'says-why'} history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]`}
+                    >
+                      {aboutOf(row.line).words}
+                      <span className="model-id">{aboutOf(row.line).id}</span>
+                    </span>
+                    {levelsOf(row.line).length > 0 && (
+                      <span className="sr-only">
+                        , how much it thinks: {LEVEL_WORDS[levelOf(row.line, row.mark)].full}
+                        {query === '' && ', the left and right arrow keys change it'}
+                      </span>
+                    )}
+                    {/* The model in use has its levels in a line of their own. */}
+                    {row.line.inUse !== true &&
+                      levelsOf(row.line).length > 0 &&
+                      (index === highlighted || levelOf(row.line, row.mark) !== 'default') && (
+                        <span
+                          aria-hidden="true"
+                          className={`soft-word shrink-0 ${levelOf(row.line, row.mark) === 'default' ? 'is-default' : ''}`}
+                        >
+                          {LEVEL_WORDS[levelOf(row.line, row.mark)].word}
+                        </span>
+                      )}
+                  </>
+                )}
               </li>
-            )}
-          </Fragment>
-        ))}
-        {heads(rows.length)}
-      </ul>
-      {apart > 0 && apart < items.length && typed === '' && (
-        <button
-          type="button"
-          aria-expanded={all}
-          aria-controls="model-rows"
-          onClick={() => {
-            setAll(!all);
-            setMoved(null);
-            search.current?.focus();
-          }}
-          className="text-button mx-1.5 mb-1.5 rounded-md px-1.5 py-1 text-left text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)]"
-        >
-          {all ? 'Fewer models' : `Older and other models (${String(apart)})`}
-        </button>
-      )}
+              {row.line?.inUse === true && levelsOf(row.line).length > 0 && (
+                <li role="presentation" className="level-room">
+                  <LevelLine
+                    levels={levelsOf(row.line)}
+                    chosen={levelOf(row.line, row.mark)}
+                    onPick={(level) => {
+                      onPick(row.id, {
+                        ...(row.line?.key === undefined ? {} : { key: row.line.key }),
+                        level,
+                      });
+                    }}
+                  />
+                </li>
+              )}
+            </Fragment>
+          ))}
+          {heads(rows.length)}
+        </ul>
+        {apart > 0 && apart < items.length && typed === '' && (
+          <button
+            type="button"
+            aria-expanded={all}
+            aria-controls="model-rows"
+            onClick={() => {
+              setAll(!all);
+              setMoved(null);
+              search.current?.focus();
+            }}
+            className="text-button mx-1.5 mb-1.5 flex-none rounded-md px-1.5 py-1 text-left text-[0.92em] text-[var(--vscode-descriptionForeground)] hover:bg-[var(--vscode-toolbar-hoverBackground)]"
+          >
+            {all ? 'Fewer models' : `Older and other models (${String(apart)})`}
+          </button>
+        )}
+      </div>
     </>
   );
 }

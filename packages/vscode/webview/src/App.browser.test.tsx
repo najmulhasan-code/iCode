@@ -2514,7 +2514,7 @@ describe('the model, chosen above the message box', () => {
       const one = document.querySelector(selector);
       return one !== null && one.scrollHeight > one.clientHeight;
     };
-    expect([taller('#model-rows'), taller('.sheet')]).toEqual([true, false]);
+    expect([taller(':has(> #model-rows)'), taller('.sheet')]).toEqual([true, false]);
   });
 
   it('opens where the model is named, says that it asks, and highlights the model in use', async () => {
@@ -2725,6 +2725,27 @@ describe('the model, chosen above the message box', () => {
     const why = page.getByText(/^retires 2027-03-01/).element();
     expect(why.scrollWidth).toBeLessThanOrEqual(why.clientWidth);
     await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('title', 'claude-sonnet-5-1');
+  });
+
+  it('shows more than the model in use in a low panel, with the older ones after them', async () => {
+    await page.viewport(900, 260);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Opus 5.5/)).toBeVisible();
+    const inView = page
+      .getByRole('option')
+      .elements()
+      .filter((one) => {
+        const { left, bottom } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + 40, bottom - 2));
+      });
+    expect(inView.length).toBeGreaterThanOrEqual(2);
+    const older = page.getByRole('button', { name: 'Older and other models (1)' });
+    older.element().scrollIntoView();
+    await older.click();
+    await expect.element(row(/Claude Opus 4.1/)).toBeInTheDocument();
   });
 
   it('searches names and ids, and offers a typed name that is not listed', async () => {
