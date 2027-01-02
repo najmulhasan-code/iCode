@@ -84,6 +84,10 @@ export function stepsAfter(parts: readonly ReplyPart[], call: number): number | 
   return steps.length > 0 || text ? steps.length : undefined;
 }
 
+/** How many requests of the model a row shows. */
+export const stepsIn = (row: ReplyRow): number =>
+  'steps' in row ? row.steps.length : row.kind === 'step' ? 1 : 0;
+
 /** The rows of a reply, in the order things happened. `live`: it is still being written. */
 export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
   const rows: ReplyRow[] = [];

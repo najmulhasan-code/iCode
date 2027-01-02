@@ -31,7 +31,7 @@ describe('a reply in the panel', () => {
   it('keeps code inside a sentence inline, with no block and no copy button', () => {
     const html = render('Use the `json` module.\n\n- `json.load` reads a file.');
 
-    expect(html).toMatch(/<p>Use the <code[^>]*>json<\/code> module\.<\/p>/);
+    expect(html).toMatch(/<p[^>]*>Use the <code[^>]*>json<\/code> module\.<\/p>/);
     expect(html).toMatch(/<code[^>]*>json\.load<\/code> reads a file\./);
     expect(html).not.toContain('data-streamdown="code-block"');
     expect(html).not.toContain('Copy code');

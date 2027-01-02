@@ -186,6 +186,7 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
         <textarea
           ref={input}
           rows={1}
+          dir="auto"
           aria-label="Message"
           placeholder={placeholder}
           value={state.draft}

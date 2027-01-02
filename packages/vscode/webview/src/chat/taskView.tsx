@@ -19,6 +19,7 @@ import {
   lineOf,
   partsOf,
   rowsOf,
+  stepsIn,
 } from './replyRows';
 import { Resting } from './statusLine';
 import type { ChatStore } from '../store';
@@ -89,8 +90,8 @@ const FOLDED_MS = 650;
 /**
  * One message of the person, the work it began, and what came of it. Once
  * the next one began it folds: what the person wrote and the last words of
- * the reply stay as they were written, and the work between them is a stripe
- * that opens it again. It folds only when it has left the page at the top, so
+ * the reply stay as they were written, and a line of words between them says
+ * how much work there was and opens it again, in its place. It folds only when it has left the page at the top, so
  * that nothing in sight changes when a message is sent.
  */
 export const TaskView = memo(
@@ -176,19 +177,19 @@ export const TaskView = memo(
       }
       wasPast.current = past;
     }, [past, actions]);
-    // Messages sent into the work move when it opens or folds, and the last
-    // words would move with them. The page moves along, so they stay in place.
-    const words = useRef<HTMLDivElement>(null);
+    // Messages sent into the work move into it when it opens, and what was
+    // pressed would move with them. The page moves along, so it stays in place.
+    const opener = useRef<HTMLButtonElement>(null);
     const stood = useRef<number>(undefined);
     // At the top of a short chat the page cannot move that far. What was left
     // is taken off when it folds again, if the page is still where it was.
     const rest = useRef({ at: 0, by: 0 });
     useLayoutEffect(() => {
-      const scroller = words.current?.closest('[role="log"]');
-      if (words.current && scroller && stood.current !== undefined) {
+      const scroller = opener.current?.closest('[role="log"]');
+      if (opener.current && scroller && stood.current !== undefined) {
         const before = scroller.scrollTop;
         const by =
-          words.current.getBoundingClientRect().top -
+          opener.current.getBoundingClientRect().top -
           stood.current +
           (rest.current.at === before ? rest.current.by : 0);
         scroller.scrollTop = before + by;
@@ -214,7 +215,7 @@ export const TaskView = memo(
     const failed = past && entries.some((entry) => entry.kind === 'error');
     const toggle = (): void => {
       actions.hold();
-      stood.current = words.current?.getBoundingClientRect().top;
+      stood.current = opener.current?.getBoundingClientRect().top;
       setOpen(!open);
     };
     const draw = ({ entry: at, row, key, line }: Row): ReactNode => {
@@ -267,54 +268,18 @@ export const TaskView = memo(
               </Fragment>
             ) : null,
           )}
-        {past && (
-          <div
-            ref={words}
-            className={`kept ${has ? 'opens' : ''}`}
-            onClick={(event) => {
-              const on = event.target as Element;
-              // A link or a button in the reply does its own thing, and text can be marked.
-              if (
-                has &&
-                on.closest('button, [role="link"]') === null &&
-                getSelection()?.isCollapsed !== false
-              ) {
-                toggle();
-              }
-            }}
+        {past && has && (
+          <button
+            ref={opener}
+            type="button"
+            className="work-opener"
+            aria-expanded={open}
+            aria-controls={work}
+            onClick={toggle}
           >
-            {has ? (
-              <button
-                type="button"
-                className="stripe"
-                aria-expanded={open}
-                aria-controls={work}
-                aria-label="The work of this reply"
-                onClick={toggle}
-              >
-                {inside.map(({ key, line }) => (
-                  <span key={key} className={`line-${line}`} />
-                ))}
-                {changes.length > 0 && <span className="line-file" />}
-                {failed && <span className="line-bad" />}
-              </button>
-            ) : (
-              <span className="stripe">
-                <span className={failed ? 'line-bad' : 'line-talk'} />
-              </span>
-            )}
-            <div className="kept-words">
-              {kept?.row?.kind === 'text' && (
-                <Words row={kept.row} streaming={false} live={false} files={files} store={store} />
-              )}
-              {ends.map((words, at) => (
-                <p key={at} className="notice">
-                  {words}
-                </p>
-              ))}
-            </div>
-            {kept?.row?.kind === 'text' && <CopyReply entry={entries[kept.entry]} store={store} />}
-          </div>
+            <span className="codicon codicon-chevron-right" aria-hidden="true" />
+            <span>{workWords(inside, changes)}</span>
+          </button>
         )}
         <div id={work} className={`roll ${shut ? '' : 'open'}`} inert={shut}>
           <div>
@@ -377,6 +342,37 @@ export const TaskView = memo(
             )}
           </div>
         </div>
+        {past && (
+          <div className={`kept ${open ? 'goes-on' : ''}`}>
+            <div className="stripe" aria-hidden="true">
+              {!has && <span className={failed ? 'line-bad' : 'line-talk'} />}
+              {/* Opened, the work has its own part of the line, and this one goes on from it. */}
+              {has && open && (
+                <span className={`line-${kept?.line ?? (failed ? 'bad' : 'talk')}`} />
+              )}
+              {has && !open && (
+                <>
+                  {inside.map(({ key, line }) => (
+                    <span key={key} className={`line-${line}`} />
+                  ))}
+                  {changes.length > 0 && <span className="line-file" />}
+                  {failed && <span className="line-bad" />}
+                </>
+              )}
+            </div>
+            <div className="kept-words">
+              {kept?.row?.kind === 'text' && (
+                <Words row={kept.row} streaming={false} live={false} files={files} store={store} />
+              )}
+              {ends.map((words, at) => (
+                <p key={at} className="notice">
+                  {words}
+                </p>
+              ))}
+            </div>
+            {kept?.row?.kind === 'text' && <CopyReply entry={entries[kept.entry]} store={store} />}
+          </div>
+        )}
         {!past && <Resting shown={entries} />}
       </div>
     );
@@ -392,6 +388,18 @@ export const TaskView = memo(
     one.entries.every((entry, at) => entry === other.entries[at]) &&
     one.facts.join('\n') === other.facts.join('\n'),
 );
+
+/** How much work is folded away, in the words that open it. */
+function workWords(rows: readonly Row[], changes: readonly { readonly files: number }[]): string {
+  const steps = rows.reduce((sum, { row }) => sum + (row === undefined ? 0 : stepsIn(row)), 0);
+  const files = changes.reduce((sum, one) => sum + one.files, 0);
+  const counted = (count: number, one: string, many: string): string =>
+    `${String(count)} ${count === 1 ? one : many}`;
+  return [
+    steps === 0 ? 'What came before' : counted(steps, 'step of work', 'steps of work'),
+    ...(files === 0 ? [] : [`${counted(files, 'file', 'files')} changed`]),
+  ].join(', ');
+}
 
 /** How a task that is over ended, when it did not end by itself: it is said where the work was folded away too. */
 function endsOf(entries: readonly Shown[]): readonly string[] {
