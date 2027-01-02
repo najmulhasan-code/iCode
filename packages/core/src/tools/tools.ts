@@ -23,7 +23,7 @@ export interface ToolDefinition {
  * more: the first ones are run, and each further one is answered that it
  * was not, so that the model asks for it again and the turn goes on.
  */
-export const MAX_TOOL_REQUESTS = 16;
+export const MAX_TOOL_REQUESTS = 64;
 /**
  * The most tool requests of one reply that are kept at all. No model asks
  * for so many: a reply with more is given up, so that a server that sends
