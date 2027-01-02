@@ -7,7 +7,7 @@ import { type CommandResult, type RunningCommand, startCommand } from './command
 
 const folder = mkdtempSync(join(tmpdir(), 'icode-background-'));
 afterAll(() => {
-  rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 writeFileSync(join(folder, 'stays.js'), 'setTimeout(() => undefined, 60_000);');
