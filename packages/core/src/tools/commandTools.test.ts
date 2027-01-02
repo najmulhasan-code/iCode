@@ -884,10 +884,19 @@ describe('a command that waits for the person', () => {
 
     const steps = client.steps().filter((one) => one.call === 0);
     // The request is told while the model writes it, and as written whole, before it starts.
-    expect(steps.map((one) => one.step)).toEqual(['writing', 'writing', 'start', 'output', 'end']);
+    // That it runs is told before it wrote anything.
+    expect(steps.map((one) => one.step)).toEqual([
+      'writing',
+      'writing',
+      'start',
+      'output',
+      'output',
+      'end',
+    ]);
     // Two writes close together are told once, as all that was written so far.
-    expect(steps[3]?.output).toBe('one\ntwo\n');
-    expect(steps[4]?.output).toBe('one\ntwo\nthree\n');
+    expect(steps[3]?.output).toBe('');
+    expect(steps[4]?.output).toBe('one\ntwo\n');
+    expect(steps[5]?.output).toBe('one\ntwo\nthree\n');
     await client.end();
   });
 
@@ -949,6 +958,7 @@ describe('a command that waits for the person', () => {
       'writing',
       'start',
       'start',
+      'output',
       'end',
     ]);
     await client.end();
@@ -1104,7 +1114,7 @@ describe('a command that waits for the person', () => {
     // Told as started when it does run, and not while it was read.
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
-    expect(steps.map((one) => one.step).slice(-3)).toEqual(['start', 'start', 'end']);
+    expect(steps.map((one) => one.step).slice(-4)).toEqual(['start', 'start', 'output', 'end']);
     client.say(7, last.approval, '');
     await client.end();
   });
@@ -1242,6 +1252,36 @@ describe('a command that waits for the person', () => {
     expect(client.result()).toMatchObject({ failed: true });
     expect(client.result()?.content).toContain(told);
     expect(await client.toolEnd()).toMatchObject({ state: 'refused', summary: short });
+    await client.end();
+  });
+
+  it('is asked about in words of its own after a question of the person, and never run unasked', async () => {
+    const { made, runs } = tool();
+    const other = { steps: [{ text: 'other' }] };
+    const model = createScriptedModel([
+      wants('npm ci'),
+      other,
+      // The very same again, twice: the first is sent back, and the next is asked about.
+      wants('npm ci'),
+      wants('npm ci'),
+      other,
+      wants('npm ci', 'It installs the packages of the lock file. Shall I?'),
+      { steps: [{ text: 'no' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    const client = connect(made, '', model);
+
+    client.say(4, (await client.question()).approval, 'what is that?');
+    client.say(5, (await client.question(1)).approval, 'what does it do?');
+    const last = await client.question(2);
+    expect(last).toMatchObject({
+      call: 3,
+      command: { question: 'It installs the packages of the lock file. Shall I?' },
+    });
+    client.say(6, last.approval, 'no');
+    await client.ended();
+
+    expect(runs).toEqual([]);
     await client.end();
   });
 

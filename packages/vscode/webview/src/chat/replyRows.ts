@@ -6,6 +6,8 @@ import {
   endedWell,
   endedWords,
   isFileStep,
+  isInBoxBefore,
+  isKnown,
   isLook,
   putBack,
   questionOf,
@@ -26,10 +28,7 @@ export type ReplyRow =
   | { readonly kind: 'reads'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'files'; readonly key: string; readonly steps: readonly Step[] }
   | { readonly kind: 'step'; readonly key: string; readonly step: Step }
-  /**
-   * The question of a request, once it is answered. Until then the end of the
-   * line asks it, unless something the model wrote later stands between the two.
-   */
+  /** The question of a request, once it is answered. Until then the end of the line asks it. */
   | { readonly kind: 'asked'; readonly key: string; readonly text: string }
   /** What the person answered to the question of a request, or sent while the reply was written. */
   | {
@@ -65,30 +64,39 @@ export const isKeeping = (step: ToolNote): boolean => step.name === 'do_next';
 const FILES_APART = 3;
 
 /**
- * Whether a request has anything to show yet. While the model writes one, what
- * it is about must be known first, and what only looks waits until it is asked.
+ * Whether a request has anything to show yet: what it is about must be known
+ * first, and what only looks waits until the model has written it.
  */
 function isShown(step: Step): boolean {
   return (
-    step.draft !== 'writing' ||
-    (!isLook(step) && (step.target !== undefined || step.lines !== undefined))
+    isKnown(step) &&
+    step.behind !== true &&
+    !isInBoxBefore(step) &&
+    !(step.draft === 'writing' && isLook(step))
   );
 }
 
-/** How many requests that are shown come after this one, or nothing when its box is the last thing shown. */
-export function stepsAfter(parts: readonly ReplyPart[], call: number): number | undefined {
+/** How many requests of the reply come after this one, without those that are one change with it. */
+export function stepsAfter(parts: readonly ReplyPart[], call: number): number {
   const at = parts.findIndex((part) => part.kind === 'tool' && part.call === call);
-  const later = parts.slice(at + 1);
-  const steps = later.filter((part) => part.kind === 'tool' && !isKeeping(part) && isShown(part));
-  const text = later.some((part) => part.kind === 'text' && part.text.trim() !== '');
-  return steps.length > 0 || text ? steps.length : undefined;
+  const asked = parts[at];
+  const edits = (asked?.kind === 'tool' ? asked.change?.change.edits : undefined) ?? 1;
+  const later = parts
+    .slice(at + 1)
+    .filter((part) => part.kind === 'tool' && part.state === undefined && !isKeeping(part));
+  return Math.max(0, later.length - (edits - 1));
 }
 
 /** How many requests of the model a row shows. */
 export const stepsIn = (row: ReplyRow): number =>
   'steps' in row ? row.steps.length : row.kind === 'step' ? 1 : 0;
 
-/** The rows of a reply, in the order things happened. `live`: it is still being written. */
+/**
+ * The rows of a reply, in the order things happened. `live`: it is still being
+ * written. While the person is asked about a request, its box is the last row:
+ * the question stands right under it at the end of the line, and what the
+ * model wrote after it waits for the answer.
+ */
 export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly ReplyRow[] {
   const rows: ReplyRow[] = [];
   let texts = 0;
@@ -148,11 +156,12 @@ export function rowsOf(parts: readonly ReplyPart[], live: boolean): readonly Rep
         );
       }
     }
-    if (said !== undefined || (part.call === asked && stepsAfter(parts, asked) !== undefined)) {
-      // Under its box, where the end of the line asks it too: nothing moves at the answer.
-      rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
+    if (part.call === asked) {
+      break;
     }
     if (said !== undefined) {
+      // Under its box, where the end of the line asked it: nothing moves at the answer.
+      rows.push({ kind: 'asked', key: `question ${String(part.call)}`, text: questionOf(part) });
       rows.push({ kind: 'answered', key: `answer ${String(part.call)}`, text: said });
     }
   }

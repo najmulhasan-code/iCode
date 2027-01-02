@@ -38,6 +38,9 @@ export const SEARCH_LIMITS = {
 /** A failure. Its words are this file's own, so they are also what the person is told. */
 const failed = (content: string): ToolOutcome => ({ content, failed: true, summary: content });
 
+/** The plain patterns that every line with text in it matches. */
+const ANY_TEXT = /^(\^|\$|\^?\.[*+]?|\^?\.[*+]\$|\.\$)$/;
+
 /** What a search works on, in a few words: the pattern, and the place when one is given. */
 function targetOf(pattern: unknown, path: unknown): string | undefined {
   const words = [
@@ -372,7 +375,9 @@ export function searchTextTool(workspace: Workspace, program: string): Tool {
       return unknown === undefined ? undefined : `there is no input named ${unknown}`;
     },
     target(input) {
-      return targetOf(input.pattern, input.path);
+      const { pattern, path, literal } = input;
+      const any = literal !== true && typeof pattern === 'string' && ANY_TEXT.test(pattern);
+      return targetOf(any ? 'any text' : pattern, path);
     },
     async run(input, signal) {
       const start = await startOf(workspace, input.path);

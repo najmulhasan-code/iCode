@@ -265,6 +265,13 @@ describe.skipIf(program === undefined)('search_text', { timeout: 30_000 }, () =>
 
     expect(search.target?.({ pattern: 'alpha' })).toBe('alpha');
     expect(search.target?.({ pattern: 'alpha', path: 'src' })).toBe('alpha in src');
+    for (const pattern of ['.', '.*', '.+', '^', '$', '^.*$']) {
+      expect(search.target?.({ pattern, path: '.' })).toBe('any text in .');
+    }
+    // A dot as plain text, and patterns that only some lines match.
+    expect(search.target?.({ pattern: '.', literal: true })).toBe('.');
+    expect(search.target?.({ pattern: '^$' })).toBe('^$');
+    expect(search.target?.({ pattern: '...' })).toBe('...');
     expect(list.target?.({})).toBeUndefined();
     expect(list.target?.({ pattern: '*.ts', path: 'src' })).toBe('*.ts in src');
   });

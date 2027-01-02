@@ -489,8 +489,9 @@
 }
 
 /* A question stands where its row will, once it is answered. */
-.status > .question {
+.status-asks {
   flex: 1;
+  min-width: 0;
   align-self: flex-start;
 }
 

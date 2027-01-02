@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
+import { flushSync } from 'react-dom';
 import { App } from './App';
 import { SAY_STEP_AFTER_MS } from './chat/screenReader';
 import { QUIET_AFTER_MS } from './tools/boxes';
@@ -1400,6 +1401,45 @@ describe('the end of the conversation', () => {
     },
   );
 
+  it('stays in sight when something in it goes and more comes in one moment', async () => {
+    const { ask, store } = await open();
+    const id = await ask('first');
+    const log = page.getByRole('log').element();
+    const below = (): number => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const step = (call: number) =>
+      ({ type: 'tool', id, call, name: 'create_file', target: `${String(call)}.ts` }) as const;
+    const says = (times: number): void => {
+      store.receive({ type: 'text', id, text: 'One line.\n\n'.repeat(times) });
+    };
+    says(60);
+    const tail = Array.from({ length: 12 }, (_, at) => `line ${String(at)}`).join('\n');
+    for (const call of [0, 1, 2]) {
+      store.receive({ ...step(call), step: 'writing', lines: 12, tail });
+    }
+    await expect.poll(() => heads().length).toBe(3);
+    await expect.poll(below).toBeLessThan(2);
+
+    // The page was just moved to its end, and that is not told yet.
+    says(5);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(below()).toBeLessThan(2);
+    const high = log.scrollHeight;
+    // It is measured between what goes and what comes: the browser then moves it up by itself.
+    flushSync(() => {
+      for (const call of [0, 1, 2]) {
+        store.receive({ ...step(call), step: 'end', state: 'refused' });
+      }
+    });
+    expect(log.scrollHeight).toBeLessThan(high);
+    flushSync(() => {
+      says(30);
+    });
+    expect(log.scrollHeight).toBeGreaterThan(high);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(below()).toBeLessThan(2);
+  });
+
   /** A chat of long replies, shown at its end. */
   const longChat = async (store: ChatStore, count: number): Promise<void> => {
     const lines = (at: number) =>
@@ -1582,6 +1622,7 @@ describe('the step at work, for a screen reader', () => {
       name: 'run_command',
       target: 'npm test',
     });
+    store.receive({ type: 'tool', id, call: 1, step: 'output', name: 'run_command', output: '' });
 
     const said = new Set<string>();
     await expect
@@ -4160,6 +4201,7 @@ describe('a question about a command', () => {
     // The answer was read as a yes: now it runs, in the same box.
     const box = document.querySelector('.box');
     store.receive({ ...run, step: 'start', target: 'npm ci' });
+    store.receive({ ...run, step: 'output', output: '' });
     await expect.poll(status).toBe('Running npm ci && npm test');
     expect(document.querySelector('.box')).toBe(box);
   });
@@ -4194,6 +4236,7 @@ describe('a question about a command', () => {
     expect(place()).toEqual(asked);
     const run = { type: 'tool', id, call: 1, name: 'run_command' } as const;
     store.receive({ ...run, step: 'start', target: 'npm ci && npm test' });
+    store.receive({ ...run, step: 'output', output: '' });
     await expect.poll(status).toBe('Running npm ci && npm test');
     expect(order()).toEqual(all('go'));
     store.receive({ ...run, step: 'end', state: 'succeeded', summary: 'exit code 0' });
@@ -4290,6 +4333,99 @@ describe('a question about a change', () => {
       guarded: false,
     },
   };
+
+  it('is the last thing in sight when more files wait, and stays so while the person answers', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Write them');
+    const log = page.getByRole('log').element();
+    const text = Array.from({ length: 12 }, (_, at) => `line ${String(at)}`).join('\n');
+    const file = (call: number) =>
+      ({ type: 'tool', id, call, name: 'create_file', target: `${String(call)}.ts` }) as const;
+    const asks = (call: number, more: object = {}): void => {
+      store.receive({ ...file(call), step: 'start' });
+      store.receive({ type: 'tool', id, ...change, ...more, call, name: 'create_file' });
+    };
+    const inSight = (): boolean => {
+      const place = document.querySelector('.status .question')?.getBoundingClientRect();
+      const sight = log.getBoundingClientRect();
+      return place !== undefined && place.top >= sight.top && place.bottom <= sight.bottom + 1;
+    };
+    store.receive({ type: 'text', id, text: 'One line.\n\n'.repeat(60) });
+    for (const call of [0, 1, 2, 3]) {
+      store.receive({ ...file(call), step: 'writing', lines: 12, tail: text });
+      store.receive({ ...file(call), step: 'writing', written: true });
+    }
+    await expect.poll(() => heads().length).toBe(4);
+
+    asks(0);
+    await expect.poll(heads).toEqual(['Wants to write a.tsline 1']);
+    await expect.element(page.getByText('Then 3 more steps')).toBeVisible();
+    await expect.poll(inSight).toBe(true);
+
+    // Further up the page stays where it is, until the person begins to answer.
+    log.scrollTop = 0;
+    log.dispatchEvent(new Event('scroll'));
+    store.receive({ type: 'tool', id, ...change, name: 'create_file' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(log.scrollTop).toBe(0);
+    await page.getByPlaceholder('Yes, no, or something else').fill('yes');
+    await expect.poll(inSight).toBe(true);
+
+    log.scrollTop = 0;
+    log.dispatchEvent(new Event('scroll'));
+    await userEvent.keyboard('{Enter}');
+    const answered = { ...change, name: 'create_file', waiting: false, said: 'yes', reading: true };
+    store.receive({ type: 'tool', id, ...answered });
+    store.receive({ ...file(0), step: 'end', state: 'succeeded' });
+    // The others still wait behind, and the next one comes with its own question.
+    await expect.element(page.getByText('yes', { exact: true })).toBeVisible();
+    expect(heads()).toHaveLength(1);
+    asks(1);
+    await expect.poll(() => heads().length).toBe(2);
+    await expect.element(page.getByText('Then 2 more steps')).toBeVisible();
+    await expect.poll(inSight).toBe(true);
+  });
+
+  it('shows every place of several edits of one file before the yes, and what is left out', async () => {
+    const { ask, store } = await open();
+    const id = await ask('Change it');
+    const edit = (call: number) =>
+      ({ type: 'tool', id, call, name: 'edit_file', target: 'a.ts' }) as const;
+    for (const call of [0, 1, 2]) {
+      store.receive({ ...edit(call), step: 'writing', written: true });
+    }
+    const unfit = 'iCode has to look at the file again first';
+    store.receive({ ...edit(2), step: 'end', state: 'failed', summary: unfit });
+    store.receive({ ...edit(0), step: 'start' });
+    const more = [
+      { line: 40, before: ['above'], removed: ['forty'], added: ['40', '41'], after: [] },
+    ];
+    const several = { ...change.change, more, edits: 2, left: 1 };
+    store.receive({ type: 'tool', id, ...change, change: several });
+
+    await expect.element(page.getByText('Can I make these 2 edits to a.ts?').last()).toBeVisible();
+    expect(heads()).toEqual(['Wants to edit a.ts+3 \u22122']);
+    expect(textsOf('.code-whole .code-line').map((line) => line.trim())).toEqual([
+      '\u2212 one',
+      '+ two',
+      'line 39',
+      'above',
+      '\u2212 forty',
+      '+ 40',
+      '+ 41',
+    ]);
+    await expect
+      .element(page.getByText('1 more edit does not fit this file, and is not made.'))
+      .toBeVisible();
+
+    store.receive({ type: 'tool', id, ...change, change: several, waiting: false, said: 'yes' });
+    const end = { step: 'end', state: 'succeeded' } as const;
+    store.receive({ ...edit(0), ...end, summary: '2 lines removed, 3 added' });
+    store.receive({ ...edit(1), ...end, summary: 'as one with the step before it' });
+    await expect.poll(() => heads()[0]).toBe('Edited a.ts+3 \u22122');
+    // The one that did not fit has a line of its own, and the other edit has none.
+    expect(heads()).toHaveLength(2);
+  });
 
   it('has no buttons: it is answered with a message, which stays in the chat', async () => {
     const { ask, store, posted } = await open();

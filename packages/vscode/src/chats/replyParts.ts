@@ -83,6 +83,12 @@ export interface ToolNote {
    */
   readonly draft?: 'writing' | 'written';
   /**
+   * The person was asked about a request before this one, which waits behind
+   * it and is not shown: the question is the last thing in sight. It goes
+   * once this one is looked at or run, or has ended.
+   */
+  readonly behind?: true;
+  /**
    * The last lines of a file's content that the model wrote, with the number
    * of the first of them in that content. They stay until the change the
    * request makes is known, or the request has ended.
@@ -220,6 +226,24 @@ export function withText(parts: readonly ReplyPart[], piece: string): readonly R
  * the steps of its writing.
  */
 export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPart[] {
+  const now = withStep(parts, step);
+  if ((step.step !== 'change' && step.step !== 'command') || !step.waiting) {
+    return now;
+  }
+  const asked = now.findIndex(
+    (part) => part.kind === 'tool' && part.call === step.call && part.state === undefined,
+  );
+  if (asked < 0) {
+    return now;
+  }
+  return now.map((part, at) =>
+    at > asked && part.kind === 'tool' && part.draft !== undefined
+      ? { ...part, behind: true }
+      : part,
+  );
+}
+
+function withStep(parts: readonly ReplyPart[], step: ToolStep): readonly ReplyPart[] {
   const known = parts.find((part) => part.kind === 'tool' && part.call === step.call);
   if (step.step === 'writing') {
     const told = {
@@ -260,11 +284,12 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
     const written: ReplyPart = { ...known };
     delete (written as { lines?: number }).lines;
     delete (written as { draft?: string }).draft;
+    delete (written as { behind?: true }).behind;
     if (step.step === 'start' && step.target !== undefined) {
       // What was told while it was written can be a part of what it works on.
       delete (written as { target?: string }).target;
     }
-    return withTool(
+    return withStep(
       parts.map((part) => (part === known ? written : part)),
       step,
     );
@@ -277,7 +302,7 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
   ) {
     const told: ReplyPart = { ...known };
     delete (told as { tail?: unknown }).tail;
-    return withTool(
+    return withStep(
       parts.map((part) => (part === known ? told : part)),
       step,
     );
@@ -343,7 +368,7 @@ export function withTool(parts: readonly ReplyPart[], step: ToolStep): readonly 
       ...(command === undefined ? {} : { command: read(command) }),
       ...(change === undefined ? {} : { change: read(change) }),
     };
-    return withTool(
+    return withStep(
       parts.map((part) => (part === known ? settled : part)),
       step,
     );

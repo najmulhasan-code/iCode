@@ -25,6 +25,7 @@ describe('isProposedChange', () => {
     guarded: false,
   };
   const create = { ...edit, kind: 'create', line: 1, before: [], removed: [], after: [] };
+  const later = { line: 9, before: [], removed: ['nine'], added: [], after: [] };
 
   it.each([
     ['an edit', edit],
@@ -34,6 +35,7 @@ describe('isProposedChange', () => {
     ['a new file', create],
     ['a change that cannot be undone', { ...edit, undoable: false }],
     ['lines that are empty', { ...edit, added: ['', ''] }],
+    ['several edits in several places', { ...edit, more: [later], edits: 3, left: 1 }],
   ])('accepts %s', (_name, value) => {
     expect(isProposedChange(value)).toBe(true);
   });
@@ -57,6 +59,13 @@ describe('isProposedChange', () => {
     ['a change that changes nothing', { ...edit, removed: [], added: [] }],
     ['a new file that takes lines away', { ...create, removed: ['x'] }],
     ['more lines around it than may be', { ...edit, before: ['a', 'b', 'c', 'd'] }],
+    ['other places that are no list', { ...edit, more: later }],
+    ['another place that changes nothing', { ...edit, more: [{ ...later, removed: [] }] }],
+    ['another place that is not whole', { ...edit, more: [{ ...later, added: [9] }] }],
+    ['places that lie over each other', { ...edit, more: [{ ...later, line: 2 }] }],
+    ['places out of their order', { ...edit, line: 20, more: [later] }],
+    ['a count that is none', { ...edit, left: '1' }],
+    ['a new file with a second place', { ...create, more: [later] }],
   ])('rejects %s', (_name, value) => {
     expect(isProposedChange(value)).toBe(false);
   });
@@ -168,6 +177,14 @@ describe('a change as it is sent on', () => {
 
     expect(isProposedChange(most)).toBe(true);
     expect(isProposedChange({ ...most, added: ['x'.repeat(MAX_CHANGE_CHARS)] })).toBe(false);
+  });
+
+  it('counts the lines of every place to what a change may hold', () => {
+    const half = ['x'.repeat(MAX_CHANGE_CHARS / 2)];
+    const place = { line: 9, before: [], removed: [], added: half, after: [] };
+    const one = { ...create, kind: 'edit', added: half };
+    expect(isProposedChange(one)).toBe(true);
+    expect(isProposedChange({ ...one, more: [place] })).toBe(false);
   });
 
   it('holds nothing but what a change holds, in lists of its own', () => {

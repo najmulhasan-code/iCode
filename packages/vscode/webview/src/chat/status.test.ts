@@ -21,7 +21,9 @@ describe('the status of a reply', () => {
     expect(words([tool('read_file', { target: 'src/a.ts' })])).toBe('Reading a.ts');
     expect(words([tool('search_text', { target: 'total in .' })])).toBe('Searching for total');
     expect(words([tool('create_file', { target: 'src/a.ts', lines: 3 })])).toBe('Writing a.ts');
-    expect(words([tool('run_command', { target: 'npm test' })])).toBe('Running npm test');
+    expect(words([tool('run_command', { target: 'npm test', output: '' })])).toBe(
+      'Running npm test',
+    );
     expect(words([tool('fetch_page', { target: 'x' })])).toBe('Using fetch_page x');
     expect(words([tool('undo_changes')])).toBe('Looking at earlier changes');
     // That a message is kept for later is said with the message.
@@ -29,6 +31,13 @@ describe('the status of a reply', () => {
     expect(words([tool('run_command', { target: 'npm test', state: 'succeeded' })])).toBe(
       'Thinking',
     );
+  });
+
+  it('says that a command runs only once it does, and the same words until then', () => {
+    const run = { target: 'npm test' };
+    for (const before of [{ draft: 'writing' }, { draft: 'written' }, {}]) {
+      expect(words([tool('run_command', { ...run, ...before })])).toBe('Wants to run npm test');
+    }
   });
 
   it('asks in plain words for what needs a yes', () => {
@@ -40,6 +49,20 @@ describe('the status of a reply', () => {
     expect(words([tool('undo_changes', { command })])).toBe('Can I put these files back?');
   });
 
+  it('asks once about several edits of one file, and does not count them as more steps', () => {
+    const change = { waiting: true, change: { path: 'src/index.html', edits: 3, left: 1 } };
+    const parts = [
+      tool('edit_file', { change }),
+      tool('edit_file', { call: 1, state: 'failed' }),
+      tool('edit_file', { call: 2, draft: 'written', behind: true }),
+      tool('edit_file', { call: 3, draft: 'written', behind: true }),
+    ];
+    expect(statusOf(parts, [])).toMatchObject({ words: 'Can I make these 3 edits to index.html?' });
+    expect(statusOf(parts, [])).not.toHaveProperty('then');
+    const next = tool('create_file', { call: 4, draft: 'written', behind: true });
+    expect(statusOf([...parts, next], [])).toMatchObject({ then: 'Then 1 more step' });
+  });
+
   it('asks in the words of the model where it gave some', () => {
     const command = { command: 'npm test', waiting: true, always: false };
     const question = 'Shall I run the tests?';
@@ -47,13 +70,20 @@ describe('the status of a reply', () => {
     expect(words([tool('run_command', { command: { ...command, question } })])).toBe(question);
   });
 
-  it('counts what follows while the question stands further up, under its own box', () => {
+  it('asks the question also when more follows, and counts it', () => {
     const command = { command: 'npm ci', waiting: true, always: false };
     const later = (call: number) =>
       tool('run_command', { call, draft: 'written', target: 'npm t' });
     const asked = tool('run_command', { command });
-    expect(words([asked, later(1)])).toBe('Then 1 more step');
-    expect(words([asked, later(1), later(2)])).toBe('Then 2 more steps');
+    const question = { words: 'Can I run this command?', asks: true };
+    expect(statusOf([asked, later(1)], [])).toMatchObject({
+      ...question,
+      then: 'Then 1 more step',
+    });
+    expect(statusOf([asked, later(1), later(2)], [])).toMatchObject({
+      ...question,
+      then: 'Then 2 more steps',
+    });
   });
 
   it('rests while the person is asked, and not while their answer is read', () => {
@@ -71,12 +101,16 @@ describe('the status of a reply', () => {
 
   it('names a long command by its start', () => {
     const long = words([tool('run_command', { target: `echo ${'x'.repeat(99)}` })]);
-    expect(long.length).toBeLessThan(56);
+    expect(long.length).toBeLessThan(60);
     expect(long).toMatch(/…$/);
   });
 
   it('names a request that only began to be written as thinking', () => {
     expect(words([tool('edit_file', { draft: 'writing' })])).toBe('Thinking');
+    // Also one written whole, as long as nobody told what it is about.
+    for (const name of ['search_text', 'list_files', 'stop_command']) {
+      expect(words([tool(name, { draft: 'written' })])).toBe('Thinking');
+    }
   });
 });
 

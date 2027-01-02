@@ -23,7 +23,8 @@ describe('the words for a request', () => {
     expect(say({})).toBe('Reading src/a.ts');
     expect(say({ state: 'succeeded' })).toBe('Read src/a.ts');
     expect(say({ name: 'create_file', draft: 'writing' })).toBe('Writing src/a.ts');
-    expect(say({ ...run, draft: 'written' })).toBe('About to run npm test');
+    expect(say({ name: 'create_file', draft: 'written' })).toBe('About to write src/a.ts');
+    expect(say({ ...run, output: '' })).toBe('Running npm test');
     const command = { command: 'npm test', waiting: true, always: false };
     expect(say({ ...run, command })).toBe('Wants to run npm test');
     // Not said to run while the answer is read.
@@ -31,9 +32,28 @@ describe('the words for a request', () => {
     expect(say({ ...run, command: reading })).toBe('Wants to run npm test');
   });
 
+  it('are whole also where nobody told what it works on', () => {
+    const bare = (name: string, more: Partial<ToolNote> = {}) => {
+      const note = { call: 0, name, ...more };
+      return `${verbOf(note, stateOf(note, true))} ${aboutOf(note)}`;
+    };
+    expect(bare('search_text')).toBe('Searching for text');
+    expect(bare('search_text', { state: 'refused' })).toBe('Did not search for text');
+    expect(bare('list_files', { state: 'refused' })).toBe('Did not search for files');
+    expect(bare('create_file', { draft: 'writing', lines: 3 })).toBe('Writing a file');
+    expect(bare('command_output')).toBe('Checking on a command');
+    expect(bare('stop_command')).toBe('Stopping a command');
+  });
+
   it('never read as done when it was not', () => {
     expect(say({ state: 'failed' })).toBe('Could not read src/a.ts');
     expect(say({ ...run, state: 'refused' })).toBe('Did not run npm test');
+    // One that the next step mends is no fault to show.
+    const again = {
+      state: 'failed',
+      summary: 'iCode has to look at the file again first',
+    } as const;
+    expect(say({ name: 'edit_file', ...again })).toBe('Did not edit src/a.ts');
     expect(say({ ...run, state: 'cancelled' })).toBe('Did not run npm test');
     expect(say({ ...run, state: 'interrupted' })).toBe('Stopped running npm test');
     // A reply that has ended: a request whose end was never told was stopped with it.
@@ -110,7 +130,7 @@ describe('what a request for files works on', () => {
     expect(list('in src')).toBe('all files in src');
     expect(list('**/*.ts in src')).toBe('**/*.ts in src');
     // While the model writes it, nobody knows yet.
-    expect(aboutOf({ call: 0, name: 'list_files', draft: 'writing' })).toBe('');
+    expect(aboutOf({ call: 0, name: 'list_files', draft: 'writing' })).toBe('files');
   });
 });
 

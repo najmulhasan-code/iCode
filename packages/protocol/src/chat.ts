@@ -487,7 +487,8 @@ export type ChatToolParams =
   /**
    * While a command runs: the end of what it wrote so far, each in place of
    * the one before, a few times a second at most. They come after the start
-   * and before the end of their request.
+   * and before the end of their request. The first is empty, and tells that
+   * the command runs now: at the start, the person may still be asked.
    */
   | {
       readonly requestId: RequestId;

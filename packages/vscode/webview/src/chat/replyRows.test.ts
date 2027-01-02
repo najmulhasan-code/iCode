@@ -40,6 +40,17 @@ describe('the rows of a reply', () => {
     ).toEqual(['I will look.', 'box 0', 'reads 1 2', 'box 3', 'reads 4', 'Done.', 'box 5']);
   });
 
+  it('give edits that were made as one change one box', () => {
+    const joined = { ...done, summary: 'as one with the step before it' };
+    expect(
+      inShort([
+        tool(0, 'edit_file', done),
+        tool(1, 'edit_file', joined),
+        tool(2, 'edit_file', done),
+      ]),
+    ).toEqual(['box 0', 'box 2']);
+  });
+
   it('keep a read that never ended apart from those that did', () => {
     const reads = [tool(0, 'read_file', done), tool(1, 'read_file')];
     expect(inShort(reads)).toEqual(['reads 0 1']);
@@ -87,23 +98,20 @@ describe('the rows of a reply', () => {
     ]);
   });
 
-  it('ask under the box it is about when more follows', () => {
+  it('end with the box a question is about, and go on after the answer', () => {
     const command = { command: 'npm ci', waiting: true, always: false };
     const [first, next] = [
       tool(0, 'run_command', { command }),
       tool(1, 'run_command', { draft: 'written', target: 'npm test' }),
     ];
-    expect(inShort([first, next])).toEqual(['box 0', 'asked Can I run this command?', 'box 1']);
-    expect(inShort([first, text('Then the tests.')])).toEqual([
-      'box 0',
-      'asked Can I run this command?',
-      'Then the tests.',
-    ]);
-    // The same row once it is answered, so it stays where it is.
+    expect(inShort([first, next])).toEqual(['box 0']);
+    expect(inShort([first, text('Then the tests.')])).toEqual(['box 0']);
+    // Once it is answered, what has not begun still waits, until its turn comes.
     const said = tool(0, 'run_command', { command: { ...command, waiting: false, said: 'yes' } });
-    const keys = (step: Step) => rowsOf([step, next], true).map(({ key }) => key);
-    expect(keys(said)).toEqual(['call 0', 'question 0', 'answer 0', 'call 1']);
-    expect(keys(first)).toEqual(['call 0', 'question 0', 'call 1']);
+    const keys = (...parts: Step[]) => rowsOf(parts, true).map(({ key }) => key);
+    const answered = ['call 0', 'question 0', 'answer 0'];
+    expect(keys(said, { ...next, behind: true })).toEqual(answered);
+    expect(keys(said, next)).toEqual([...answered, 'call 1']);
     // A reply that ended asks no more.
     expect(inShort([first, next], false)).toEqual(['box 0', 'box 1']);
   });
@@ -128,6 +136,8 @@ describe('the rows of a reply', () => {
 
   it('leave out a request until what it is about is known', () => {
     expect(inShort([tool(0, 'edit_file', { draft: 'writing' })])).toEqual([]);
+    expect(inShort([tool(0, 'search_text', { draft: 'written' })])).toEqual([]);
+    expect(inShort([tool(0, 'search_text')])).toEqual(['box 0']);
     expect(inShort([tool(0, 'edit_file', { draft: 'writing', target: 'a.ts' })])).toEqual([
       'box 0',
     ]);

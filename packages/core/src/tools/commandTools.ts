@@ -631,6 +631,8 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
             if (mayBegin?.() === false) {
               throw new Error('the command was not begun');
             }
+            // Nothing written so far: by this the person is told that it runs now.
+            progress?.('');
             return run({
               command,
               cwd: workspace.root,
