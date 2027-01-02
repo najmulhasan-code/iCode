@@ -7,6 +7,7 @@ import {
   isThinkingNote,
   type ToolState,
 } from './chat.js';
+import { type ImageRef, isImageRefs } from './images.js';
 
 /**
  * Request from a client: a page of the chats the core saved for the folders
@@ -80,6 +81,7 @@ export type PastPart =
   | {
       readonly kind: 'sent';
       readonly text: string;
+      readonly images?: readonly ImageRef[];
       /** What became of it, when the model kept it as a job of its own. */
       readonly state?: PastSentState;
     }
@@ -102,6 +104,7 @@ const PAST_NOTICES = [
   'last-damaged',
   'damaged',
   'newer',
+  'images-refused',
 ] as const;
 export type PastNotice = (typeof PAST_NOTICES)[number];
 
@@ -111,7 +114,12 @@ export type PastNotice = (typeof PAST_NOTICES)[number];
  */
 export type PastEntry =
   /** `at`: when it was sent, in milliseconds since 1970 in UTC, when the chat holds that. */
-  | { readonly kind: 'user'; readonly text: string; readonly at?: number }
+  | {
+      readonly kind: 'user';
+      readonly text: string;
+      readonly at?: number;
+      readonly images?: readonly ImageRef[];
+    }
   | {
       readonly kind: 'reply';
       readonly parts: readonly PastPart[];
@@ -131,6 +139,7 @@ export type PastEntry =
    * - `last-damaged`: what was written last cannot be read, and is left out.
    * - `damaged`: what was written from here on cannot be read.
    * - `newer`: what was written from here on is a newer iCode's to read.
+   * - `images-refused`: the provider refused images, and the model answered without them.
    */
   | {
       readonly kind: 'notice';
@@ -214,6 +223,7 @@ function isPastPart(value: unknown): value is PastPart {
   if (value.kind === 'sent') {
     return (
       typeof value.text === 'string' &&
+      (value.images === undefined || isImageRefs(value.images)) &&
       (value.state === undefined || PAST_SENT_STATES.includes(value.state as PastSentState))
     );
   }
@@ -234,7 +244,11 @@ function isPastEntry(value: unknown): value is PastEntry {
   }
   switch (value.kind) {
     case 'user':
-      return typeof value.text === 'string' && (value.at === undefined || isTime(value.at));
+      return (
+        typeof value.text === 'string' &&
+        (value.at === undefined || isTime(value.at)) &&
+        (value.images === undefined || isImageRefs(value.images))
+      );
     case 'reply':
       return (
         Array.isArray(value.parts) &&

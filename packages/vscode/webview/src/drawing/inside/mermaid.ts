@@ -78,9 +78,9 @@ async function drawOnce(order: Order, text: string, fit: Fit = {}): Promise<Trie
   return finishSvg(drawing, order, true, themeGround(theme) ?? order.look.ground);
 }
 
-/** The narrowest that a picture can be shown and still be read. */
-function leastWidth({ width, leastScale }: Drawn): number {
-  return width * leastScale;
+/** The narrowest that a picture can be shown with words that read well. */
+function goodWidth({ width, goodScale }: Drawn): number {
+  return width * goodScale;
 }
 
 /** How much larger the text of a drawing gets at most, so that the drawing can shrink. */
@@ -118,19 +118,19 @@ export async function drawMermaid(order: Order): Promise<Drawn> {
       if (tried === undefined || tried.spills > first.spills) {
         return false;
       }
-      if (leastWidth(tried.drawn) < leastWidth(best.drawn)) {
+      if (goodWidth(tried.drawn) < goodWidth(best.drawn)) {
         best = { drawn: tried.drawn, text: other };
       }
       return true;
     };
     const other = turned(text);
-    if (leastWidth(best.drawn) > width && other !== undefined) {
+    if (goodWidth(best.drawn) > width && other !== undefined) {
       await tryAs(other);
     }
-    if (leastWidth(best.drawn) > width) {
+    if (goodWidth(best.drawn) > width) {
       await tryAs(best.text, { tight: true });
     }
-    const short = leastWidth(best.drawn) / width;
+    const short = goodWidth(best.drawn) / width;
     if (short > 1) {
       const more = Math.min(short * 1.05, LARGEST) - 1;
       // All that is needed can be too much for boxes of a fixed size, and half of it right.

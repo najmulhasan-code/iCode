@@ -5,6 +5,7 @@ export * from './codeBlocks.js';
 export * from './coreErrors.js';
 export * from './drawings.js';
 export * from './framing.js';
+export * from './images.js';
 export * from './initialize.js';
 export * from './messages.js';
 export * from './modelConfig.js';

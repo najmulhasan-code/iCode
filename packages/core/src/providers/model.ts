@@ -1,4 +1,4 @@
-import type { EffortLevel } from '@icode/protocol';
+import type { EffortLevel, ImageRef } from '@icode/protocol';
 import type { ToolDefinition, ToolRequest, ToolResult } from '../tools/tools.js';
 
 /**
@@ -28,6 +28,8 @@ export type MessagePart =
       readonly kind: 'text';
       readonly text: string;
       readonly source?: ProviderBlock | undefined;
+      /** The images the person sent with this text, in the order they added them. */
+      readonly images?: readonly ImageRef[];
       /**
        * Set on iCode's own note during a turn: after the results of tools,
        * such as the project rules of a folder a tool worked in, or alone in a
@@ -103,6 +105,11 @@ export interface ModelRequest {
    */
   readonly system?: string;
   readonly messages: readonly ChatMessage[];
+  /**
+   * Gives the bytes of an image in the messages, as base64, or the words that
+   * stand in its place when it is not shown to this model.
+   */
+  readonly imageData?: (id: string) => { readonly data: string } | { readonly instead: string };
   /**
    * The tools the model may ask for, in an order that stays the same from
    * request to request. Left out or empty, the model is offered none, and a

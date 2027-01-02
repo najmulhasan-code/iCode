@@ -87,6 +87,10 @@ export function stepsAfter(parts: readonly ReplyPart[], call: number): number {
   return Math.max(0, later.length - (edits - 1));
 }
 
+/** How many requests of the model a row shows. */
+export const stepsIn = (row: ReplyRow): number =>
+  'steps' in row ? row.steps.length : row.kind === 'step' ? 1 : 0;
+
 /**
  * The rows of a reply, in the order things happened. `live`: it is still being
  * written. While the person is asked about a request, its box is the last row:

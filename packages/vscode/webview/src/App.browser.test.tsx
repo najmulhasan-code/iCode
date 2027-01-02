@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { flushSync } from 'react-dom';
@@ -22,6 +22,14 @@ function sent(posted: readonly unknown[], since: number): unknown[] {
 
 // These tests run in a real browser, with real key presses, pointer moves and
 // focus.
+
+/** Whether the person is in the page, and not in another part of the window. */
+let inPage = true;
+
+beforeAll(() => {
+  // Of the pages a browser has open, one at a time has the focus. Each test says itself who has it.
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => inPage);
+});
 
 beforeAll(() => {
   // What VS Code gives the page: its size and the few variables that decide sizes.
@@ -93,6 +101,46 @@ const meter = () => page.getByRole('meter', { name: 'Context' });
  * are between depends on how many frames the computer draws.
  */
 const MOVES = 2;
+
+describe('a page that waits for its first chat', () => {
+  it('shows nothing of an empty chat until it is known to be one, and can be typed in', async () => {
+    const store = new ChatStore(() => undefined);
+    await render(
+      <div style={{ height: '100vh' }}>
+        <App store={store} />
+      </div>,
+    );
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    const logo = page.getByRole('img', { name: 'iCode', includeHidden: true });
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect.element(page.getByText('Add an API key to start.')).not.toBeVisible();
+    await expect.element(logo).not.toBeVisible();
+    await box.fill('typed early');
+    const place = box.element().getBoundingClientRect().top;
+
+    // It takes very long: an empty chat is shown.
+    for (const wait of document.querySelector('.welcome')?.getAnimations() ?? []) {
+      wait.finish();
+    }
+    await expect.element(logo).toBeVisible();
+
+    store.receive({
+      type: 'show',
+      seq: 1,
+      key: 1,
+      entries: [{ kind: 'user', text: 'Where is the total made?' }],
+      draft: '',
+      carry: false,
+    });
+    await expect.element(page.getByText('Where is the total made?')).toBeVisible();
+    await expect.element(logo).not.toBeInTheDocument();
+    await expect.element(box).toHaveValue('typed early');
+    expect(box.element().getBoundingClientRect().top).toBe(place);
+
+    store.receive({ type: 'show', seq: 2, key: 2, entries: [], draft: '', carry: false });
+    await expect.element(logo).toBeVisible();
+  });
+});
 
 describe('the Enter key in the text box', () => {
   it('sends the message and adds no line, however long the key is held', async () => {
@@ -638,6 +686,58 @@ describe('the box of a command', () => {
   });
 });
 
+describe('a long command', () => {
+  it('never breaks at a dash, and keeps its text as it was typed', async () => {
+    const { store } = await open();
+    const long = `--path=${'very-long-name/'.repeat(8)}`;
+    const commands = [
+      // Of many lengths, so that the end of a line falls on each place once.
+      ...Array.from(
+        { length: 30 },
+        (_, at) => `npm run ${'x'.repeat(at)} typecheck -- --noEmit -p .`,
+      ),
+      `node a.js ${long} -v`,
+    ];
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: commands.map((command, at) =>
+          step(at, 'run_command', command, { summary: 'exit code 0' }),
+        ),
+      },
+    ]);
+    await expect.poll(() => textsOf('.command')).toEqual(commands);
+    const broken: string[] = [];
+    // The last has a word longer than a line, which has to break somewhere.
+    for (const word of [...document.querySelectorAll('.command')].slice(0, -1)) {
+      const texts = document.createTreeWalker(word, NodeFilter.SHOW_TEXT);
+      let all = '';
+      const tops: number[] = [];
+      while (texts.nextNode()) {
+        const text = texts.currentNode.textContent ?? '';
+        for (let at = 0; at < text.length; at += 1) {
+          const range = document.createRange();
+          range.setStart(texts.currentNode, at);
+          range.setEnd(texts.currentNode, at + 1);
+          tops.push(range.getBoundingClientRect().top);
+        }
+        all += text;
+      }
+      for (const { index } of all.matchAll(/-(?=\S)/g)) {
+        if (Math.abs((tops[index] ?? 0) - (tops[index + 1] ?? 0)) > 3) {
+          broken.push(all.slice(0, index + 1));
+        }
+      }
+    }
+    expect(broken).toEqual([]);
+    const log = page.getByRole('log').element();
+    expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+  });
+});
+
 describe('the box of any other tool', () => {
   it('says of a command that was over already how it ended, and not that it was stopped', async () => {
     const { store } = await open();
@@ -707,7 +807,7 @@ describe('a finished task', () => {
     step(1, 'run_command', 'npm test', { state: 'failed', summary: 'exit code 1' }),
     step(2, 'run_command', 'npm test', { summary: 'exit code 0' }),
   ];
-  const stripe = () => page.getByRole('button', { name: 'The work of this reply' });
+  const opener = () => page.getByRole('button', { name: '3 steps of work' });
   const colors = (): string[] =>
     [...document.querySelectorAll('.stripe > span')].map((one) => one.className);
 
@@ -715,14 +815,14 @@ describe('a finished task', () => {
     const { store } = await open();
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
     await expect.element(page.getByText('I look first.')).toBeVisible();
-    expect(stripe().elements()).toHaveLength(0);
+    expect(opener().elements()).toHaveLength(0);
 
     const later = [
       { kind: 'user', text: 'second' },
       { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ];
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work), ...later], 10);
-    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(opener()).toHaveAttribute('aria-expanded', 'false');
     expect(colors()).toEqual(['line-talk', 'line-look', 'line-bad', 'line-command']);
     await expect.element(page.getByText('It works now.')).toBeVisible();
     // Its work leaves the page, so that a long chat stays light.
@@ -742,7 +842,7 @@ describe('a finished task', () => {
     const before = size();
 
     show(store, [asked, reply('It works now.', work), { kind: 'user', text: 'second' }], 10);
-    await expect.element(stripe()).toBeVisible();
+    await expect.element(opener()).toBeVisible();
     expect(size()).toEqual(before);
   });
 
@@ -829,7 +929,7 @@ describe('a finished task', () => {
       { kind: 'user', text: 'second' },
       { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ]);
-    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(opener()).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => document.querySelector('.task .work .box')).toBeNull();
     expect(textsOf('.task.past .bubble-words')).toEqual([
       'first',
@@ -841,60 +941,67 @@ describe('a finished task', () => {
     await expect.element(page.getByText('Not started')).toBeVisible();
 
     // Opened and folded again at the top of a short chat, it is as it was.
-    const top = () => stripe().element().getBoundingClientRect().top;
+    const top = () => opener().element().getBoundingClientRect().top;
     const before = top();
     for (const now of ['true', 'false']) {
-      await stripe().click();
-      await expect.element(stripe()).toHaveAttribute('aria-expanded', now);
+      await opener().click();
+      await expect.element(opener()).toHaveAttribute('aria-expanded', now);
       await new Promise((resolve) => setTimeout(resolve, 800));
     }
     expect(Math.abs(top() - before)).toBeLessThan(2);
 
     // Opened, each stands only where it was read.
-    await stripe().click();
+    await opener().click();
     await expect.element(page.getByText('I look first.')).toBeVisible();
     expect(page.getByText('an empty list gives 0').elements()).toHaveLength(1);
   });
 
-  it('opens on a click on its reply and with the keyboard, and what the person reads stays in place', async () => {
+  it('says how much work there was, and opens it in sight under these words with the pointer and the keyboard', async () => {
     const { store } = await open();
-    const many = Array.from({ length: 12 }, (_, at) => [
+    const long = Array.from({ length: 40 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    const many = Array.from({ length: 6 }, (_, at) => [
       { kind: 'user', text: `message ${String(at)}` },
       // One was sent into the work, so it moves to its place there when it opens.
-      reply(`Answer ${String(at)}.`, [
-        ...work,
-        { kind: 'sent', key: 2, text: `more ${String(at)}` },
-      ]),
+      reply(
+        `Answer ${String(at)}. ${long}`,
+        [...work, { kind: 'sent', key: 2, text: `more ${String(at)}` }],
+        // Each says another number, by which it is found.
+        { changes: { files: at + 2, named: ['a.ts', 'b.ts'] } },
+      ),
     ]).flat();
     show(store, many);
-    const answer = page.getByText('Answer 5.', { exact: true });
-    await expect.element(answer).toBeInTheDocument();
-    answer.element().scrollIntoView({ block: 'center' });
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const top = (): number => answer.element().getBoundingClientRect().top;
-    const before = top();
-    (answer.element() as HTMLElement).click();
-    const shut = stripe().nth(5);
-    await expect.element(shut).toHaveAttribute('aria-expanded', 'true');
-    await expect.element(page.getByText('I look first.').first()).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    expect(Math.abs(top() - before)).toBeLessThan(2);
-
-    await focus(shut);
-    await userEvent.keyboard('{Enter}');
-    await expect.element(shut).toHaveAttribute('aria-expanded', 'false');
-    expect(Math.abs(top() - before)).toBeLessThan(2);
-
-    // The same where the messages above it are out of sight.
-    answer.element().scrollIntoView({ block: 'start' });
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    const higher = top();
-    for (const now of ['true', 'false']) {
-      (answer.element() as HTMLElement).click();
-      await expect.element(shut).toHaveAttribute('aria-expanded', now);
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      expect(Math.abs(top() - higher)).toBeLessThan(2);
+    const one = page.getByRole('button', { name: '3 steps of work, 6 files changed' });
+    await expect.element(one).toHaveAttribute('aria-expanded', 'false');
+    const rest = () => new Promise((resolve) => setTimeout(resolve, 800));
+    // The way there is far, so the replies before it get their height only now.
+    for (let turn = 0; turn < 2; turn += 1) {
+      one.element().scrollIntoView({ block: 'center' });
+      await rest();
     }
+    const top = (): number => one.element().getBoundingClientRect().top;
+    const before = top();
+    // The last reply shows its work as well, below this one.
+    const first = page.getByText('I look first.').first();
+    const press = [() => one.click(), () => userEvent.keyboard('{Enter}')];
+    for (const now of press) {
+      await now();
+      await expect.element(one).toHaveAttribute('aria-expanded', 'true');
+      await rest();
+      expect(Math.abs(top() - before)).toBeLessThan(2);
+      await expect.element(first).toBeInViewport();
+      expect(first.element().getBoundingClientRect().top - before).toBeLessThan(60);
+
+      await focus(one);
+      await userEvent.keyboard('{Enter}');
+      await expect.element(one).toHaveAttribute('aria-expanded', 'false');
+      await rest();
+      expect(Math.abs(top() - before)).toBeLessThan(2);
+    }
+    // A reply is there to be read and marked: a click on it moves nothing.
+    const words = one.element().closest('.task')?.querySelector<HTMLElement>('.kept-words p');
+    expect(words?.textContent).toBe('Answer 4. Line 0.');
+    words?.click();
+    await expect.element(one).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('still says why it was cut short or failed, quietly, and never as the model', async () => {
@@ -971,6 +1078,152 @@ describe('the conversation', () => {
     const name = document.querySelector('.box-row .path-name');
     expect(name?.textContent).toBe('a.ts');
     expect(name?.getBoundingClientRect().right).toBeLessThan(260);
+  });
+});
+
+describe('a table that is longer and wider than the panel', () => {
+  it('keeps the names of its columns and the bar that moves it in sight', async () => {
+    const { store } = await open();
+    const row = (words: (column: number) => string): string =>
+      `| ${Array.from({ length: 8 }, (_, column) => words(column)).join(' | ')} |`;
+    const rows = [
+      row((column) => `name${String(column)}`),
+      row(() => '---'),
+      ...Array.from({ length: 80 }, (_, at) =>
+        row((column) => `value${String(at)}x${String(column)}`),
+      ),
+    ];
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: `${rows.join('\n')}\n\nThe end.`, stopReason: 'end' },
+    ]);
+    await expect.element(page.getByText('The end.')).toBeInViewport();
+    const log = page.getByRole('log').element();
+    const frame = log.getBoundingClientRect();
+    const head = (column: number) =>
+      page
+        .getByText(`name${String(column)}`)
+        .element()
+        .getBoundingClientRect();
+    const cell = (at: number, column: number) =>
+      page
+        .getByText(`value${String(at)}x${String(column)}`, { exact: true })
+        .element()
+        .getBoundingClientRect();
+    const bar = document.querySelector<HTMLElement>('.table-bar');
+    const two = () =>
+      new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 50)));
+
+    for (const at of [700, 1000]) {
+      log.scrollTop = at;
+      await two();
+      expect(Math.abs(head(0).top - frame.top)).toBeLessThan(1.5);
+      const { left, top, height } = head(0);
+      expect(document.elementFromPoint(left + 20, top + height / 2)?.textContent).toBe('name0');
+      expect(bar?.getBoundingClientRect().bottom).toBeCloseTo(frame.bottom, 0);
+    }
+
+    const before = head(3).left;
+    if (bar !== null) {
+      bar.scrollLeft = 200;
+    }
+    await expect.poll(() => head(3).left).toBeLessThan(before - 50);
+    await two();
+    expect(head(3).left).toBeCloseTo(cell(20, 3).left, 0);
+
+    // With the keyboard the table itself moves, and the bar with it.
+    const view = page.getByRole('group', { name: 'Wide table' });
+    (view.element() as HTMLElement).focus({ preventScroll: true });
+    const was = view.element().scrollLeft;
+    await userEvent.keyboard('{ArrowLeft}');
+    await expect.poll(() => view.element().scrollLeft).toBeLessThan(was);
+    await expect.poll(() => (bar?.scrollLeft ?? 0) - view.element().scrollLeft).toBe(0);
+
+    // Above its place the names stand where they always do.
+    log.scrollTop = 0;
+    await two();
+    expect(cell(0, 0).top - head(0).bottom).toBeLessThan(12);
+  });
+
+  it('has no bar where it fits', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: '| a | b |\n|---|---|\n| 1 | 2 |', stopReason: 'end' },
+    ]);
+    await expect.element(page.getByRole('table')).toBeVisible();
+    expect(document.querySelector('.table-bar')).toBeNull();
+    expect(page.getByRole('group', { name: 'Wide table' }).elements()).toHaveLength(0);
+  });
+});
+
+describe('a language written from right to left', () => {
+  /** The place of some words on the page, by the element they are in. */
+  const placeOf = (selector: string, words: string): DOMRect => {
+    for (const element of document.querySelectorAll(selector)) {
+      const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        const at = texts.currentNode.textContent?.indexOf(words) ?? -1;
+        if (at >= 0) {
+          const range = document.createRange();
+          range.setStart(texts.currentNode, at);
+          range.setEnd(texts.currentNode, at + words.length);
+          return range.getBoundingClientRect();
+        }
+      }
+    }
+    throw new Error(`Not on the page: ${words}`);
+  };
+  const isRightOf = (selector: string, one: string, other: string): void => {
+    expect(placeOf(selector, one).left).toBeGreaterThanOrEqual(placeOf(selector, other).right - 1);
+  };
+
+  it('is laid out from the right in replies, lists, tables and messages, and code from the left', async () => {
+    const { store, box } = await open();
+    const [first, last] = ['الملف', 'هنا'];
+    show(store, [
+      { kind: 'user', text: `${first} a.ts ${last}\nplain words` },
+      {
+        kind: 'reply',
+        text: [
+          `${first} \`--all\` ${last}`,
+          `- ${first} \`b.ts\` ${last}\n- word`,
+          `> ${first} c.ts ${last}`,
+          `| ${first} | ${last} |\n|---|---|\n| 1 | 2 |`,
+          '`d.ts` is fine.',
+        ].join('\n\n'),
+        stopReason: 'end',
+      },
+    ]);
+    await expect.poll(() => textsOf('.words p').at(-1)).toBe('d.ts is fine.');
+    const words = document.querySelector('.words')?.getBoundingClientRect();
+
+    for (const [selector, name] of [
+      ['.bubble-words', 'a.ts'],
+      ['blockquote', 'c.ts'],
+    ] as const) {
+      isRightOf(selector, first, name);
+      isRightOf(selector, name, last);
+    }
+    isRightOf('.words p', first, last);
+    isRightOf('li', first, last);
+    isRightOf('th', first, last);
+    isRightOf('td', '1', '2');
+    // The options of a command keep their dashes before them.
+    isRightOf('.words p code', 'all', '--');
+    // It begins at the right, and the numbers of a list stand there.
+    expect(placeOf('.words p', first).right).toBeCloseTo(words?.right ?? 0, 0);
+    expect(placeOf('li', first).right).toBeLessThan((words?.right ?? 0) - 15);
+    expect(placeOf('li', first).right).toBeCloseTo(placeOf('li', 'word').right, -1);
+    // What is read from the left stays there, also below it.
+    isRightOf('.words p', 'is fine.', 'd.ts');
+    expect(placeOf('.words p', 'd.ts').left).toBeLessThan((words?.left ?? 0) + 10);
+    expect(placeOf('.bubble-words', 'plain').left).toBeLessThan(
+      placeOf('.bubble-words', first).left,
+    );
+
+    await box.fill(`${first} a.ts`);
+    expect(getComputedStyle(box.element()).direction).toBe('rtl');
   });
 });
 
@@ -1185,6 +1438,64 @@ describe('the end of the conversation', () => {
     expect(log.scrollHeight).toBeGreaterThan(high);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(below()).toBeLessThan(2);
+  });
+
+  /** A chat of long replies, shown at its end. */
+  const longChat = async (store: ChatStore, count: number): Promise<void> => {
+    const lines = (at: number) =>
+      Array.from({ length: 30 }, (_, line) => `Line ${String(at)}.${String(line)}`).join('\n\n');
+    show(
+      store,
+      Array.from({ length: count }, (_, at) => [
+        { kind: 'user', text: `question ${String(at)}` },
+        { kind: 'reply', text: lines(at), stopReason: 'end' },
+      ]).flat(),
+    );
+    const last = page.getByText(`Line ${String(count - 1)}.29`, { exact: true });
+    await expect.element(last).toBeInViewport();
+  };
+
+  // In the editor the page is a frame of another origin. There a browser lays out
+  // such a part only once it is in sight, where its height pushes away what is read.
+  it('lays out the replies before one that is read, and none that is far away', async () => {
+    const { store } = await open();
+    await longChat(store, 12);
+    const laidOut = (): boolean[] =>
+      [...document.querySelectorAll('.task.past')].map(
+        (task) => getComputedStyle(task).contentVisibility === 'visible',
+      );
+    await expect.poll(() => laidOut().at(-1)).toBe(true);
+    await expect.poll(() => laidOut().slice(0, 6)).not.toContain(true);
+
+    page.getByRole('log').element().scrollTop = 0;
+    await expect.poll(() => laidOut()[0]).toBe(true);
+    await expect.poll(() => laidOut().at(-1)).toBe(false);
+  });
+
+  it('moves by what the wheel turned while earlier replies come into sight, and by no more', async () => {
+    const { store } = await open();
+    await longChat(store, 3);
+    const log = page.getByRole('log').element();
+    const { top, bottom } = log.getBoundingClientRect();
+    const lines = [...log.querySelectorAll('.words p')];
+    const placeOf = (line: Element | undefined) => line?.getBoundingClientRect().top ?? NaN;
+    const moved: number[] = [];
+    while (log.scrollTop > 0 && moved.length < 60) {
+      const read = lines.find((line) => placeOf(line) > top && placeOf(line) < bottom - 150);
+      const before = placeOf(read);
+      await userEvent.wheel(log, { delta: { y: -120 } });
+      // Until the page has come to rest.
+      for (let [was, still] = [NaN, 0]; still < 3;) {
+        await new Promise(requestAnimationFrame);
+        const now = placeOf(read);
+        still = now !== before && now === was ? still + 1 : 0;
+        was = now;
+      }
+      moved.push(Math.round(placeOf(read) - before));
+    }
+    // The last turn has only the way that is left to the top.
+    expect(moved.pop()).toBeLessThanOrEqual(120);
+    expect(moved.filter((by) => by !== 120)).toEqual([]);
   });
 
   it('stays in sight while a reply grows, until the person moves up, and again once they send', async () => {
@@ -1858,6 +2169,50 @@ describe('the cursor when a reply ends', () => {
     await expect.element(page.getByText('Done.')).toBeVisible();
     await expect.element(box).toHaveFocus();
   });
+
+  it('is left where the person types outside of the page', async () => {
+    const { ask, store, box } = await open();
+    const id = await ask('hello');
+    const taken = vi.spyOn(box.element() as HTMLElement, 'focus');
+    // The element that had the focus is still named while another part of the window has it.
+    inPage = false;
+    onTestFinished(() => {
+      inPage = true;
+    });
+    store.receive({ type: 'text', id, text: 'Done.' });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(status).toBe('Done');
+    expect(taken).not.toHaveBeenCalled();
+  });
+});
+
+describe('the cursor when the window starts', () => {
+  it('is left where the person types, and comes to the text box with the person', async () => {
+    inPage = false;
+    onTestFinished(() => {
+      inPage = true;
+    });
+    const store = new ChatStore(() => undefined);
+    await render(<App store={store} />);
+    const shown = { type: 'show', entries: [], draft: '', carry: false } as const;
+    store.receive({ ...shown, seq: 1, key: 1 });
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect.element(box).toBeEnabled();
+    await expect.element(box).not.toHaveFocus();
+
+    window.dispatchEvent(new FocusEvent('focus'));
+    await expect.element(box).toHaveFocus();
+
+    // The same each time the person comes back.
+    (box.element() as HTMLElement).blur();
+    window.dispatchEvent(new FocusEvent('focus'));
+    await expect.element(box).toHaveFocus();
+
+    // A chat that is shown later was asked for, so the cursor is wanted here.
+    (box.element() as HTMLElement).blur();
+    store.receive({ ...shown, seq: 2, key: 2 });
+    await expect.element(box).toHaveFocus();
+  });
 });
 
 describe('showing another chat', () => {
@@ -2515,7 +2870,7 @@ describe('the model, chosen above the message box', () => {
       const one = document.querySelector(selector);
       return one !== null && one.scrollHeight > one.clientHeight;
     };
-    expect([taller('#model-rows'), taller('.sheet')]).toEqual([true, false]);
+    expect([taller(':has(> #model-rows)'), taller('.sheet')]).toEqual([true, false]);
   });
 
   it('opens where the model is named, says that it asks, and highlights the model in use', async () => {
@@ -2677,6 +3032,77 @@ describe('the model, chosen above the message box', () => {
     store.receive({ type: 'access', access: { ...access, model: 'Model B' } });
     await userEvent.keyboard('{Enter}');
     expect(sends()).toMatchObject([{ text: 'hello' }]);
+  });
+
+  /** A list as a provider gives it: names that differ at their ends. */
+  const LONG = {
+    type: 'models',
+    models: {
+      state: 'ready',
+      items: [
+        {
+          id: 'claude-opus-5-6',
+          name: 'Claude Opus 5.6',
+          inUse: true,
+          levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+        { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { id: 'claude-sonnet-5-1', name: 'Claude Sonnet 5.1', levels: ['low', 'high'] },
+        { id: 'claude-haiku-5', name: 'Claude Haiku 5' },
+        { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', retires: '2027-03-01', shelf: 'older' },
+      ],
+    },
+  } as const;
+
+  it('shows the whole name of each model in the narrowest side bar', async () => {
+    // 194 pixels, less what the scroll bar of a long list takes of it in an editor.
+    await page.viewport(180, 600);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    document
+      .querySelector('.composer')
+      ?.closest<HTMLElement>('[style]')
+      ?.style.setProperty('width', '100%');
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Sonnet 5.1/)).toBeVisible();
+    await page.getByRole('button', { name: 'Older and other models (1)' }).click();
+    // The level of the model that is highlighted takes no room from its name.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('aria-selected', 'true');
+    expect(page.getByRole('listbox').element().clientWidth).toBeLessThan(160);
+    for (const { name } of LONG.models.items) {
+      const shown = page.getByRole('listbox').getByText(name, { exact: true }).element();
+      expect(shown.scrollWidth).toBeLessThanOrEqual(shown.clientWidth);
+      const { left, right } = shown.getBoundingClientRect();
+      const list = page.getByRole('listbox').element().getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(list.left);
+      expect(right).toBeLessThanOrEqual(list.right);
+    }
+    const why = page.getByText(/^retires 2027-03-01/).element();
+    expect(why.scrollWidth).toBeLessThanOrEqual(why.clientWidth);
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('title', 'claude-sonnet-5-1');
+  });
+
+  it('shows more than the model in use in a low panel, with the older ones after them', async () => {
+    await page.viewport(900, 260);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Opus 5.5/)).toBeVisible();
+    const inView = page
+      .getByRole('option')
+      .elements()
+      .filter((one) => {
+        const { left, bottom } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + 40, bottom - 2));
+      });
+    expect(inView.length).toBeGreaterThanOrEqual(2);
+    const older = page.getByRole('button', { name: 'Older and other models (1)' });
+    older.element().scrollIntoView();
+    await older.click();
+    await expect.element(row(/Claude Opus 4.1/)).toBeInTheDocument();
   });
 
   it('searches names and ids, and offers a typed name that is not listed', async () => {

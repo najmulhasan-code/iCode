@@ -1,3 +1,4 @@
+import type { ImageRef } from '@icode/protocol';
 import { WHAT_IT_DID_IS_NOT_KNOWN } from '../tools/tools.js';
 import type { Tool } from './agentLoop.js';
 
@@ -6,6 +7,7 @@ export interface SentMessage {
   readonly number: number;
   /** What the person wrote, unchanged. */
   readonly text: string;
+  readonly images?: readonly ImageRef[];
 }
 
 /**
@@ -75,12 +77,12 @@ export class SentMessages {
   }
 
   /** Gives its number, or nothing when no turn is running. */
-  add(text: string): number | undefined {
+  add(text: string, images: readonly ImageRef[] = []): number | undefined {
     if (!this.#open) {
       return undefined;
     }
     this.#count += 1;
-    this.#unread.push({ number: this.#count, text });
+    this.#unread.push({ number: this.#count, text, ...(images.length === 0 ? {} : { images }) });
     return this.#count;
   }
 

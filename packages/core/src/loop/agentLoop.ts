@@ -7,6 +7,7 @@ import {
 } from '@icode/protocol';
 import { randomUUID } from 'node:crypto';
 import { type NotDrawn, correctNote, notDrawnNote, withoutBlocks } from './drawings.js';
+import { weightOf } from '../images/images.js';
 import {
   type ChatMessage,
   type Effort,
@@ -970,7 +971,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       if (sentNow.length > 0) {
         toGive = [...toGive, ...sentNow];
         talked = true;
-        since += sentNow.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0);
+        since += sentNow.reduce(
+          (sum, { text, images }) => sum + Buffer.byteLength(text) + weightOf(images),
+          0,
+        );
       }
       await add({
         role: 'user',
@@ -983,7 +987,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             text: `${text}\n\n`,
             note: true as const,
           })),
-          ...sentNow.map(({ number, text }) => {
+          ...sentNow.map(({ number, text, images }) => {
             // The person answers one question at a time, in the order of the requests.
             const before = keys.find((key) => number <= (lastSent.get(key) ?? 0));
             return {
@@ -991,6 +995,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
               text,
               sent: number,
               ...(before === undefined ? {} : { before }),
+              ...(images === undefined ? {} : { images }),
             };
           }),
         ],

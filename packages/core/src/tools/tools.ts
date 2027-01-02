@@ -1,3 +1,4 @@
+import type { ImageRef } from '@icode/protocol';
 import type { MessagePart } from '../providers/model.js';
 
 // Tools in the model interface: how a model is told which tools exist, how
@@ -22,7 +23,7 @@ export interface ToolDefinition {
  * more: the first ones are run, and each further one is answered that it
  * was not, so that the model asks for it again and the turn goes on.
  */
-export const MAX_TOOL_REQUESTS = 16;
+export const MAX_TOOL_REQUESTS = 64;
 /**
  * The most tool requests of one reply that are kept at all. No model asks
  * for so many: a reply with more is given up, so that a server that sends
@@ -97,6 +98,8 @@ export interface ToolResult {
   readonly requestKey: string;
   /** What the tool gave, or why it gave nothing. Text, and bounded by whoever made it. */
   readonly content: string;
+  /** What the tool gave besides, for the model to see. */
+  readonly images?: readonly ImageRef[];
   /** Whether the tool failed, was refused or was stopped. */
   readonly failed: boolean;
   /**

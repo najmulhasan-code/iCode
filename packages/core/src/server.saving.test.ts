@@ -26,6 +26,7 @@ import { turnEndBody, turnStartBody } from './chats/sessionRecords.js';
 import { Workspace } from './tools/workspace.js';
 import { serve } from './server.js';
 import type { ToolSet } from './tools/toolSet.js';
+import { picture } from './testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
 // Each test starts the engine anew and writes each chat to the disk, which can take seconds on a busy machine.
@@ -235,6 +236,85 @@ describe('a conversation saved by the engine as it goes', { timeout: 30_000 }, (
     expect(
       unsaved.received.some((message) => 'method' in message && message.method === 'chat/saved'),
     ).toBe(false);
+  });
+
+  it('goes on with the images of a chat that is opened again, and gives them to be shown', async () => {
+    const first = picture('first').toString('base64');
+    const second = picture('second', 40, 30).toString('base64');
+    const client = await connect([{ steps: [{ text: 'A house.' }] }], []);
+    const answer = await client.ask(3, 'chat/send', {
+      conversationId: 'c1',
+      text: '',
+      images: [{ data: first }, { data: second }],
+    });
+    await client.end();
+    const chatId = (answer as { result: { chatId: string } }).result.chatId;
+
+    const again = await connect([{ steps: [{ text: 'Red.' }] }], [], client.root);
+    const opened = await again.ask(3, 'chats/open', { chatId });
+    const images = [
+      { type: 'image/png', width: 800, height: 600 },
+      { type: 'image/png', width: 40, height: 30 },
+    ];
+    expect(opened).toMatchObject({
+      result: { entries: [{ kind: 'user', text: '', images }, { kind: 'reply' }] },
+    });
+    const { conversationId, entries } = (
+      opened as { result: { conversationId: string; entries: { images: { id: string }[] }[] } }
+    ).result;
+    const [id] = entries[0]?.images.map((image) => image.id) ?? [];
+    expect(await again.ask(4, 'chat/image', { conversationId, image: id })).toMatchObject({
+      result: { data: first },
+    });
+    expect(
+      await again.ask(5, 'chat/image', { conversationId, image: '0'.repeat(64) }),
+    ).toMatchObject({ result: {} });
+    await again.chat(6, 'Which colour?', conversationId);
+    await again.end();
+
+    expect(again.model.asked[0]?.messages[0]?.parts).toMatchObject([{ text: '', images }]);
+  });
+
+  it('says that the provider refused the images, also when the chat is opened again', async () => {
+    const refusal = new ModelError('invalid_request', 'no images here', 400);
+    const client = await connect(
+      [{ steps: [], fail: refusal }, { steps: [{ text: 'I have not seen it.' }] }],
+      [],
+    );
+    const answer = await client.ask(3, 'chat/send', {
+      conversationId: 'c1',
+      text: 'Look',
+      images: [{ data: picture('one').toString('base64') }],
+    });
+    await client.end();
+    expect(answer).toMatchObject({ result: { stopReason: 'end', imagesRefused: true } });
+    const chatId = (answer as { result: { chatId: string } }).result.chatId;
+
+    const again = await connect([], [], client.root);
+    const opened = await again.ask(3, 'chats/open', { chatId });
+    await again.end();
+    expect(opened).toMatchObject({
+      result: {
+        entries: [
+          { kind: 'user' },
+          { kind: 'reply' },
+          { kind: 'notice', notice: 'images-refused' },
+        ],
+      },
+    });
+  });
+
+  it('refuses a message with a file that is no image, and nothing is sent or saved', async () => {
+    const client = await connect([], []);
+    const answer = await client.ask(3, 'chat/send', {
+      conversationId: 'c1',
+      text: 'Look',
+      images: [{ data: Buffer.from('<svg onload="x()"></svg>').toString('base64') }],
+    });
+    await client.end();
+
+    expect(answer).toMatchObject({ error: { code: -32602 } });
+    expect(client.model.asked).toEqual([]);
   });
 
   it('shows a corrected drawing in its place when the chat is opened again, and goes on from all of it', async () => {

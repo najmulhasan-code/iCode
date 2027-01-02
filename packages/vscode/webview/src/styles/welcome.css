@@ -53,6 +53,18 @@
   flex-shrink: 0;
 }
 
+/* The first chat of the page is on its way. When that takes very long, this is an empty chat. */
+.welcome.early {
+  animation: welcome-waits 5s;
+}
+
+@keyframes welcome-waits {
+  from,
+  to {
+    visibility: hidden;
+  }
+}
+
 /* The line, the button under it, and the ring around that when it has the keyboard. */
 .welcome.asks {
   min-height: calc(26px + 3.1em);

@@ -17,6 +17,8 @@ export interface RunningReply {
   stopped: boolean;
   /** The message it answers. */
   readonly text: string;
+  /** The engine has the message in the saved chat. */
+  saved?: true;
   /** When it was accepted, on the clock that only moves forward. */
   readonly started: number;
   /** The reply so far in the order things happened: its text and its tool requests. */

@@ -18,7 +18,9 @@ const backend: ChatBackend = {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A view that records what it renders and what it is sent. */
-function setup(options: { confirmTimeout?: number; tab?: { chat: number } } = {}) {
+function setup(
+  options: { confirmTimeout?: number; tab?: { chat: number }; cursor?: () => boolean } = {},
+) {
   const controller = new ChatPanelController(backend, options);
   const rendered: number[] = [];
   const posted: PanelMessage[] = [];
@@ -28,6 +30,7 @@ function setup(options: { confirmTimeout?: number; tab?: { chat: number } } = {}
     (load) => rendered.push(load),
     () => true,
     options.tab,
+    options.cursor,
   );
   loads.load();
   /** A document confirms each `show` it receives, as the real page does. */
@@ -51,6 +54,24 @@ describe('PageLoads', () => {
     await settle();
     expect(controller.isOpen).toBe(true);
   });
+
+  it.each([true, false])(
+    'puts the cursor in a page only while the person waits there: %s',
+    async (waits) => {
+      const { loads, posted, confirm } = setup({ cursor: () => waits });
+      loads.receive({ type: 'ready', load: 1 });
+      await settle();
+      confirm(1);
+      const focused = () => posted.filter(({ type }) => type === 'focus').length;
+      expect(focused()).toBe(waits ? 1 : 0);
+
+      // A document that is loaded again was not asked for by the person.
+      loads.load();
+      loads.receive({ type: 'ready', load: 2 });
+      await settle();
+      expect(focused()).toBe(waits ? 1 : 0);
+    },
+  );
 
   it('ignores every message from a document that was replaced, however late it arrives', async () => {
     const { controller, loads, rendered, posted, confirm } = setup();

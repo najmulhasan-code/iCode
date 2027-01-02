@@ -103,6 +103,8 @@ export interface ChatStart {
   readonly title?: string;
   /** The lines after the first, written together with it. */
   readonly lines?: readonly JournalLine[];
+  /** Saves what the lines name, once the name of the chat is known and before they are written. */
+  readonly before?: (name: string) => Promise<void>;
 }
 
 /** Smaller in tests. */
@@ -438,7 +440,7 @@ function findLines(
 }
 
 /** Hands all bytes to the system in one call. Fewer than all taken is a full disk. */
-async function writeAtOnce(handle: FileHandle, bytes: Uint8Array): Promise<void> {
+export async function writeAtOnce(handle: FileHandle, bytes: Uint8Array): Promise<void> {
   const { bytesWritten } = await handle.write(bytes, 0, bytes.length, null);
   if (bytesWritten !== bytes.length) {
     throw Object.assign(new Error('not all was written'), { code: 'ENOSPC' });
@@ -639,6 +641,7 @@ export class ChatFile {
         }
         try {
           try {
+            await start.before?.(name);
             await writeAtOnce(handle, made.added);
             await handle.sync();
           } finally {

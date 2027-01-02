@@ -17,6 +17,16 @@
   font-size: 0.92em;
 }
 
+/*
+ * Inside a list, a quote or a table each part puts its own words in order, by
+ * the first of them, and stands on the side that the whole begins at.
+ */
+.icode-markdown [dir='auto'] :is(p, li, th, td) {
+  /* The standard name of this value is not known to the browser of the editor. */
+  text-align: -webkit-match-parent;
+  unicode-bidi: plaintext;
+}
+
 /* A heading is bold text of the same size: a reply reads as talk, not as a page. */
 .icode-markdown [data-streamdown^='heading-'] {
   margin: 0;
@@ -46,7 +56,7 @@
 }
 
 .icode-markdown :is(ol, ul) {
-  padding-left: 1.6em;
+  padding-inline-start: 1.6em;
   list-style: talk-number outside;
 }
 
@@ -102,22 +112,82 @@
 
 /* A table is one box, with thin lines between its rows. */
 .icode-markdown [data-streamdown='table-wrapper'] {
-  gap: 0;
-  margin: 0;
   padding: 7px 4px;
-  border: 0;
   border-radius: 10px;
   background: var(--talk-box);
+  view-timeline: --table block;
 }
 
-.icode-markdown [data-streamdown='table-wrapper'] > div {
-  border: 0;
-  border-radius: 0;
+.table-view {
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.table-view > table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.icode-markdown [data-streamdown='table-body'] {
   background: transparent;
 }
 
-.icode-markdown :is([data-streamdown='table-header'], [data-streamdown='table-body']) {
-  background: transparent;
+/*
+ * The names of the columns stay at the top of the page. Sticky would hold them
+ * in the view that moves sideways, so they go down by as much as the page goes
+ * up, over a distance longer than any table. Nothing is seen to move, so this
+ * holds for whoever asks for less motion.
+ */
+.icode-markdown [data-streamdown='table-header'] {
+  position: relative;
+  z-index: 1;
+  background: var(--talk-box);
+  box-shadow: 0 1px var(--talk-rule);
+  overflow-anchor: none;
+  animation: stay-at-top linear both !important;
+  animation-timeline: --table !important;
+  animation-range: exit-crossing 7px exit-crossing 100007px !important;
+}
+
+/* There the box has a border, so the names stand a pixel lower in it. */
+:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  .icode-markdown
+  [data-streamdown='table-header'] {
+  animation-range: exit-crossing 8px exit-crossing 100008px !important;
+}
+
+@keyframes stay-at-top {
+  to {
+    transform: translateY(100000px);
+  }
+}
+
+.table-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  overflow: auto hidden;
+  background: var(--talk-box);
+  scrollbar-color: auto;
+}
+
+.table-bar > div {
+  height: 1px;
+}
+
+/* Styled, it is there on every system and takes its own room. */
+.table-bar::-webkit-scrollbar {
+  height: 12px;
+}
+
+.table-bar::-webkit-scrollbar-thumb {
+  border: 3px solid var(--talk-box);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--talk-quiet) 70%, var(--talk-box));
+}
+
+.table-bar::-webkit-scrollbar-thumb:hover {
+  background: var(--talk-quiet);
 }
 
 .icode-markdown [data-streamdown='table-row'] {
@@ -151,6 +221,8 @@
   color: var(--vscode-textLink-foreground);
   cursor: pointer;
   text-underline-offset: 2px;
+  /* An address or a path keeps its order in a sentence that is read the other way. */
+  unicode-bidi: plaintext;
 }
 
 .words .icode-link {
