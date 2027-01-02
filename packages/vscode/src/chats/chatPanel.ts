@@ -56,6 +56,7 @@ import {
   type PageState,
   type PanelPort,
   type Place,
+  type TabPlace,
   type SubmitResult,
 } from '../views/openPages';
 import {
@@ -69,6 +70,7 @@ import {
   joinDraft,
   sentPart,
 } from './chatRecord';
+import { type KeptChat, type KeptChatsStore, KeptChatsWriter, keptOf, readKept } from './keptChats';
 import { STILL_WRITTEN, chatEntriesOf, endedHereWords, notSavedWords } from './savedChats';
 import { whyNotSent } from './shownWaiting';
 import { WaitingMessages } from './waitingMessages';
@@ -87,9 +89,15 @@ const MAX_COPY_LENGTH = 1_000_000;
 /** How long a page has to confirm a switch before it is loaded again. */
 const CONFIRM_TIMEOUT_MS = 10_000;
 
+/** How long after a tab was closed the window counts as staying open without it. */
+const AFTER_CLOSE_MS = 2_000;
+
 /** Said once when a message would stop a reply another window writes. */
 const STOPS_THEIRS =
   'Another window is writing a reply in this chat, so your message was not sent. It is back in the message box. Send it again to stop that reply and go on here.';
+
+/** Said below a reply that was being written when the window ended. */
+const ENDED_WITH_WINDOW = 'This reply was stopped when the window was closed or loaded again.';
 
 /** How long the list waits for the saved chats before it shows the chats of this window alone, for now. */
 const SAVED_LIST_WAIT_MS = 2000;
@@ -132,7 +140,10 @@ const savedSummaries = (saved: SavedRows): ChatSummary[] =>
  * runs again.
  *
  * Typed text is never lost. A message that is not sent stays in the record
- * of its chat until the page reports the text back in its composer.
+ * of its chat until the page reports the text back in its composer. What is
+ * unsent, and which chat each place shows, is kept for the next start of the
+ * window too. It then shows the same chats with the same words, and sends
+ * nothing by itself.
  *
  * The page is not trusted. Only a well-formed request is acted on, and one
  * about a chat or a saved key only when this window knows it. A link is
@@ -191,6 +202,13 @@ export class ChatPanelController {
   readonly #saved = new Map<number, SavedChatItem>();
   /** The key of each saved chat's row, kept for as long as the window is open. */
   readonly #savedKeys = new Map<string, number>();
+  readonly #writer: KeptChatsWriter | undefined;
+  /** What was kept of saved chats before this start and is not open yet, by the saved chat. */
+  readonly #kept = new Map<string, KeptChat>();
+  /** The saved chat the side view showed before this start, until its page opens. */
+  #sideChat: string | undefined;
+  /** The tabs from before this start that are not back yet, by their type: their chats and columns. */
+  readonly #keptTabs = new Map<string, { readonly key?: number; readonly column?: number }>();
   #nextList = 1;
 
   constructor(
@@ -204,6 +222,7 @@ export class ChatPanelController {
       readonly actions?: PanelActions;
       readonly changes?: ChangeSettings;
       readonly lastSeen?: LastSeenStore;
+      readonly keptChats?: KeptChatsStore;
     } = {},
   ) {
     this.#chat = chat;
@@ -233,6 +252,156 @@ export class ChatPanelController {
       this.#begin(...reply);
     });
     this.#side = { current: this.#create(), page: undefined, side: true };
+    this.#writer =
+      options.keptChats === undefined ? undefined : new KeptChatsWriter(options.keptChats);
+    this.#takeKept(options.keptChats?.read());
+  }
+
+  /** Takes over what was kept before this start. A saved chat is opened once it is looked at. */
+  #takeKept(value: unknown): void {
+    const kept = readKept(value);
+    if (kept === undefined) {
+      return;
+    }
+    const keyOf = (one: KeptChat, record?: ChatRecord): number | undefined => {
+      const { chatId, text, lastUsed } = one;
+      if (chatId !== undefined) {
+        this.#kept.set(chatId, one);
+        return this.#rowOf(one, chatId);
+      }
+      if (text === undefined) {
+        return undefined;
+      }
+      // Nothing is left of a chat that was not saved but these words.
+      const now = record ?? this.#create();
+      now.draft = text;
+      now.lastUsed = lastUsed;
+      return now.key;
+    };
+    keyOf(kept.side, this.#side.current);
+    this.#sideChat = kept.side.chatId;
+    for (const tab of kept.tabs) {
+      const key = keyOf(tab);
+      const { type, column } = tab;
+      this.#keptTabs.set(type, {
+        ...(key === undefined ? {} : { key }),
+        ...(column === undefined ? {} : { column }),
+      });
+    }
+    for (const one of kept.others) {
+      keyOf(one);
+    }
+  }
+
+  /** The row in the list of a saved chat that was kept, until the engine lists it. */
+  #rowOf({ title = '', lastUsed }: KeptChat, chatId: string): number {
+    let key = this.#savedKeys.get(chatId);
+    if (key === undefined) {
+      key = this.#nextKey;
+      this.#nextKey += 1;
+      this.#savedKeys.set(chatId, key);
+    }
+    this.#saved.set(key, { chatId, title, lastAt: lastUsed });
+    return key;
+  }
+
+  /** The chat of a tab the editor brought back, by the type of the tab. */
+  keptTab(type: string): number | undefined {
+    return this.#keptTabs.get(type)?.key;
+  }
+
+  /**
+   * Lets go of the tabs of the last start that the window has no more, whose
+   * unsent words stay with their chats. Gives the columns they stood in.
+   */
+  tabsLost(open: readonly string[]): number[] {
+    const columns: number[] = [];
+    for (const [type, { column }] of [...this.#keptTabs]) {
+      if (!open.includes(type)) {
+        this.#keptTabs.delete(type);
+        columns.push(...(column === undefined ? [] : [column]));
+      }
+    }
+    return columns;
+  }
+
+  /** A tab came into another column, or in front. */
+  tabMoved(): void {
+    this.#keep();
+  }
+
+  /** Notes what the next start of the window is to know. It is written a moment later. */
+  #keep(): void {
+    if (this.#writer === undefined) {
+      return;
+    }
+    const sideChat = this.#sideChat;
+    const tabs = [...this.#tabs].filter((tab) => tab.type !== undefined);
+    const shown = new Set([this.#side, ...tabs].map((place) => place.current));
+    const waiting = [...this.#kept].filter(([chatId]) => chatId !== sideChat);
+    // A chat without a place, such as one of a tab that is not back yet, keeps its words here.
+    const others = [...this.#records.values()].filter((record) => !shown.has(record)).map(keptOf);
+    this.#writer.note({
+      side:
+        (sideChat === undefined ? undefined : this.#kept.get(sideChat)) ??
+        keptOf(this.#side.current),
+      tabs: [
+        ...tabs.map(({ type = '', column, current }) => ({
+          type,
+          column: column?.(),
+          ...keptOf(current),
+        })),
+        ...[...this.#keptTabs].map(([type, { key = 0, column }]) => {
+          const record = this.#records.get(key);
+          const one =
+            record === undefined
+              ? this.#kept.get(this.#saved.get(key)?.chatId ?? '')
+              : keptOf(record);
+          return { type, column, ...(one ?? { lastUsed: 0 }) };
+        }),
+      ],
+      others: [...others, ...waiting.map(([, one]) => one)].filter(
+        ({ text, running }) => text !== undefined || running === true,
+      ),
+    });
+  }
+
+  /** Writes what is kept for the last time, as the window closes. */
+  async close(): Promise<void> {
+    await this.#writer?.close();
+  }
+
+  /**
+   * Opens the saved chat of the last start in the side view. When it cannot
+   * be opened, its unsent words are in the new chat that is shown.
+   */
+  async #comeBack(place: Place, chatId: string): Promise<void> {
+    const before = place.current;
+    const key = this.#savedKeys.get(chatId);
+    if (key !== undefined) {
+      await this.#openKept(place, key, chatId);
+    }
+    this.#sideChat = undefined;
+    if (place.current !== before && fullDraft(before) === '') {
+      this.#records.delete(before.key);
+    }
+  }
+
+  /** Opens a saved chat as a page opens. A chat that cannot be opened leaves its unsent words in the new one. */
+  async #openKept(place: Place, key: number, chatId: string): Promise<void> {
+    const empty = place.current;
+    try {
+      await this.#openSaved(place, key, chatId);
+    } catch (error) {
+      if (error instanceof ChatError) {
+        this.#actions?.say?.(error.message);
+      }
+    }
+    const text = this.#kept.get(chatId)?.text;
+    if (place.current === empty && text !== undefined) {
+      this.#kept.delete(chatId);
+      empty.draft = joinDraft(text, empty.draft);
+    }
   }
 
   /**
@@ -267,7 +436,7 @@ export class ChatPanelController {
    * chat in the tab. Each page is shown its chat with the reply that chat is
    * writing, if any.
    */
-  attach(port: PanelPort, tab?: { readonly chat?: number }): void {
+  attach(port: PanelPort, tab?: TabPlace & { readonly chat?: number }): void {
     const chat = tab?.chat;
     let place: Place;
     /** The saved chat a tab opens from. */
@@ -292,8 +461,17 @@ export class ChatPanelController {
               : undefined;
       const free =
         record !== undefined && saved === undefined && this.#tabsShowing(record) === undefined;
-      place = { current: free ? record : this.#create(), page: undefined, side: false };
+      place = {
+        current: free ? record : this.#create(),
+        page: undefined,
+        side: false,
+        type: tab.type,
+        column: tab.column,
+      };
       this.#tabs.add(place);
+      if (tab.type !== undefined) {
+        this.#keptTabs.delete(tab.type);
+      }
     }
     const page: PageState = {
       port,
@@ -331,16 +509,13 @@ export class ChatPanelController {
       if (chat !== undefined && saved !== undefined && this.#pages.get(port) === page) {
         // Opened in the tab, which shows the new chat when it cannot be opened.
         const empty = place.current;
-        try {
-          await this.#openSaved(place, chat, saved.chatId);
-        } catch (error) {
-          if (error instanceof ChatError) {
-            this.#actions?.say?.(error.message);
-          }
-        }
+        await this.#openKept(place, chat, saved.chatId);
         if (place.current !== empty && this.#records.get(empty.key) === empty) {
           this.#records.delete(empty.key);
         }
+      }
+      if (place.side && this.#sideChat !== undefined && this.#pages.get(port) === page) {
+        await this.#comeBack(place, this.#sideChat);
       }
       if (this.#pages.get(port) === page && page.key === undefined && page.pending === undefined) {
         await this.#show(page, place.current, false);
@@ -422,6 +597,10 @@ export class ChatPanelController {
     if (place === undefined || place.side) {
       return;
     }
+    // Not at once: the tabs of a window that closes end too, and are to come back.
+    setTimeout(() => {
+      this.#keep();
+    }, AFTER_CLOSE_MS);
     const record = place.current;
     const conversation = record.line.conversation;
     const { savedId } = record;
@@ -487,6 +666,11 @@ export class ChatPanelController {
 
   /** Handles a message that a page sent. */
   handle(port: PanelPort, message: unknown): void {
+    this.#handle(port, message);
+    this.#keep();
+  }
+
+  #handle(port: PanelPort, message: unknown): void {
     const page = this.#pages.get(port);
     if (page === undefined || !isRecord(message)) {
       return;
@@ -708,6 +892,7 @@ export class ChatPanelController {
       return;
     }
     record.told = state;
+    this.#keep();
     this.#pages.broadcast({
       type: 'chatState',
       key: record.key,
@@ -774,6 +959,10 @@ export class ChatPanelController {
     }
     return this.#serialize(async (): Promise<NewChatResult> => {
       const { page } = place;
+      if (place.side) {
+        // No page has opened yet to show the chat of the last start.
+        this.#sideChat = undefined;
+      }
       if (place.current.entries.length === 0) {
         page?.port.post({ type: 'focus' });
         return 'empty';
@@ -798,7 +987,10 @@ export class ChatPanelController {
    * from the engine and becomes one.
    */
   open(key: number): Promise<OpenResult> {
-    return this.#serialize(() => this.#open(this.#side, key));
+    return this.#serialize(() => {
+      this.#sideChat = undefined;
+      return this.#open(this.#side, key);
+    });
   }
 
   /** Opens a chat from the list in a place. One that another place shows is brought forward there. */
@@ -888,11 +1080,13 @@ export class ChatPanelController {
     }
     const { conversation, opened } = found;
     const before = this.#records.get(key);
+    const kept = this.#kept.get(chatId);
+    this.#kept.delete(chatId);
     const lastSent = opened.entries.findLast((entry) => entry.kind === 'user');
     const record: ChatRecord = {
       key,
       entries: chatEntriesOf(opened.entries),
-      draft: before === undefined ? '' : fullDraft(before),
+      draft: before === undefined ? (kept?.text ?? '') : fullDraft(before),
       returns: new Map(),
       line: this.#chat.chat(conversation),
       running: undefined,
@@ -909,6 +1103,10 @@ export class ChatPanelController {
       ...(opened.saving.state === 'stopped' ? { notSaved: notSavedWords(opened.saving.why) } : {}),
       ...(opened.elsewhere === true ? { theirs: true } : {}),
     };
+    const last = record.entries.at(-1);
+    if (kept?.running === true && last?.kind === 'reply' && last.stopReason === 'cancelled') {
+      record.entries.push({ kind: 'notice', text: ENDED_WITH_WINDOW });
+    }
     this.#records.set(key, record);
     this.#saved.delete(key);
     place.current = record;
@@ -1051,6 +1249,8 @@ export class ChatPanelController {
       }
       this.#saved.delete(key);
       this.#savedKeys.delete(chatId);
+      this.#kept.delete(chatId);
+      this.#keep();
       // The engine's conversation ended with its chat.
       for (const one of new Set([record, holder])) {
         if (one !== undefined) {
@@ -1147,10 +1347,20 @@ export class ChatPanelController {
   async refreshSaved(onPage: OnSavedPage = () => true): Promise<void> {
     /** What an earlier list gave and this one has not. */
     const unseen = new Set(this.#saved.keys());
-    const forgetUnseen = (): void => {
+    /** @param all The whole list was read, so a chat that is not in it was deleted. */
+    const forgetUnseen = (all: boolean): void => {
+      const awaited = new Set([...this.#keptTabs.values()].map(({ key }) => key));
       for (const key of unseen) {
+        const chatId = this.#saved.get(key)?.chatId ?? '';
+        // Unsent words go only with their chat. A place that is still to show
+        // the chat takes them over then.
+        if (this.#kept.has(chatId) && (!all || chatId === this.#sideChat || awaited.has(key))) {
+          continue;
+        }
         this.#saved.delete(key);
+        this.#kept.delete(chatId);
       }
+      this.#keep();
     };
     let after: ChatsCursor | undefined;
     do {
@@ -1159,7 +1369,7 @@ export class ChatPanelController {
         listed = await this.#chat.listSaved?.(after);
       } catch {
         if (after === undefined) {
-          forgetUnseen();
+          forgetUnseen(false);
         }
         onPage(new Map(), 'failed');
         return;
@@ -1183,7 +1393,7 @@ export class ChatPanelController {
       }
       after = listed?.next;
       if (after === undefined) {
-        forgetUnseen();
+        forgetUnseen(listed !== undefined);
       }
       if (!onPage(saved, after === undefined ? undefined : 'coming', after?.lastAt)) {
         return;
@@ -1662,6 +1872,8 @@ export class ChatPanelController {
           (chatId) => {
             // Known from the start of the turn, so the list shows the chat once.
             record.savedId = chatId;
+            running.saved = true;
+            this.#keep();
           },
           onAdded,
           kept,
@@ -1797,6 +2009,7 @@ export class ChatPanelController {
         void this.#replyChanges.list(record, made.changes.key);
       }
       this.#waiting.goOn(record);
+      this.#keep();
       if (wentOn !== undefined) {
         // What the engine keeps to undo changes ended with its conversation.
         const ended = endedHereWords(wentOn.stopped, record.changedFiles);
