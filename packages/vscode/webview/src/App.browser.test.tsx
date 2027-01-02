@@ -101,6 +101,46 @@ const meter = () => page.getByRole('meter', { name: 'Context' });
  */
 const MOVES = 2;
 
+describe('a page that waits for its first chat', () => {
+  it('shows nothing of an empty chat until it is known to be one, and can be typed in', async () => {
+    const store = new ChatStore(() => undefined);
+    await render(
+      <div style={{ height: '100vh' }}>
+        <App store={store} />
+      </div>,
+    );
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    const logo = page.getByRole('img', { name: 'iCode', includeHidden: true });
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect.element(page.getByText('Add an API key to start.')).not.toBeVisible();
+    await expect.element(logo).not.toBeVisible();
+    await box.fill('typed early');
+    const place = box.element().getBoundingClientRect().top;
+
+    // It takes very long: an empty chat is shown.
+    for (const wait of document.querySelector('.welcome')?.getAnimations() ?? []) {
+      wait.finish();
+    }
+    await expect.element(logo).toBeVisible();
+
+    store.receive({
+      type: 'show',
+      seq: 1,
+      key: 1,
+      entries: [{ kind: 'user', text: 'Where is the total made?' }],
+      draft: '',
+      carry: false,
+    });
+    await expect.element(page.getByText('Where is the total made?')).toBeVisible();
+    await expect.element(logo).not.toBeInTheDocument();
+    await expect.element(box).toHaveValue('typed early');
+    expect(box.element().getBoundingClientRect().top).toBe(place);
+
+    store.receive({ type: 'show', seq: 2, key: 2, entries: [], draft: '', carry: false });
+    await expect.element(logo).toBeVisible();
+  });
+});
+
 describe('the Enter key in the text box', () => {
   it('sends the message and adds no line, however long the key is held', async () => {
     const { box, sends } = await open();
@@ -2789,7 +2829,7 @@ describe('the model, chosen above the message box', () => {
       const one = document.querySelector(selector);
       return one !== null && one.scrollHeight > one.clientHeight;
     };
-    expect([taller('#model-rows'), taller('.sheet')]).toEqual([true, false]);
+    expect([taller(':has(> #model-rows)'), taller('.sheet')]).toEqual([true, false]);
   });
 
   it('opens where the model is named, says that it asks, and highlights the model in use', async () => {
@@ -2951,6 +2991,77 @@ describe('the model, chosen above the message box', () => {
     store.receive({ type: 'access', access: { ...access, model: 'Model B' } });
     await userEvent.keyboard('{Enter}');
     expect(sends()).toMatchObject([{ text: 'hello' }]);
+  });
+
+  /** A list as a provider gives it: names that differ at their ends. */
+  const LONG = {
+    type: 'models',
+    models: {
+      state: 'ready',
+      items: [
+        {
+          id: 'claude-opus-5-6',
+          name: 'Claude Opus 5.6',
+          inUse: true,
+          levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+        { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { id: 'claude-sonnet-5-1', name: 'Claude Sonnet 5.1', levels: ['low', 'high'] },
+        { id: 'claude-haiku-5', name: 'Claude Haiku 5' },
+        { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', retires: '2027-03-01', shelf: 'older' },
+      ],
+    },
+  } as const;
+
+  it('shows the whole name of each model in the narrowest side bar', async () => {
+    // 194 pixels, less what the scroll bar of a long list takes of it in an editor.
+    await page.viewport(180, 600);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    document
+      .querySelector('.composer')
+      ?.closest<HTMLElement>('[style]')
+      ?.style.setProperty('width', '100%');
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Sonnet 5.1/)).toBeVisible();
+    await page.getByRole('button', { name: 'Older and other models (1)' }).click();
+    // The level of the model that is highlighted takes no room from its name.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('aria-selected', 'true');
+    expect(page.getByRole('listbox').element().clientWidth).toBeLessThan(160);
+    for (const { name } of LONG.models.items) {
+      const shown = page.getByRole('listbox').getByText(name, { exact: true }).element();
+      expect(shown.scrollWidth).toBeLessThanOrEqual(shown.clientWidth);
+      const { left, right } = shown.getBoundingClientRect();
+      const list = page.getByRole('listbox').element().getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(list.left);
+      expect(right).toBeLessThanOrEqual(list.right);
+    }
+    const why = page.getByText(/^retires 2027-03-01/).element();
+    expect(why.scrollWidth).toBeLessThanOrEqual(why.clientWidth);
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('title', 'claude-sonnet-5-1');
+  });
+
+  it('shows more than the model in use in a low panel, with the older ones after them', async () => {
+    await page.viewport(900, 260);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Opus 5.5/)).toBeVisible();
+    const inView = page
+      .getByRole('option')
+      .elements()
+      .filter((one) => {
+        const { left, bottom } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + 40, bottom - 2));
+      });
+    expect(inView.length).toBeGreaterThanOrEqual(2);
+    const older = page.getByRole('button', { name: 'Older and other models (1)' });
+    older.element().scrollIntoView();
+    await older.click();
+    await expect.element(row(/Claude Opus 4.1/)).toBeInTheDocument();
   });
 
   it('searches names and ids, and offers a typed name that is not listed', async () => {
