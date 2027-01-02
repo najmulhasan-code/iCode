@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Conversation, personsWords } from './conversation.js';
 import { type ChatMessage, ModelError, textMessage } from '../providers/model.js';
 import { RULES_MARK } from './projectRules.js';
-import { isTimeToShorten, leadFor, writeNote } from './shortening.js';
+import { bytesOf, isTimeToShorten, leadFor, writeNote } from './shortening.js';
+import { imagesIn } from '../images/images.js';
+import { pictureRef } from '../testing/pictures.js';
 import { type ScriptedReply, createScriptedModel } from '../testing/scriptedModel.js';
 import { unpairedTools } from '../tools/tools.js';
 
@@ -128,6 +130,17 @@ describe('what stands in place of a conversation', () => {
       'Clean up.',
       'no, never delete anything in data/',
     ]);
+  });
+
+  it('counts an image by its size, and keeps those of the message that is answered', () => {
+    const [old, current] = [pictureRef('old'), pictureRef('current')];
+    const conversation = new Conversation();
+    conversation.begin('One', [], [old, old, old]).end([{ kind: 'text', text: 'Seen.' }]);
+    const turn = conversation.begin('And this?', [], [current]);
+    expect(bytesOf(turn.messages)).toBeGreaterThan(4 * 1920);
+    const sent = turn.shorten([], (gone, bytes) => leadFor(gone, 'The note.', bytes));
+
+    expect(imagesIn(sent?.messages ?? [])).toEqual([current]);
   });
 
   it('keeps the task beside any number of yeses to single commands', () => {

@@ -311,6 +311,16 @@ describe('a chat in two windows', () => {
     expect(await use(first)).toBe('free');
   });
 
+  it('leaves no image behind when it was deleted in the other', async () => {
+    const saver = aWindow({ imageData: () => picture('one').toString('base64') });
+    await oneTurn(saver);
+    await deleteChat(group, new ChatLocks(), saver.chat ?? '');
+    await saver.begin({ user: 'look', images: [pictureRef('one')], request: REQUEST });
+
+    expect(saver.state).toBe('taken');
+    expect(await readdir(join(root, 'chats', group.name))).toEqual([]);
+  });
+
   it('is gone on with by one of two that begin at the same moment, and only that one says so', async () => {
     const first = aWindow();
     await oneTurn(first);

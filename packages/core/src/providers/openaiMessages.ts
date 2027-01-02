@@ -272,6 +272,7 @@ export function toChatMessages(
       }
     }
     const results = message.parts.some((part) => part.kind === 'tool-result');
+    const said = piecesOf(message.parts, imageData);
     const pieces = [
       ...message.parts.flatMap((part): readonly Piece[] =>
         part.kind === 'tool-result' && part.result.images !== undefined
@@ -281,7 +282,7 @@ export function toChatMessages(
             ]
           : [],
       ),
-      ...(text === '' && results ? [] : piecesOf(message.parts, imageData)),
+      ...(results && onlyText(said) === '' ? [] : said),
     ];
     if (!results || pieces.length > 0) {
       sent.push({ role: 'user', content: onlyText(pieces) ?? pieces.map(toContentPart) });

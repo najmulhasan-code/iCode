@@ -2,8 +2,8 @@ import { type ConversationImages, imagesIn } from './images.js';
 import { type Model, ModelError, type ModelEvent, type ModelRequest } from '../providers/model.js';
 
 // Not every model sees images, and no list of those that do stays true. So
-// images are sent, and where the provider refuses the request it is asked once
-// more without them. The model reads in their place that there was an image.
+// images are sent, and where the provider refuses the request it is asked again
+// without them. The model reads in their place that there was an image.
 
 const REFUSED =
   'cannot be shown to you: the provider refused it. Where it matters, say that you have not seen it.';
@@ -11,11 +11,14 @@ const MISSING = 'is no longer there to be shown to you. Where it matters, ask fo
 
 /** What a server says of images it cannot take, when it answers otherwise than to a wrong request. */
 const SPEAKS_OF_IMAGES = /image|vision|multi-?modal|mmproj/i;
+/** A server that has too much to do. It can speak of images then too. */
+const BUSY: readonly (number | undefined)[] = [503, 529];
 
 function mayBeTheImages(error: ModelError): boolean {
   return (
     error.kind === 'invalid_request' ||
     (['not_found', 'overloaded', 'unexpected'].includes(error.kind) &&
+      !BUSY.includes(error.status) &&
       SPEAKS_OF_IMAGES.test(error.said ?? ''))
   );
 }
@@ -98,21 +101,44 @@ export function modelWithImages(
       first = error;
     }
     // Those it took before are not the reason, as long as there are others.
-    const others = shown.filter((id) => !accepted.has(id));
-    const without = new Set([...refused, ...(others.length > 0 ? others : shown)]);
-    try {
-      for await (const event of ask(without)) {
-        if (!begun) {
-          begun = true;
-          memory.set(memoryKey(who), [...without].join(' '));
-          onRefused();
+    const fresh = shown.filter((id) => !accepted.has(id));
+    const suspects = fresh.length > 0 ? fresh : shown;
+    // What it took before is not known in a chat that was opened again. So those
+    // of the last message come first, and the others only when it still refuses.
+    const last = imagesIn(request.messages.slice(-1))
+      .map(({ id }) => id)
+      .filter((id) => suspects.includes(id));
+    const inTurn = last.length > 0 && last.length < suspects.length ? [last, suspects] : [suspects];
+    for (const blamed of inTurn) {
+      const without = [...new Set([...refused, ...blamed])];
+      const remember = (): void => {
+        memory.set(memoryKey(who), without.join(' '));
+        onRefused();
+      };
+      try {
+        for await (const event of ask(new Set(without))) {
+          if (!begun) {
+            begun = true;
+            remember();
+          }
+          yield event;
         }
-        yield event;
+        return;
+      } catch (error) {
+        if (begun || isStopped() || !(error instanceof ModelError)) {
+          throw error;
+        }
+        if (error.kind === 'context_overflow') {
+          // It was read this time. Made shorter, the conversation is sent without them at once.
+          remember();
+        }
+        if (!mayBeTheImages(error)) {
+          throw error;
+        }
       }
-    } catch (error) {
-      // The images were not the reason: what was said first is about the whole message.
-      throw begun || isStopped() ? error : first;
     }
+    // The images were not the reason: what was said first is about the whole message.
+    throw first;
   }
   return { stream };
 }

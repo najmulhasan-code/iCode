@@ -93,6 +93,33 @@ describe('images as each provider takes them', () => {
     ]);
   });
 
+  it('are sent without words too, beside the results of a turn that was stopped', () => {
+    const joined: readonly ChatMessage[] = [
+      ...messages.slice(0, 2),
+      {
+        role: 'user',
+        parts: [
+          {
+            kind: 'tool-result',
+            result: { requestKey: 'k', content: 'Stopped.', failed: true },
+          },
+          { kind: 'text', text: '', images: [sent] },
+        ],
+      },
+    ];
+
+    expect(toChatMessages(joined, undefined, imageData).at(-1)).toEqual({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: SENT } }],
+    });
+    expect(toInput(joined, 'https://b.example', 'm', false, imageData).input.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'input_image', image_url: SENT }],
+    });
+    const blocks = toAnthropicMessages(joined, 'https://a.example', imageData).at(-1)?.content;
+    expect(blocks).toMatchObject([{ type: 'tool_result' }, { type: 'image' }]);
+  });
+
   it('are words where they are not shown, and the message is plain text again', () => {
     const instead = () => ({ instead: 'is gone.' });
     const words = 'A note.\n\n[An image of 800 by 600 pixels is gone.]\n\nLike this?';

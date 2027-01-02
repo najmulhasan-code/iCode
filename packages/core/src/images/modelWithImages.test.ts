@@ -39,6 +39,9 @@ describe('a model that is given images', () => {
     };
     return {
       asked,
+      images,
+      memory,
+      messages,
       told: () => told,
       say: async (text: string, pictures: readonly string[], who = 'a'): Promise<void> => {
         const added = pictures.map((name) => {
@@ -109,17 +112,49 @@ describe('a model that is given images', () => {
   });
 
   it.each([
+    ['a busy server', 'overloaded', false],
+    ['a conversation that is too long', 'context_overflow', true],
+  ] as const)('tells of %s when that is what stays without them', async (_, kind, remembered) => {
+    const second = new ModelError(kind, 'second');
+    const { say, memory } = talk((shown) => (shown.length > 0 ? REFUSED : second));
+    await expect(say('Look', ['one'])).rejects.toBe(second);
+
+    // It was read when it is too long: the images were the reason before.
+    expect(memory.size > 0).toBe(remembered);
+  });
+
+  it.each<[string, string, string[][]]>([
+    ['only the last is odd', 'odd', [['old', 'odd'], ['old']]],
+    ['an old one is', 'old', [['old', 'odd'], ['old'], []]],
+  ])('blames the images of the last message first: %s', async (_, bad, shown) => {
+    const { say, asked, messages, images } = talk((seen) =>
+      seen.includes(bad) ? REFUSED : undefined,
+    );
+    // As a chat that was opened again, in which nobody knows what was taken before.
+    images.add(picture('old'));
+    messages.push({
+      role: 'user',
+      parts: [{ kind: 'text', text: 'Look', images: [pictureRef('old')] }],
+    });
+    await say('And this', ['odd']);
+
+    expect(asked.map((one) => one.shown)).toEqual(shown);
+  });
+
+  it.each([
     [
       'a server of its own that says it has no eyes',
       'overloaded',
       'image input is not supported',
       2,
+      500,
     ],
-    ['a server that is busy', 'overloaded', 'try again later', 1],
-    ['a wrong key', 'authentication', 'no images for this key', 1],
-  ] as const)('is asked again or not after %s', async (_, kind, said, times) => {
+    ['a server that is busy', 'overloaded', 'try again later', 1, 500],
+    ['a busy server that speaks of images', 'overloaded', 'the vision model is busy', 1, 503],
+    ['a wrong key', 'authentication', 'no images for this key', 1, 401],
+  ] as const)('is asked again or not after %s', async (_, kind, said, times, status) => {
     const { say, asked } = talk((shown) =>
-      shown.length > 0 ? new ModelError(kind, said, 500, said) : undefined,
+      shown.length > 0 ? new ModelError(kind, said, status, said) : undefined,
     );
     await say('Look', ['one']).catch(() => undefined);
 
