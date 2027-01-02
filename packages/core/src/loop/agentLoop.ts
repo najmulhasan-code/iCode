@@ -475,7 +475,7 @@ const SAID_UNREAD =
 const UNANSWERED =
   'Not done, and the person was not asked: they said something about exactly this, and you have neither answered nor done it. Answer in the text of your reply first. Then ask with the tool again if it is still needed.';
 const AS_ONE =
-  'One change together with the request before it: the result of that one counts for this one too.';
+  'Part of one change with an earlier edit of this file, the first in this row that fits: the result of that one counts for this one too.';
 const ANSWERED_FIRST =
   'Not done: the person answered an earlier question first. Ask again if it is still needed.';
 const HELD =
@@ -1331,9 +1331,23 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         const all = [first, ...more];
         const [asked, ...others] = all.filter((_, at) => !leftOut.has(at));
         asOne.delete(first.key);
+        // The first one has begun already. Each other one is told too, with the file it is about.
+        const begin = async (one: ValidRequest): Promise<void> => {
+          if (one !== first) {
+            const target = tool.target?.(one.input);
+            await tell({
+              type: 'tool-started',
+              step,
+              key: one.key,
+              name: one.name,
+              ...(target === undefined ? {} : { target }),
+            });
+          }
+        };
         for (const [at, wrong] of leftOut) {
           const one = all[at];
           if (one !== undefined) {
+            await begin(one);
             await settleOutcome(one, { ...wrong, failed: true });
           }
         }
@@ -1343,16 +1357,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         // The question is that of the first one that fits.
         request = asked;
         asOne.set(request.key, others);
-        if (request !== first) {
-          const target = tool.target?.(request.input);
-          await tell({
-            type: 'tool-started',
-            step,
-            key: request.key,
-            name: request.name,
-            ...(target === undefined ? {} : { target }),
-          });
-        }
+        await begin(request);
       }
       if (options.approve === undefined) {
         await settle(request, 'refused', NOBODY_TO_ASK);
