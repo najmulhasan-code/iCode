@@ -28,7 +28,6 @@ side bar, if you prefer it there.
 | Area          | What iCode does                                                                                                             |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Files         | Reads, searches, edits and creates files in the folders you have open.                                                      |
-| Images        | Paste, drop or pick them in the message box. iCode also looks at image files of your project.                               |
 | Commands      | Runs them on your computer, with the output shown as it comes. A server or watcher can keep running while the chat goes on. |
 | Undo          | Say in any words that you do not want a change, and your files are put back. See the known limits below.                    |
 | Chats         | Saves them on your computer. Several can work at the same time.                                                             |
@@ -79,14 +78,13 @@ access. Open code you do not trust only in a virtual machine or container.
 | A model server on your computer, such as Ollama or LM Studio | Found when it is running on its usual port                        |
 
 The provider bills you for what you use. The model has to support tool use for
-iCode to work on files. To look at images, it has to support those as well. When
-the provider refuses an image, iCode says so and the model answers without it.
+iCode to work on files.
 
 ## Your data
 
-- Your messages with their images, the project rules, and the files and command
-  output the model asks for are sent to the provider you choose. With a model
-  that runs on your computer, they are not sent to a provider.
+- Your messages, the project rules, and the files and command output the model
+  asks for are sent to the provider you choose. With a model that runs on your
+  computer, they are not sent to a provider.
 - iCode collects no usage data and has no server of its own.
 - API keys are kept in the secret storage of VS Code. Each key is sent only to
   the address it was saved with.
@@ -95,8 +93,7 @@ the provider refuses an image, iCode says so and the model answers without it.
   read them, including one that Auto runs without asking, and its output goes to
   the provider.
 - Chats are saved on your computer until you delete them, in the folder `.icode`
-  of your home folder. Each chat is a file of its own, with a folder beside it
-  for its images. Chats saved by an earlier
+  of your home folder. Each chat is a file of its own. Chats saved by an earlier
   version are not shown any more. Their file stays in VS Code's storage folder,
   and iCode neither changes nor deletes it.
 - A chat is listed where the same folders are open as when it began. Chats begun
