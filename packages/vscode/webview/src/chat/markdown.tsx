@@ -5,6 +5,8 @@ import {
   createContext,
   isValidElement,
   use,
+  useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -337,6 +339,69 @@ function InlineCode({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
+/** A table. The bar that moves a wide one is in sight with it: its own would stand under the last row. */
+function Table({ dir, children }: { dir: string | undefined; children: ReactNode }): ReactNode {
+  const view = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  /** The width of a table that does not fit. */
+  const [wide, setWide] = useState<number>();
+  useLayoutEffect(() => {
+    const element = view.current;
+    if (element === null) {
+      return undefined;
+    }
+    const measure = (): void => {
+      const { scrollWidth, clientWidth } = element;
+      setWide(scrollWidth > clientWidth + 1 ? scrollWidth : undefined);
+    };
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(element);
+    if (element.firstElementChild !== null) {
+      sizes.observe(element.firstElementChild);
+    }
+    return () => {
+      sizes.disconnect();
+    };
+  }, []);
+  // Where the one that was moved took the other. That it moved tells nothing new.
+  const taken = useRef<number>(undefined);
+  const take = (from: HTMLElement | null, to: HTMLElement | null): void => {
+    if (from !== null && to !== null && from.scrollLeft !== taken.current) {
+      to.scrollLeft = from.scrollLeft;
+      taken.current = to.scrollLeft;
+    }
+  };
+  return (
+    <div data-streamdown="table-wrapper" dir={dir}>
+      <div
+        ref={view}
+        className="table-view"
+        onScroll={() => {
+          take(view.current, bar.current);
+        }}
+        {...(wide !== undefined && { role: 'group', 'aria-label': 'Wide table', tabIndex: 0 })}
+      >
+        <table data-streamdown="table">{children}</table>
+      </div>
+      {wide !== undefined && (
+        // For the pointer alone: with the keyboard the table itself is moved.
+        <div
+          ref={bar}
+          className="table-bar"
+          aria-hidden="true"
+          tabIndex={-1}
+          onScroll={() => {
+            take(bar.current, view.current);
+          }}
+        >
+          <div style={{ width: wide }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * One set for every reply. React takes a new component for a different one and
  * makes its part of the page anew, which would happen with each piece of a
@@ -346,6 +411,7 @@ const COMPONENTS: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   inlineCode: ({ children }) => <InlineCode>{children}</InlineCode>,
   code: CodeBlock,
+  table: ({ dir, children }) => <Table dir={dir}>{children}</Table>,
 };
 
 /** The address behind a name that is used elsewhere in the text. Only a text read as a whole finds it. */
@@ -376,9 +442,8 @@ export function Markdown({ text, ...ofReply }: MarkdownProps): ReactNode {
         shikiTheme={SHIKI_THEMES}
         // Line numbers cost width a side panel does not have.
         lineNumbers={false}
-        // Code and tables show in full: the panel scrolls, not boxes inside it.
+        // Code shows in full, as tables do: the panel scrolls, not boxes inside it.
         codeBlockMaxHeight={0}
-        tableMaxHeight={0}
       >
         {text}
       </Streamdown>

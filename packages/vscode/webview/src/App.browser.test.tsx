@@ -973,6 +973,82 @@ describe('the conversation', () => {
   });
 });
 
+describe('a table that is longer and wider than the panel', () => {
+  it('keeps the names of its columns and the bar that moves it in sight', async () => {
+    const { store } = await open();
+    const row = (words: (column: number) => string): string =>
+      `| ${Array.from({ length: 8 }, (_, column) => words(column)).join(' | ')} |`;
+    const rows = [
+      row((column) => `name${String(column)}`),
+      row(() => '---'),
+      ...Array.from({ length: 80 }, (_, at) =>
+        row((column) => `value${String(at)}x${String(column)}`),
+      ),
+    ];
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: `${rows.join('\n')}\n\nThe end.`, stopReason: 'end' },
+    ]);
+    await expect.element(page.getByText('The end.')).toBeInViewport();
+    const log = page.getByRole('log').element();
+    const frame = log.getBoundingClientRect();
+    const head = (column: number) =>
+      page
+        .getByText(`name${String(column)}`)
+        .element()
+        .getBoundingClientRect();
+    const cell = (at: number, column: number) =>
+      page
+        .getByText(`value${String(at)}x${String(column)}`, { exact: true })
+        .element()
+        .getBoundingClientRect();
+    const bar = document.querySelector<HTMLElement>('.table-bar');
+    const two = () =>
+      new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 50)));
+
+    for (const at of [700, 1000]) {
+      log.scrollTop = at;
+      await two();
+      expect(Math.abs(head(0).top - frame.top)).toBeLessThan(1.5);
+      const { left, top, height } = head(0);
+      expect(document.elementFromPoint(left + 20, top + height / 2)?.textContent).toBe('name0');
+      expect(bar?.getBoundingClientRect().bottom).toBeCloseTo(frame.bottom, 0);
+    }
+
+    const before = head(3).left;
+    if (bar !== null) {
+      bar.scrollLeft = 200;
+    }
+    await expect.poll(() => head(3).left).toBeLessThan(before - 50);
+    await two();
+    expect(head(3).left).toBeCloseTo(cell(20, 3).left, 0);
+
+    // With the keyboard the table itself moves, and the bar with it.
+    const view = page.getByRole('group', { name: 'Wide table' });
+    (view.element() as HTMLElement).focus({ preventScroll: true });
+    const was = view.element().scrollLeft;
+    await userEvent.keyboard('{ArrowLeft}');
+    await expect.poll(() => view.element().scrollLeft).toBeLessThan(was);
+    await expect.poll(() => (bar?.scrollLeft ?? 0) - view.element().scrollLeft).toBe(0);
+
+    // Above its place the names stand where they always do.
+    log.scrollTop = 0;
+    await two();
+    expect(cell(0, 0).top - head(0).bottom).toBeLessThan(12);
+  });
+
+  it('has no bar where it fits', async () => {
+    const { store } = await open();
+    show(store, [
+      { kind: 'user', text: 'x' },
+      { kind: 'reply', text: '| a | b |\n|---|---|\n| 1 | 2 |', stopReason: 'end' },
+    ]);
+    await expect.element(page.getByRole('table')).toBeVisible();
+    expect(document.querySelector('.table-bar')).toBeNull();
+    expect(page.getByRole('group', { name: 'Wide table' }).elements()).toHaveLength(0);
+  });
+});
+
 describe('a language written from right to left', () => {
   /** The place of some words on the page, by the element they are in. */
   const placeOf = (selector: string, words: string): DOMRect => {
