@@ -138,6 +138,45 @@
 }
 
 /*
+ * In the narrowest side bar the name of a model has its line for itself. Why
+ * a model is apart and a level that was chosen go below it. Its id is left to
+ * the tooltip.
+ */
+.model-room {
+  container-type: inline-size;
+}
+
+@container (max-width: 215px) {
+  .model-row {
+    --tick: calc(1rem + 5px);
+
+    flex-wrap: wrap;
+    column-gap: 5px;
+    padding-inline: 6px;
+  }
+
+  .model-name {
+    max-width: calc(100% - var(--tick));
+  }
+
+  .model-row > .history-description,
+  .model-row > .is-default,
+  .model-id {
+    display: none;
+  }
+
+  .model-row > .says-why {
+    display: block;
+    flex-basis: 100%;
+    padding-left: var(--tick);
+  }
+
+  .model-row > .soft-word {
+    margin-left: var(--tick);
+  }
+}
+
+/*
  * The levels of the model in use: one line of words under it. The one that
  * holds has a quiet fill and more weight.
  */

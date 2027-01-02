@@ -25,6 +25,22 @@ function matchingModels(items: readonly ModelLine[], query: string): readonly Mo
 /** Tells a model of the list apart: by its id and the key it is of. */
 const markOf = (line: ModelLine): string => `${line.key ?? ''} ${line.id}`;
 
+/** What is said after the name of a model. Why it is apart comes first: a long id is cut at its end. */
+function aboutOf(line: ModelLine): { words: string; id: string } {
+  const why = [
+    ...(line.shelf === 'other' ? ['not for chat'] : []),
+    ...(line.retires !== undefined
+      ? [`retires ${line.retires}`]
+      : line.shelf === 'older'
+        ? ['older']
+        : []),
+  ];
+  return {
+    words: why.join(', '),
+    id: line.name === undefined ? '' : `${why.length > 0 ? ', ' : ''}${line.id}`,
+  };
+}
+
 /**
  * The models of the provider with a line to search them. A name that is
  * typed and is not the id of a listed model can be used as it is: a server
@@ -265,7 +281,7 @@ export function ModelList({
         role="listbox"
         aria-label="Models"
         // The place its words for screen readers are held in, so they do not stretch the sheet.
-        className="relative min-h-0 overflow-y-auto pb-1"
+        className="model-room relative min-h-0 overflow-y-auto pb-1"
       >
         {rows.map((row, index) => (
           <Fragment key={row.mark}>
@@ -274,7 +290,9 @@ export function ModelList({
               id={`model-row-${String(index)}`}
               role="option"
               aria-selected={index === highlighted}
-              className="history-item flex cursor-pointer items-baseline gap-2 px-3 py-1"
+              className="history-item model-row flex cursor-pointer items-baseline gap-2 px-3 py-1"
+              // What is cut off, or has no room at all, is read here.
+              title={row.line === undefined ? undefined : Object.values(aboutOf(row.line)).join('')}
               onClick={(event) => {
                 // The second click of a double click picks nothing: the rows have moved.
                 if (event.detail > 1) {
@@ -299,23 +317,20 @@ export function ModelList({
                   <span className="flex w-4 shrink-0 justify-center self-center">
                     {row.line.inUse === true && <Icon name="check" />}
                   </span>
-                  <span className="truncate">{row.line.name ?? row.line.id}</span>
+                  {/* Never cut: models differ in the last letters of their names. */}
+                  <span className="model-name min-w-0 wrap-anywhere">
+                    {row.line.name ?? row.line.id}
+                  </span>
                   {row.line.inUse === true && <span className="sr-only">, in use, </span>}
                   {/* The name of the key is a heading for the eye. The words say it of each model. */}
                   {groups.length > 0 && (
                     <span className="sr-only">, of {groups[groupOf(row.line)]?.label ?? ''}, </span>
                   )}
-                  <span className="history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]">
-                    {[
-                      // Why a model is apart comes first: a long id is cut at its end.
-                      ...(row.line.shelf === 'other' ? ['not for chat'] : []),
-                      ...(row.line.retires !== undefined
-                        ? [`retires ${row.line.retires}`]
-                        : row.line.shelf === 'older'
-                          ? ['older']
-                          : []),
-                      ...(row.line.name === undefined ? [] : [row.line.id]),
-                    ].join(', ')}
+                  <span
+                    className={`${aboutOf(row.line).words === '' ? '' : 'says-why'} history-description min-w-0 flex-1 truncate text-[0.92em] text-[var(--vscode-descriptionForeground)]`}
+                  >
+                    {aboutOf(row.line).words}
+                    <span className="model-id">{aboutOf(row.line).id}</span>
                   </span>
                   {levelsOf(row.line).length > 0 && (
                     <span className="sr-only">
@@ -327,7 +342,10 @@ export function ModelList({
                   {row.line.inUse !== true &&
                     levelsOf(row.line).length > 0 &&
                     (index === highlighted || levelOf(row.line, row.mark) !== 'default') && (
-                      <span aria-hidden="true" className="soft-word shrink-0">
+                      <span
+                        aria-hidden="true"
+                        className={`soft-word shrink-0 ${levelOf(row.line, row.mark) === 'default' ? 'is-default' : ''}`}
+                      >
                         {LEVEL_WORDS[levelOf(row.line, row.mark)].word}
                       </span>
                     )}

@@ -2678,6 +2678,55 @@ describe('the model, chosen above the message box', () => {
     expect(sends()).toMatchObject([{ text: 'hello' }]);
   });
 
+  /** A list as a provider gives it: names that differ at their ends. */
+  const LONG = {
+    type: 'models',
+    models: {
+      state: 'ready',
+      items: [
+        {
+          id: 'claude-opus-5-6',
+          name: 'Claude Opus 5.6',
+          inUse: true,
+          levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+        { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { id: 'claude-sonnet-5-1', name: 'Claude Sonnet 5.1', levels: ['low', 'high'] },
+        { id: 'claude-haiku-5', name: 'Claude Haiku 5' },
+        { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', retires: '2027-03-01', shelf: 'older' },
+      ],
+    },
+  } as const;
+
+  it('shows the whole name of each model in the narrowest side bar', async () => {
+    // 194 pixels, less what the scroll bar of a long list takes of it in an editor.
+    await page.viewport(180, 600);
+    onTestFinished(() => page.viewport(414, 896));
+    const { store } = await withKey();
+    (document.querySelector('.composer')?.closest('[style]') as HTMLElement).style.width = '100%';
+    await model().click();
+    store.receive(LONG);
+    await expect.element(row(/Claude Sonnet 5.1/)).toBeVisible();
+    await page.getByRole('button', { name: 'Older and other models (1)' }).click();
+    // The level of the model that is highlighted takes no room from its name.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('aria-selected', 'true');
+    expect(page.getByRole('listbox').element().clientWidth).toBeLessThan(160);
+    for (const { name } of LONG.models.items) {
+      const shown = page.getByRole('listbox').getByText(name, { exact: true }).element();
+      expect(shown.scrollWidth).toBeLessThanOrEqual(shown.clientWidth);
+      const { left, right, top, bottom } = shown.getBoundingClientRect();
+      const list = page.getByRole('listbox').element().getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(list.left);
+      expect(right).toBeLessThanOrEqual(list.right);
+      // On one line.
+      expect(bottom - top).toBeLessThan(30);
+    }
+    const why = page.getByText(/^retires 2027-03-01/).element();
+    expect(why.scrollWidth).toBeLessThanOrEqual(why.clientWidth);
+    await expect.element(row(/Claude Sonnet 5.1/)).toHaveAttribute('title', 'claude-sonnet-5-1');
+  });
+
   it('searches names and ids, and offers a typed name that is not listed', async () => {
     const { store, posted } = await withKey();
     await model().click();
