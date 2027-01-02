@@ -46,6 +46,9 @@ import { PictureTabs, readLargePicture } from './drawing/pictureTab';
 /** Where the model and its levels the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
 
+/** Where it is kept whether the side view was seen last. */
+const VIEW_SEEN = 'icode.viewSeen';
+
 /** Where the chats each place showed and what was not sent are kept. */
 const KEPT_CHATS = 'icode.keptChats';
 
@@ -636,7 +639,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await actions.use(first.id);
     }
   });
-  const chatView = new ChatViewProvider(context.extensionUri, panel);
+  const chatView = new ChatViewProvider(context.extensionUri, panel, {
+    read: () => context.workspaceState.get(VIEW_SEEN) === true,
+    keep: (seen) => void context.workspaceState.update(VIEW_SEEN, seen),
+  });
   showWorking = (count) => {
     chatView.setWorking(count);
   };

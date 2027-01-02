@@ -20,12 +20,14 @@ export class PageLoads {
   /** For a tab, the chat it shows, or none yet for a new chat. */
   readonly #tab: (TabPlace & { chat?: number }) | undefined;
   readonly #visible: () => boolean;
+  #cursor: (() => boolean) | undefined;
 
   /**
    * @param post Sends a message to the document shown now.
    * @param render Replaces the document with a new one that carries this number.
    * @param visible Whether the document is seen now.
    * @param tab For the documents of a tab, what is known of it and the chat it opens with; none for a new chat.
+   * @param cursor Asked once, when the first chat is shown: whether the person waits there to type.
    */
   constructor(
     controller: ChatPanelController,
@@ -33,12 +35,14 @@ export class PageLoads {
     render: (load: number) => void,
     visible: () => boolean,
     tab?: TabPlace & { chat?: number },
+    cursor?: () => boolean,
   ) {
     this.#controller = controller;
     this.#post = post;
     this.#render = render;
     this.#visible = visible;
     this.#tab = tab === undefined ? undefined : { ...tab };
+    this.#cursor = cursor;
   }
 
   /** Whether this is the way to the document shown now. */
@@ -64,6 +68,13 @@ export class PageLoads {
             this.#tab.chat = message.key;
           }
           this.#post(message);
+          if (message.type === 'show') {
+            const takes = this.#cursor?.() === true;
+            this.#cursor = undefined;
+            if (takes) {
+              this.#post({ type: 'focus' });
+            }
+          }
         }
       },
       visible: this.#visible,
