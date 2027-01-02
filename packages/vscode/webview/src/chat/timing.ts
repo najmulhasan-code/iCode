@@ -70,6 +70,27 @@ export function composerTakesFocus(active: unknown, page: unknown, composer: unk
 }
 
 /**
+ * Places the cursor at once when the page has the focus, and else when the
+ * person comes to the page, unless they put it on something there. Gives what
+ * calls this off.
+ */
+export function onceHere(place: () => void): () => void {
+  if (document.hasFocus()) {
+    place();
+    return () => undefined;
+  }
+  const came = (): void => {
+    if (document.activeElement === document.body) {
+      place();
+    }
+  };
+  window.addEventListener('focus', came, { once: true });
+  return () => {
+    window.removeEventListener('focus', came);
+  };
+}
+
+/**
  * What a key press in the text box does. A fresh press of Enter sends the
  * message. The repeats of a held Enter do nothing at all: a key held on
  * another control, such as Stop, must not send what is typed once the cursor
