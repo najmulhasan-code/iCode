@@ -1859,6 +1859,11 @@ describe('the cursor when the window starts', () => {
     window.dispatchEvent(new FocusEvent('focus'));
     await expect.element(box).toHaveFocus();
 
+    // The same each time the person comes back.
+    (box.element() as HTMLElement).blur();
+    window.dispatchEvent(new FocusEvent('focus'));
+    await expect.element(box).toHaveFocus();
+
     // A chat that is shown later was asked for, so the cursor is wanted here.
     (box.element() as HTMLElement).blur();
     store.receive({ ...shown, seq: 2, key: 2 });

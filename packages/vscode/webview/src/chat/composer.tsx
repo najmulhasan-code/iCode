@@ -2,7 +2,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 
 import { Icon } from '../controls/controls';
 import { ContextMeter } from '../controls/meter';
 import { type ChatState, type ChatStore, MISSING_WORDS, askedAbout, missingOf } from '../store';
-import { composerTakesFocus, enterKey, onceHere } from './timing';
+import { composerTakesFocus, enterKey, whenHere } from './timing';
 import { Sheet } from '../controls/sheet';
 import { MODES, ModeMenu } from '../controls/modeMenu';
 import { KeyForm } from '../keys/keyForm';
@@ -28,20 +28,20 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
   useEffect(() => {
     keysShown.current = state.keysOpen;
   }, [state.keysOpen]);
-  // Whether a chat was shown since the page was loaded.
-  const begun = useRef(false);
   useEffect(() => {
-    if (keysShown.current) {
-      return;
-    }
-    if (begun.current) {
+    if (state.focusComposer > 0 && !keysShown.current) {
       input.current?.focus();
-      return;
     }
-    begun.current = state.chatKey !== null;
-    // The window loads the page by itself when it starts: the person can be in a file by then.
-    return onceHere(() => input.current?.focus());
   }, [state.focusComposer]);
+  useEffect(
+    () =>
+      whenHere(() => {
+        if (!keysShown.current) {
+          input.current?.focus();
+        }
+      }),
+    [],
+  );
   // After a reply the cursor comes back here, unless the person has put it
   // somewhere else, such as on a line of the reply they opened. It is never
   // taken from a file or another part of the window: what is typed there

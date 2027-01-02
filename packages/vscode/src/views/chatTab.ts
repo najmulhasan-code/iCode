@@ -240,11 +240,11 @@ export class ChatTabs {
         retainContextWhenHidden: true,
       },
     );
-    return this.#fill(panel, chat);
+    return this.#fill(panel, chat, () => panel.active);
   }
 
-  /** Gives a tab its page, with a chat of this window or a new one. */
-  #fill(panel: vscode.WebviewPanel, chat: number | undefined): ChatTab {
+  /** Gives a tab its page, with a chat of this window or a new one. `cursor`: see `PageLoads`. */
+  #fill(panel: vscode.WebviewPanel, chat: number | undefined, cursor?: () => boolean): ChatTab {
     panel.iconPath = this.#iconUri;
     const { webview } = panel;
     const uri = (file: string): string =>
@@ -263,6 +263,7 @@ export class ChatTabs {
         column: () => panel.viewColumn,
         ...(chat === undefined ? {} : { chat }),
       },
+      cursor,
     );
     const tab: ChatTab = { panel, loads };
     this.#tabs.add(tab);

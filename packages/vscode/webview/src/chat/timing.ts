@@ -70,21 +70,19 @@ export function composerTakesFocus(active: unknown, page: unknown, composer: unk
 }
 
 /**
- * Places the cursor at once when the page has the focus, and else when the
- * person comes to the page, unless they put it on something there. Gives what
- * calls this off.
+ * Places the cursor each time the person comes to the page, and at once when
+ * they are there, unless they put it on something. Gives what ends this.
  */
-export function onceHere(place: () => void): () => void {
-  if (document.hasFocus()) {
-    place();
-    return () => undefined;
-  }
+export function whenHere(place: () => void): () => void {
   const came = (): void => {
     if (document.activeElement === document.body) {
       place();
     }
   };
-  window.addEventListener('focus', came, { once: true });
+  if (document.hasFocus()) {
+    came();
+  }
+  window.addEventListener('focus', came);
   return () => {
     window.removeEventListener('focus', came);
   };
