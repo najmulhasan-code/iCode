@@ -1082,15 +1082,14 @@ describe('a command that waits for the person', () => {
   });
 
   it.each([
-    ['is asked about again once it ran well, without a reading', 0, 'npm publish', 2],
-    ['is read again after it failed', 1, 'npm publish', 3],
-    ['is read when it is another one', 0, 'npm publish --tag next', 3],
-  ])('that was asked for in the messages: %s', async (_, exitCode, second, times) => {
+    ['as done once it ran well', 0, 'npm publish', { text: 'Go.', done: true }],
+    ['anew after it failed', 1, 'npm publish', { text: 'Go.' }],
+    ['anew when it is another one', 0, 'npm publish --tag next', { text: 'Go.' }],
+  ])('has the wish it came from read %s', async (_, exitCode, second, wish) => {
     const { made, runs } = tool({ ended: 'exited', exitCode, output: '', truncated: false });
     const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
-    const read: readonly ScriptedReply[] = times === 2 ? [] : [yes];
     const done: ScriptedReply = { steps: [{ text: 'Done.' }] };
-    const model = createScriptedModel([wants('npm publish'), yes, wants(second), ...read, done]);
+    const model = createScriptedModel([wants('npm publish'), yes, wants(second), yes, done]);
     const client = connect(made, '', model);
     const accept = (id: number, approval: string): void => {
       client.send({
@@ -1105,8 +1104,12 @@ describe('a command that waits for the person', () => {
     client.read(6, (await client.question(2)).approval);
 
     const last = await client.question(3);
-    expect(last.wanted).toBe(times === 3);
-    expect(model.asked).toHaveLength(times + 1);
+    const read = model.asked[3]?.messages[0]?.parts[0];
+    const { messages } = JSON.parse(read?.kind === 'text' ? read.text : '') as Record<
+      string,
+      unknown
+    >;
+    expect(messages).toStrictEqual([wish]);
     // Told as started when it does run, and not while it was read.
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
@@ -1115,7 +1118,7 @@ describe('a command that waits for the person', () => {
     await client.end();
   });
 
-  it('that ran already is asked for again only by what they wrote since', async () => {
+  it('that ran already is read again with what they wrote since', async () => {
     const { made } = tool((run) => {
       if (run.command === 'npm publish') {
         client.send({
@@ -1148,7 +1151,10 @@ describe('a command that waits for the person', () => {
 
     const read = model.asked[3]?.messages[0]?.parts[0];
     expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [{ text: 'thanks, go on' }],
+      messages: [
+        { text: 'Go.', done: true },
+        { text: 'thanks, go on', meanwhile: true },
+      ],
     });
     expect(last.wanted).toBe(false);
     client.say(7, last.approval, '');

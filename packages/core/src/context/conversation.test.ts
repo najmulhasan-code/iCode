@@ -40,7 +40,7 @@ describe('the words of the person in a conversation', () => {
     // The next message joins the results, which were the last of a stopped turn.
     expect(wordsOf(conversation.begin('Go on.').messages)).toEqual([
       { text: 'Delete it.' },
-      { text: 'Go on.' },
+      { text: 'Go on.', after: 'I will.' },
     ]);
   });
 
@@ -55,7 +55,7 @@ describe('the words of the person in a conversation', () => {
       name: 'run_command',
       state: 'valid' as const,
       input,
-      inputText: '',
+      rawInput: '',
     };
 
     expect(
@@ -82,6 +82,17 @@ describe('the words of the person in a conversation', () => {
         done: true,
       },
       { text: 'Go on.' },
+    ]);
+  });
+
+  it('hold, with the newest message, what the agent wrote before it', () => {
+    const conversation = new Conversation();
+    conversation.begin('where were we?').end([{ kind: 'text', text: '1. I delete a.ts' }]);
+    conversation.begin('1').end([{ kind: 'text', text: 'Deleted.' }]);
+
+    expect(wordsOf(conversation.messages.slice(0, 3))).toEqual([
+      { text: 'where were we?' },
+      { text: '1', after: '1. I delete a.ts' },
     ]);
   });
 

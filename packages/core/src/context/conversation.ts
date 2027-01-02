@@ -60,7 +60,7 @@ export interface Written {
 
 const NONE: ReadonlySet<number> = new Set();
 
-/** The most characters of what the person was asked about that stand beside their answer. */
+/** The most characters of what the person was asked about, or read before, that stand beside their words. */
 const MAX_ABOUT_CHARS = 2000;
 
 /** What a request was about, as the person's answer to it needs it to be understood. */
@@ -108,6 +108,14 @@ export function personsWords(
     );
   };
   const asked = new Map<string, ToolRequest>();
+  const isTheirs = (part: MessagePart | undefined): boolean =>
+    part?.kind === 'text' && part.note !== true && part.sent === undefined;
+  const newest = messages.findLastIndex(
+    ({ role, parts }) => role === 'user' && isTheirs(parts.at(-1)),
+  );
+  /** What the agent wrote before the newest message: a short one can pick from it. */
+  const before = messages[newest - 1];
+  const reply = before?.role === 'assistant' ? messageText(before).slice(-MAX_ABOUT_CHARS) : '';
   return messages.flatMap(({ role, parts }, index) => {
     if (role !== 'user') {
       for (const request of toolRequestsOf(parts)) {
@@ -134,7 +142,10 @@ export function personsWords(
           ? []
           : [{ at, message: { text: part.text, meanwhile: true } }];
       }
-      return part === last && part.note !== true ? [{ at, message: { text: part.text } }] : [];
+      const after = index === newest && reply.trim() !== '' ? { after: reply } : {};
+      return part === last && isTheirs(part)
+        ? [{ at, message: { text: part.text, ...after } }]
+        : [];
     });
   });
 }
