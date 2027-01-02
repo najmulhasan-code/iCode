@@ -18,6 +18,7 @@ import {
   CHANGE_MODES,
   type ChangeMode,
   type ChatActivity,
+  type ChatEntry,
   type OlderChats,
   type PanelMessage,
   type PictureAsked,
@@ -108,6 +109,12 @@ const STOPS_THEIRS =
 
 /** Said below a reply that was being written when the window ended. */
 const ENDED_WITH_WINDOW = 'This reply was stopped when the window was closed or loaded again.';
+
+/** Said once below a chat whose unsent words came back without their images. */
+const IMAGES_LEFT: ChatEntry = {
+  kind: 'notice',
+  text: 'The images you had not sent were not kept when the window was closed or loaded again. Add them again.',
+};
 
 /** How long the list waits for the saved chats before it shows the chats of this window alone, for now. */
 const SAVED_LIST_WAIT_MS = 2000;
@@ -285,7 +292,7 @@ export class ChatPanelController {
       return;
     }
     const keyOf = (one: KeptChat, record?: ChatRecord): number | undefined => {
-      const { chatId, text, lastUsed } = one;
+      const { chatId, text, images, lastUsed } = one;
       if (chatId !== undefined) {
         this.#kept.set(chatId, one);
         return this.#rowOf(one, chatId);
@@ -296,6 +303,9 @@ export class ChatPanelController {
       // Nothing is left of a chat that was not saved but these words.
       const now = record ?? this.#create();
       now.draft = { text };
+      if (images === true) {
+        now.entries.push(IMAGES_LEFT);
+      }
       now.lastUsed = lastUsed;
       return now.key;
     };
@@ -418,10 +428,13 @@ export class ChatPanelController {
         this.#actions?.say?.(error.message);
       }
     }
-    const text = this.#kept.get(chatId)?.text;
+    const { text, images } = this.#kept.get(chatId) ?? {};
     if (place.current === empty && text !== undefined) {
       this.#kept.delete(chatId);
       empty.draft = joinDraft({ text }, empty.draft);
+      if (images === true) {
+        empty.entries.push(IMAGES_LEFT);
+      }
     }
   }
 
@@ -1131,6 +1144,9 @@ export class ChatPanelController {
     const last = record.entries.at(-1);
     if (kept?.running === true && last?.kind === 'reply' && last.stopReason === 'cancelled') {
       record.entries.push({ kind: 'notice', text: ENDED_WITH_WINDOW });
+    }
+    if (kept?.images === true) {
+      record.entries.push(IMAGES_LEFT);
     }
     this.#records.set(key, record);
     this.#saved.delete(key);

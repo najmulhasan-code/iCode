@@ -4941,6 +4941,38 @@ describe('a window that starts again', () => {
     expect(chat.sends).toHaveLength(1);
   });
 
+  it('says that the images of unsent words have to be added again, in a new chat and in a saved one', async () => {
+    const images = [{ id: 'c'.repeat(64), type: 'image/png', width: 1, height: 10, size: 40 }];
+    const again = { kind: 'notice', text: expect.stringContaining('Add them again') as string };
+    for (const saved of [false, true]) {
+      const chat = fakeChat();
+      chat.saved.chatOf.set('c1', ONE);
+      chat.saved.entries.set(ONE, past('hello'));
+      const memory: { kept?: unknown } = {};
+      const { controller } = start(chat, memory);
+      const port = page(controller);
+      controller.attach(port);
+      await settle();
+      if (saved) {
+        port.send(1, 'hello');
+        chat.sends[0]?.end('end');
+        await settle();
+      }
+      const draft = { type: 'draft', chat: port.key, text: 'like this', images, returned: [] };
+      controller.handle(port, draft);
+      await controller.close();
+
+      const next = start(chat, memory).controller;
+      const there = page(next);
+      next.attach(there);
+      await settle();
+      expect(there.shows.at(-1)).toMatchObject({
+        draft: 'like this',
+        entries: saved ? [{ kind: 'user' }, { kind: 'reply' }, again] : [again],
+      });
+    }
+  });
+
   it('says below a reply that it stopped with the window', async () => {
     const chat = fakeChat();
     const memory: { kept?: unknown } = {};
