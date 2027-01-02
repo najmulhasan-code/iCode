@@ -884,10 +884,19 @@ describe('a command that waits for the person', () => {
 
     const steps = client.steps().filter((one) => one.call === 0);
     // The request is told while the model writes it, and as written whole, before it starts.
-    expect(steps.map((one) => one.step)).toEqual(['writing', 'writing', 'start', 'output', 'end']);
+    // That it runs is told before it wrote anything.
+    expect(steps.map((one) => one.step)).toEqual([
+      'writing',
+      'writing',
+      'start',
+      'output',
+      'output',
+      'end',
+    ]);
     // Two writes close together are told once, as all that was written so far.
-    expect(steps[3]?.output).toBe('one\ntwo\n');
-    expect(steps[4]?.output).toBe('one\ntwo\nthree\n');
+    expect(steps[3]?.output).toBe('');
+    expect(steps[4]?.output).toBe('one\ntwo\n');
+    expect(steps[5]?.output).toBe('one\ntwo\nthree\n');
     await client.end();
   });
 
@@ -949,6 +958,7 @@ describe('a command that waits for the person', () => {
       'writing',
       'start',
       'start',
+      'output',
       'end',
     ]);
     await client.end();
@@ -1008,7 +1018,7 @@ describe('a command that waits for the person', () => {
 
     const read = model.asked[3]?.messages[0]?.parts[0];
     expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [{ text: 'Go.' }, { text: 'do not push yet', answer: true }],
+      messages: [{ text: 'Go.' }, { text: 'do not push yet', answer: { command: 'git push' } }],
     });
     client.say(6, last.approval, 'no');
     await client.end();
@@ -1016,6 +1026,7 @@ describe('a command that waits for the person', () => {
 
   it.each([
     ['keeps a refusal', 'no, never delete that file', true],
+    ['lets a yes in other words allow nothing', 'yep, go for it', true],
     ['forgets a bare yes', 'yes', false],
   ])('stopped while the answer is read %s for the next message', async (_, said, kept) => {
     const { made, runs } = tool();
@@ -1023,7 +1034,9 @@ describe('a command that waits for the person', () => {
       wants('rm old.txt'),
       { steps: [{ text: 'no' }] },
       wants('rm old.txt'),
-      { steps: [{ text: 'no' }] },
+      // Read without the stopped answer, and after a yes with it: then it can only forbid.
+      { steps: [{ text: 'yes' }] },
+      ...(kept ? [{ steps: [{ text: 'no' }] }] : []),
       { steps: [{ text: 'Fine.' }] },
     ]);
     let reading: (() => void) | undefined;
@@ -1061,14 +1074,17 @@ describe('a command that waits for the person', () => {
     client.read(6, (await client.question(1)).approval);
     const last = await client.question(2);
 
-    const read = base.asked[3]?.messages[0]?.parts[0];
-    expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [
-        { text: 'Go.' },
-        ...(kept ? [{ text: said, answer: true }] : []),
-        { text: 'Go on.' },
-      ],
-    });
+    const messagesOf = (at: number): unknown => {
+      const read = base.asked[at]?.messages[0]?.parts[0];
+      const data = JSON.parse(read?.kind === 'text' ? read.text : '') as Record<string, unknown>;
+      return data.messages;
+    };
+    expect(messagesOf(3)).toMatchObject([{ text: 'Go.' }, { text: 'Go on.' }]);
+    if (kept) {
+      const stopped = { text: said, answer: { command: 'rm old.txt' } };
+      expect(messagesOf(4)).toMatchObject([{ text: 'Go.' }, stopped, { text: 'Go on.' }]);
+    }
+    expect(last.wanted).toBe(!kept);
     expect(JSON.stringify(base.asked[2]?.messages).includes(said)).toBe(kept);
     expect(runs).toEqual([]);
     client.say(7, last.approval, '');
@@ -1076,15 +1092,14 @@ describe('a command that waits for the person', () => {
   });
 
   it.each([
-    ['is asked about again once it ran well, without a reading', 0, 'npm publish', 2],
-    ['is read again after it failed', 1, 'npm publish', 3],
-    ['is read when it is another one', 0, 'npm publish --tag next', 3],
-  ])('that was asked for in the messages: %s', async (_, exitCode, second, times) => {
+    ['as done once it ran well', 0, 'npm test', { text: 'Go.', done: true }],
+    ['anew after it failed', 1, 'npm test', { text: 'Go.' }],
+    ['anew when it is another one', 0, 'npm publish', { text: 'Go.' }],
+  ])('has the wish it came from read %s', async (_, exitCode, second, wish) => {
     const { made, runs } = tool({ ended: 'exited', exitCode, output: '', truncated: false });
     const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
-    const read: readonly ScriptedReply[] = times === 2 ? [] : [yes];
     const done: ScriptedReply = { steps: [{ text: 'Done.' }] };
-    const model = createScriptedModel([wants('npm publish'), yes, wants(second), ...read, done]);
+    const model = createScriptedModel([wants('npm test'), yes, wants(second), yes, done]);
     const client = connect(made, '', model);
     const accept = (id: number, approval: string): void => {
       client.send({
@@ -1099,17 +1114,43 @@ describe('a command that waits for the person', () => {
     client.read(6, (await client.question(2)).approval);
 
     const last = await client.question(3);
-    expect(last.wanted).toBe(times === 3);
-    expect(model.asked).toHaveLength(times + 1);
+    const read = model.asked[3]?.messages[0]?.parts[0];
+    const { messages } = JSON.parse(read?.kind === 'text' ? read.text : '') as Record<
+      string,
+      unknown
+    >;
+    expect(messages).toStrictEqual([wish]);
     // Told as started when it does run, and not while it was read.
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
-    expect(steps.map((one) => one.step).slice(-3)).toEqual(['start', 'start', 'end']);
+    expect(steps.map((one) => one.step).slice(-4)).toEqual(['start', 'start', 'output', 'end']);
     client.say(7, last.approval, '');
     await client.end();
   });
 
-  it('that ran already is asked for again only by what they wrote since', async () => {
+  it('that can never be allowed for good is asked about again once it ran well, without a reading', async () => {
+    const { made, runs } = tool();
+    const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
+    const model = createScriptedModel([wants('npm publish'), yes, wants('npm publish'), yes]);
+    const client = connect(made, '', model);
+    client.read(4, (await client.question()).approval);
+    client.send({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'chat/approve',
+      params: { approval: (await client.question(1)).approval, decision: 'accept' },
+    });
+    client.read(6, (await client.question(2)).approval);
+
+    const last = await client.question(3);
+    expect(last.wanted).toBe(false);
+    expect(model.asked).toHaveLength(3);
+    expect(runs).toHaveLength(1);
+    client.say(7, last.approval, '');
+    await client.end();
+  });
+
+  it('that ran already is read again with what they wrote since', async () => {
     const { made } = tool((run) => {
       if (run.command === 'npm publish') {
         client.send({
@@ -1142,7 +1183,10 @@ describe('a command that waits for the person', () => {
 
     const read = model.asked[3]?.messages[0]?.parts[0];
     expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [{ text: 'thanks, go on' }],
+      messages: [
+        { text: 'Go.', done: true },
+        { text: 'thanks, go on', meanwhile: true },
+      ],
     });
     expect(last.wanted).toBe(false);
     client.say(7, last.approval, '');
@@ -1242,6 +1286,36 @@ describe('a command that waits for the person', () => {
     expect(client.result()).toMatchObject({ failed: true });
     expect(client.result()?.content).toContain(told);
     expect(await client.toolEnd()).toMatchObject({ state: 'refused', summary: short });
+    await client.end();
+  });
+
+  it('is asked about in words of its own after a question of the person, and never run unasked', async () => {
+    const { made, runs } = tool();
+    const other = { steps: [{ text: 'other' }] };
+    const model = createScriptedModel([
+      wants('npm ci'),
+      other,
+      // The very same again, twice: the first is sent back, and the next is asked about.
+      wants('npm ci'),
+      wants('npm ci'),
+      other,
+      wants('npm ci', 'It installs the packages of the lock file. Shall I?'),
+      { steps: [{ text: 'no' }] },
+      { steps: [{ text: 'Fine.' }] },
+    ]);
+    const client = connect(made, '', model);
+
+    client.say(4, (await client.question()).approval, 'what is that?');
+    client.say(5, (await client.question(1)).approval, 'what does it do?');
+    const last = await client.question(2);
+    expect(last).toMatchObject({
+      call: 3,
+      command: { question: 'It installs the packages of the lock file. Shall I?' },
+    });
+    client.say(6, last.approval, 'no');
+    await client.ended();
+
+    expect(runs).toEqual([]);
     await client.end();
   });
 

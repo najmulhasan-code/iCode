@@ -7,7 +7,7 @@ import {
   first,
 } from './commandLine.js';
 import { dangerous } from './dangerousCommands.js';
-import { type ProgramTrust, handedPaths, pathsLookedAt } from './lookingCommands.js';
+import { type ProgramTrust, deletedBy, handedPaths, pathsLookedAt } from './lookingCommands.js';
 import { alwaysAsked } from './ordinaryCommands.js';
 
 // Decides whether a command may run without the person being asked: only
@@ -47,6 +47,8 @@ export interface LookingLimits {
   readonly readable: (path: string) => boolean;
   /** Whether a program found on the search path may count as one that only looks. */
   readonly programs: ProgramTrust;
+  /** Whether a file is the agent's own work, unchanged, and comes back with an undo. None, when left out. */
+  readonly own?: (path: string) => boolean;
 }
 
 /**
@@ -69,10 +71,14 @@ export function decideCommand(
   const toAllow: CommandWords[] = [];
   let looking = true;
   let ordinary = true;
+  // What ran before could have put a file of the person in the place of one of the agent's.
+  let untouched = !parts.some((part) => MOVING.has(first(part)));
   for (const [at, part] of parts.entries()) {
     const looks = read[at]?.every(limits.readable) ?? false;
     looking &&= looks;
-    ordinary &&= looks || !alwaysAsked(part, shell);
+    const own = untouched && deletedBy(part, shell)?.every((path) => limits.own?.(path)) === true;
+    untouched &&= looks || own;
+    ordinary &&= looks || own || !alwaysAsked(part, shell);
     const known = looks || allowed.some((rule) => same(rule, part));
     if (!known && !toAllow.some((other) => same(other, part))) {
       toAllow.push(part);

@@ -30,16 +30,21 @@ export interface CommandLine {
   readonly piped: ReadonlySet<number>;
 }
 
+/** How Windows PowerShell, which has no `&&`, runs what follows only when the part before it worked. */
+const WHEN_IT_WORKED = /^;\s*if\s*\(\$\?\)\s*\{/i;
+
 /**
  * Undefined when the command cannot be read with certainty. The parts are
  * joined by `&&`, `||` and `|`, by `;` in a POSIX shell or PowerShell, and by
- * `&` in the Windows shell.
+ * `&` in the Windows shell. In PowerShell `a; if ($?) { b }` is read as well.
  */
 export function commandLine(command: string, shell: CommandShell): CommandLine | undefined {
   const parts: string[][] = [];
   const piped = new Set<number>();
   let words: string[] = [];
   let word: string | undefined;
+  /** How many braces of `WHEN_IT_WORKED` are open. */
+  let open = 0;
   const endWord = (): void => {
     if (word !== undefined) {
       words.push(word);
@@ -58,7 +63,23 @@ export function commandLine(command: string, shell: CommandShell): CommandLine |
   for (let at = 0; at < command.length; at += 1) {
     const char = command.charAt(at);
     const next = command.charAt(at + 1);
-    if (char === ' ' || char === '\t') {
+    const worked =
+      shell === 'powershell' && char === ';' ? WHEN_IT_WORKED.exec(command.slice(at)) : null;
+    if (worked !== null) {
+      if (!endPart()) {
+        return undefined;
+      }
+      open += 1;
+      at += worked[0].length - 1;
+    } else if (char === '}' && open > 0) {
+      // Nothing but more closing may follow it, so that no word after it is misread.
+      const closing = /^[}\s]*$/.exec(command.slice(at))?.[0];
+      if (closing?.replace(/\s/g, '').length !== open) {
+        return undefined;
+      }
+      open = 0;
+      break;
+    } else if (char === ' ' || char === '\t') {
       endWord();
     } else if (char === '"' || (char === "'" && shell !== 'cmd')) {
       const close = command.indexOf(char, at + 1);
@@ -108,7 +129,7 @@ export function commandLine(command: string, shell: CommandShell): CommandLine |
     }
   }
   // A command line does not end on a joining sign, and is not empty.
-  if (!endPart()) {
+  if (!endPart() || open > 0) {
     return undefined;
   }
   if (

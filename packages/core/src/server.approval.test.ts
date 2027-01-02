@@ -7,7 +7,7 @@ import {
   parseMessage,
 } from '@icode/protocol';
 import { describe, expect, it } from 'vitest';
-import type { Tool, ToolOutcome } from './loop/agentLoop.js';
+import type { Proposal, Tool, ToolOutcome } from './loop/agentLoop.js';
 import { serve } from './server.js';
 import { type ScriptedReply, createScriptedModel } from './testing/scriptedModel.js';
 
@@ -269,7 +269,7 @@ describe('a change that waits for the person', () => {
       'other',
       'use "pnpm" for this',
       0,
-      'Not applied yet. The person said: "use \\"pnpm\\" for this". That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.',
+      'Not applied yet. The person said: "use \\"pnpm\\" for this". That is no clear yes or no to exactly this. Answer what they ask in the text of your reply, since they do not see your thinking, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.',
       'refused',
     ],
     // Nothing could read it: a change is shown whole, so a plain yes is clear.
@@ -299,6 +299,55 @@ describe('a change that waits for the person', () => {
     expect(edit.applied).toBe(applied);
     expect(lastResult(client)).toMatchObject({ content, failed: applied === 0 });
     expect(toolEnds(client.received)).toMatchObject([{ state }]);
+    await client.end();
+  });
+
+  it('is not asked about again before the person was written an answer to what they said', async () => {
+    const edit = editing();
+    const again: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const client = connect(
+      [
+        again,
+        { steps: [{ text: 'other' }] },
+        // The same once more, with no word about what they asked.
+        again,
+        { steps: [{ text: 'It starts at the first item, and is safe.' }, { tool: 'edit_file' }] },
+        { steps: [{ text: 'yes' }] },
+        { steps: [{ text: 'Done.' }] },
+      ],
+      [edit],
+    );
+    const say = (id: number, approval: string, said: string) => {
+      client.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'chat/approve',
+        params: { approval, decision: 'refuse', said },
+      });
+    };
+    client.chat(3);
+
+    say(4, (await client.question()).approval, 'what does that line do?');
+    const second = await client.question(1);
+
+    // The one in between was sent back, and nobody was asked.
+    expect(second.call).toBe(2);
+    expect(JSON.stringify(client.model.asked.at(-1)?.messages.at(-1))).toContain(
+      'you have neither answered nor done it',
+    );
+    const words = client.received.findIndex(
+      (message) => 'method' in message && message.method === 'chat/delta',
+    );
+    const asked = client.received.findLastIndex(
+      (message) => 'method' in message && message.method === 'chat/approval',
+    );
+    expect(words).toBeGreaterThan(0);
+    expect(words).toBeLessThan(asked);
+    expect(edit.applied).toBe(0);
+
+    say(5, second.approval, 'fine, go on');
+    await client.response(3);
+    expect(edit.applied).toBe(1);
     await client.end();
   });
 
@@ -397,6 +446,61 @@ describe('a change that waits for the person', () => {
     await client.end();
   });
 
+  it('is asked about with those of other files at once, and their one message is read for all of them', async () => {
+    const edit = editing();
+    const tool: Tool = {
+      ...edit,
+      askedTogether: () => true,
+      target: ({ path }) => String(path),
+      prepare: async (input, signal) => {
+        const proposal = await edit.prepare?.(input, signal);
+        return { ...(proposal as Proposal), ask: { ...CHANGE, path: String(input.path) } };
+      },
+    };
+    const steps = ['a.ts', 'b.ts', 'c.ts'].map((path) => ({ tool: 'edit_file', input: { path } }));
+    const client = connect(
+      [{ steps }, { steps: [{ text: 'yes' }] }, { steps: [{ text: 'Done.' }] }],
+      [tool],
+    );
+    client.chat(3);
+
+    const [first, second, third] = [
+      await client.question(0),
+      await client.question(1),
+      await client.question(2),
+    ];
+    const said = 'yes, all of them, dont ask me for each file';
+    for (const [at, { approval }] of [first, third].entries()) {
+      const params = { approval, decision: 'refuse', said };
+      client.send({ jsonrpc: '2.0', id: 4 + at, method: 'chat/approve', params });
+    }
+    const unsaved = [{ root: '/work', path: 'b.ts' }];
+    client.send({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'chat/approve',
+      params: { approval: second.approval, decision: 'unsaved', unsaved },
+    });
+    await client.response(3);
+
+    const part = client.model.asked[1]?.messages[0]?.parts[0];
+    expect(JSON.parse(part?.kind === 'text' ? part.text : '')).toEqual({
+      question: null,
+      files: [
+        { file: 'a.ts', change: 'edited' },
+        { file: 'c.ts', change: 'edited' },
+      ],
+      message: said,
+    });
+    expect(edit.applied).toBe(2);
+    expect(toolEnds(client.received).map(({ state }) => state)).toEqual([
+      'succeeded',
+      'refused',
+      'succeeded',
+    ]);
+    await client.end();
+  });
+
   it.each([
     ['says nothing about it', 'unsaid' as const],
     ['says it does not', false],
@@ -457,6 +561,40 @@ describe('a change that waits for the person', () => {
 
     client.decide(7, first.approval, 'accept');
     expect((await client.response(7)).error?.code).toBe(CoreErrorCode.UnknownApproval);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
+  it('is not allowed for a guarded file by what the person allowed with another one', async () => {
+    const edit = editing();
+    let asks = 0;
+    const tool: Tool = {
+      ...edit,
+      prepare: async (input, signal) => {
+        asks += 1;
+        const change = asks === 1 ? CHANGE : { ...CHANGE, path: 'tasks.json', guarded: true };
+        return { ...((await edit.prepare?.(input, signal)) as Proposal), ask: change };
+      },
+    };
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const says = (text: string): ScriptedReply => ({ steps: [{ text }] });
+    const client = connect([asking, says('yes'), asking, says('other'), says('Done.')], [tool]);
+    client.chat(3);
+    const said = 'yes, dont ask me for each file';
+    const { approval } = await client.question();
+    const params = { approval, decision: 'refuse', said };
+    client.send({ jsonrpc: '2.0', id: 4, method: 'chat/approve', params });
+    client.decide(5, (await client.question(1)).approval, 'read');
+
+    const last = await client.question(2);
+    expect(last).toMatchObject({ mustAsk: true, wanted: false });
+    const reading = client.model.asked[3];
+    expect(JSON.stringify(reading?.messages)).not.toContain(said);
+    // Where it was said in a message of its own, the reader is told that it does not count.
+    expect(reading?.system).toContain('only words that ask for this very change are a yes');
+    expect(reading?.system).not.toContain('It is also yes when they said');
+    client.decide(6, last.approval, 'refuse');
+    await client.response(3);
     expect(edit.applied).toBe(1);
     await client.end();
   });

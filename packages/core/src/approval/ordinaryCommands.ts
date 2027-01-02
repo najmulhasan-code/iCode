@@ -372,7 +372,11 @@ export function alwaysAsked(words: CommandWords, shell: CommandShell = 'posix'):
     known =
       (rest[0] !== undefined && !rest[0].startsWith('-')) ||
       (rest.length > 0 && rest.every((word) => TELLING.test(word))) ||
-      (name === 'python' && rest[0] === '-m' && KNOWN_MODULES.has(rest[1] ?? ''));
+      (name === 'python' && rest[0] === '-m' && KNOWN_MODULES.has(rest[1] ?? '')) ||
+      // The tests of the files that are named.
+      (name === 'node' &&
+        rest[0] === '--test' &&
+        !rest.slice(1).some((word) => word.startsWith('-')));
   } else if (rest.length > 0 && rest.every((word) => TELLING.test(word))) {
     // Any program asked only to tell of itself.
     known = true;

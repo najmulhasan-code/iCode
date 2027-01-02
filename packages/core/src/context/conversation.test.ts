@@ -40,27 +40,80 @@ describe('the words of the person in a conversation', () => {
     // The next message joins the results, which were the last of a stopped turn.
     expect(wordsOf(conversation.begin('Go on.').messages)).toEqual([
       { text: 'Delete it.' },
-      { text: 'Go on.' },
+      { text: 'Go on.', after: 'I will.' },
     ]);
   });
 
-  it('hold what they answered when they were asked, but no yes, and nothing a result only says', () => {
+  it('hold what they answered with what it was about, but no bare yes, and nothing a result only says', () => {
     const result = (content: string, more = {}) => ({
       kind: 'tool-result' as const,
       result: { requestKey: 'a', content, failed: true, ...more },
     });
+    const input = { command: 'npm test', question: 'Run the tests?', timeout_seconds: 5 };
+    const request = {
+      key: 'a',
+      name: 'run_command',
+      state: 'valid' as const,
+      input,
+      rawInput: '',
+    };
 
     expect(
       wordsOf([
         { role: 'user', parts: [{ kind: 'text', text: 'Finish it.' }] },
         { role: 'user', parts: [result('Not run.', { said: 'never push' })] },
-        { role: 'user', parts: [result('Exit code 1.', { said: 'fine', agreed: true })] },
+        { role: 'assistant', parts: [{ kind: 'tool-request', request }] },
+        {
+          role: 'user',
+          parts: [result('Exit code 1.', { said: 'fine, no need to ask', agreed: true })],
+        },
+        { role: 'user', parts: [result('Exit code 1.', { said: 'Yes!', agreed: true })] },
         {
           role: 'user',
           parts: [result('Not run. The person said: "push it"'), { kind: 'text', text: 'Go on.' }],
         },
       ]),
-    ).toEqual([{ text: 'Finish it.' }, { text: 'never push', answer: true }, { text: 'Go on.' }]);
+    ).toEqual([
+      { text: 'Finish it.' },
+      { text: 'never push', answer: true },
+      {
+        text: 'fine, no need to ask',
+        answer: { command: 'npm test', question: 'Run the tests?' },
+        done: true,
+      },
+      { text: 'Go on.' },
+    ]);
+  });
+
+  it('have every answer about a command as done once it ran well', () => {
+    const asks = (key: string, command: string): ChatMessage => {
+      const request = { key, name: 'run_command', rawInput: '', state: 'valid' as const };
+      const part = { kind: 'tool-request' as const, request: { ...request, input: { command } } };
+      return { role: 'assistant', parts: [part] };
+    };
+    const ends = (requestKey: string, failed: boolean, said?: string): ChatMessage => {
+      const result = { requestKey, content: 'x', failed, ...(said === undefined ? {} : { said }) };
+      return { role: 'user', parts: [{ kind: 'tool-result', result }] };
+    };
+    const first = [asks('a', 'npm publish'), ends('a', true, 'yes, once the tests pass')];
+    const other = [asks('b', 'git push'), ends('b', true, 'not yet')];
+    const again = (failed: boolean) => [asks('c', 'npm publish'), ends('c', failed)];
+    const done = (messages: readonly ChatMessage[]) =>
+      wordsOf(messages).map((message) => message.done);
+
+    expect(done([...first, ...other, ...again(true)])).toEqual([undefined, undefined]);
+    expect(done([...first, ...other, ...again(false)])).toEqual([true, undefined]);
+  });
+
+  it('hold, with the newest message, what the agent wrote before it', () => {
+    const conversation = new Conversation();
+    conversation.begin('where were we?').end([{ kind: 'text', text: '1. I delete a.ts' }]);
+    conversation.begin('1').end([{ kind: 'text', text: 'Deleted.' }]);
+
+    expect(wordsOf(conversation.messages.slice(0, 3))).toEqual([
+      { text: 'where were we?' },
+      { text: '1', after: '1. I delete a.ts' },
+    ]);
   });
 
   it('hold what they sent while the model worked, wherever it stands', () => {

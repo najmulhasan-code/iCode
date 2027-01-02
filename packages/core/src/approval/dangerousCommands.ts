@@ -23,6 +23,21 @@ const DANGEROUS = new Set([
 const DANGEROUS_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   git: new Set(['push', 'reset', 'clean', 'rebase', 'filter-branch', 'restore', 'rm']),
   npm: new Set(['publish', 'unpublish', 'deprecate']),
+  vsce: new Set(['publish', 'unpublish']),
+  ovsx: new Set(['publish', 'unpublish']),
+  twine: new Set(['upload']),
+  poetry: new Set(['publish']),
+  uv: new Set(['publish']),
+  gem: new Set(['push', 'yank']),
+  dotnet: new Set(['push', 'delete']),
+  mvn: new Set(['deploy']),
+  mvnw: new Set(['deploy']),
+  gradle: new Set(['publish']),
+  gradlew: new Set(['publish']),
+  vercel: new Set(['deploy', '--prod']),
+  netlify: new Set(['deploy']),
+  firebase: new Set(['deploy']),
+  wrangler: new Set(['deploy', 'publish']),
   pnpm: new Set(['publish']),
   yarn: new Set(['publish', 'npm']),
   bun: new Set(['publish']),
@@ -30,6 +45,15 @@ const DANGEROUS_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   docker: new Set(['push', 'rm', 'rmi', 'prune', 'kill', 'down']),
   podman: new Set(['push', 'rm', 'rmi', 'prune', 'kill', 'down']),
 };
+
+/** Programs that run a tool of a package, or a script or target of the project, by its name. */
+const RUN_BY_NAME = new Set([
+  ...['npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'poetry', 'uv'],
+  ...['python', 'python3', 'py', 'make', 'just', 'task'],
+]);
+
+/** The usual names of a script that publishes or deploys, such as `deploy:prod`. */
+const RELEASING = /^(deploy|release|publish)([:_.-]|$)/i;
 
 /** Options of git that take the next word as their value. */
 const GIT_VALUED = new Set([
@@ -135,7 +159,17 @@ export function dangerous(words: CommandWords, nested = false): boolean {
   if (RUN_ANOTHER.has(name)) {
     return !nested && rest.some((_, at) => dangerous(rest.slice(at), true));
   }
-  // For the others, a dangerous command anywhere among the words is enough: it asks more often, never less.
+  return (
+    hasDangerousCommand(words) ||
+    (RUN_BY_NAME.has(name) &&
+      rest.some((one, at) => RELEASING.test(one) || hasDangerousCommand(rest.slice(at))))
+  );
+}
+
+/** A dangerous command of a program anywhere among its words is enough: it asks more often, never less. */
+function hasDangerousCommand([word = '', ...rest]: readonly string[]): boolean {
+  // A package can be named with its version: `vsce@latest`.
+  const name = programName(word).replace(/@.*$/, '');
   const commands = Object.hasOwn(DANGEROUS_COMMANDS, name) ? DANGEROUS_COMMANDS[name] : undefined;
   return commands !== undefined && rest.some((one) => commands.has(one.toLowerCase()));
 }

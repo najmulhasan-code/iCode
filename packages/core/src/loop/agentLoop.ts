@@ -97,6 +97,12 @@ export interface Proposal {
     progress?: (output: string) => void,
     mayBegin?: () => boolean,
   ): Promise<ToolOutcome>;
+  /**
+   * Of several requests that were worked out as one change, those that do not
+   * fit, by their place, with what is wrong: they are no part of what the
+   * person is asked about.
+   */
+  readonly leftOut?: ReadonlyMap<number, ToolOutcome>;
 }
 
 export type ApprovalDecision =
@@ -124,6 +130,8 @@ export type ApprovalDecision =
       readonly meant?: 'no' | 'other' | 'unread';
       /** Set when nobody decided: a message of the person came first, for the model to read. */
       readonly held?: true;
+      /** Set when they were not asked: what they said about this before has no answer yet. */
+      readonly unanswered?: true;
     };
 
 export interface ApprovalRequest {
@@ -164,12 +172,25 @@ export interface Tool {
    * change and makes nothing of it: it gives a proposal, or says why there
    * is none. A tool that has this is never run by `run`, runs alone like
    * any tool that changes something, and changes nothing at all where
-   * nobody can be asked.
+   * nobody can be asked. `more` are the inputs of the requests right after
+   * it that `joins` takes with it: all of them are then one change, about
+   * which the person is asked once.
    */
   prepare?(
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
+    more?: readonly Readonly<Record<string, unknown>>[],
   ): Promise<Proposal | ToolOutcome>;
+  /** Whether a request is one change with the one before it, such as two edits of one file. */
+  joins?(
+    before: Readonly<Record<string, unknown>>,
+    input: Readonly<Record<string, unknown>>,
+  ): boolean;
+  /**
+   * Whether what it worked out may be asked about in one question with the
+   * changes of other files right before and after it. Left out: never.
+   */
+  askedTogether?(ask: unknown): boolean;
 }
 
 export type InvocationState =
@@ -383,9 +404,14 @@ export interface TurnOptions {
    * Asks the person about a change, and waits as long as they take. The
    * signal aborts when the turn is stopped, and the wait is then over as a
    * refusal, whatever is answered afterwards. Without it no tool that
-   * prepares a change makes one.
+   * prepares a change makes one. `more` are changes asked about in the same
+   * question: there is then one decision for each, in their order.
    */
-  readonly approve?: (asked: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
+  readonly approve?: (
+    asked: ApprovalRequest,
+    signal: AbortSignal,
+    more: readonly ApprovalRequest[],
+  ) => Promise<ApprovalDecision | readonly ApprovalDecision[]>;
   /**
    * Told each message the turn adds, as it is added and in order: a reply
    * that asks for tools before the first of them runs, and the message of
@@ -438,6 +464,8 @@ export interface TurnOptions {
   };
 }
 
+type ValidRequest = ToolRequest & { readonly state: 'valid' };
+
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
 const TIMED_OUT = `Stopped: it took longer than it may. ${WHAT_IT_DID_IS_NOT_KNOWN}`;
 const STILL_RUNNING =
@@ -452,9 +480,13 @@ const PERSON_REFUSED = 'Not applied: the person refused this change. Nothing was
 const SAID_NO =
   'Do not do it, and do not try to reach the same end another way. Say in a few words where that leaves the task.';
 const SAID_OTHER =
-  'That is no clear yes or no to exactly this. Answer what they ask, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.';
+  'That is no clear yes or no to exactly this. Answer what they ask in the text of your reply, since they do not see your thinking, or do what they say. When it is still needed after that, or in another form, ask with the tool again. Word a question so that yes means do it.';
 const SAID_UNREAD =
   'Their answer could not be read, so it is not known what they decided. Ask with the tool again when it is still needed, and tell them that a plain "yes" works.';
+const UNANSWERED =
+  'Not done, and the person was not asked: they said something about exactly this, and you have neither answered nor done it. Answer in the text of your reply first. Then ask with the tool again if it is still needed.';
+const AS_ONE =
+  'Part of one change with an earlier edit of this file, the first in this row that fits: the result of that one counts for this one too.';
 const ANSWERED_FIRST =
   'Not done: the person answered an earlier question first. Ask again if it is still needed.';
 const HELD =
@@ -1007,12 +1039,16 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         changed?: ChangedFiles | undefined;
       }
     >();
-    const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
+    const answers = new Map<string, { readonly said: string; readonly agreed?: true }>();
     const answeredAt = (request: ToolRequest, after: unknown): void => {
       if (typeof after === 'number') {
         lastSent.set(request.key, after);
       }
     };
+    /** The requests that are one change with another, by the key of that one: they end as it does. */
+    const asOne = new Map<string, readonly ToolRequest[]>();
+    /** The changes that were asked about with one before them, by the key of their request. */
+    const ahead = new Map<string, { readonly proposal: Proposal; readonly decision: unknown }>();
     const settle = async (
       request: ToolRequest,
       state: InvocationState,
@@ -1043,29 +1079,43 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         ...(typeof summary === 'string' ? { summary } : {}),
         ...(typeof output === 'string' && output !== '' ? { output } : {}),
       });
+      for (const one of asOne.get(request.key) ?? []) {
+        await settle(one, state, AS_ONE, 'as one with the step before it');
+      }
     };
-    const runOne = async (request: ToolRequest, tool: Tool): Promise<void> => {
+    const tellStarted = async (request: ValidRequest, tool: Tool): Promise<void> => {
+      let target: unknown;
+      try {
+        target = tool.target?.(request.input);
+      } catch {
+        // A tool that cannot word its target is run all the same.
+      }
+      await tell({
+        type: 'tool-started',
+        step,
+        key: request.key,
+        name: request.name,
+        ...(typeof target === 'string' ? { target } : {}),
+      });
+    };
+    /** `more`: the requests after it that are one change with it. */
+    const runOne = async (
+      request: ToolRequest,
+      tool: Tool,
+      more: readonly ValidRequest[] = [],
+    ): Promise<void> => {
       if (request.state !== 'valid') {
         return;
       }
+      asOne.set(request.key, more);
       try {
         if (isStopped()) {
           await settle(request, 'cancelled', STOPPED_BEFORE);
           return;
         }
-        let target: unknown;
-        try {
-          target = tool.target?.(request.input);
-        } catch {
-          // A tool that cannot word its target is run all the same.
+        if (!ahead.has(request.key)) {
+          await tellStarted(request, tool);
         }
-        await tell({
-          type: 'tool-started',
-          step,
-          key: request.key,
-          name: request.name,
-          ...(typeof target === 'string' ? { target } : {}),
-        });
         // Asked again: the stop may have come while that was told.
         if (isStopped()) {
           await settle(request, 'cancelled', STOPPED_BEFORE);
@@ -1078,7 +1128,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           return;
         }
         if (tool.prepare !== undefined) {
-          await runApproved(request, tool, tool.prepare.bind(tool));
+          await runApproved([request, ...more], tool, tool.prepare.bind(tool));
           return;
         }
         if (tool.changes) {
@@ -1143,7 +1193,9 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         }
       } catch {
         // When anything above throws, the request still gets its answer.
-        await settle(request, 'failed', 'The tool failed.');
+        for (const one of [request, ...more]) {
+          await settle(one, 'failed', 'The tool failed.');
+        }
       }
     };
 
@@ -1255,12 +1307,24 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
      * nothing changed, and says so.
      */
     const runApproved = async (
-      request: ToolRequest & { state: 'valid' },
+      [first, ...more]: readonly [ValidRequest, ...ValidRequest[]],
       tool: Tool,
       prepare: NonNullable<Tool['prepare']>,
     ): Promise<void> => {
+      const known = ahead.get(first.key);
+      if (known !== undefined) {
+        await carryOut(first, tool, known.proposal, known.decision);
+        return;
+      }
+      let request = first;
       // Working it out changes nothing, so it can be left behind at a stop.
-      const prepared = await within(tool, true, (own) => prepare(request.input, own));
+      const prepared = await within(tool, true, (own) =>
+        prepare(
+          first.input,
+          own,
+          more.map(({ input }) => input),
+        ),
+      );
       if (prepared === 'stopped') {
         await settle(request, 'cancelled', NOT_APPLIED_STOPPED);
         return;
@@ -1289,34 +1353,63 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'failed', 'The tool failed. Nothing was changed.');
         return;
       }
+      const { leftOut } = proposal;
+      if (leftOut !== undefined && leftOut.size > 0) {
+        const all = [first, ...more];
+        const [asked, ...others] = all.filter((_, at) => !leftOut.has(at));
+        asOne.delete(first.key);
+        for (const [at, wrong] of leftOut) {
+          const one = all[at];
+          if (one !== undefined) {
+            if (one !== first) {
+              // The first one has begun already.
+              await tellStarted(one, tool);
+            }
+            await settleOutcome(one, { ...wrong, failed: true });
+          }
+        }
+        if (asked === undefined) {
+          return;
+        }
+        // The question is that of the first one that fits.
+        request = asked;
+        asOne.set(request.key, others);
+        if (request !== first) {
+          await tellStarted(request, tool);
+        }
+      }
       if (options.approve === undefined) {
         await settle(request, 'refused', NOBODY_TO_ASK);
         return;
       }
-      const isCommand = (proposal.ask as { kind?: unknown } | undefined)?.kind === 'command';
-      const isHeld = (): boolean => isCommand && options.sent?.waiting === true;
-      if (isHeld()) {
+      if (isHeld(proposal)) {
         await hold(request);
         return;
       }
+      const others =
+        request === first && tool.askedTogether?.(proposal.ask) === true
+          ? await workedOutAfter(more.at(-1) ?? first, tool.target?.(first.input))
+          : [];
       // The person takes the time they take: this wait has no limit but the stop.
       const approve = options.approve;
-      let decision: ApprovalDecision | 'aborted';
+      const asking = ({ key, name }: ValidRequest, { ask }: Proposal): ApprovalRequest => ({
+        key,
+        name,
+        step,
+        ask,
+        heard: (said, after) => {
+          answers.set(request.key, { said });
+          answeredAt(request, after);
+        },
+      });
+      let decided: ApprovalDecision | readonly ApprovalDecision[] | 'aborted';
       try {
-        decision = await orStopped(
+        decided = await orStopped(
           Promise.resolve().then(() =>
             approve(
-              {
-                key: request.key,
-                name: request.name,
-                step,
-                ask: proposal.ask,
-                heard: (said, after) => {
-                  answers.set(request.key, { said });
-                  answeredAt(request, after);
-                },
-              },
+              asking(request, proposal),
               signal,
+              others.map((other) => asking(other.request, other.proposal)),
             ),
           ),
           signal,
@@ -1325,6 +1418,76 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         await settle(request, 'refused', NOT_ASKED, 'not asked');
         return;
       }
+      const decisions: readonly unknown[] = [decided].flat();
+      others.forEach((other, at) => {
+        ahead.set(other.request.key, { proposal: other.proposal, decision: decisions[at + 1] });
+      });
+      await carryOut(request, tool, proposal, decisions[0]);
+    };
+
+    /** A command waits while a message of the person does: it may be about it. */
+    const isCommand = ({ ask }: Proposal): boolean =>
+      (ask as { kind?: unknown } | undefined)?.kind === 'command';
+    const isHeld = (proposal: Proposal): boolean =>
+      isCommand(proposal) && options.sent?.waiting === true;
+
+    /**
+     * The changes of other files right after a request that can be asked about
+     * with it, each worked out. One that could not be is left for its turn,
+     * and says then why.
+     */
+    const workedOutAfter = async (
+      last: ValidRequest,
+      file: string | undefined,
+    ): Promise<readonly { readonly request: ValidRequest; readonly proposal: Proposal }[]> => {
+      const found: { request: ValidRequest; proposal: Proposal }[] = [];
+      const files = new Set([file]);
+      let at = requests.indexOf(last) + 1;
+      while (at < Math.min(requests.length, MAX_TOOL_REQUESTS)) {
+        const request = requests[at];
+        const tool = tools.find(({ definition }) => definition.name === request?.name);
+        if (
+          request?.state !== 'valid' ||
+          tool?.prepare === undefined ||
+          tool.askedTogether === undefined ||
+          wrongWith(tool, request) !== undefined ||
+          files.has(tool.target?.(request.input))
+        ) {
+          break;
+        }
+        const more = joinedAfter(at, request, tool);
+        const prepare = tool.prepare.bind(tool);
+        const prepared = await within(tool, true, (own) =>
+          prepare(
+            request.input,
+            own,
+            more.map(({ input }) => input),
+          ),
+        );
+        if (typeof prepared === 'string') {
+          break;
+        }
+        const proposal = prepared.got as Partial<Proposal> | null;
+        if (typeof proposal?.apply === 'function') {
+          if (!tool.askedTogether(proposal.ask)) {
+            break;
+          }
+          await tellStarted(request, tool);
+          found.push({ request, proposal: proposal as Proposal });
+        }
+        files.add(tool.target?.(request.input));
+        at += 1 + more.length;
+      }
+      return found;
+    };
+
+    /** Does what the person decided about a change or a command that was worked out. */
+    const carryOut = async (
+      request: ValidRequest,
+      tool: Tool,
+      proposal: Proposal,
+      decision: unknown,
+    ): Promise<void> => {
       // The stop is what is asked, and not what came back: an answer and a
       // stop can come together, and then the stop counts.
       if (isStopped()) {
@@ -1346,12 +1509,19 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             said?: unknown;
             meant?: unknown;
             held?: unknown;
+            unanswered?: unknown;
             after?: unknown;
           }
         | undefined;
       answeredAt(request, answer?.after);
       if (answer?.held === true) {
         await hold(request);
+        return;
+      }
+      if (answer?.unanswered === true) {
+        answered.first = ANSWERED_FIRST;
+        talked = true;
+        await settle(request, 'refused', UNANSWERED, 'not yet');
         return;
       }
       if (typeof answer?.said === 'string' && answer.said.trim() !== '') {
@@ -1375,7 +1545,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
             meant === 'no'
               ? ['refused', SAID_NO]
               : ['not yet', meant === 'other' ? SAID_OTHER : SAID_UNREAD];
-          const not = `${isCommand ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
+          const not = `${isCommand(proposal) ? 'Not run' : 'Not applied'}${meant === 'no' ? '' : ' yet'}`;
           await settle(request, 'refused', `${not}.${said}. ${then}`, short);
           return;
         }
@@ -1405,7 +1575,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       const apply = proposal.apply.bind(proposal);
       const begun = { yes: false, over: false, held: false };
       const mayBegin = (): boolean => {
-        begun.held ||= isHeld();
+        begun.held ||= isHeld(proposal);
         return !begun.held;
       };
       // Told without waiting: the work goes on while the person is told.
@@ -1438,6 +1608,38 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       }
     };
 
+    /** What is wrong with an input, or nothing. */
+    const wrongWith = (tool: Tool, { input }: ValidRequest): string | undefined => {
+      try {
+        const wrong: unknown = tool.check?.(input);
+        return wrong === undefined || typeof wrong === 'string'
+          ? wrong
+          : 'its input could not be checked';
+      } catch {
+        return 'its input could not be checked';
+      }
+    };
+    /** The requests right after this one that are one change with it. */
+    const joinedAfter = (
+      at: number,
+      request: ValidRequest,
+      tool: Tool,
+    ): readonly ValidRequest[] => {
+      const joined: ValidRequest[] = [];
+      for (const next of requests.slice(at + 1, MAX_TOOL_REQUESTS)) {
+        if (
+          next.name !== request.name ||
+          next.state !== 'valid' ||
+          wrongWith(tool, next) !== undefined ||
+          tool.joins?.(request.input, next.input) !== true
+        ) {
+          break;
+        }
+        joined.push(next);
+      }
+      return joined;
+    };
+
     const problem = toolRequestsProblem(requests);
     // Runs of tools that change nothing are taken together, a few at once.
     // A tool that changes something waits for all before it, and runs alone.
@@ -1458,23 +1660,18 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       } else if (tool === undefined) {
         await settle(request, 'refused', `Not run: there is no tool named ${request.name}.`);
       } else {
-        let wrong: string | undefined;
-        try {
-          wrong = tool.check?.(request.input);
-        } catch {
-          wrong = 'its input could not be checked';
+        const wrong = wrongWith(tool, request);
+        if (ended.has(request.key)) {
+          // It ended with the one before it, as one change.
+          continue;
         }
         if (wrong !== undefined) {
-          await settle(
-            request,
-            'refused',
-            `Not run: ${typeof wrong === 'string' ? wrong : 'its input could not be checked'}.`,
-          );
+          await settle(request, 'refused', `Not run: ${wrong}.`);
         } else if (tool.changes || tool.prepare !== undefined) {
           await drain();
           // The model asked for this before it heard the person.
           await (answered.first === undefined
-            ? runOne(request, tool)
+            ? runOne(request, tool, joinedAfter(at, request, tool))
             : settle(request, 'refused', answered.first));
         } else {
           if (batch.length >= bounds.maxParallel) {
@@ -1533,11 +1730,15 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
           // The result is given all the same.
         }
       }
+      const answer = answers.get(request.key);
       return {
         requestKey: request.key,
         content: given,
         failed: state !== 'succeeded',
-        ...answers.get(request.key),
+        // A stop takes back what they agreed to.
+        ...(answer !== undefined && state === 'cancelled'
+          ? { said: answer.said, stopped: true as const }
+          : answer),
         ...(changed === undefined ? {} : { changed }),
       };
     });

@@ -21,11 +21,25 @@ export const MAX_CHANGE_CHARS = 1024 * 1024;
 const MAX_CONTEXT_LINES = 3;
 
 /**
- * One change to one file, as the person is shown it. `removed` and `added`
+ * One place of a file where lines go or come. `removed` and `added`
  * are every line that goes and every line that comes, whole: nothing of
  * them is ever left out, so what is approved is what was shown. `before`
  * and `after` are a few unchanged lines around them. `line` is the number,
- * from 1, of the first line that goes or comes. Lines hold no line end.
+ * from 1, of the first line that goes or comes, as the file was before. Lines
+ * hold no line end.
+ */
+export interface ChangedPlace {
+  readonly line: number;
+  readonly before: readonly string[];
+  readonly removed: readonly string[];
+  readonly added: readonly string[];
+  readonly after: readonly string[];
+}
+
+/**
+ * One change to one file, as the person is shown it: its first place, and in
+ * `more` every other one, in the order of the file. They are made together or
+ * not at all.
  *
  * `root` is the folder of the workspace the file is in, as the client gave
  * it, and `path` leads from there with forward slashes. `undoable` says
@@ -34,17 +48,17 @@ const MAX_CONTEXT_LINES = 3;
  * itself, such as a task of the editor or a hook of a commit: such a
  * change waits for the person, unless they asked for it.
  */
-export interface ProposedChange {
+export interface ProposedChange extends ChangedPlace {
   readonly kind: 'edit' | 'create';
   readonly root: string;
   readonly path: string;
-  readonly line: number;
-  readonly before: readonly string[];
-  readonly removed: readonly string[];
-  readonly added: readonly string[];
-  readonly after: readonly string[];
   readonly undoable: boolean;
   readonly guarded: boolean;
+  readonly more?: readonly ChangedPlace[];
+  /** Of how many edits the change is made, when the model asked for several in a row. */
+  readonly edits?: number;
+  /** How many more of them did not fit the file, and are no part of the change. */
+  readonly left?: number;
 }
 
 /**
@@ -210,6 +224,32 @@ function isLines(value: unknown): value is string[] {
   return true;
 }
 
+/** Whether a value is a place where something changes. */
+function isChangedPlace(value: unknown): value is ChangedPlace {
+  return (
+    isRecord(value) &&
+    isCount(value.line) &&
+    value.line >= 1 &&
+    isLines(value.before) &&
+    isLines(value.removed) &&
+    isLines(value.added) &&
+    isLines(value.after) &&
+    value.before.length <= MAX_CONTEXT_LINES &&
+    value.after.length <= MAX_CONTEXT_LINES &&
+    // A change that changes nothing is none.
+    value.removed.length + value.added.length > 0
+  );
+}
+
+/** The number of the first line after a place, as the file was before. */
+const endOf = (place: ChangedPlace | undefined): number =>
+  place === undefined ? 1 : place.line + place.removed.length;
+
+/** Every place of a change, in the order of the file. */
+export function placesOf(change: ProposedChange): readonly ChangedPlace[] {
+  return [change, ...(change.more ?? [])];
+}
+
 export function isProposedChange(value: unknown): value is ProposedChange {
   if (!isRecord(value)) {
     return false;
@@ -221,28 +261,27 @@ export function isProposedChange(value: unknown): value is ProposedChange {
     value.root.length > MAX_CHANGE_PATH ||
     /[\r\n\0]/.test(value.root) ||
     !isPathFromFolder(value.path) ||
-    !isCount(value.line) ||
-    value.line < 1 ||
     typeof value.undoable !== 'boolean' ||
     typeof value.guarded !== 'boolean' ||
-    !isLines(value.before) ||
-    !isLines(value.removed) ||
-    !isLines(value.added) ||
-    !isLines(value.after)
+    (value.edits !== undefined && !isCount(value.edits)) ||
+    (value.left !== undefined && !isCount(value.left)) ||
+    (value.more !== undefined && !Array.isArray(value.more))
   ) {
     return false;
   }
-  if (value.before.length > MAX_CONTEXT_LINES || value.after.length > MAX_CONTEXT_LINES) {
+  const places: unknown[] = [value, ...((value.more ?? []) as unknown[])];
+  if (!isChangedPlace(value) || !places.every(isChangedPlace)) {
     return false;
   }
-  // A change that changes nothing is none, and a new file takes nothing away.
-  if (value.removed.length + value.added.length === 0) {
+  // Each place begins after the one before it: none is shown twice, or out of its order.
+  if (places.some((place, at) => place.line < endOf(places[at - 1]))) {
     return false;
   }
   // A new file is all there is of it: it starts at its first line, and has nothing around it.
   if (
     value.kind === 'create' &&
     (value.removed.length > 0 ||
+      value.more !== undefined ||
       value.line !== 1 ||
       value.before.length > 0 ||
       value.after.length > 0)
@@ -250,7 +289,7 @@ export function isProposedChange(value: unknown): value is ProposedChange {
     return false;
   }
   let chars = 0;
-  for (const lines of [value.before, value.removed, value.added, value.after]) {
+  for (const lines of places.flatMap((one) => [one.before, one.removed, one.added, one.after])) {
     for (const line of lines) {
       chars += line.length + 1;
       if (chars > MAX_CHANGE_CHARS) {
@@ -270,17 +309,23 @@ export function wholeChange(value: unknown): ProposedChange | undefined {
   if (!isProposedChange(value)) {
     return undefined;
   }
+  const placeOf = ({ line, before, removed, added, after }: ChangedPlace): ChangedPlace => ({
+    line,
+    before: [...before],
+    removed: [...removed],
+    added: [...added],
+    after: [...after],
+  });
   const change: ProposedChange = {
     kind: value.kind,
     root: value.root,
     path: value.path,
-    line: value.line,
-    before: [...value.before],
-    removed: [...value.removed],
-    added: [...value.added],
-    after: [...value.after],
+    ...placeOf(value),
     undoable: value.undoable,
     guarded: value.guarded,
+    ...(value.more === undefined ? {} : { more: value.more.map(placeOf) }),
+    ...(value.edits === undefined ? {} : { edits: value.edits }),
+    ...(value.left === undefined ? {} : { left: value.left }),
   };
   // Asked again of the copy: a value can answer differently each time it is read.
   return isProposedChange(change) ? change : undefined;

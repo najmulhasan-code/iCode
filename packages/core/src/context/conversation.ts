@@ -3,6 +3,7 @@ import { type PersonsMessage, isPlainYes } from '../approval/answerReader.js';
 import { inOrder, keptIn } from '../loop/keptMessages.js';
 import { ConversationImages } from '../images/images.js';
 import { type ChatMessage, type MessagePart, messageText } from '../providers/model.js';
+import { type ToolRequest, toolRequestsOf } from '../tools/tools.js';
 import { bytesOf } from './shortening.js';
 
 /**
@@ -60,13 +61,26 @@ export interface Written {
 
 const NONE: ReadonlySet<number> = new Set();
 
+/** The most characters of what the person was asked about, or read before, that stand beside their words. */
+const MAX_ABOUT_CHARS = 2000;
+
+/** What a request was about, as the person's answer to it needs it to be understood. */
+function aboutOf(request: ToolRequest | undefined): NonNullable<PersonsMessage['answer']> {
+  const { question, command, path } = request?.state === 'valid' ? request.input : {};
+  const about = Object.entries({ question, command, file: path }).flatMap(([name, value]) =>
+    typeof value === 'string' ? [[name, value.slice(0, MAX_ABOUT_CHARS)] as const] : [],
+  );
+  return about.length === 0 ? true : Object.fromEntries(about);
+}
+
 /**
  * What the person wrote in the messages of a conversation, in the order they
  * wrote it. Their own messages: the last text of one that is no note of
  * iCode's own, as `userMessage` puts it, and what they sent while the model
  * worked. And what they answered when they were asked about a tool request,
- * unless it was a yes: that was for this one request alone, and could pass
- * for a yes to the next.
+ * with what that was about: words alone could pass for a yes to the next. A
+ * bare yes is left out, since it was for that one request alone. Once a
+ * command ran well, every earlier answer about it is `done`.
  *
  * A message kept as a job of its own asks for nothing from then on: when the
  * job starts, its words come back as a message. `kept` are the numbers of
@@ -75,7 +89,8 @@ const NONE: ReadonlySet<number> = new Set();
  *
  * With `withKept`, a message that is kept, or was and is not needed any more,
  * stands in its place all the same: what it forbids holds from the moment it
- * is written. Not one the person took back, `taken` being the numbers of
+ * is written. So does an answer whose request the person stopped: it can
+ * forbid, and allows nothing. Not one the person took back, `taken` being the numbers of
  * those the messages may not say yet, nor one that began.
  */
 export function personsWords(
@@ -95,18 +110,53 @@ export function personsWords(
         withKept.taken.has(number))
     );
   };
+  const asked = new Map<string, ToolRequest>();
+  /** The answers so far about each command, by its line. */
+  const answers = new Map<string, { done?: true }[]>();
+  const isTheirs = (part: MessagePart | undefined): boolean =>
+    part?.kind === 'text' && part.note !== true && part.sent === undefined;
+  const newest = messages.findLastIndex(
+    ({ role, parts }) => role === 'user' && isTheirs(parts.at(-1)),
+  );
+  /** What the agent wrote before the newest message: a short one can pick from it. */
+  const before = messages[newest - 1];
+  const reply = before?.role === 'assistant' ? messageText(before).slice(-MAX_ABOUT_CHARS) : '';
   return messages.flatMap(({ role, parts }, index) => {
     if (role !== 'user') {
+      for (const request of toolRequestsOf(parts)) {
+        asked.set(request.key, request);
+      }
       return [];
     }
     const last = parts.at(-1);
     return inOrder(parts).flatMap((part): Written[] => {
       const at = `${String(index)} ${String(parts.indexOf(part))}`;
       if (part.kind === 'tool-result') {
-        const { said, agreed } = part.result;
-        return said === undefined || agreed === true
-          ? []
-          : [{ at, message: { text: said, answer: true } }];
+        const { said, agreed, stopped, requestKey, failed } = part.result;
+        const request = asked.get(requestKey);
+        const { command } = request?.state === 'valid' ? request.input : {};
+        const before = typeof command === 'string' ? (answers.get(command.trim()) ?? []) : [];
+        if (!failed) {
+          for (const message of before) {
+            message.done = true;
+          }
+        }
+        if (
+          said === undefined ||
+          ((agreed === true || stopped === true) && isPlainYes(said)) ||
+          (stopped === true && withKept === undefined)
+        ) {
+          return [];
+        }
+        const message: PersonsMessage & { done?: true } = {
+          text: said,
+          answer: aboutOf(request),
+          ...(agreed === true ? { done: true } : {}),
+        };
+        if (typeof command === 'string') {
+          answers.set(command.trim(), [...before, message]);
+        }
+        return [{ at, message }];
       }
       // Images alone are no words.
       if (part.kind !== 'text' || (part.images !== undefined && part.text.trim() === '')) {
@@ -117,7 +167,10 @@ export function personsWords(
           ? []
           : [{ at, message: { text: part.text, meanwhile: true } }];
       }
-      return part === last && part.note !== true ? [{ at, message: { text: part.text } }] : [];
+      const after = index === newest && reply.trim() !== '' ? { after: reply } : {};
+      return part === last && isTheirs(part)
+        ? [{ at, message: { text: part.text, ...after } }]
+        : [];
     });
   });
 }

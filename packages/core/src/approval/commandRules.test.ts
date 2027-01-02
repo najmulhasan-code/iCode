@@ -44,6 +44,9 @@ describe('a command that only looks', () => {
     ['powershell', 'Select-String todo src/a.ts'],
     ['powershell', 'sls -Pattern todo -Path a.ts b.ts'],
     ['powershell', 'Measure-Object -Line'],
+    ['powershell', 'Select-Object Name, Length -First 5'],
+    ['powershell', 'select -ExpandProperty Name'],
+    ['powershell', 'Sort-Object -Property Length -Descending'],
     ['powershell', 'pwd'],
   ])('in %s is %s', (shell, command) => {
     expect(lookedAt(command.split(' '), shell)).toBeDefined();
@@ -93,6 +96,8 @@ describe('a command that only looks', () => {
     ['names a store of PowerShell', 'powershell', 'gc env:PATH'],
     ['searches without a pattern', 'posix', 'grep -i'],
     ['writes the counts to a file', 'powershell', 'Measure-Object a.ts'],
+    ['names something that is no property', 'powershell', 'Select-Object ../a'],
+    ['gives an option of a listing that is not known', 'powershell', 'Select-Object -Wait'],
     // The Windows shell reads a slash inside a word as an option: this lists every folder below.
     ['hides an option in a path for the Windows shell', 'cmd', 'dir ./s/b'],
     ['hides an option in a folder name for the Windows shell', 'cmd', 'dir sub/s'],
@@ -376,6 +381,29 @@ describe('the danger list', () => {
   });
 });
 
+describe('publishing and deploying', () => {
+  it.each([
+    'npx vsce publish',
+    'npx @vscode/vsce@latest publish',
+    'npm run deploy',
+    'yarn deploy:prod',
+    'make release',
+    'python -m twine upload dist/a.whl',
+    'vercel --prod',
+    'dotnet nuget push a.nupkg',
+  ])('can never be allowed for good: %s', (command) => {
+    for (const shell of BOTH) {
+      expect(decideCommand(command, shell, [])).toEqual({ decision: 'ask', ordinary: false });
+    }
+  });
+
+  it('is not seen in other scripts and tools', () => {
+    for (const command of ['npm run build', 'npx vsce package', 'make test']) {
+      expect(decideCommand(command, 'posix', [])).toHaveProperty('toAllow');
+    }
+  });
+});
+
 describe('ordinary work', () => {
   const ordinary = (command: string, shell: CommandShell = 'posix'): unknown => {
     const decided = decideCommand(command, shell, []);
@@ -386,6 +414,7 @@ describe('ordinary work', () => {
     'npm test',
     'npm run build',
     'node build.js',
+    'node --test server.test.js test/a.test.js',
     'python script.py',
     'git status && npm run lint',
     'git commit -m message',
@@ -415,6 +444,7 @@ describe('ordinary work', () => {
     'nohup pip install x',
     // Given its code as text.
     'node -e code',
+    'node --test --import ./a.js b.test.js',
     'node -pe code',
     'python -c code',
     'python3.12 -c code',
@@ -683,6 +713,41 @@ describe('a command for bash or zsh', () => {
   });
 });
 
+describe('a command that deletes files of the agent itself', () => {
+  const mine = ['a.ts', 'src/b.ts', 'src\\b.ts'];
+  const limits = { readable: () => true, programs: () => true };
+  const ordinary = (command: string, shell: CommandShell): unknown => {
+    const own = (path: string) => mine.includes(path);
+    const decided = decideCommand(command, shell, [], { ...limits, own });
+    return decided.decision === 'ask' && decided.ordinary;
+  };
+
+  it.each<[CommandShell, string]>([
+    ['posix', 'rm a.ts src/b.ts && npm test'],
+    ['cmd', 'del /q a.ts src\\b.ts'],
+    ['powershell', 'Remove-Item a.ts, src/b.ts; if ($?) { npm test }'],
+    ['powershell', 'ls; Remove-Item -LiteralPath a.ts -Force -ErrorAction Stop'],
+  ])('is ordinary work in %s: %s', (shell, command) => {
+    expect(ordinary(command, shell)).toBe(true);
+    expect(decideCommand(command, shell, [])).toEqual({ decision: 'ask', ordinary: false });
+  });
+
+  it.each<[CommandShell, string]>([
+    ['posix', 'rm a.ts c.ts'],
+    ['posix', 'rm -r a.ts'],
+    ['posix', 'rm'],
+    // The first part could put a file of the person in its place.
+    ['posix', 'mv c.ts a.ts && rm a.ts'],
+    ['posix', 'cd src && rm a.ts'],
+    ['powershell', 'Remove-Item a.ts -Recurse'],
+    ['powershell', 'Remove-Item *.ts'],
+    ['powershell', 'Remove-Item a.ts,c.ts'],
+    ['powershell', 'Remove-Item a.ts; curl x'],
+  ])('is asked about in %s: %s', (shell, command) => {
+    expect(ordinary(command, shell)).toBe(false);
+  });
+});
+
 describe('a command for PowerShell', () => {
   const allowed = [['npm', 'test']];
 
@@ -700,8 +765,26 @@ describe('a command for PowerShell', () => {
     expect(decideCommand('npm test', 'powershell', allowed)).toEqual({ decision: 'run' });
   });
 
+  it('is read in parts also where a part runs only when the one before worked', () => {
+    const parts = [['npm', 'run', 'build'], ['npm', 'test'], ['ls']];
+    for (const command of [
+      'npm run build; if ($?) { npm test; ls }',
+      'npm run build;if($?){npm test; if ($?) { ls } }',
+    ]) {
+      expect(commandLine(command, 'powershell')?.parts, command).toEqual(parts);
+      expect(commandLine(command, 'posix'), command).toBeUndefined();
+    }
+  });
+
   it('is not read when it holds what PowerShell gives a meaning of its own', () => {
     for (const command of [
+      'if ($?) { ls }',
+      'npm test; if ($?) { ls } else { rm x }',
+      'npm test; if ($?) { ls } rm x',
+      'npm test; if ($?) { ls }}',
+      'npm test; if ($?) { ls',
+      'npm test; if ($?) { }',
+      'npm test; if ($x) { ls }',
       'npm test & ls',
       'echo $env:PATH',
       'echo "a $(rm x) b"',

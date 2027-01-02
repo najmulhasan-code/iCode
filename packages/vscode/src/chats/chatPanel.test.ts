@@ -2898,6 +2898,21 @@ describe('a change to a file', () => {
     });
   });
 
+  it('takes what they write for every change that waits with it, and shows it under the last', async () => {
+    const context = await setup();
+    const send = begin(context);
+    const answered = [0, 1].map((call) => send.change(question({ call })));
+    await settle();
+
+    say(context, 'yes, both');
+
+    expect(await Promise.all(answered)).toEqual([{ said: 'yes, both' }, { said: 'yes, both' }]);
+    const [first, last] = context.port.posted.slice(-2);
+    expect(first).toMatchObject({ call: 0, waiting: false, together: 2 });
+    expect(first).not.toHaveProperty('said');
+    expect(last).toMatchObject({ call: 1, waiting: false, together: 2, said: 'yes, both' });
+  });
+
   it('is made at once and shown as made, in the mode that does not ask', async () => {
     const context = await setup('auto');
 

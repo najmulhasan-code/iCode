@@ -1,13 +1,14 @@
 import { type LineColor, type Step, isGoing, isKeeping, stepsAfter } from './replyRows';
-import { askedAbout } from '../store';
+import { waitingIn } from '../store';
 import type { Shown } from './tasks';
 import { CLOCK_AFTER_MS, formatElapsed } from './timing';
 import {
   aboutOf,
   fileName,
   isFileStep,
+  isKnown,
   isLook,
-  questionOf,
+  questionAbout,
   stateOf,
   verbOf,
 } from '../tools/toolWords';
@@ -29,6 +30,8 @@ export interface Status {
   readonly rests: boolean;
   /** The words are the question itself. */
   readonly asks?: true;
+  /** What comes after the answer, under the question. */
+  readonly then?: string;
 }
 
 /** The longest thing a status names. What is longer is cut, since its box has it whole. */
@@ -91,21 +94,23 @@ export function statusOf(
   commandOf: (call: number) => string | undefined = () => undefined,
 ): Status {
   const steps = parts.filter((part) => part.kind === 'tool').filter((step) => !isKeeping(step));
-  const call = askedAbout(parts);
-  if (call !== undefined) {
-    const asked = steps.find((one) => one.call === call);
-    const after = stepsAfter(parts, call);
-    if (after !== undefined) {
-      // The question stands under its own box, over what follows.
-      const words = after === 0 ? '' : `Then ${String(after)} more step${after === 1 ? '' : 's'}`;
-      return { about: 'asked', words, color: 'talk', rests: true };
-    }
-    const words = asked === undefined ? 'Can I go on?' : questionOf(asked);
-    return { about: 'asked', words, color: 'answer', rests: true, asks: true };
+  const waiting = waitingIn(parts);
+  if (waiting.length > 0) {
+    const after = stepsAfter(parts, waiting);
+    return {
+      about: 'asked',
+      words: questionAbout(waiting),
+      color: 'answer',
+      rests: true,
+      asks: true,
+      ...(after === 0 ? {} : { then: `Then ${String(after)} more step${after === 1 ? '' : 's'}` }),
+    };
   }
+  // Of a request the model has only begun, nothing can be said: for the
+  // person that is thinking still.
   const step =
-    steps.findLast((one) => isGoing(one) && !isBegun(one)) ??
-    steps.findLast((one) => one.state === undefined && one.draft === 'written');
+    steps.findLast((one) => isGoing(one) && isKnown(one)) ??
+    steps.findLast((one) => one.state === undefined && one.draft === 'written' && isKnown(one));
   if (step !== undefined) {
     return statusOfStep(step, commandOf(step.call));
   }
@@ -124,13 +129,6 @@ export function statusOf(
     rests: false,
   };
 }
-
-/**
- * Whether the model has only begun to write a request, and what it is about
- * is not known: for the person that is thinking still.
- */
-const isBegun = (step: Step): boolean =>
-  step.draft === 'writing' && step.target === undefined && step.lines === undefined;
 
 /** How a task ended, at the end of its line. */
 export interface Ending {
