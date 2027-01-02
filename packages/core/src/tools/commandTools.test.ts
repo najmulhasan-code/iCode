@@ -503,9 +503,13 @@ describe('what the model is told of a command', () => {
       { content: 'Exit code 2.\nbad\n', failed: true, summary: 'exit code 2' },
     ],
     [
-      'that wrote nothing',
+      'that printed nothing',
       { ended: 'exited', exitCode: 0, output: '', truncated: false },
-      { content: 'Exit code 0.\nIt wrote nothing.', failed: false },
+      {
+        content:
+          'Exit code 0.\nIt printed nothing, which says nothing about files it may have made or changed.',
+        failed: false,
+      },
     ],
     [
       'that ran into its time limit',
