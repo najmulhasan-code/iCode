@@ -381,6 +381,29 @@ describe('the danger list', () => {
   });
 });
 
+describe('publishing and deploying', () => {
+  it.each([
+    'npx vsce publish',
+    'npx @vscode/vsce@latest publish',
+    'npm run deploy',
+    'yarn deploy:prod',
+    'make release',
+    'python -m twine upload dist/a.whl',
+    'vercel --prod',
+    'dotnet nuget push a.nupkg',
+  ])('can never be allowed for good: %s', (command) => {
+    for (const shell of BOTH) {
+      expect(decideCommand(command, shell, [])).toEqual({ decision: 'ask', ordinary: false });
+    }
+  });
+
+  it('is not seen in other scripts and tools', () => {
+    for (const command of ['npm run build', 'npx vsce package', 'make test']) {
+      expect(decideCommand(command, 'posix', [])).toHaveProperty('toAllow');
+    }
+  });
+});
+
 describe('ordinary work', () => {
   const ordinary = (command: string, shell: CommandShell = 'posix'): unknown => {
     const decided = decideCommand(command, shell, []);
