@@ -59,6 +59,20 @@
     "build:bundle": "vite build --config vite.bundle.config.mjs --mode extension && vite build --config vite.bundle.config.mjs --mode core",
     "build:webview": "vite build --config vite.webview.config.mjs"
   },
+  "activationEvents": [
+    "onWebviewPanel:1.icode.chatTab",
+    "onWebviewPanel:2.icode.chatTab",
+    "onWebviewPanel:3.icode.chatTab",
+    "onWebviewPanel:4.icode.chatTab",
+    "onWebviewPanel:5.icode.chatTab",
+    "onWebviewPanel:6.icode.chatTab",
+    "onWebviewPanel:7.icode.chatTab",
+    "onWebviewPanel:8.icode.chatTab",
+    "onWebviewPanel:9.icode.chatTab",
+    "onWebviewPanel:10.icode.chatTab",
+    "onWebviewPanel:11.icode.chatTab",
+    "onWebviewPanel:12.icode.chatTab"
+  ],
   "contributes": {
     "viewsContainers": {
       "secondarySidebar": [
