@@ -28,8 +28,44 @@ function inside(word: string): boolean {
   );
 }
 
+/** How a command that deletes files may be written, when its files are to be told from it. */
+const DELETING: Readonly<Record<CommandShell, { names: readonly string[]; flags: RegExp }>> = {
+  posix: { names: ['rm'], flags: /^-[fv]+$/ },
+  cmd: { names: ['del', 'erase'], flags: /^\/[fq]$/i },
+  powershell: {
+    names: ['remove-item', 'ri', 'rm', 'del', 'erase'],
+    flags: /^-(force|literalpath|path|erroraction|ea)$/i,
+  },
+};
+
+/** The files a plain command deletes, when it does nothing else and names each of them. */
+export function deletedBy(
+  words: CommandWords,
+  shell: CommandShell,
+): readonly [string, ...string[]] | undefined {
+  const { names, flags } = DELETING[shell];
+  const [name = '', ...rest] = words;
+  if (!names.includes(shell === 'posix' ? name : name.toLowerCase())) {
+    return undefined;
+  }
+  const given = rest.filter(
+    (word, at) =>
+      !flags.test(word) &&
+      // The value of an option, which is no file.
+      !(/^-(erroraction|ea)$/i.test(rest[at - 1] ?? '') && /^(stop|silentlycontinue)$/i.test(word)),
+  );
+  const [first, ...more] = given.map((word, at) =>
+    // PowerShell takes several files as one list: `a.ts, b.ts`.
+    shell === 'powershell' && at < given.length - 1 ? word.replace(/,$/, '') : word,
+  );
+  return first !== undefined && [first, ...more].every(inside) ? [first, ...more] : undefined;
+}
+
 /** What the value of an option may be. A name is text without a folder in it. */
-type Value = 'number' | 'text' | 'name' | 'path';
+type Value = 'number' | 'text' | 'name' | 'path' | 'names';
+
+/** Names of properties as PowerShell takes them, one word or several: `Name, Length`. */
+const PROPERTIES = /^[a-z]+(,[a-z]+)*,?$/i;
 
 /**
  * How a command that only looks may be written. Any option not named here
@@ -42,8 +78,8 @@ interface Looking {
   readonly valued?: Readonly<Record<string, Value>>;
   /** The first word that is no option is a pattern, unless an option named `pattern` gave one. */
   readonly pattern?: string;
-  /** Words that are no option: paths, text to show, or nothing. */
-  readonly rest: 'paths' | 'text' | 'none';
+  /** Words that are no option: paths, text to show, names of properties, or nothing. */
+  readonly rest: 'paths' | 'text' | 'names' | 'none';
   /** Exactly this many paths. */
   readonly exactly?: number;
   /** A program found on the search path, not a command of the shell itself. */
@@ -108,6 +144,19 @@ const LOOKING: Readonly<Record<CommandShell, Readonly<Record<string, Looking>>>>
       rest: 'paths',
     }),
     ...named(['measure-object', 'measure'], { flags: /^-(line|word|character)$/, rest: 'none' }),
+    ...named(['select-object', 'select'], {
+      flags: /^-unique$/,
+      valued: {
+        ...{ '-first': 'number', '-last': 'number', '-skip': 'number' },
+        ...{ '-property': 'names', '-expandproperty': 'names' },
+      },
+      rest: 'names',
+    }),
+    ...named(['sort-object'], {
+      flags: /^-(descending|unique)$/,
+      valued: { '-property': 'names' },
+      rest: 'names',
+    }),
     ...named(['write-output', 'echo'], { rest: 'text' }),
   },
 };
@@ -164,6 +213,7 @@ export function lookedAt(
         value === undefined ||
         (kind === 'number' && !/^\+?[0-9]+$/.test(value)) ||
         (kind === 'path' && !inside(value)) ||
+        (kind === 'names' && !PROPERTIES.test(value)) ||
         ((kind === 'text' || kind === 'name') && value.startsWith('-')) ||
         (kind === 'name' && /[\\/]/.test(value))
       ) {
@@ -188,6 +238,9 @@ export function lookedAt(
   }
   if (looking.rest === 'none') {
     return rest.length === 0 ? paths : undefined;
+  }
+  if (looking.rest === 'names') {
+    return rest.every((word) => PROPERTIES.test(word)) ? paths : undefined;
   }
   if (looking.rest === 'text') {
     return paths;

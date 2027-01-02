@@ -1,4 +1,5 @@
 import { MAX_REVIEW_FILES, MAX_REVIEW_FILE_BYTES, MAX_UNDONE_FILES } from '@icode/protocol';
+import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { type ChangeRecorder, alone, hashOf } from '../tools/editTools.js';
 import type { ReadLedger } from '../tools/fileTools.js';
@@ -193,6 +194,8 @@ export class SnapshotChanges implements ChangeRecorder {
    * a command changed, and nothing else.
    */
   readonly #memory: TurnChanges;
+  /** The files its tools made, each with the hash of what they left in it. */
+  readonly #own = new Map<string, string>();
   #count = 0;
 
   constructor(
@@ -639,7 +642,50 @@ export class SnapshotChanges implements ChangeRecorder {
     return this.#running?.mode === 'memory' ? this.#memory.mark() : this.#running;
   }
 
+  /**
+   * Whether a file is the agent's own work and can be lost: one of its tools
+   * made it in an earlier turn, it holds what they left, and taking this turn
+   * back brings it back. A file made in this turn does not come back so.
+   */
+  async isOwn(real: string): Promise<boolean> {
+    const left = this.#own.get(real);
+    const found = this.#locate(real);
+    if (left === undefined || found === undefined || this.#running === undefined) {
+      return false;
+    }
+    const before = (await this.#before(this.#running))?.[found.at];
+    const store = this.#folders[found.at]?.store;
+    if (before === undefined || store === undefined) {
+      return false;
+    }
+    try {
+      const bytes = await readFile(real);
+      const held = await store.holds(before, [found.path]);
+      return hashOf(bytes) === left && held.get(found.path) === store.idOf(bytes);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Follows a file from the tool that made it, for as long as only tools of this conversation change it. */
+  #follow({
+    real,
+    before,
+    hashBefore,
+    hashAfter,
+    takesBack,
+  }: Parameters<ChangeRecorder['made']>[0]): void {
+    const goesOn =
+      before === undefined ? takesBack === undefined : this.#own.get(real) === hashBefore;
+    if (goesOn && hashAfter !== undefined) {
+      this.#own.set(real, hashAfter);
+    } else {
+      this.#own.delete(real);
+    }
+  }
+
   made(change: Parameters<ChangeRecorder['made']>[0]): void {
+    this.#follow(change);
     if (this.#running?.mode === 'memory') {
       this.#memory.made(change);
       return;

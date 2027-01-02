@@ -11,7 +11,7 @@ import { isAbsolute, relative } from 'node:path';
 import type { Proposal, Tool, ToolOutcome } from '../loop/agentLoop.js';
 import { type CommandShell, commandLine } from '../approval/commandLine.js';
 import { type LookingLimits, decideCommand } from '../approval/commandRules.js';
-import { pathsLookedAt, programOf } from '../approval/lookingCommands.js';
+import { deletedBy, pathsLookedAt, programOf } from '../approval/lookingCommands.js';
 import { type CommandResult, type CommandRun, runCommand } from '../commands/commandRunner.js';
 import { BACKGROUND, type ConversationBackground } from '../commands/backgroundCommands.js';
 import { oneLine } from './oneLine.js';
@@ -226,6 +226,33 @@ async function lookingLimits(
     }
   }
   return { readable: (path) => !refused.has(path), programs };
+}
+
+/** The files a command deletes that are the agent's own work, each as the command names it. */
+async function ownFiles(
+  command: string,
+  shell: CommandShell,
+  workspace: LookingPlace,
+  own: CommandToolOptions['own'],
+): Promise<ReadonlySet<string>> {
+  const found = new Set<string>();
+  const named = commandLine(command, shell)?.parts.flatMap((part) => deletedBy(part, shell) ?? []);
+  if (own === undefined || named === undefined || named.length > MOST_PATHS) {
+    return found;
+  }
+  for (const path of new Set(named)) {
+    const located = await workspace.locate?.(path, 'write');
+    if (
+      located !== undefined &&
+      !('refused' in located) &&
+      // Under another name it could be a link, which is not the file it leads to.
+      located.relative === path.replace(/\\/g, '/').replace(/^\.\//, '') &&
+      (await own(located.real))
+    ) {
+      found.add(path);
+    }
+  }
+  return found;
 }
 
 /** What is wrong with an input, for the model to correct, or nothing. */
@@ -463,6 +490,8 @@ export interface CommandToolOptions {
     notKept: () => void,
     changed: (files: readonly (FileName & Pick<ChangedPath, 'kind'>)[]) => void,
   ) => Promise<T>;
+  /** Whether a file, by its real path, is the agent's own work that an undo brings back. Left out: none is. */
+  readonly own?: (real: string) => Promise<boolean>;
   /** Where the whole output of a command is kept when it is long. Left out: it is not kept. */
   readonly saved?: SavedOutputs;
   /** Where commands that keep running are started. Left out: none is started. */
@@ -502,7 +531,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           ask_first: {
             type: 'boolean',
             description:
-              'True when the person said that they want to be asked before a command like this runs. They are then asked, also about one that would run by itself. Left out, iCode decides whether they are asked.',
+              'True when the person said that they want to be asked before a command like this runs. They are then asked, also about one that would run by itself. Left out, they are asked only where it is needed.',
           },
           timeout_seconds: {
             type: 'integer',
@@ -546,12 +575,11 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           ? input.timeout_seconds
           : COMMAND_LIMITS.defaultSeconds;
       // Judged with an empty list: the list is the person's, and their client keeps it.
-      const decided = decideCommand(
-        command,
-        shell,
-        [],
-        await lookingLimits(command, shell, workspace, env()),
-      );
+      const owned = await ownFiles(command, shell, workspace, options.own);
+      const decided = decideCommand(command, shell, [], {
+        ...(await lookingLimits(command, shell, workspace, env())),
+        own: (path) => owned.has(path),
+      });
       const parts = decided.decision === 'run' ? [] : decided.toAllow;
       // More parts than a question names are not allowed for good: the person is asked each time.
       const toAllow = parts !== undefined && parts.length > MAX_COMMAND_PARTS ? undefined : parts;
@@ -620,6 +648,17 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           progress?: (output: string) => void,
           mayBegin?: () => boolean,
         ): Promise<ToolOutcome> => {
+          if (owned.size > 0) {
+            const still = await ownFiles(command, shell, workspace, options.own);
+            if (still.size !== owned.size) {
+              return {
+                content:
+                  'Not run: a file it deletes was changed since it was looked at. Look at it, then ask again.',
+                failed: true,
+                summary: 'a file was changed in the meantime',
+              };
+            }
+          }
           const live = progress === undefined ? undefined : new LiveOutput(progress);
           const saving = options.saved?.begin(COMMAND_LIMITS.outputBytes);
           const start = async (): Promise<CommandResult> => {

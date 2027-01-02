@@ -43,6 +43,9 @@ const CHANGE = [
   "fs.rmSync('gone.txt');",
 ].join('\n');
 
+const REMOVE = process.platform === 'win32' ? 'Remove-Item' : 'rm';
+const SIGNAL = new AbortController().signal;
+
 /** A program of the project that adds a line to the file it is given. */
 const APPEND = "require('node:fs').appendFileSync(process.argv[2], 'command\\n');";
 
@@ -180,6 +183,42 @@ describe('what a turn changed, kept by snapshots', SLOW, () => {
     expect(work.text('gone.txt')).toBe('old\n');
     expect(work.has('made.txt')).toBe(false);
     expect(work.text('same.txt')).toBe('same\n');
+  });
+
+  it('deletes a file it made in an earlier turn as ordinary work, as long as nobody else changed it', async () => {
+    const work = await project({ 'theirs.txt': 'theirs\n' });
+    const asks = async (path: string): Promise<boolean> => {
+      const { ask } = await work.propose('run_command', { command: `${REMOVE} ${path}` });
+      return (ask as { ordinary?: boolean }).ordinary !== true;
+    };
+    const create = async (path: string): Promise<void> => {
+      await (await work.propose('create_file', { path, content: 'mine\n' })).apply(SIGNAL);
+    };
+    work.changes.begin('t1');
+    await create('mine.txt');
+    await create('other.txt');
+    await work.edit('mine.txt', 'mine', 'mine too');
+    await work.edit('theirs.txt', 'theirs', 'edited');
+    // To take this turn back does not bring it back.
+    expect(await asks('mine.txt')).toBe(true);
+    work.changes.end('t1');
+
+    work.changes.begin('t2');
+    work.write('other.txt', 'changed by the person\n');
+    expect(await asks('mine.txt')).toBe(false);
+    expect(await asks('other.txt')).toBe(true);
+    expect(await asks('theirs.txt')).toBe(true);
+    const late = await work.propose('run_command', { command: `${REMOVE} mine.txt` });
+    work.write('mine.txt', 'changed\n');
+    expect(await late.apply(SIGNAL)).toMatchObject({ failed: true });
+    expect(work.text('mine.txt')).toBe('changed\n');
+    work.write('mine.txt', 'mine too\n');
+    await work.run(`${REMOVE} mine.txt`);
+    expect(work.has('mine.txt')).toBe(false);
+    work.changes.end('t2');
+
+    await work.back('t2');
+    expect(work.text('mine.txt')).toBe('mine too\n');
   });
 
   it('takes back an edit and what a command did to the same file after it, as one', async () => {

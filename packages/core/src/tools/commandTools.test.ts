@@ -1014,7 +1014,7 @@ describe('a command that waits for the person', () => {
 
     const read = model.asked[3]?.messages[0]?.parts[0];
     expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
-      messages: [{ text: 'Go.' }, { text: 'do not push yet', answer: true }],
+      messages: [{ text: 'Go.' }, { text: 'do not push yet', answer: { command: 'git push' } }],
     });
     client.say(6, last.approval, 'no');
     await client.end();
@@ -1071,7 +1071,7 @@ describe('a command that waits for the person', () => {
     expect(JSON.parse(read?.kind === 'text' ? read.text : '')).toMatchObject({
       messages: [
         { text: 'Go.' },
-        ...(kept ? [{ text: said, answer: true }] : []),
+        ...(kept ? [{ text: said, answer: { command: 'rm old.txt' } }] : []),
         { text: 'Go on.' },
       ],
     });

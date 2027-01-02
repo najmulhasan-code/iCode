@@ -301,6 +301,7 @@ export async function openBuiltinTools(
                 ...(bySnapshots === undefined
                   ? {}
                   : {
+                      own: (real) => bySnapshots.isOwn(real),
                       around: (run, notKept, changed) =>
                         bySnapshots.aroundCommand(run, notKept, changed),
                     }),
