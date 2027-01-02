@@ -8,7 +8,7 @@ vi.mock('./inside/pictures?frame-script', () => ({
   default: `workroomPort.onmessage = ({ data }) => {
     if (data.text === 'endless') return;
     workroomPort.postMessage({ id: data.text === 'forged' ? -1 : data.id, result: { drawn: {
-      markup: data.text, css: '', width: 10, height: 10, leastScale: 1, ground: 'rgb(0, 0, 0)' } } });
+      markup: data.text, css: '', width: 10, height: 10, goodScale: 1, ground: 'rgb(0, 0, 0)' } } });
   };
   workroomPort.postMessage('ready')`,
 }));
