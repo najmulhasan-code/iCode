@@ -2703,7 +2703,10 @@ describe('the model, chosen above the message box', () => {
     await page.viewport(180, 600);
     onTestFinished(() => page.viewport(414, 896));
     const { store } = await withKey();
-    (document.querySelector('.composer')?.closest('[style]') as HTMLElement).style.width = '100%';
+    document
+      .querySelector('.composer')
+      ?.closest<HTMLElement>('[style]')
+      ?.style.setProperty('width', '100%');
     await model().click();
     store.receive(LONG);
     await expect.element(row(/Claude Sonnet 5.1/)).toBeVisible();
