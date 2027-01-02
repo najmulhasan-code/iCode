@@ -262,18 +262,20 @@ describe('a larger size of the text', () => {
     await expect.element(page.getByText('The last reply')).toBeVisible();
     const last = page.getByText('The last reply').element().getBoundingClientRect();
     expect(place('.reply-rows > .copy-reply').top).toBeGreaterThanOrEqual(last.bottom - 0.5);
-    expect(place('.kept > .copy-reply').bottom).toBeLessThanOrEqual(place('.task.past').bottom);
+    const room = (): number => place('.task.past').bottom - place('.kept > .copy-reply').bottom;
+    await expect.poll(room).toBeGreaterThanOrEqual(0);
 
-    // Opened, its work comes under the word. The lines have that much empty room at their top.
-    await page.getByRole('button', { name: 'The work of this reply' }).first().click();
+    // Opened, its work comes between the words that open it and the reply.
+    await page
+      .getByRole('button', { name: /steps? of work/ })
+      .first()
+      .click();
     const first = page.getByText('Before The first reply');
     await expect.element(first).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          first.element().getBoundingClientRect().top - place('.kept > .copy-reply').bottom >= -6.5,
-      )
-      .toBe(true);
+    const { top } = first.element().getBoundingClientRect();
+    expect(top).toBeGreaterThanOrEqual(place('.work-opener').bottom);
+    await expect.poll(() => place('.kept').top).toBeGreaterThan(top + 20);
+    await expect.poll(room).toBeGreaterThanOrEqual(0);
   });
 
   it('keeps the whole hint and the whole draft in sight, with nothing typed after', async () => {

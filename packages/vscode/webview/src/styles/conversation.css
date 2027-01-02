@@ -100,11 +100,6 @@
   border-radius: 3px 3px 0 0;
 }
 
-.past .work > div:last-child > div:last-child > div > .comes-in:last-child .line > span,
-.past .work > div:last-child > div:last-child > div > .line-row:last-child > .line > span {
-  border-radius: 0 0 3px 3px;
-}
-
 .line-body {
   flex: 1;
   min-width: 0;
@@ -231,12 +226,38 @@
   gap: 14px;
 }
 
-.kept.opens {
-  cursor: pointer;
+/* Its sign stands on the line, and its words where all others begin. */
+.work-opener {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-height: 24px;
+  margin-bottom: 6px;
+  color: var(--talk-quiet);
+  font-size: var(--size-small);
+  line-height: var(--row-small);
+  text-align: left;
 }
 
-.kept.opens:hover .words {
+.work-opener:hover {
   color: var(--talk-hover);
+}
+
+.work-opener:hover > span:last-child {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.work-opener > .codicon {
+  /* The sign is wider than the line, and stands over its middle. */
+  width: 12px;
+  display: flex;
+  justify-content: center;
+  transition: rotate 0.2s;
+}
+
+.work-opener[aria-expanded='true'] > .codicon {
+  rotate: 90deg;
 }
 
 .stripe {
@@ -261,24 +282,14 @@
   border-bottom-left-radius: 2px;
 }
 
-.conversation .stripe:focus-visible {
-  outline: none;
-}
-
-.kept:has(> .stripe:focus-visible) {
-  border-radius: 4px;
-  outline: 2px solid var(--line-file);
-  outline-offset: 4px;
+.kept.goes-on > .stripe > span {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .kept-words {
   flex: 1;
   min-width: 0;
-}
-
-.past .work {
-  /* The word that copies the reply reaches into it, over the empty top of the first line. */
-  padding-top: calc(var(--row-small) - 6px);
 }
 
 /* ------------------------------------------------------------- the words */

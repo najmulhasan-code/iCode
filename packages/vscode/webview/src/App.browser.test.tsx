@@ -702,7 +702,7 @@ describe('a finished task', () => {
     step(1, 'run_command', 'npm test', { state: 'failed', summary: 'exit code 1' }),
     step(2, 'run_command', 'npm test', { summary: 'exit code 0' }),
   ];
-  const stripe = () => page.getByRole('button', { name: 'The work of this reply' });
+  const opener = () => page.getByRole('button', { name: '3 steps of work' });
   const colors = (): string[] =>
     [...document.querySelectorAll('.stripe > span')].map((one) => one.className);
 
@@ -710,14 +710,14 @@ describe('a finished task', () => {
     const { store } = await open();
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work)]);
     await expect.element(page.getByText('I look first.')).toBeVisible();
-    expect(stripe().elements()).toHaveLength(0);
+    expect(opener().elements()).toHaveLength(0);
 
     const later = [
       { kind: 'user', text: 'second' },
       { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ];
     show(store, [{ kind: 'user', text: 'first' }, reply('It works now.', work), ...later], 10);
-    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(opener()).toHaveAttribute('aria-expanded', 'false');
     expect(colors()).toEqual(['line-talk', 'line-look', 'line-bad', 'line-command']);
     await expect.element(page.getByText('It works now.')).toBeVisible();
     // Its work leaves the page, so that a long chat stays light.
@@ -737,7 +737,7 @@ describe('a finished task', () => {
     const before = size();
 
     show(store, [asked, reply('It works now.', work), { kind: 'user', text: 'second' }], 10);
-    await expect.element(stripe()).toBeVisible();
+    await expect.element(opener()).toBeVisible();
     expect(size()).toEqual(before);
   });
 
@@ -824,7 +824,7 @@ describe('a finished task', () => {
       { kind: 'user', text: 'second' },
       { kind: 'reply', text: 'Yes.', stopReason: 'end' },
     ]);
-    await expect.element(stripe()).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(opener()).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => document.querySelector('.task .work .box')).toBeNull();
     expect(textsOf('.task.past .bubble-words')).toEqual([
       'first',
@@ -836,60 +836,64 @@ describe('a finished task', () => {
     await expect.element(page.getByText('Not started')).toBeVisible();
 
     // Opened and folded again at the top of a short chat, it is as it was.
-    const top = () => stripe().element().getBoundingClientRect().top;
+    const top = () => opener().element().getBoundingClientRect().top;
     const before = top();
     for (const now of ['true', 'false']) {
-      await stripe().click();
-      await expect.element(stripe()).toHaveAttribute('aria-expanded', now);
+      await opener().click();
+      await expect.element(opener()).toHaveAttribute('aria-expanded', now);
       await new Promise((resolve) => setTimeout(resolve, 800));
     }
     expect(Math.abs(top() - before)).toBeLessThan(2);
 
     // Opened, each stands only where it was read.
-    await stripe().click();
+    await opener().click();
     await expect.element(page.getByText('I look first.')).toBeVisible();
     expect(page.getByText('an empty list gives 0').elements()).toHaveLength(1);
   });
 
-  it('opens on a click on its reply and with the keyboard, and what the person reads stays in place', async () => {
+  it('says how much work there was, and opens it in sight under these words with the pointer and the keyboard', async () => {
     const { store } = await open();
-    const many = Array.from({ length: 12 }, (_, at) => [
+    const long = Array.from({ length: 40 }, (_, at) => `Line ${String(at)}.`).join('\n\n');
+    const many = Array.from({ length: 6 }, (_, at) => [
       { kind: 'user', text: `message ${String(at)}` },
       // One was sent into the work, so it moves to its place there when it opens.
-      reply(`Answer ${String(at)}.`, [
-        ...work,
-        { kind: 'sent', key: 2, text: `more ${String(at)}` },
-      ]),
+      reply(
+        `Answer ${String(at)}. ${long}`,
+        [...work, { kind: 'sent', key: 2, text: `more ${String(at)}` }],
+        // Each says another number, by which it is found.
+        { changes: { files: at + 2, named: ['a.ts', 'b.ts'] } },
+      ),
     ]).flat();
     show(store, many);
-    const answer = page.getByText('Answer 5.', { exact: true });
-    await expect.element(answer).toBeInTheDocument();
-    answer.element().scrollIntoView({ block: 'center' });
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const top = (): number => answer.element().getBoundingClientRect().top;
-    const before = top();
-    (answer.element() as HTMLElement).click();
-    const shut = stripe().nth(5);
-    await expect.element(shut).toHaveAttribute('aria-expanded', 'true');
-    await expect.element(page.getByText('I look first.').first()).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    expect(Math.abs(top() - before)).toBeLessThan(2);
-
-    await focus(shut);
-    await userEvent.keyboard('{Enter}');
-    await expect.element(shut).toHaveAttribute('aria-expanded', 'false');
-    expect(Math.abs(top() - before)).toBeLessThan(2);
-
-    // The same where the messages above it are out of sight.
-    answer.element().scrollIntoView({ block: 'start' });
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    const higher = top();
-    for (const now of ['true', 'false']) {
-      (answer.element() as HTMLElement).click();
-      await expect.element(shut).toHaveAttribute('aria-expanded', now);
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      expect(Math.abs(top() - higher)).toBeLessThan(2);
+    const one = page.getByRole('button', { name: '3 steps of work, 6 files changed' });
+    await expect.element(one).toHaveAttribute('aria-expanded', 'false');
+    const rest = () => new Promise((resolve) => setTimeout(resolve, 800));
+    // The way there is far, so the replies before it get their height only now.
+    for (let turn = 0; turn < 2; turn += 1) {
+      one.element().scrollIntoView({ block: 'center' });
+      await rest();
     }
+    const top = (): number => one.element().getBoundingClientRect().top;
+    const before = top();
+    const first = page.getByText('I look first.');
+    const press = [() => one.click(), () => userEvent.keyboard('{Enter}')];
+    for (const now of press) {
+      await now();
+      await expect.element(one).toHaveAttribute('aria-expanded', 'true');
+      await rest();
+      expect(Math.abs(top() - before)).toBeLessThan(2);
+      await expect.element(first).toBeInViewport();
+      expect(first.element().getBoundingClientRect().top - before).toBeLessThan(60);
+
+      await focus(one);
+      await userEvent.keyboard('{Enter}');
+      await expect.element(one).toHaveAttribute('aria-expanded', 'false');
+      await rest();
+      expect(Math.abs(top() - before)).toBeLessThan(2);
+    }
+    // A reply is there to be read and marked: a click on it moves nothing.
+    (page.getByText('Answer 4.').element() as HTMLElement).click();
+    await expect.element(one).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('still says why it was cut short or failed, quietly, and never as the model', async () => {
