@@ -4,6 +4,12 @@ import type { ChatPanelController } from '../chats/chatPanel';
 import type { WorkingCount } from '../chats/panelInterfaces';
 import { PageLoads } from './pageLoads';
 
+/** Whether the view is seen, kept from one start of the window to the next. */
+export interface ViewSeen {
+  read(): boolean;
+  keep(seen: boolean): void;
+}
+
 /**
  * Shows the chat panel in the iCode view of the side bar and connects its
  * page to the controller.
@@ -21,12 +27,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   readonly #pageUri: vscode.Uri;
   readonly #controller: ChatPanelController;
+  readonly #seen: ViewSeen;
   #view: vscode.WebviewView | undefined;
   #working: WorkingCount = { working: 0, waiting: 0 };
 
-  constructor(extensionUri: vscode.Uri, controller: ChatPanelController) {
+  constructor(extensionUri: vscode.Uri, controller: ChatPanelController, seen: ViewSeen) {
     this.#pageUri = vscode.Uri.joinPath(extensionUri, 'dist', 'webview');
     this.#controller = controller;
+    this.#seen = seen;
   }
 
   /** Whether the view is seen now: its side bar is open and shows it. */
@@ -64,6 +72,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView): void {
     this.#view = view;
     this.#showWorking();
+    // A view that was seen when the window ended comes back with it. Any other was opened just now.
+    const opened = !this.#seen.read();
+    this.#seen.keep(view.visible);
+    view.onDidChangeVisibility(() => {
+      this.#seen.keep(view.visible);
+    });
     const { webview } = view;
     webview.options = {
       enableScripts: true,
@@ -81,6 +95,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
       () => view.visible,
+      undefined,
+      () => opened && view.visible,
     );
     webview.onDidReceiveMessage((message: unknown) => {
       loads.receive(message);

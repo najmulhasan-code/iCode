@@ -15,7 +15,14 @@ import { pictureName } from '../../../src/drawing/pictureName';
 import { baseStyles, framePage } from './frame';
 import { wantsStillness } from '../display/motion';
 import { currentLook, watchLook } from './look';
-import type { Drawn, Look, PictureKind, Result } from './messages';
+import {
+  type Drawn,
+  GOOD_TEXT,
+  LEAST_TEXT,
+  type Look,
+  type PictureKind,
+  type Result,
+} from './messages';
 import { framesAreGone, watchFrames } from './process';
 import { type Offer, PictureTools } from './tools';
 import { PictureWays } from './ways';
@@ -31,18 +38,18 @@ const REST_MS = 200;
 /** How long a picture takes to grow out of the place that was kept for it. */
 const GROW_MS = 260;
 
-/** The size of the smallest text, as a part of the one that reads well, when a picture just fits by it. */
-const FITTING = 11 / 12;
+/** The most that a picture grows for its words. */
+const MOST_GROWTH = 1.5;
 
 /**
- * The scale of a picture: as large as fits, and never so small that a text
- * cannot be read. One that would be a little too wide by that gets a little
- * smaller, so that it can be seen whole.
+ * The scale of a picture: one that is wider than the room gets smaller, so
+ * that it is seen whole, as long as its smallest words can be read. From there
+ * on it keeps its size and moves sideways. No width makes the size jump.
  */
-export function scaleOf({ width, leastScale }: Drawn, room: number): number {
-  const fits = Math.min(1, room / width);
-  const least = Math.min(leastScale, 1.5);
-  return fits >= least * FITTING ? Math.max(fits, Math.min(least, room / width)) : least;
+export function scaleOf({ width, goodScale }: Drawn, room: number): number {
+  const wanted = Math.max(1, Math.min(goodScale, MOST_GROWTH));
+  const least = Math.min((goodScale * LEAST_TEXT) / GOOD_TEXT, MOST_GROWTH);
+  return Math.max(Math.min(wanted, room / width), least);
 }
 
 /**

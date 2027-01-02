@@ -1,3 +1,4 @@
+import { type GivenImage, isGivenImages } from './images.js';
 import type { RequestId } from './messages.js';
 import { type EffortLevel, isEffortLevel } from './modelConfig.js';
 import { MAX_UNDONE_FILES, type TurnFile, isTurnFiles } from './turnFiles.js';
@@ -95,8 +96,10 @@ export interface ConversationCreateResult {
 
 export interface ChatSendParams {
   readonly conversationId: string;
-  /** The message from the user. It must contain more than white space. */
+  /** The message from the user. It must contain more than white space, unless it has images. */
   readonly text: string;
+  /** The images of the message, in the order they were added. */
+  readonly images?: readonly GivenImage[];
   /**
    * How long the person had already waited when this request was sent, in
    * milliseconds: the time the client spent getting ready, such as starting
@@ -114,8 +117,9 @@ export interface ChatSendParams {
 
 export interface ChatAddParams {
   readonly conversationId: string;
-  /** The message from the user. It must contain more than white space. */
+  /** The message from the user. It must contain more than white space, unless it has images. */
   readonly text: string;
+  readonly images?: readonly GivenImage[];
 }
 
 export interface ChatAddResult {
@@ -330,6 +334,8 @@ export interface ChatSendResult extends Partial<RequestTiming> {
   readonly notSaved?: NotSavedReason;
   /** The project rules the model was given for this turn. Left out when there are none. */
   readonly rules?: RulesInUse;
+  /** The provider refused images of the conversation, so the model answered without them. */
+  readonly imagesRefused?: true;
 }
 
 /**
@@ -520,7 +526,9 @@ export function isChatSendParams(value: unknown): value is ChatSendParams {
     isRecord(value) &&
     typeof value.conversationId === 'string' &&
     typeof value.text === 'string' &&
-    value.text.trim() !== ''
+    (value.images === undefined
+      ? value.text.trim() !== ''
+      : isGivenImages(value.images) && (value.text.trim() !== '' || value.images.length > 0))
   );
 }
 

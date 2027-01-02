@@ -1,5 +1,6 @@
 import {
   type ContextSize,
+  type ImageRef,
   MAX_ELAPSED_MS,
   MAX_TOOL_OUTPUT_CHARS,
   MAX_TOOL_WORDS,
@@ -8,6 +9,7 @@ import {
   type ThinkingNote,
   type TokenUsage,
   type ToolState,
+  isImageRefs,
 } from '@icode/protocol';
 import { endpointId } from '../providers/endpoint.js';
 import { jsonSnapshot } from './journal.js';
@@ -47,6 +49,10 @@ import {
 // It never holds a key or a header that the core sends, but a file or a
 // command's output that a tool read can hold a secret, so a journal is as
 // private as the project it came from.
+//
+// An image stands in a line by its name, its kind and its size. Its bytes are in
+// a file of their own beside the chat. A reader that does not know the member
+// reads the words of the message all the same.
 //
 // A turn is one message of the person and the reply to it, as the core runs
 // it. A message that never reached the core, such as one refused because no
@@ -89,6 +95,7 @@ export interface TurnStart extends Timed {
   readonly turn: number;
   /** What the person wrote, exactly. */
   readonly user: string;
+  readonly images?: readonly ImageRef[];
   readonly request: RequestDescription;
   /** The notes told before what the person wrote, in order, as `userMessage` takes them. */
   readonly notes?: readonly string[];
@@ -184,6 +191,8 @@ export type TurnEnd =
       readonly model?: string;
       /** Set when another model than the one asked for wrote the reply or part of it. */
       readonly rerouted?: true;
+      /** Set when the provider refused images, and the reply was written without them. */
+      readonly imagesRefused?: true;
       readonly kept?: number;
     } & Measured &
       Timed)
@@ -404,8 +413,12 @@ export function readTurnStart(body: Readonly<Record<string, unknown>>): TurnStar
   if (!isCount(body.turn)) {
     return 'a turn starts without its number';
   }
-  // As the protocol refuses a message without text.
-  if (typeof body.user !== 'string' || body.user.trim() === '') {
+  const images = readImages(body.images);
+  if (typeof images === 'string') {
+    return images;
+  }
+  // As the protocol refuses a message with neither text nor an image.
+  if (typeof body.user !== 'string' || (body.user.trim() === '' && images === undefined)) {
     return 'a turn starts without its text';
   }
   const request = readRequest(body.request);
@@ -441,12 +454,23 @@ export function readTurnStart(body: Readonly<Record<string, unknown>>): TurnStar
   return known({
     turn: body.turn,
     user: body.user,
+    images,
     request,
     notes,
     pending: body.pending === 0 ? undefined : body.pending,
     joins: body.joins === true ? (true as const) : undefined,
     ...timed,
   });
+}
+
+/** The images of a message as a line names them. What else a line says of one is left out. */
+function readImages(value: unknown): readonly ImageRef[] | undefined | string {
+  if (value === undefined) {
+    return undefined;
+  }
+  return isImageRefs(value)
+    ? value.map(({ id, type, width, height, size }) => ({ id, type, width, height, size }))
+    : 'the images of a message are not named as images are';
 }
 
 function readToolRequest(value: unknown): ToolRequest | string {
@@ -512,8 +536,12 @@ function readPart(value: unknown): MessagePart | string {
       if (before !== undefined && typeof before !== 'string') {
         return 'a message sent during a turn does not say which answer it came before';
       }
+      const images = readImages(value.images);
+      if (typeof images === 'string') {
+        return images;
+      }
       return isCount(sent) && source === undefined
-        ? { kind: 'text', text: value.text, sent, ...(before === undefined ? {} : { before }) }
+        ? { kind: 'text', text: value.text, sent, ...known({ before, images }) }
         : 'a message sent during a turn is not a plain text with its number';
     }
     return source === undefined
@@ -551,6 +579,10 @@ function readPart(value: unknown): MessagePart | string {
     ) {
       return 'what the person said about a tool request is no text';
     }
+    const images = readImages(result.images);
+    if (typeof images === 'string') {
+      return images;
+    }
     const changed = readChangedFiles(result.changed);
     if (typeof changed === 'string') {
       return changed;
@@ -560,6 +592,7 @@ function readPart(value: unknown): MessagePart | string {
       result: {
         requestKey: result.requestKey,
         content: result.content,
+        ...known({ images }),
         failed: result.failed,
         ...(said === undefined ? {} : { said }),
         ...(agreed === undefined ? {} : { agreed }),
@@ -902,6 +935,9 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
   if (body.rerouted !== undefined && body.rerouted !== true) {
     return 'a reply says in an unknown way that another model answered';
   }
+  if (body.imagesRefused !== undefined && body.imagesRefused !== true) {
+    return 'a reply says in an unknown way that images were refused';
+  }
   const counts = readCounts(body);
   if (typeof counts === 'string') {
     return counts;
@@ -925,6 +961,7 @@ export function readTurnEnd(body: Readonly<Record<string, unknown>>): TurnEnd | 
     parts,
     model: body.model,
     rerouted: body.rerouted === true ? (true as const) : undefined,
+    imagesRefused: body.imagesRefused === true ? (true as const) : undefined,
     kept,
     ...counts,
     ...measured,

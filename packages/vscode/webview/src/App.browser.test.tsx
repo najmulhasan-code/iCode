@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import { flushSync } from 'react-dom';
@@ -22,6 +22,14 @@ function sent(posted: readonly unknown[], since: number): unknown[] {
 
 // These tests run in a real browser, with real key presses, pointer moves and
 // focus.
+
+/** Whether the person is in the page, and not in another part of the window. */
+let inPage = true;
+
+beforeAll(() => {
+  // Of the pages a browser has open, one at a time has the focus. Each test says itself who has it.
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => inPage);
+});
 
 beforeAll(() => {
   // What VS Code gives the page: its size and the few variables that decide sizes.
@@ -1856,6 +1864,50 @@ describe('the cursor when a reply ends', () => {
     store.receive({ type: 'end', id, stopReason: 'end' });
 
     await expect.element(page.getByText('Done.')).toBeVisible();
+    await expect.element(box).toHaveFocus();
+  });
+
+  it('is left where the person types outside of the page', async () => {
+    const { ask, store, box } = await open();
+    const id = await ask('hello');
+    const taken = vi.spyOn(box.element() as HTMLElement, 'focus');
+    // The element that had the focus is still named while another part of the window has it.
+    inPage = false;
+    onTestFinished(() => {
+      inPage = true;
+    });
+    store.receive({ type: 'text', id, text: 'Done.' });
+    store.receive({ type: 'end', id, stopReason: 'end' });
+    await expect.poll(status).toBe('Done');
+    expect(taken).not.toHaveBeenCalled();
+  });
+});
+
+describe('the cursor when the window starts', () => {
+  it('is left where the person types, and comes to the text box with the person', async () => {
+    inPage = false;
+    onTestFinished(() => {
+      inPage = true;
+    });
+    const store = new ChatStore(() => undefined);
+    await render(<App store={store} />);
+    const shown = { type: 'show', entries: [], draft: '', carry: false } as const;
+    store.receive({ ...shown, seq: 1, key: 1 });
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect.element(box).toBeEnabled();
+    await expect.element(box).not.toHaveFocus();
+
+    window.dispatchEvent(new FocusEvent('focus'));
+    await expect.element(box).toHaveFocus();
+
+    // The same each time the person comes back.
+    (box.element() as HTMLElement).blur();
+    window.dispatchEvent(new FocusEvent('focus'));
+    await expect.element(box).toHaveFocus();
+
+    // A chat that is shown later was asked for, so the cursor is wanted here.
+    (box.element() as HTMLElement).blur();
+    store.receive({ ...shown, seq: 2, key: 2 });
     await expect.element(box).toHaveFocus();
   });
 });

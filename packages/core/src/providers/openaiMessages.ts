@@ -1,6 +1,7 @@
 // The history as Chat Completions takes it, and the reasoning of a reply that goes back with it.
 import type OpenAI from 'openai';
 import { createHmac, randomBytes } from 'node:crypto';
+import { type Piece, imagePieces, onlyText, piecesOf } from '../images/pieces.js';
 import { ModelError, type ModelRequest, messageText } from './model.js';
 import { TOOL_FAILURE_MARK, toolCallIds } from './openaiToolCalls.js';
 
@@ -189,15 +190,23 @@ function replayOf(
   return undefined;
 }
 
+function toContentPart(piece: Piece): OpenAI.Chat.Completions.ChatCompletionContentPart {
+  return 'text' in piece
+    ? { type: 'text', text: piece.text }
+    : { type: 'image_url', image_url: { url: piece.image.url } };
+}
+
 /**
  * The history as Chat Completions takes it. A reply with tool requests
  * carries them as tool calls. Each result is a message of its own with the
- * role `tool`, naming its request, and what the person wrote comes after.
- * Without `to`, no reasoning is sent back.
+ * role `tool`, naming its request, and what the person wrote comes after. Such a
+ * message takes text alone, so the images of results stand in that one too, each
+ * after the first line of its result. Without `to`, no reasoning is sent back.
  */
 export function toChatMessages(
   messages: ModelRequest['messages'],
   to: { readonly endpoint: string; readonly model: string; readonly account: string } | undefined,
+  imageData?: ModelRequest['imageData'],
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
   const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
@@ -263,8 +272,20 @@ export function toChatMessages(
       }
     }
     const results = message.parts.some((part) => part.kind === 'tool-result');
-    if (!results || text !== '') {
-      sent.push({ role: 'user', content: text });
+    const said = piecesOf(message.parts, imageData);
+    const pieces = [
+      ...message.parts.flatMap((part): readonly Piece[] =>
+        part.kind === 'tool-result' && part.result.images !== undefined
+          ? [
+              { text: `From the result above: ${part.result.content.split('\n', 1)[0] ?? ''}\n\n` },
+              ...imagePieces(part.result.images, imageData),
+            ]
+          : [],
+      ),
+      ...(results && onlyText(said) === '' ? [] : said),
+    ];
+    if (!results || pieces.length > 0) {
+      sent.push({ role: 'user', content: onlyText(pieces) ?? pieces.map(toContentPart) });
     }
   }
   return sent;

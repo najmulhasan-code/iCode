@@ -7,6 +7,7 @@ import '../styles.css';
 import { framePage } from './frame';
 import { readColour } from './inside/colour';
 import { problemsOf } from './check';
+import { scaleOf } from './picture';
 
 // Real frames, the real library and real layout: what these tests check exists only in a browser.
 
@@ -748,12 +749,12 @@ describe('the size of a picture', () => {
     'moves sideways in its own place in a panel that is narrower than any picture',
     async () => {
       const text = block('mermaid', 'flowchart TB\n A[Extraordinarily] --> B[Unbelievably]');
-      await reply({ text, width: 90 });
+      await reply({ text, width: 60 });
       await pictureShown();
 
       const place = document.querySelector('.picture-view');
-      expect(place?.clientWidth).toBeLessThanOrEqual(90);
-      expect(place?.scrollWidth).toBeGreaterThan(90);
+      expect(place?.clientWidth).toBeLessThanOrEqual(60);
+      expect(place?.scrollWidth).toBeGreaterThan(60);
 
       // In the chat it fades out where there is more of it.
       document.querySelector('.picture')?.closest('[style]')?.classList.add('conversation');
@@ -782,6 +783,48 @@ describe('the size of a picture', () => {
   );
 
   it(
+    'is seen whole in a panel narrower than it asks for, while its smallest words can be read',
+    async () => {
+      const text = `<svg viewBox="0 0 640 300" width="100%"><text x="560" y="280" font-size="12">5000</text></svg>`;
+      await reply({ text: block('picture', text), width: 460 });
+      await pictureShown();
+
+      expect(frames()[0]?.offsetWidth).toBe(460);
+      expect(document.querySelector('.picture-view')?.scrollWidth).toBe(460);
+    },
+    FIRST_MS,
+  );
+
+  it(
+    'is seen whole as well when it stands in a page of HTML, whose own words keep their size',
+    async () => {
+      const text = `<p style="font-size:14px">Loss</p>
+<svg viewBox="0 0 640 300" width="100%"><text x="560" y="280" font-size="12">5000</text></svg>`;
+      await reply({ text: block('picture', text), width: 460 });
+      const drawing = await opened();
+      const words = drawing.querySelector('p');
+
+      expect(frames()[0]?.offsetWidth).toBe(460);
+      expect(drawing.querySelector('svg')?.getBoundingClientRect().width).toBeLessThanOrEqual(460);
+      expect(words && getComputedStyle(words).fontSize).toBe('14px');
+    },
+    FIRST_MS,
+  );
+
+  it.each([0.5, 1, 1.4, 3])(
+    'never jumps with the width of the panel, with words that read well at %s of its size',
+    (goodScale) => {
+      const drawn = { markup: '', css: '', width: 640, height: 300, goodScale, ground: '' };
+      const widths = Array.from({ length: 900 }, (_, at) => 640 * scaleOf(drawn, at + 100));
+
+      for (const [at, width] of widths.entries()) {
+        expect(width - (widths[at - 1] ?? width)).toBeGreaterThanOrEqual(0);
+        expect(width - (widths[at - 1] ?? width)).toBeLessThan(1.01);
+      }
+    },
+  );
+
+  it(
     'grows with the text of the chat',
     async () => {
       const text = `<svg viewBox="0 0 100 60"><text x="10" y="50" font-size="14">Large</text></svg>`;
@@ -797,7 +840,7 @@ describe('the size of a picture', () => {
   );
 
   it(
-    'never makes text smaller than 12 pixels where it moves sideways',
+    'never makes text smaller than 8 pixels, and moves sideways where it would',
     async () => {
       const wide = `<svg viewBox="0 0 900 100"><text x="10" y="50" font-size="14">Small</text></svg>`;
       await reply({ text: block('picture', wide), width: 280 });
@@ -805,7 +848,7 @@ describe('the size of a picture', () => {
 
       const frame = frames()[0];
       const shownAs = (frame?.offsetWidth ?? 0) / 900;
-      expect(shownAs * 14).toBeGreaterThanOrEqual(11.9);
+      expect(shownAs * 14).toBeCloseTo(8, 1);
       expect(frame?.parentElement?.scrollWidth).toBeGreaterThan(280);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
     },

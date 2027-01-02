@@ -4739,3 +4739,255 @@ describe('a message sent while a reply is written', () => {
     });
   });
 });
+
+describe('a window that starts again', () => {
+  /** A window, with what its editor keeps between starts. */
+  const start = (chat: ReturnType<typeof fakeChat>, memory: { kept?: unknown }) => {
+    const said: string[] = [];
+    const controller = new ChatPanelController(chat.backend, {
+      actions: {
+        copy: () => Promise.resolve(),
+        openLink: () => undefined,
+        say: (message) => {
+          said.push(message);
+        },
+      },
+      keptChats: {
+        read: () => memory.kept,
+        keep: (chats) => {
+          // As the editor keeps it: as text, so nothing is shared with what goes on.
+          memory.kept = JSON.parse(JSON.stringify(chats));
+          return Promise.resolve();
+        },
+      },
+    });
+    return { controller, said };
+  };
+  const ONE = 'a'.repeat(32);
+  const TWO = 'b'.repeat(32);
+  const past = (text: string): PastEntry[] => [
+    { kind: 'user', text },
+    { kind: 'reply', parts: [{ kind: 'text', text: 'Yes.' }], stopReason: 'end' },
+  ];
+
+  it('shows the chat the person was in, with what they had not sent, and sends nothing', async () => {
+    const chat = fakeChat();
+    chat.saved.chatOf.set('c1', ONE);
+    chat.saved.entries.set(ONE, past('hello'));
+    const memory: { kept?: unknown } = {};
+    const before = start(chat, memory);
+    const port = page(before.controller);
+    before.controller.attach(port);
+    await settle();
+    port.send(1, 'hello');
+    chat.sends[0]?.end('end');
+    await settle();
+    port.type('half a mess');
+    await before.controller.close();
+
+    const now = start(chat, memory);
+    const next = page(now.controller);
+    now.controller.attach(next);
+    await settle();
+    expect(next.shows).toHaveLength(1);
+    expect(next.shows[0]).toMatchObject({
+      draft: 'half a mess',
+      entries: [{ kind: 'user', text: 'hello' }, { kind: 'reply' }],
+    });
+    expect(chat.sends).toHaveLength(1);
+    expect(now.controller.chats()).toHaveLength(1);
+
+    // What is sent or cleared since is not there again.
+    next.type('');
+    await now.controller.close();
+    const last = page(start(chat, memory).controller);
+    expect(JSON.stringify(memory.kept)).not.toContain('half a mess');
+    expect(last.shows).toEqual([]);
+  });
+
+  it('keeps words of every chat: a new one, one that is not shown, and what no reply had taken', async () => {
+    const chat = fakeChat();
+    const memory: { kept?: unknown } = {};
+    const { controller } = start(chat, memory);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    // The engine never said that it has this message in a saved chat.
+    port.send(1, 'just sent');
+    port.add(2, 'and this');
+    await controller.newChat();
+    port.type('a new thought');
+    await controller.close();
+
+    const next = start(chat, memory).controller;
+    const again = page(next);
+    next.attach(again);
+    await settle();
+    expect(again.shows.at(-1)).toMatchObject({ draft: 'a new thought', entries: [] });
+    expect(next.chats().map(({ text, notSent }) => [text, notSent])).toEqual(
+      expect.arrayContaining([
+        ['a new thought', true],
+        ['just sent\n\nand this', true],
+      ]),
+    );
+    expect(chat.sends).toHaveLength(1);
+  });
+
+  it('says below a reply that it stopped with the window', async () => {
+    const chat = fakeChat();
+    const memory: { kept?: unknown } = {};
+    const { controller } = start(chat, memory);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    port.send(1, 'hello');
+    chat.sends[0]?.saved(ONE);
+    await controller.close();
+    // The engine ends the reply as it closes. That is not noted as an end of its own.
+    chat.sends[0]?.end('cancelled');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    chat.saved.entries.set(ONE, [
+      { kind: 'user', text: 'hello' },
+      { kind: 'reply', parts: [{ kind: 'text', text: 'Well' }], stopReason: 'cancelled' },
+    ]);
+
+    const next = start(chat, memory).controller;
+    const again = page(next);
+    next.attach(again);
+    await settle();
+    expect(again.shows.at(-1)).toMatchObject({
+      draft: '',
+      entries: [
+        { kind: 'user' },
+        { kind: 'reply' },
+        { kind: 'notice', text: expect.stringContaining('window') as string },
+      ],
+    });
+  });
+
+  it('gives each tab its chat back, and the words of a chat that is gone to a new one', async () => {
+    const chat = fakeChat();
+    chat.saved.entries.set(ONE, past('first'));
+    const at = { lastUsed: 5 };
+    const memory = {
+      kept: {
+        side: { chatId: TWO, text: 'for the one that is gone', title: 'second', ...at },
+        tabs: [
+          { type: '1.chat', chatId: ONE, text: 'for the first', title: 'first', ...at },
+          { type: '2.chat', text: 'for a new one', ...at },
+        ],
+        others: [],
+      },
+    };
+    chat.saved.refused.set(TWO, new ChatError('This chat is no longer saved.'));
+    const { controller, said } = start(chat, memory);
+    const side = page(controller);
+    controller.attach(side);
+    await settle();
+    expect(side.shows.at(-1)).toMatchObject({ draft: 'for the one that is gone', entries: [] });
+    expect(said).toEqual(['This chat is no longer saved.']);
+    // A tab that is not looked at yet is still known after one more start.
+    side.type('changed');
+    await controller.close();
+    expect(memory.kept).toMatchObject({
+      side: { text: 'changed' },
+      tabs: [{ type: '1.chat', chatId: ONE, text: 'for the first' }, { type: '2.chat' }],
+    });
+
+    const tabs = ['1.chat', '2.chat'].map((type) => {
+      const chatOf = controller.keptTab(type);
+      const tab = page(controller);
+      controller.attach(tab, { type, ...(chatOf === undefined ? {} : { chat: chatOf }) });
+      return tab;
+    });
+    await settle();
+    expect(tabs[0]?.shows.at(-1)).toMatchObject({
+      draft: 'for the first',
+      entries: [{ kind: 'user', text: 'first' }, { kind: 'reply' }],
+    });
+    expect(tabs[1]?.shows.at(-1)).toMatchObject({ draft: 'for a new one', entries: [] });
+    expect(controller.keptTab('1.chat')).toBeUndefined();
+  });
+
+  it('keeps the words of a tab that does not come back, and tells the column it stood in', async () => {
+    const chat = fakeChat();
+    const memory: { kept?: unknown } = {};
+    const before = start(chat, memory).controller;
+    expect(before.tabsLost([])).toEqual([]);
+    const tab = page(before);
+    let column = 2;
+    before.attach(tab, { type: '1.chat', column: () => column });
+    await settle();
+    tab.type('written in a tab');
+    // A new chat has nothing to keep, and its tab is missed too.
+    before.attach(page(before), { type: '2.chat', column: () => 4 });
+    await settle();
+    column = 3;
+    before.tabMoved();
+    await before.close();
+
+    expect(start(chat, memory).controller.tabsLost(['1.chat', '2.chat'])).toEqual([]);
+    expect(start(chat, memory).controller.tabsLost(['1.chat'])).toEqual([4]);
+    const { controller } = start(chat, memory);
+    expect(controller.tabsLost([])).toEqual([3, 4]);
+    const side = page(controller);
+    controller.attach(side);
+    await settle();
+    side.type('more');
+    await controller.close();
+    expect(memory.kept).toMatchObject({
+      side: { text: 'more' },
+      tabs: [],
+      others: [{ text: 'written in a tab' }],
+    });
+  });
+
+  it('keeps unsent words of an older chat until the whole list was read without it', async () => {
+    const chat = fakeChat();
+    chat.saved.page = 2;
+    chat.saved.list = ['a', 'b', 'c', 'd', 'e'].map((title, at) => ({
+      chatId: title.repeat(32),
+      title,
+      lastAt: 1000 - at,
+    }));
+    chat.saved.entries.set('e'.repeat(32), past('e'));
+    const kept = (letter: string) => ({
+      chatId: letter.repeat(32),
+      title: letter,
+      text: `words in ${letter}`,
+      lastUsed: 900,
+    });
+    const memory = { kept: { side: { lastUsed: 1 }, tabs: [], others: [kept('e'), kept('f')] } };
+    const { controller } = start(chat, memory);
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    const named = (text: string) => controller.chats().filter((one) => one.text === text);
+    const row = named('e');
+    expect(row).toHaveLength(1);
+
+    for (const fails of [0, 2]) {
+      chat.saved.fails = fails;
+      await controller.refreshSaved();
+      expect(named('e').map(({ key }) => key)).toEqual(row.map(({ key }) => key));
+      expect(named('f')).toHaveLength(1);
+    }
+    chat.saved.fails = Infinity;
+    await controller.refreshSaved();
+    expect(named('e').map(({ key }) => key)).toEqual(row.map(({ key }) => key));
+    expect(named('f')).toEqual([]);
+    expect(await controller.open(row[0]?.key ?? -1)).toBe('opened');
+    expect(port.shows.at(-1)).toMatchObject({ draft: 'words in e' });
+    await controller.close();
+    expect(JSON.stringify(memory.kept)).toContain('words in e');
+    expect(JSON.stringify(memory.kept)).not.toContain('words in f');
+  });
+
+  it('begins anew when what was kept cannot be read', async () => {
+    const { controller } = start(fakeChat(), { kept: { side: { text: 5 }, tabs: 'none' } });
+    const port = page(controller);
+    controller.attach(port);
+    await settle();
+    expect(port.shows.at(-1)).toMatchObject({ draft: '', entries: [] });
+  });
+});

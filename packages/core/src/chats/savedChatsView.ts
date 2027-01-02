@@ -48,6 +48,7 @@ export function pastEntries(
         entries.push({
           kind: 'user',
           text: entry.text,
+          ...(entry.images === undefined ? {} : { images: entry.images }),
           ...(entry.at === undefined || entry.at === 0 ? {} : { at: entry.at }),
         });
         break;
@@ -89,6 +90,7 @@ export function pastEntries(
         replyOf().parts.push({
           kind: 'sent',
           text: entry.text,
+          ...(entry.images === undefined ? {} : { images: entry.images }),
           ...(entry.state === undefined ? {} : { state: entry.state }),
         });
         break;

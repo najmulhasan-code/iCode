@@ -1,7 +1,6 @@
 import type { MermaidConfig } from 'mermaid';
-import type { Look, Order } from '../messages';
+import { GOOD_TEXT, type Look, type Order } from '../messages';
 import { type Colour, asHex, mix, readColour } from './colour';
-import { LEAST_TEXT } from './size';
 import { isTalk } from './talk';
 
 /** The size of the text of a picture: a little smaller than the talk around it. */
@@ -408,7 +407,7 @@ function widths({ look, text, width }: Order, sizes: Sizes, own: OwnLook): AllKi
 /** The settings for one drawing: the look of the chat, where the text has none of its own. */
 export function mermaidConfig(order: Order, own: OwnLook): MermaidConfig {
   const { look } = order;
-  const sizes = { text: TEXT * own.larger, small: LEAST_TEXT * own.larger };
+  const sizes = { text: TEXT * own.larger, small: GOOD_TEXT * own.larger };
   const text = {
     fontFamily: look.font,
     fontSize: `${String(sizes.text)}px`,

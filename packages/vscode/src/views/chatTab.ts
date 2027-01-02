@@ -1,10 +1,13 @@
 import * as vscode from 'vscode';
-import { emptyLastGroup, holdsChat, mayLock } from './chatColumn';
+import { emptyLastGroup, holdsChat, mayLock, typesOf } from './chatColumn';
 import type { ChatPanelController } from '../chats/chatPanel';
 import type { PanelPort } from './openPages';
 import { renderChatHtml } from './chatView';
 import { PageLoads } from './pageLoads';
 import { ownType } from './tabType';
+
+/** How many tabs come back after a restart. The package names each type, so that the editor asks for them. */
+const TYPES_BROUGHT_BACK = 12;
 
 /** The longest title of a tab, in characters, before it is cut. */
 const TITLE_LENGTH = 30;
@@ -20,8 +23,8 @@ interface ChatTab {
 /**
  * Opens chats in editor tabs. A tab is a whole chat view, with the page of
  * the side view and the same limits on what it may load. A hidden tab keeps
- * its page. Tabs are not brought back after the window reloads: no tab is
- * restored without the chat it showed.
+ * its page. After the window is loaded again, the editor brings its tabs
+ * back, and each shows the chat it showed before.
  *
  * The tabs open in a column of their own, at the right of the files: an
  * editor group made for them and locked, so a file opened later goes to a
@@ -38,6 +41,7 @@ export class ChatTabs {
   readonly #pageUri: vscode.Uri;
   readonly #iconUri: { light: vscode.Uri; dark: vscode.Uri };
   readonly #controller: ChatPanelController;
+  readonly #options: vscode.WebviewOptions;
   /** The open tabs, the one used last at the end. */
   readonly #tabs = new Set<ChatTab>();
   /** The opening of a tab that is under way: the next one waits for it. */
@@ -52,6 +56,11 @@ export class ChatTabs {
       dark: mark('icode-mark-for-dark.svg'),
     };
     this.#controller = controller;
+    this.#options = {
+      enableScripts: true,
+      // Only the built page, never the workspace.
+      localResourceRoots: [this.#pageUri],
+    };
   }
 
   /**
@@ -139,6 +148,30 @@ export class ChatTabs {
     }
   }
 
+  /**
+   * Removes the column of a tab that did not come back with the window, which
+   * brings back an empty group with its lock. Other empty groups are of the
+   * person, and stay. The only group cannot be removed, so it is unlocked.
+   */
+  async #clearColumn(): Promise<void> {
+    const { tabGroups } = vscode.window;
+    if (!(await this.#until(() => tabGroups.all.length > 0, []))) {
+      return;
+    }
+    const columns = this.#controller.tabsLost(typesOf(tabGroups.all, ChatTabs.viewType));
+    const left = tabGroups.all.filter(
+      ({ tabs, viewColumn }) => tabs.length === 0 && columns.includes(viewColumn),
+    );
+    const stays = left.length > 0 && left.length === tabGroups.all.length;
+    const gone = stays ? left.slice(1) : left;
+    if (gone.length > 0) {
+      await tabGroups.close(gone, true);
+    }
+    if (stays) {
+      await vscode.commands.executeCommand('workbench.action.unlockEditorGroup');
+    }
+  }
+
   /** Waits, for a bounded time, until the group in front is that of a tab and holds only chats. */
   #inFront(panel: vscode.WebviewPanel): Promise<boolean> {
     return this.#until(
@@ -193,18 +226,25 @@ export class ChatTabs {
     const panel = vscode.window.createWebviewPanel(
       ownType(
         ChatTabs.viewType,
-        [...this.#tabs].map((tab) => tab.panel.viewType),
+        // The window has tabs too that it has not brought back yet.
+        [
+          ...[...this.#tabs].map((tab) => tab.panel.viewType),
+          ...typesOf(vscode.window.tabGroups.all, ChatTabs.viewType),
+        ],
       ),
       chat === undefined ? 'New chat' : this.#titleOf(chat),
       column,
       {
-        enableScripts: true,
-        // Only the built page, never the workspace.
-        localResourceRoots: [this.#pageUri],
+        ...this.#options,
         // A hidden tab keeps its page, and the reply it shows.
         retainContextWhenHidden: true,
       },
     );
+    return this.#fill(panel, chat, () => panel.active);
+  }
+
+  /** Gives a tab its page, with a chat of this window or a new one. `cursor`: see `PageLoads`. */
+  #fill(panel: vscode.WebviewPanel, chat: number | undefined, cursor?: () => boolean): ChatTab {
     panel.iconPath = this.#iconUri;
     const { webview } = panel;
     const uri = (file: string): string =>
@@ -218,7 +258,12 @@ export class ChatTabs {
         webview.html = renderChatHtml(webview.cspSource, uri('style.css'), uri('main.js'), load);
       },
       () => panel.visible,
-      chat === undefined ? {} : { chat },
+      {
+        type: panel.viewType,
+        column: () => panel.viewColumn,
+        ...(chat === undefined ? {} : { chat }),
+      },
+      cursor,
     );
     const tab: ChatTab = { panel, loads };
     this.#tabs.add(tab);
@@ -232,6 +277,7 @@ export class ChatTabs {
         // The tab used last is the last of the set.
         this.#tabs.add(tab);
       }
+      this.#controller.tabMoved();
     });
     panel.onDidDispose(() => {
       this.#tabs.delete(tab);
@@ -240,6 +286,26 @@ export class ChatTabs {
     });
     loads.load();
     return tab;
+  }
+
+  /** Has the editor bring back the tabs that were open when the window ended. */
+  bringBack(): vscode.Disposable {
+    const serializer: vscode.WebviewPanelSerializer = {
+      deserializeWebviewPanel: (panel) => {
+        panel.webview.options = this.#options;
+        this.#fill(panel, this.#controller.keptTab(panel.viewType));
+        return Promise.resolve();
+      },
+    };
+    void this.#inTurn(() => this.#clearColumn());
+    return vscode.Disposable.from(
+      ...Array.from({ length: TYPES_BROUGHT_BACK }, (_, index) =>
+        vscode.window.registerWebviewPanelSerializer(
+          `${String(index + 1)}.${ChatTabs.viewType}`,
+          serializer,
+        ),
+      ),
+    );
   }
 
   /** Brings forward the tab of a page. Gives whether there was one. */

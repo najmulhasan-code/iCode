@@ -335,7 +335,12 @@ addEventListener('keydown', (event) => {
     const frame = await drawn();
     await userEvent.click(frame);
     expect(document.activeElement).toBe(frame);
-    await userEvent.keyboard('{Escape}');
-    await expect.poll(() => document.activeElement?.className, WAIT).toBe('scene-place');
+    // A busy computer gives the frame the keys a moment after the click: a key before that is lost.
+    await expect
+      .poll(async () => {
+        await userEvent.keyboard('{Escape}');
+        return document.activeElement?.className;
+      }, WAIT)
+      .toBe('scene-place');
   }, 30_000);
 });

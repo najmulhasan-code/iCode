@@ -109,7 +109,7 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
             ]
           : []),
         ...(kinds.includes('scene') ? SCENE : []),
-        'The chat is a narrow column, in a dark or a light theme. What you give no colour has those of the theme, so where you colour an area, colour the text on it too.',
+        'The chat is a narrow column, often only 250 to 500 pixels wide, in a dark or a light theme. What you give no colour has those of the theme, so where you colour an area, colour the text on it too.',
         ...(kinds.includes('mermaid')
           ? [
               'In Mermaid, put a label with brackets, slashes or other signs in double quotes, and write a double quote inside it as #quot;.',
@@ -117,6 +117,7 @@ export function chatDraws(kinds: readonly DrawingKind[]): string {
           : []),
         ...(kinds.includes('picture')
           ? [
+              'An SVG with a viewBox about 360 wide and text of 14 or more can be read whole there, so put things below each other before you make it wider.',
               'In SVG, give the filter of a glow a wide area with x, y, width and height, or its edges are cut off.',
             ]
           : []),

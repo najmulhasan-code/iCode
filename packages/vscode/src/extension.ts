@@ -46,6 +46,12 @@ import { PictureTabs, readLargePicture } from './drawing/pictureTab';
 /** Where the model and its levels the panel last showed are kept, per folder. */
 const LAST_SEEN = 'icode.lastSeen';
 
+/** Where it is kept whether the side view was seen last. */
+const VIEW_SEEN = 'icode.viewSeen';
+
+/** Where the chats each place showed and what was not sent are kept. */
+const KEPT_CHATS = 'icode.keptChats';
+
 /** What the extension hands to its own end-to-end tests. It is not offered in normal use. */
 export interface TestApi {
   /** Saves a key for an address and makes it the key in use, with a model. */
@@ -243,6 +249,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     lastSeen: {
       read: () => context.workspaceState.get(LAST_SEEN),
       keep: (seen) => void context.workspaceState.update(LAST_SEEN, seen),
+    },
+    // The editor keeps a state for each open workspace, and opens each in one window only.
+    keptChats: {
+      read: () => context.workspaceState.get(KEPT_CHATS),
+      keep: (chats) => context.workspaceState.update(KEPT_CHATS, chats),
     },
     changes: {
       mode: readChangeMode,
@@ -628,7 +639,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await actions.use(first.id);
     }
   });
-  const chatView = new ChatViewProvider(context.extensionUri, panel);
+  const chatView = new ChatViewProvider(context.extensionUri, panel, {
+    read: () => context.workspaceState.get(VIEW_SEEN) === true,
+    keep: (seen) => void context.workspaceState.update(VIEW_SEEN, seen),
+  });
   showWorking = (count) => {
     chatView.setWorking(count);
   };
@@ -641,8 +655,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   tellTextSize();
   const chatTabs = new ChatTabs(context.extensionUri, panel);
   tabs = chatTabs;
+  context.subscriptions.push(chatTabs.bringBack());
 
-  closeCore = () => core.close();
+  closeCore = async () => {
+    await Promise.all([panel.close(), core.close()]);
+  };
   context.subscriptions.push(
     log,
     {

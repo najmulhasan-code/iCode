@@ -1,5 +1,6 @@
 import { inOrder, keptIn } from '../loop/keptMessages.js';
 import { type ChatMessage, type Model, ModelError, type ModelRequest } from '../providers/model.js';
+import { weightOf } from '../images/images.js';
 import { RULES_MARK, rulesNotesIn } from './projectRules.js';
 import { readReply } from '../providers/replyReader.js';
 import { lineWithin } from './lineWithin.js';
@@ -173,7 +174,7 @@ function lineOf({ from, text, about, agreed, more }: Entry, most: number): strin
   return lineWithin(text, most, line);
 }
 
-/** The bytes of what a message says, without what only its provider reads. */
+/** The bytes of what a message says, without what only its provider reads. Images count as their weight. */
 export function bytesOf(messages: readonly ChatMessage[]): number {
   return messages
     .flatMap((message) => message.parts)
@@ -188,6 +189,13 @@ export function bytesOf(messages: readonly ChatMessage[]): number {
               : part.kind === 'tool-result'
                 ? part.result.content
                 : '',
+        ) +
+        weightOf(
+          part.kind === 'text'
+            ? part.images
+            : part.kind === 'tool-result'
+              ? part.result.images
+              : undefined,
         ),
       0,
     );
