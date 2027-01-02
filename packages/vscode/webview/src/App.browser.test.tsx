@@ -949,7 +949,9 @@ describe('a finished task', () => {
       expect(Math.abs(top() - before)).toBeLessThan(2);
     }
     // A reply is there to be read and marked: a click on it moves nothing.
-    (page.getByText('Answer 4.').element() as HTMLElement).click();
+    const words = one.element().closest('.task')?.querySelector<HTMLElement>('.kept-words p');
+    expect(words?.textContent).toBe('Answer 4. Line 0.');
+    words?.click();
     await expect.element(one).toHaveAttribute('aria-expanded', 'false');
   });
 
