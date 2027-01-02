@@ -2,12 +2,18 @@ import type { ReactNode } from 'react';
 import { type ChatState, type ChatStore, MISSING_WORDS, missingOf } from '../store';
 import { Wordmark } from '../controls/wordmark';
 
-/** What an empty chat shows: the logo, and the way to a first key while there is none. */
+/**
+ * What an empty chat shows: the logo, and the way to a first key while there
+ * is none. Until the page is shown its first chat nothing is seen of it, as
+ * that chat can be one with messages that is still being opened.
+ */
 export function Welcome({ store, state }: { store: ChatStore; state: ChatState }): ReactNode {
   // Without a key no model can be reached, so that comes first.
   const missing = state.access?.hasKey === false ? missingOf(state) : undefined;
   return (
-    <div className={`welcome ${missing === undefined ? '' : 'asks'}`}>
+    <div
+      className={`welcome ${missing === undefined ? '' : 'asks'} ${state.chatKey === null ? 'early' : ''}`}
+    >
       <Wordmark className="h-8 w-auto" />
       {missing !== undefined ? (
         <>

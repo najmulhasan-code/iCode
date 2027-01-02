@@ -93,6 +93,46 @@ const meter = () => page.getByRole('meter', { name: 'Context' });
  */
 const MOVES = 2;
 
+describe('a page that waits for its first chat', () => {
+  it('shows nothing of an empty chat until it is known to be one, and can be typed in', async () => {
+    const store = new ChatStore(() => undefined);
+    await render(
+      <div style={{ height: '100vh' }}>
+        <App store={store} />
+      </div>,
+    );
+    store.receive({ type: 'access', access: { provider: '', hasKey: false } });
+    const logo = page.getByRole('img', { name: 'iCode', includeHidden: true });
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect.element(page.getByText('Add an API key to start.')).not.toBeVisible();
+    await expect.element(logo).not.toBeVisible();
+    await box.fill('typed early');
+    const place = box.element().getBoundingClientRect().top;
+
+    // It takes very long: an empty chat is shown.
+    for (const wait of document.querySelector('.welcome')?.getAnimations() ?? []) {
+      wait.finish();
+    }
+    await expect.element(logo).toBeVisible();
+
+    store.receive({
+      type: 'show',
+      seq: 1,
+      key: 1,
+      entries: [{ kind: 'user', text: 'Where is the total made?' }],
+      draft: '',
+      carry: false,
+    });
+    await expect.element(page.getByText('Where is the total made?')).toBeVisible();
+    await expect.element(logo).not.toBeInTheDocument();
+    await expect.element(box).toHaveValue('typed early');
+    expect(box.element().getBoundingClientRect().top).toBe(place);
+
+    store.receive({ type: 'show', seq: 2, key: 2, entries: [], draft: '', carry: false });
+    await expect.element(logo).toBeVisible();
+  });
+});
+
 describe('the Enter key in the text box', () => {
   it('sends the message and adds no line, however long the key is held', async () => {
     const { box, sends } = await open();
