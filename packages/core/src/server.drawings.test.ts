@@ -231,4 +231,9 @@ describe('what the model is told of drawings', () => {
     expect(one.toLowerCase()).not.toMatch(/mermaid|scene|three/);
     expect(instructionsFor(['read_file'])).toContain(CHAT_DRAWS);
   });
+
+  it('says how wide an SVG can be to be read whole, where the model writes one itself', () => {
+    expect(instructionsFor(['read_file'], false, ['picture'])).toContain('viewBox about 360 wide');
+    expect(instructionsFor(['read_file'], false, ['mermaid'])).not.toContain('viewBox');
+  });
 });
