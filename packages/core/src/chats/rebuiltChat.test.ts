@@ -22,6 +22,7 @@ import {
   text,
   written,
 } from '../testing/chatLines.js';
+import { pictureRef } from '../testing/pictures.js';
 import { NOT_KNOWN_RESULT, type ToolRequest, unpairedTools } from '../tools/tools.js';
 import type { JournalKind, JournalRecord } from './journal.js';
 import { type SessionReading, messagesForRequest, readSession } from './rebuiltChat.js';
@@ -1370,6 +1371,36 @@ describe('a turn with tools, saved step by step', () => {
     expect(state()).toEqual({ kind: 'sent', turn: 0, text: 'then the README', state: 'next' });
     expect(state(start(1, 'then the README'))).toMatchObject({ state: 'started' });
     expect(state(['pending', pendingBody(takenBackNote(1))])).toMatchObject({ state: 'taken' });
+  });
+
+  it('keeps an image that was sent alone for later, until it begins', () => {
+    const images = [pictureRef('one')];
+    const next: ToolRequest = {
+      key: 'b',
+      name: 'do_next',
+      rawInput: '{"message":1}',
+      state: 'valid',
+      input: { message: 1 },
+    };
+    const first = [
+      start(0, 'fix it'),
+      step(0, 0, asks('a')),
+      step(0, 1, {
+        role: 'user',
+        parts: [...answers('a').parts, { kind: 'text', text: '', images, sent: 1 }],
+      }),
+      step(0, 2, { role: 'assistant', parts: [{ kind: 'tool-request', request: next }] }),
+      step(0, 3, answers('b')),
+      step(0, 4, textMessage('assistant', 'Done.')),
+      reply(0, 5),
+    ] as const;
+    const state = (...after: Parameters<typeof reading>[0]) =>
+      reading([...first, ...after]).display.find((entry) => entry.kind === 'sent');
+
+    expect(state()).toMatchObject({ images, state: 'next' });
+    expect(
+      state(['turn-start', turnStartBody({ turn: 1, user: '', images, request: REQUEST })]),
+    ).toMatchObject({ state: 'started' });
   });
 
   it('refuses a message sent before an answer that is not there', () => {

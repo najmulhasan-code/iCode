@@ -1,7 +1,8 @@
 // The history as the Messages API takes it, and the parts a reply is kept as.
 import type Anthropic from '@anthropic-ai/sdk';
 import { type WrittenCall, toolIds, writtenRequest } from './anthropicToolCalls.js';
-import { type ChatMessage, type MessagePart, messageText, sourceOf } from './model.js';
+import { type Piece, imagePieces, onlyText, piecesOf } from '../images/pieces.js';
+import { type ChatMessage, type MessagePart, type ModelRequest, sourceOf } from './model.js';
 import type { ToolDefinition } from '../tools/tools.js';
 
 /** The name this adapter puts on the provider blocks it keeps. */
@@ -47,8 +48,20 @@ export function toParts(
   return parts;
 }
 
+function toBlock(
+  piece: Piece,
+): Anthropic.Beta.BetaTextBlockParam | Anthropic.Beta.BetaImageBlockParam {
+  return 'text' in piece
+    ? { type: 'text', text: piece.text }
+    : {
+        type: 'image',
+        source: { type: 'base64', media_type: piece.image.type, data: piece.image.data },
+      };
+}
+
 /**
- * The history as the Messages API takes it. A user message is its text. A
+ * The history as the Messages API takes it. A user message is its text, or its
+ * images and its text in order. A
  * reply is its kept blocks, unchanged, when they came from this adapter at
  * this address; text from anywhere else goes as plain text, and other
  * providers' blocks are left out.
@@ -56,6 +69,7 @@ export function toParts(
 export function toAnthropicMessages(
   messages: readonly ChatMessage[],
   endpoint: string,
+  imageData?: ModelRequest['imageData'],
 ): Anthropic.Beta.BetaMessageParam[] {
   /** The id each tool request has in this request, by its key. */
   const ids = new Map<string, string>();
@@ -66,10 +80,10 @@ export function toAnthropicMessages(
       const results = message.parts.flatMap((part) =>
         part.kind === 'tool-result' ? [part.result] : [],
       );
+      const pieces = piecesOf(message.parts, imageData);
       if (results.length === 0) {
-        return { role: 'user', content: messageText(message) };
+        return { role: 'user', content: onlyText(pieces) ?? pieces.map(toBlock) };
       }
-      const text = messageText(message);
       // The results first, each naming its request, and then what the
       // person wrote, as the API asks.
       return {
@@ -78,10 +92,13 @@ export function toAnthropicMessages(
           ...results.map((result) => ({
             type: 'tool_result' as const,
             tool_use_id: ids.get(result.requestKey) ?? '',
-            content: result.content,
+            content:
+              result.images === undefined
+                ? result.content
+                : [{ text: result.content }, ...imagePieces(result.images, imageData)].map(toBlock),
             ...(result.failed ? { is_error: true } : {}),
           })),
-          ...(text === '' ? [] : [{ type: 'text' as const, text }]),
+          ...(onlyText(pieces) === '' ? [] : pieces.map(toBlock)),
         ],
       };
     }

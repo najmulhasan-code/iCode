@@ -1,24 +1,25 @@
+import type { ImageRef } from '@icode/protocol';
 import { type PersonsMessage, isPlainYes } from '../approval/answerReader.js';
 import { inOrder, keptIn } from '../loop/keptMessages.js';
+import { ConversationImages } from '../images/images.js';
 import { type ChatMessage, type MessagePart, messageText } from '../providers/model.js';
 import { bytesOf } from './shortening.js';
 
 /**
  * The message of the person as a turn sends it: the earlier results it
  * joins, when it joins them, then each note as a text of its own followed by
- * an empty line, then what the person wrote. One function, so that a turn
- * and a reading of it make the same message.
+ * an empty line, then what the person wrote, with their images. One function, so
+ * that a turn and a reading of it make the same message.
  */
 export function userMessage(
   joined: ChatMessage | undefined,
   notes: readonly string[],
   text: string,
+  images: readonly ImageRef[] = [],
 ): ChatMessage {
-  const said: MessagePart[] = [...notes.map((note) => `${note}\n\n`), text].map((part) => ({
-    kind: 'text',
-    text: part,
-  }));
-  return { role: 'user', parts: [...(joined?.parts ?? []), ...said] };
+  const told = notes.map((note) => ({ kind: 'text' as const, text: `${note}\n\n` }));
+  const said: MessagePart = { kind: 'text', text, ...(images.length === 0 ? {} : { images }) };
+  return { role: 'user', parts: [...(joined?.parts ?? []), ...told, said] };
 }
 
 /** The conversation itself stays whole. */
@@ -107,7 +108,8 @@ export function personsWords(
           ? []
           : [{ at, message: { text: said, answer: true } }];
       }
-      if (part.kind !== 'text') {
+      // Images alone are no words.
+      if (part.kind !== 'text' || (part.images !== undefined && part.text.trim() === '')) {
         return [];
       }
       if (part.sent !== undefined) {
@@ -188,6 +190,7 @@ export class Conversation {
   #current: Turn | undefined;
   /** Notes that model adapters keep about this conversation. */
   readonly memory = new Map<string, string>();
+  readonly images = new ConversationImages();
   /**
    * The runs of tools of this conversation that were stopped and have not
    * ended yet. While one is there, no tool that changes something is started.
@@ -247,7 +250,7 @@ export class Conversation {
    * message alone: told before what the person wrote, and not kept to be
    * told again when the turn is not kept, because they hold only for now.
    */
-  begin(text: string, once: readonly string[] = []): Turn {
+  begin(text: string, once: readonly string[] = [], images: readonly ImageRef[] = []): Turn {
     if (this.#current !== undefined) {
       throw new Error('a turn is already in progress');
     }
@@ -260,7 +263,7 @@ export class Conversation {
     // An empty line after each note: a model is given the texts of a message as one.
     const pending = this.#notes.length;
     const notes = [...this.#notes, ...once];
-    const user = userMessage(joins ? before : undefined, notes, text);
+    const user = userMessage(joins ? before : undefined, notes, text, images);
     const kept = joins ? this.#messages.slice(0, -1) : this.#messages;
     const endWith = (added: readonly ChatMessage[], acted: boolean): boolean => {
       // A turn that has ended is no longer the current one, so a late or

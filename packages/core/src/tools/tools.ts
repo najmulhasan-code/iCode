@@ -1,3 +1,4 @@
+import type { ImageRef } from '@icode/protocol';
 import type { MessagePart } from '../providers/model.js';
 
 // Tools in the model interface: how a model is told which tools exist, how
@@ -97,6 +98,8 @@ export interface ToolResult {
   readonly requestKey: string;
   /** What the tool gave, or why it gave nothing. Text, and bounded by whoever made it. */
   readonly content: string;
+  /** What the tool gave besides, for the model to see. */
+  readonly images?: readonly ImageRef[];
   /** Whether the tool failed, was refused or was stopped. */
   readonly failed: boolean;
   /**

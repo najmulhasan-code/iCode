@@ -18,8 +18,8 @@ import {
   type ModelUsage,
   type ProviderBlock,
   checkedUsage,
-  partText,
 } from './model.js';
+import { type Piece, imagePieces, onlyText, piecesOf } from '../images/pieces.js';
 import { redact } from './modelErrors.js';
 import { KIND_BY_ERROR_CODE, toModelError } from './openaiErrors.js';
 import {
@@ -187,7 +187,13 @@ export function createOpenAIResponsesModel(options: OpenAIResponsesModelOptions)
         let events: Awaited<ReturnType<typeof send>>;
         let replays = request.memory?.get(noReplay) === undefined;
         for (;;) {
-          const { input, replayed } = toInput(request.messages, baseURL, options.model, replays);
+          const { input, replayed } = toInput(
+            request.messages,
+            baseURL,
+            options.model,
+            replays,
+            request.imageData,
+          );
           const carried = carries();
           try {
             events = await send(carried, input);
@@ -620,6 +626,14 @@ function stopReason(
   throw new ModelError('unexpected', 'the reply was cut off for an unexpected reason');
 }
 
+function toInputContent(
+  piece: Piece,
+): OpenAI.Responses.ResponseInputText | OpenAI.Responses.ResponseInputImage {
+  return 'text' in piece
+    ? { type: 'input_text', text: piece.text }
+    : { type: 'input_image', detail: 'auto', image_url: piece.image.url };
+}
+
 /**
  * The history as the Responses API takes it: what was said as messages, a
  * tool request and its result as items of their own that name each other,
@@ -627,11 +641,12 @@ function stopReason(
  * thinking of another adapter, address or model is left out, and so is
  * thinking that nothing of its reply follows, which the API refuses.
  */
-function toInput(
+export function toInput(
   messages: ModelRequest['messages'],
   endpoint: string,
   model: string,
   replays: boolean,
+  imageData: ModelRequest['imageData'],
 ): { readonly input: OpenAI.Responses.ResponseInputItem[]; readonly replayed: boolean } {
   const { ids, idOf } = toolCallIds();
   const sent: OpenAI.Responses.ResponseInputItem[] = [];
@@ -673,7 +688,6 @@ function toInput(
       }
       continue;
     }
-    let text = '';
     let noted = '';
     let results = false;
     for (const part of message.parts) {
@@ -681,25 +695,30 @@ function toInput(
         noted += part.text;
       } else if (part.kind === 'tool-result') {
         results = true;
+        const { images, failed } = part.result;
+        const content = failed ? `${TOOL_FAILURE_MARK}${part.result.content}` : part.result.content;
         sent.push({
           type: 'function_call_output',
           call_id: ids.get(part.result.requestKey) ?? '',
-          output: part.result.failed
-            ? `${TOOL_FAILURE_MARK}${part.result.content}`
-            : part.result.content,
+          output:
+            images === undefined
+              ? content
+              : [{ text: content }, ...imagePieces(images, imageData)].map(toInputContent),
         });
-      } else if (part.kind === 'text') {
-        text += partText(part);
       }
     }
+    const pieces = piecesOf(
+      message.parts.filter((part) => part.kind === 'text' && part.note !== true),
+      imageData,
+    );
     // iCode's notes after results go as a developer message: a message of
     // the user there would end the turn, and with it the model's reasoning
     // so far. They come before the person's words.
     if (noted !== '') {
       sent.push({ role: 'developer', content: noted });
     }
-    if (!results || text !== '') {
-      sent.push({ role: 'user', content: text });
+    if (!results || onlyText(pieces) !== '') {
+      sent.push({ role: 'user', content: onlyText(pieces) ?? pieces.map(toInputContent) });
     }
   }
   return { input: sent, replayed };
