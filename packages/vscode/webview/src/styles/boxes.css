@@ -334,6 +334,15 @@ button.changed-row:hover {
   text-indent: -2ch;
 }
 
+/* One that is longer than a line fills each line to its end. */
+.command-line > .dashed {
+  display: inline-block;
+  max-width: 100%;
+  text-indent: 0;
+  vertical-align: top;
+  word-break: break-all;
+}
+
 .output {
   color: var(--talk-quiet);
   white-space: pre-wrap;

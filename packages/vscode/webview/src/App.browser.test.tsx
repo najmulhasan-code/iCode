@@ -633,6 +633,58 @@ describe('the box of a command', () => {
   });
 });
 
+describe('a long command', () => {
+  it('never breaks at a dash, and keeps its text as it was typed', async () => {
+    const { store } = await open();
+    const long = `--path=${'very-long-name/'.repeat(8)}`;
+    const commands = [
+      // Of many lengths, so that the end of a line falls on each place once.
+      ...Array.from(
+        { length: 30 },
+        (_, at) => `npm run ${'x'.repeat(at)} typecheck -- --noEmit -p .`,
+      ),
+      `node a.js ${long} -v`,
+    ];
+    show(store, [
+      { kind: 'user', text: 'x' },
+      {
+        kind: 'reply',
+        text: '',
+        stopReason: 'end',
+        parts: commands.map((command, at) =>
+          step(at, 'run_command', command, { summary: 'exit code 0' }),
+        ),
+      },
+    ]);
+    await expect.poll(() => textsOf('.command')).toEqual(commands);
+    const broken: string[] = [];
+    // The last has a word longer than a line, which has to break somewhere.
+    for (const word of [...document.querySelectorAll('.command')].slice(0, -1)) {
+      const texts = document.createTreeWalker(word, NodeFilter.SHOW_TEXT);
+      let all = '';
+      const tops: number[] = [];
+      while (texts.nextNode()) {
+        const text = texts.currentNode.textContent ?? '';
+        for (let at = 0; at < text.length; at += 1) {
+          const range = document.createRange();
+          range.setStart(texts.currentNode, at);
+          range.setEnd(texts.currentNode, at + 1);
+          tops.push(range.getBoundingClientRect().top);
+        }
+        all += text;
+      }
+      for (const { index } of all.matchAll(/-(?=\S)/g)) {
+        if (Math.abs((tops[index] ?? 0) - (tops[index + 1] ?? 0)) > 3) {
+          broken.push(all.slice(0, index + 1));
+        }
+      }
+    }
+    expect(broken).toEqual([]);
+    const log = page.getByRole('log').element();
+    expect(log.scrollWidth).toBeLessThanOrEqual(log.clientWidth);
+  });
+});
+
 describe('the box of any other tool', () => {
   it('says of a command that was over already how it ended, and not that it was stopped', async () => {
     const { store } = await open();

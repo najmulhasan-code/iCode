@@ -51,6 +51,23 @@ export function Pieces({ pieces }: { pieces: readonly LinePiece[] }): ReactNode 
   );
 }
 
+/**
+ * A line of a command. A word with a dash goes to the next line whole: broken
+ * after the dash, as text is, it reads as another command.
+ */
+function CommandLine({ line }: { line: string }): ReactNode {
+  return line.split(/(\s+)/).map((word, at) => {
+    const pieces = <Pieces key={at} pieces={linePieces(word)} />;
+    return word.includes('-') ? (
+      <span key={at} className="dashed">
+        {pieces}
+      </span>
+    ) : (
+      pieces
+    );
+  });
+}
+
 /** What a box asks of the page around it. */
 export interface BoxActions {
   /** Opens a file of the workspace in the editor. */
@@ -772,7 +789,7 @@ function CommandBox({
           <span className="command" role="group" aria-label="Command" dir="ltr">
             {typed.map((line, at) => (
               <span key={at} className="command-line">
-                <Pieces pieces={linePieces(line)} />
+                <CommandLine line={line} />
               </span>
             ))}
           </span>
