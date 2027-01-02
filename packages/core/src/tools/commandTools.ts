@@ -312,7 +312,10 @@ export function commandOutcome(
     saved === undefined
       ? ''
       : `Its output was long, and the middle is left out below. ${saved.cut ? `The first ${String(SAVED_OUTPUT.maxBytes)} bytes of it are` : 'All of it is'} kept, ${String(saved.lines)} lines: read it with read_file, path ${saved.name}.\n`;
-  const wrote = result.output === '' ? 'It wrote nothing.' : `${kept}${result.output}`;
+  const wrote =
+    result.output === ''
+      ? 'It printed nothing, which says nothing about files it may have made or changed.'
+      : `${kept}${result.output}`;
   if (result.ended === 'not-started') {
     return { content: result.output, failed: true, summary: 'not started' };
   }
@@ -514,6 +517,7 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
       name: 'run_command',
       description: [
         'Runs one command line in the folder of the workspace and returns what it wrote, to its output and its errors together, and its exit code.',
+        'Of steps joined with ; only the last one gives the exit code, so give each check a call of its own.',
         shellWords(tool),
         options.background === undefined
           ? 'The command gets no input from a keyboard. It is ended at its time limit, so do not start what keeps running, such as a server or a watcher.'
