@@ -34,6 +34,18 @@ export function backgroundOutcome(name: string, read: BackgroundRead): ToolOutco
   };
 }
 
+/** How a command had ended by what `backgroundOutcome` said of it, or nothing while it ran. */
+export function backgroundEnd(name: string, content: string): string | undefined {
+  if (!content.startsWith(`${name} `)) {
+    return undefined;
+  }
+  const said = content.slice(name.length + 1);
+  const code = /^ended\. Exit code (-?\d+)\./.exec(said)?.[1];
+  return code === undefined
+    ? /^(?:was )?(stopped|could not be started|ended by the system)\b/.exec(said)?.[1]
+    : `exit code ${code}`;
+}
+
 const NAME = {
   type: 'string',
   description: 'The name run_command gave the command, such as "command 2".',

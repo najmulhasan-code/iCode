@@ -115,6 +115,7 @@ describe('edit_file', () => {
       content:
         'Edited src/a.ts from line 5: 1 line removed, 2 added. You need not read it again to go on editing it.',
       summary: '1 line removed, 2 added',
+      changed: { files: [{ path: 'src/a.ts', how: 'edited' }] },
     });
     expect(await text('src/a.ts')).toBe(
       'line 1\nline 2\nline 3\nline 4\nfive\nand a half\nline 6\nline 7\nline 8\nline 9\n',
@@ -714,6 +715,7 @@ describe('create_file', () => {
     expect(outcome).toStrictEqual({
       content: 'Created src/new.ts with 2 lines. You need not read it to go on editing it.',
       summary: '2 lines',
+      changed: { files: [{ path: 'src/new.ts', how: 'made' }] },
     });
     expect(await text('src/new.ts')).toBe('one\ntwo\n');
   });

@@ -123,6 +123,15 @@ export class BackgroundCommands {
     return count;
   }
 
+  /** The names of the commands of an owner that run now. */
+  runningOf(owner: object): ReadonlySet<string> {
+    return new Set(
+      [...this.#all]
+        .filter(([, entry]) => entry.owner === owner && entry.result === undefined)
+        .map(([name]) => name),
+    );
+  }
+
   /**
    * Starts a command that keeps running, for an owner, and returns its name:
    * `command N`. Instead `full` when as many run as may, and `closed` once
