@@ -9,6 +9,7 @@ import {
   folderOf,
   forceFolder,
   isChatName,
+  refusalOf,
   writeAtOnce,
 } from './chatFile.js';
 import { inside } from '../storage.js';
@@ -22,6 +23,9 @@ import { inside } from '../storage.js';
 
 const IMAGES_END = '.images';
 const PART_END = '.part';
+/** How often an image is put in its place, and the wait between two tries, while another program holds it. */
+const PLACE_TRIES = 5;
+const PLACE_WAIT_MS = 100;
 
 const imagesOf = (group: ChatGroup, chat: string): string =>
   inside(folderOf(group), `${chat}${IMAGES_END}`);
@@ -38,6 +42,21 @@ async function isThere(folder: string): Promise<boolean> {
       return false;
     }
     throw error;
+  }
+}
+
+/** Gives a written image its name. On Windows a scanner can hold the file for a moment. */
+async function putInPlace(part: string, path: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(part, path);
+      return;
+    } catch (error) {
+      if (attempt >= PLACE_TRIES || refusalOf(error) !== 'busy') {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, PLACE_WAIT_MS));
+    }
   }
 }
 
@@ -75,7 +94,7 @@ export async function saveImage(
     } finally {
       await handle.close();
     }
-    await rename(part, path);
+    await putInPlace(part, path);
   } catch (error) {
     await rm(part, { force: true }).catch(() => undefined);
     throw error;
@@ -117,8 +136,14 @@ export async function readImage(
 /**
  * Deletes the images of a chat that was deleted. Only files that are named as
  * images are, so whatever else stands in the folder stays, and the folder with it.
+ *
+ * @param only The names of those to delete. Left out, all are.
  */
-export async function deleteImages(group: ChatGroup, chat: string): Promise<void> {
+export async function deleteImages(
+  group: ChatGroup,
+  chat: string,
+  only?: readonly string[],
+): Promise<void> {
   const folder = imagesOf(group, chat);
   if (!isChatName(chat) || !(await isThere(folder))) {
     return;
@@ -126,7 +151,7 @@ export async function deleteImages(group: ChatGroup, chat: string): Promise<void
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const { name } = entry;
     const image = name.endsWith(PART_END) ? name.split('-', 1)[0] : name;
-    if (isImageId(image) && entry.isFile()) {
+    if (isImageId(image) && entry.isFile() && only?.includes(image) !== false) {
       // On Windows another program can hold the file for a moment. It is tried again only together with `recursive`.
       await rm(inside(folder, name), { recursive: true, maxRetries: 5, retryDelay: 50 });
     }

@@ -1,13 +1,30 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatFile, type ChatGroup, openChatGroup } from './chatFile.js';
 import { ChatList, deleteChat } from './chatFolder.js';
 import { readImage, saveImage } from './chatImages.js';
 import { ChatLocks } from './chatLock.js';
 import { imageOf } from '../images/images.js';
 import { picture } from '../testing/pictures.js';
+
+/** How many more times another program holds a file that is renamed. */
+const disk = vi.hoisted(() => ({ held: 0 }));
+
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    rename: async (from: string, to: string) => {
+      if (disk.held > 0) {
+        disk.held -= 1;
+        throw Object.assign(new Error('held'), { code: 'EPERM' });
+      }
+      await real.rename(from, to);
+    },
+  };
+});
 
 const bytes = picture('one');
 const id = imageOf(bytes)?.id ?? '';
@@ -37,6 +54,17 @@ describe('the images of a saved chat', () => {
     expect(await readImage(group, chat, id)).toEqual(bytes);
     expect((await new ChatList(group, new ChatLocks()).page()).chats).toHaveLength(1);
   });
+
+  it.runIf(process.platform === 'win32')(
+    'are saved also when another program holds the file for a moment',
+    async () => {
+      disk.held = 2;
+      await saveImage(group, chat, id, bytes);
+
+      expect(disk.held).toBe(0);
+      expect(await readdir(join(folder, `${chat}.images`))).toEqual([id]);
+    },
+  );
 
   it('are not given when they are gone, or not as they were saved', async () => {
     expect(await readImage(group, chat, id)).toBeUndefined();

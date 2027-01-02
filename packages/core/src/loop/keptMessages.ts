@@ -23,9 +23,17 @@ export function takenBackNote(number: number): string {
   return `[From iCode, not from the person: they took back message ${String(number)}, which was kept as a next task. It does not start. Do nothing of what it asks for unless they ask for it again.]`;
 }
 
+type TextPart = Extract<MessagePart, { kind: 'text' }>;
+
 /** Whether a message was kept, as far as the answer to the request says. What is not known counts as kept. */
 function wasKept({ failed, content }: ToolResult): boolean {
   return !failed || content === STOPPED_DURING || content === NOT_KNOWN_RESULT;
+}
+
+/** Whether two messages have the same words and the same images. */
+function saysTheSame(one: TextPart, other: TextPart): boolean {
+  const ids = ({ images }: TextPart): string => (images ?? []).map(({ id }) => id).join();
+  return one.text.trim() === other.text.trim() && ids(one) === ids(other);
 }
 
 /**
@@ -72,8 +80,7 @@ export function keptIn(messages: readonly ChatMessage[]): ReadonlyMap<MessagePar
           continue;
         }
         const begun = [...states].find(
-          ([one, state]) =>
-            state === 'next' && one.kind === 'text' && one.text.trim() === part.text.trim(),
+          ([one, state]) => state === 'next' && one.kind === 'text' && saysTheSame(one, part),
         );
         if (begun !== undefined) {
           states.set(begun[0], 'started');

@@ -605,7 +605,7 @@ export function readSession(records: readonly JournalRecord[]): SessionReading |
   }
   // What became of the messages that were kept, also in what came after them.
   const whole = turns.flatMap(({ start, steps }) => [
-    userMessage(undefined, start.notes ?? [], start.user),
+    userMessage(undefined, start.notes ?? [], start.user, start.images),
     ...steps.map((step) => step.message),
   ]);
   const waiting = userMessage(undefined, pending, '');

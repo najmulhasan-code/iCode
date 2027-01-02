@@ -460,6 +460,11 @@ export class ChatSaver {
     if (stored.outcome === 'done') {
       return 'done';
     }
+    if (stored.outcome === 'missing' && images.length > 0) {
+      // Deleted in another window: what was just saved for it belongs to no chat.
+      const ids = images.map(({ id }) => id);
+      await deleteImages(this.#place.group, file.name, ids).catch(() => undefined);
+    }
     if (stored.outcome === 'conflict' || stored.outcome === 'missing') {
       this.#take();
       return 'taken';
