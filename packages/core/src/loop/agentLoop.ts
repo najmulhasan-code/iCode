@@ -485,7 +485,7 @@ const SAID_UNREAD =
 const UNANSWERED =
   'Not done, and the person was not asked: they said something about exactly this, and you have neither answered nor done it. Answer in the text of your reply first. Then ask with the tool again if it is still needed.';
 const AS_ONE =
-  'One change together with the request before it: the result of that one counts for this one too.';
+  'Part of one change with an earlier edit of this file, the first in this row that fits: the result of that one counts for this one too.';
 const ANSWERED_FIRST =
   'Not done: the person answered an earlier question first. Ask again if it is still needed.';
 const HELD =
@@ -1356,6 +1356,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         for (const [at, wrong] of leftOut) {
           const one = all[at];
           if (one !== undefined) {
+            if (one !== first) {
+              // The first one has begun already.
+              await tellStarted(one, tool);
+            }
             await settleOutcome(one, { ...wrong, failed: true });
           }
         }

@@ -1532,7 +1532,7 @@ describe('a change the person approves first', () => {
   });
   const DONE: ScriptedReply = { steps: [{ text: 'Done.' }] };
   const AS_ONE =
-    'One change together with the request before it: the result of that one counts for this one too.';
+    'Part of one change with an earlier edit of this file, the first in this row that fits: the result of that one counts for this one too.';
 
   it('is asked about once for all edits of one file in a row, and for no others', async () => {
     const edit = editing({ joined: true });
@@ -1592,9 +1592,9 @@ describe('a change the person approves first', () => {
     const edit = editing({ joined: true });
     const approve = answering({ accept: true });
 
-    const { outcome } = await turn(
+    const { outcome, events } = await turn(
       [edits(['a.ts', 'wrong'], ['a.ts', 'one'], ['a.ts', 'wrong'], ['a.ts', 'two']), DONE],
-      [edit],
+      [{ ...edit, target: () => 'a.ts' }],
       { approve },
     );
 
@@ -1604,6 +1604,12 @@ describe('a change the person approves first', () => {
       { requestKey: 'r0-1', content: 'Edited a.ts.', failed: false },
       { requestKey: 'r0-2', content: 'Not edited: it does not fit.', failed: true },
       { requestKey: 'r0-3', content: AS_ONE, failed: false },
+    ]);
+    // A chat that is opened again knows which file each of them was about.
+    expect(events.filter((event) => event.type === 'tool-started')).toMatchObject([
+      { key: 'r0-0', target: 'a.ts' },
+      { key: 'r0-2', target: 'a.ts' },
+      { key: 'r0-1', target: 'a.ts' },
     ]);
   });
 
