@@ -1082,14 +1082,14 @@ describe('a command that waits for the person', () => {
   });
 
   it.each([
-    ['as done once it ran well', 0, 'npm publish', { text: 'Go.', done: true }],
-    ['anew after it failed', 1, 'npm publish', { text: 'Go.' }],
-    ['anew when it is another one', 0, 'npm publish --tag next', { text: 'Go.' }],
+    ['as done once it ran well', 0, 'npm test', { text: 'Go.', done: true }],
+    ['anew after it failed', 1, 'npm test', { text: 'Go.' }],
+    ['anew when it is another one', 0, 'npm publish', { text: 'Go.' }],
   ])('has the wish it came from read %s', async (_, exitCode, second, wish) => {
     const { made, runs } = tool({ ended: 'exited', exitCode, output: '', truncated: false });
     const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
     const done: ScriptedReply = { steps: [{ text: 'Done.' }] };
-    const model = createScriptedModel([wants('npm publish'), yes, wants(second), yes, done]);
+    const model = createScriptedModel([wants('npm test'), yes, wants(second), yes, done]);
     const client = connect(made, '', model);
     const accept = (id: number, approval: string): void => {
       client.send({
@@ -1114,6 +1114,28 @@ describe('a command that waits for the person', () => {
     expect(runs).toHaveLength(1);
     const steps = client.steps().filter((one) => one.call === 0);
     expect(steps.map((one) => one.step).slice(-4)).toEqual(['start', 'start', 'output', 'end']);
+    client.say(7, last.approval, '');
+    await client.end();
+  });
+
+  it('that can never be allowed for good is asked about again once it ran well, without a reading', async () => {
+    const { made, runs } = tool();
+    const yes: ScriptedReply = { steps: [{ text: 'yes' }] };
+    const model = createScriptedModel([wants('npm publish'), yes, wants('npm publish'), yes]);
+    const client = connect(made, '', model);
+    client.read(4, (await client.question()).approval);
+    client.send({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'chat/approve',
+      params: { approval: (await client.question(1)).approval, decision: 'accept' },
+    });
+    client.read(6, (await client.question(2)).approval);
+
+    const last = await client.question(3);
+    expect(last.wanted).toBe(false);
+    expect(model.asked).toHaveLength(3);
+    expect(runs).toHaveLength(1);
     client.say(7, last.approval, '');
     await client.end();
   });

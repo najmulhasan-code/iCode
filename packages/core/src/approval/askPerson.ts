@@ -347,16 +347,17 @@ export function approvalsOf(
       const done = [...readBefore].findLast(
         ([key, before]) => before.line === line && facts.get(key)?.state === 'succeeded',
       );
-      const meaningOf = (written: readonly Written[]) =>
-        readRequest(
-          model,
-          written.map(({ at, message }) =>
-            done?.[1].words.has(at) === true ? { ...message, done: true } : message,
-          ),
-          aboutOf(shown),
-          signal,
-          { log },
+      // What can never be allowed for good, such as to publish, needs new words
+      // of theirs, whatever a reading would make of the old ones.
+      const needsNewWords = done !== undefined && command?.toAllow === undefined;
+      const meaningOf = async (written: readonly Written[]) => {
+        const messages = written.map(({ at, message }) =>
+          done?.[1].words.has(at) === true ? { ...message, done: true as const } : message,
         );
+        return needsNewWords && messages.every((message) => message.done === true)
+          ? 'other'
+          : readRequest(model, messages, aboutOf(shown), signal, { log });
+      };
       if (line !== undefined) {
         readBefore.set(asked.key, { line, words: new Set(words.map(({ at }) => at)) });
       }
