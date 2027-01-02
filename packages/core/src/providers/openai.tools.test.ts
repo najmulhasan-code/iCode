@@ -465,7 +465,7 @@ describe('the OpenAI-compatible adapter and tools', () => {
   it('keeps one request more than are run at once, so that the model is told to ask again, and no further one', async () => {
     const api = await standIn([
       [
-        ...Array.from({ length: 40 }, (_, index) =>
+        ...Array.from({ length: MAX_TOOL_REQUESTS + 5 }, (_, index) =>
           piece(index, { id: `c${String(index)}`, name: 'list_files', args: '{}' }),
         ),
         finish('tool_calls'),
