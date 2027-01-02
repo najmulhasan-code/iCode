@@ -17,7 +17,16 @@ import { BACKGROUND, type ConversationBackground } from '../commands/backgroundC
 import { oneLine } from './oneLine.js';
 import { SAVED_OUTPUT, type SavedFile, type SavedOutputs } from '../commands/savedOutput.js';
 import { type ToolShell, findShell, readingOf } from '../commands/shells.js';
-import type { Workspace } from './workspace.js';
+import {
+  type ChangedFile,
+  type FileChange,
+  type ToolResult,
+  WHAT_IT_DID_IS_NOT_KNOWN,
+  changedFiles,
+} from './tools.js';
+import { type Workspace, fileName } from './workspace.js';
+import type { ChangedPath } from '../changes/snapshotStore.js';
+import type { FileName } from '../changes/turnChanges.js';
 import type { WriteRecord } from '../changes/writeRecord.js';
 
 // The tool that runs a command for the model. It never runs one by itself:
@@ -314,6 +323,51 @@ export function commandOutcome(
   };
 }
 
+const HOW: Readonly<Record<ChangedPath['kind'], FileChange>> = {
+  added: 'made',
+  modified: 'edited',
+  removed: 'deleted',
+};
+
+/** How what `commandOutcome` says begins for a command that gave no exit code, and that in few words. */
+const WITHOUT_CODE = [
+  ['The command was ended after ', 'ended at its time limit'],
+  ['The person stopped the command.', 'stopped by the person'],
+  ['The command was ended by the system', 'ended by the system'],
+] as const;
+
+/**
+ * How a command stands by the result the model was given of it: how it ended,
+ * or the name it was started under in the background. Nothing when it never
+ * ran. What the command wrote comes after this and is never looked at.
+ */
+export function commandStand(
+  { content, failed }: Pick<ToolResult, 'content' | 'failed'>,
+  inBackground: boolean,
+): { readonly ended: string } | { readonly background: string } | undefined {
+  const answered = content.replace(/^The person said: "[^\n]*"\n/, '');
+  const own = answered.startsWith(COMMAND_NOT_KEPT)
+    ? answered.slice(COMMAND_NOT_KEPT.length + 1)
+    : answered;
+  const background = /^Started\. It keeps running as (command \d+):/.exec(own)?.[1];
+  if (background !== undefined) {
+    return { background };
+  }
+  const code = /^Exit code (-?\d+)\./.exec(own)?.[1];
+  const ended =
+    code === undefined
+      ? WITHOUT_CODE.find(([begins]) => own.startsWith(begins))?.[1]
+      : `exit code ${code}`;
+  if (ended !== undefined) {
+    return { ended };
+  }
+  if (!failed) {
+    // Left out for want of room. Any end but exit code 0 is a failure.
+    return { ended: inBackground ? 'not known' : 'exit code 0' };
+  }
+  return own.endsWith(WHAT_IT_DID_IS_NOT_KNOWN) ? { ended: 'not known' } : undefined;
+}
+
 /** What the model is told of the shell, so that it writes commands for it. */
 function shellWords(shell: ToolShell): string {
   if (shell === 'cmd') {
@@ -401,9 +455,14 @@ export interface CommandToolOptions {
   /**
    * Runs a command that may do more than look, when given: the place to
    * find what the folder held before the command and what it holds after.
-   * `notKept` is told when that could not be found.
+   * `notKept` is told when that could not be found, and `changed` the files
+   * of each folder that differ.
    */
-  readonly around?: <T>(run: () => Promise<T>, notKept: () => void) => Promise<T>;
+  readonly around?: <T>(
+    run: () => Promise<T>,
+    notKept: () => void,
+    changed: (files: readonly (FileName & Pick<ChangedPath, 'kind'>)[]) => void,
+  ) => Promise<T>;
   /** Where the whole output of a command is kept when it is long. Left out: it is not kept. */
   readonly saved?: SavedOutputs;
   /** Where commands that keep running are started. Left out: none is started. */
@@ -596,12 +655,25 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
           };
           let result: CommandResult;
           const copies = { kept: true };
+          const changed: ChangedFile[] = [];
           try {
             result = await (decided.decision === 'run' || options.around === undefined
               ? start()
-              : options.around(start, () => {
-                  copies.kept = false;
-                }));
+              : options.around(
+                  start,
+                  () => {
+                    copies.kept = false;
+                  },
+                  (files) => {
+                    const first = workspace.folders?.[0]?.folder ?? workspace.root;
+                    changed.push(
+                      ...files.map(({ folder, path, kind }) => ({
+                        path: fileName(first, folder, path),
+                        how: HOW[kind],
+                      })),
+                    );
+                  },
+                ));
           } catch (error) {
             await saving?.discard();
             throw error;
@@ -609,7 +681,10 @@ export function runCommandTool(workspace: LookingPlace, options: CommandToolOpti
             live?.end();
           }
           const file = await saving?.end();
-          const outcome = commandOutcome(result, seconds, result.truncated ? file : undefined);
+          const outcome = {
+            ...commandOutcome(result, seconds, result.truncated ? file : undefined),
+            ...changedFiles(changed),
+          };
           return copies.kept || result.ended === 'not-started'
             ? outcome
             : { ...outcome, content: `${COMMAND_NOT_KEPT}\n${outcome.content}` };

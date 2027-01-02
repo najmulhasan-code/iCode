@@ -21,11 +21,13 @@ import { STOPPED_DURING, type SentMessage } from './sentMessages.js';
 import { MAX_TIMER_MS, orStopped, readReply } from '../providers/replyReader.js';
 import { SHORTEN_STEP, isTimeToShorten, writeNote } from '../context/shortening.js';
 import {
+  type ChangedFiles,
   type ToolDefinition,
   type ToolRequest,
   MAX_TOOL_REQUESTS,
   TOO_MANY_TOOL_REQUESTS,
   type ToolResult,
+  WHAT_IT_DID_IS_NOT_KNOWN,
   isToolName,
   toolRequestsOf,
   toolRequestsProblem,
@@ -59,6 +61,8 @@ export interface ToolOutcome {
    * wrote, or what a search found.
    */
   readonly output?: string;
+  /** The files it changed, kept with its result for when the conversation is made shorter. */
+  readonly changed?: ChangedFiles;
   /**
    * Called by the loop, once, when this result goes to the model whole.
    * It is not called for a result that was cut or left out for want of
@@ -452,7 +456,7 @@ export interface TurnOptions {
 type ValidRequest = ToolRequest & { readonly state: 'valid' };
 
 const STOPPED_BEFORE = 'Not run: the person stopped the turn first.';
-const TIMED_OUT = 'Stopped: it took longer than it may. What it had done until then is not known.';
+const TIMED_OUT = `Stopped: it took longer than it may. ${WHAT_IT_DID_IS_NOT_KNOWN}`;
 const STILL_RUNNING =
   'Not run: a tool that was stopped earlier has not ended yet, and this one changes something.';
 const NOT_APPLIED_STOPPED = 'Not applied: the person stopped the turn first. Nothing was changed.';
@@ -478,8 +482,7 @@ const HELD =
   'Not run yet: the person sent a message while you worked, and it may be about this. Act on it first: it follows these results, unless they took it back. Then ask for this again if it is still right.';
 const HELD_FIRST =
   'Not done yet: a command before it waits for a message the person sent. Ask again if it is still needed.';
-const BROKE_APPLYING =
-  'The tool failed while it made the change. What it had done until then is not known.';
+const BROKE_APPLYING = `The tool failed while it made the change. ${WHAT_IT_DID_IS_NOT_KNOWN}`;
 const NO_ROOM = 'The tool ran. Its result is left out: there is no room left for it in this step.';
 const NOT_CLEARED = 'whether it may go ahead could not be asked';
 
@@ -1014,7 +1017,12 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
   ): Promise<readonly ToolResult[]> {
     const ended = new Map<
       string,
-      { state: InvocationState; content: string; delivered?: () => void }
+      {
+        state: InvocationState;
+        content: string;
+        delivered?: () => void;
+        changed?: ChangedFiles | undefined;
+      }
     >();
     const answers = new Map<string, Pick<ToolResult, 'said' | 'agreed'>>();
     const answeredAt = (request: ToolRequest, after: unknown): void => {
@@ -1031,6 +1039,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       summary?: unknown,
       delivered?: unknown,
       output?: unknown,
+      changed?: ChangedFiles,
     ): Promise<void> => {
       if (ended.has(request.key)) {
         return;
@@ -1040,6 +1049,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
       ended.set(request.key, {
         state,
         content: kept,
+        changed,
         // Only a result that is still whole can be told as given whole.
         ...(kept === content && typeof delivered === 'function'
           ? { delivered: delivered as () => void }
@@ -1256,6 +1266,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         got.summary,
         got.delivered,
         got.output,
+        got.changed,
       );
     /**
      * Why no further change of this step is made: the person said something
@@ -1587,7 +1598,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
     let left = Math.max(0, Math.min(bounds.maxStepResultBytes, room));
     let waiting = requests.length;
     return requests.map((request) => {
-      const { state, content, delivered } = ended.get(request.key) ?? {
+      const { state, content, delivered, changed } = ended.get(request.key) ?? {
         state: 'cancelled' as const,
         content: STOPPED_BEFORE,
       };
@@ -1625,6 +1636,7 @@ export async function runTurn(options: TurnOptions): Promise<TurnOutcome> {
         content: given,
         failed: state !== 'succeeded',
         ...answers.get(request.key),
+        ...(changed === undefined ? {} : { changed }),
       };
     });
   }

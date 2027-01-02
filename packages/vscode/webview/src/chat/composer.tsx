@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from '../controls/controls';
 import { ContextMeter } from '../controls/meter';
-import { type ChatState, type ChatStore, askedAbout } from '../store';
+import { type ChatState, type ChatStore, MISSING_WORDS, askedAbout, missingOf } from '../store';
 import { composerTakesFocus, enterKey } from './timing';
 import { Sheet } from '../controls/sheet';
 import { MODES, ModeMenu } from '../controls/modeMenu';
@@ -57,14 +57,26 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
   const level = levelInUse(state.access);
   // Set once the first model is picked in the list that is open.
   const firstChoice = useRef(false);
-  // The list of keys is asked for by the key button at the top of the panel, outside this page.
-  const noOpener = useRef<HTMLElement>(null);
-  // When the list of keys closes and the cursor is nowhere, it goes to the message.
+  // No key is in use, and the empty chat with its own button for that is not there.
+  const missing =
+    state.access?.hasKey === false && (state.entries.length > 0 || working)
+      ? missingOf(state)
+      : undefined;
+  // A message waits for a key that is added or chosen now.
+  const toSend = state.access?.hasKey === false && state.draft.trim() !== '';
+  // What is pressed in this box for a key. Mostly nothing is: the keys are also asked for with
+  // the button at the top of the panel, outside this page, and by sending a message without one.
+  const keysOpener = useRef<HTMLElement | null>(null);
+  const sheetOpen = state.keysOpen || state.models !== null;
+  // When the keys or the models close and the cursor is nowhere, it goes to the message.
   useEffect(() => {
-    if (!state.keysOpen && document.activeElement === document.body) {
+    if (!state.keysOpen) {
+      keysOpener.current = null;
+    }
+    if (!sheetOpen && document.activeElement === document.body) {
       input.current?.focus();
     }
-  }, [state.keysOpen]);
+  }, [state.keysOpen, sheetOpen]);
   return (
     <form
       className="relative px-3 pt-1 pb-3"
@@ -97,13 +109,14 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
       )}
       {state.keysOpen && (
         <Sheet
-          opener={noOpener}
+          opener={keysOpener}
           onClose={() => {
             store.closeKeys();
           }}
         >
           {state.keyForm ? (
             <KeyForm
+              toSend={toSend}
               taken={(state.keys ?? NO_KEYS).items.map((item) => item.place)}
               onSave={(key, place, address, name) => {
                 store.saveKey(key, place, address, name);
@@ -115,6 +128,7 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
           ) : (
             <KeyList
               keys={state.keys ?? NO_KEYS}
+              toSend={toSend && missingOf(state) === 'keys'}
               says={
                 state.keys !== null
                   ? undefined
@@ -144,7 +158,7 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
             models={state.models}
             access={state.access}
             onPick={(id, choice) => {
-              firstChoice.current ||= state.access?.modelNeeded === true;
+              firstChoice.current ||= missingOf(state) === 'model';
               store.pickModel(id, choice);
               if (choice.stay !== true) {
                 // Back to the button that opened the list. A first choice lets
@@ -218,6 +232,26 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
             {/* Keyed by the chat, so open details never carry over to another chat. */}
             <ContextMeter key={state.chatKey ?? -1} context={state.context} />
           </span>
+          {missing !== undefined && (
+            <button
+              ref={modelButton}
+              type="button"
+              aria-expanded={sheetOpen}
+              onClick={(event) => {
+                setSheet(null);
+                if (sheetOpen) {
+                  store.closeKeys();
+                  store.closeModels();
+                } else {
+                  keysOpener.current = event.currentTarget;
+                  store.openMissing();
+                }
+              }}
+              className="text-button composer-choice min-w-0 truncate"
+            >
+              {MISSING_WORDS[missing]}
+            </button>
+          )}
           {state.access?.hasKey === true && state.access.model !== undefined && (
             <button
               ref={modelButton}

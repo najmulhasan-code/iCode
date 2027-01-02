@@ -21,6 +21,9 @@ export interface ChatListItem {
   readonly state?: ChatActivity;
 }
 
+/** What the chat list still lacks: chats that are being read, or that could not be. */
+export type OlderChats = 'coming' | 'failed';
+
 /** What a chat is doing: writing a reply, or waiting for the person to answer it. */
 export const CHAT_ACTIVITIES = ['working', 'waiting'] as const;
 export type ChatActivity = (typeof CHAT_ACTIVITIES)[number];
@@ -210,15 +213,16 @@ export type PanelMessage =
       readonly rules?: RulesLine;
     }
   /**
-   * With `withdraw`, the message was not sent: it was refused, or the chat
-   * can no longer be continued. Its text goes back into the composer.
+   * With `withdraw`, nothing came of the message: it was refused, the chat
+   * can no longer be continued, or the request failed before anything of a
+   * reply was there. Its text goes back into the composer.
    */
   | {
       readonly type: 'error';
       readonly id: number;
       readonly message: string;
       readonly withdraw?: true;
-      /** How long the request took. Left out for a message that was never sent. */
+      /** How long the request took. Left out for a message that was never tried. */
       readonly elapsedMs?: number;
       /** The thinking done before the failure, every block ended. */
       readonly thinking?: readonly ThinkingNote[];
@@ -312,7 +316,17 @@ export type PanelMessage =
   /** What chat `key` is doing now: nothing, when `state` is left out. */
   | { readonly type: 'chatState'; readonly key: number; readonly state?: ChatActivity }
   /** Show the chat list in the panel, in place of the chat. */
-  | { readonly type: 'history'; readonly items: readonly ChatListItem[] }
+  | {
+      readonly type: 'history';
+      readonly items: readonly ChatListItem[];
+      readonly more?: OlderChats;
+    }
+  /** The next chats of the list that is shown. They go after those it has. */
+  | {
+      readonly type: 'olderChats';
+      readonly items: readonly ChatListItem[];
+      readonly more?: OlderChats;
+    }
   /**
    * The message the page sent as the answer to a command of request `id`
    * was no answer: nothing waited for one any more. Its text goes back
