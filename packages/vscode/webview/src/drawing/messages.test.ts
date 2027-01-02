@@ -6,7 +6,7 @@ const drawn = {
   css: '',
   width: 100,
   height: 50,
-  leastScale: 0.9,
+  goodScale: 0.9,
   ground: 'rgb(23, 24, 28)',
 };
 

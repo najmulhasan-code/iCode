@@ -10,7 +10,7 @@ import {
 import { Icon } from '../controls/controls';
 import { ContextMeter } from '../controls/meter';
 import { type ChatState, type ChatStore, MISSING_WORDS, askedAbout, missingOf } from '../store';
-import { composerTakesFocus, enterKey } from './timing';
+import { composerTakesFocus, enterKey, whenHere } from './timing';
 import { BoxImages } from '../images/images';
 import { filesPasted } from '../images/takeImage';
 import { useDrop } from '../images/useDrop';
@@ -54,15 +54,27 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
     keysShown.current = state.keysOpen;
   }, [state.keysOpen]);
   useEffect(() => {
-    if (!keysShown.current) {
+    if (state.focusComposer > 0 && !keysShown.current) {
       input.current?.focus();
     }
   }, [state.focusComposer]);
+  useEffect(
+    () =>
+      whenHere(() => {
+        if (!keysShown.current) {
+          input.current?.focus();
+        }
+      }),
+    [],
+  );
   // After a reply the cursor comes back here, unless the person has put it
-  // somewhere else, such as on a line of the reply they opened.
+  // somewhere else, such as on a line of the reply they opened. It is never
+  // taken from a file or another part of the window: what is typed there
+  // would go into the message.
   useEffect(() => {
     if (
       !keysShown.current &&
+      document.hasFocus() &&
       composerTakesFocus(document.activeElement, document.body, input.current)
     ) {
       input.current?.focus();
@@ -99,7 +111,7 @@ export function Composer({ store, state }: { store: ChatStore; state: ChatState 
     if (!state.keysOpen) {
       keysOpener.current = null;
     }
-    if (!sheetOpen && document.activeElement === document.body) {
+    if (!sheetOpen && document.hasFocus() && document.activeElement === document.body) {
       input.current?.focus();
     }
   }, [state.keysOpen, sheetOpen]);

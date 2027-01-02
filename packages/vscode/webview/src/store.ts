@@ -1480,7 +1480,8 @@ export class ChatStore {
       pending: this.#runningOf(data.running),
       waiting: this.#waitingOf(waiting),
       changedLines: {},
-      focusComposer: this.#state.focusComposer + 1,
+      // The window loads the page by itself when it starts: the person can be in a file by then.
+      ...(chatKey === null ? {} : { focusComposer: this.#state.focusComposer + 1 }),
     });
     if (!isNothing(early)) {
       this.#reportDraft();
