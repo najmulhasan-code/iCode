@@ -565,6 +565,40 @@ describe('a change that waits for the person', () => {
     await client.end();
   });
 
+  it('is not allowed for a guarded file by what the person allowed with another one', async () => {
+    const edit = editing();
+    let asks = 0;
+    const tool: Tool = {
+      ...edit,
+      prepare: async (input, signal) => {
+        asks += 1;
+        const change = asks === 1 ? CHANGE : { ...CHANGE, path: 'tasks.json', guarded: true };
+        return { ...((await edit.prepare?.(input, signal)) as Proposal), ask: change };
+      },
+    };
+    const asking: ScriptedReply = { steps: [{ tool: 'edit_file' }] };
+    const says = (text: string): ScriptedReply => ({ steps: [{ text }] });
+    const client = connect([asking, says('yes'), asking, says('other'), says('Done.')], [tool]);
+    client.chat(3);
+    const said = 'yes, dont ask me for each file';
+    const { approval } = await client.question();
+    const params = { approval, decision: 'refuse', said };
+    client.send({ jsonrpc: '2.0', id: 4, method: 'chat/approve', params });
+    client.decide(5, (await client.question(1)).approval, 'read');
+
+    const last = await client.question(2);
+    expect(last).toMatchObject({ mustAsk: true, wanted: false });
+    const reading = client.model.asked[3];
+    expect(JSON.stringify(reading?.messages)).not.toContain(said);
+    // Where it was said in a message of its own, the reader is told that it does not count.
+    expect(reading?.system).toContain('only words that ask for this very change are a yes');
+    expect(reading?.system).not.toContain('It is also yes when they said');
+    client.decide(6, last.approval, 'refuse');
+    await client.response(3);
+    expect(edit.applied).toBe(1);
+    await client.end();
+  });
+
   it('has nothing to answer for a client that does not show changes', async () => {
     const edit = editing();
     const client = connect(EDITS, [edit], false);

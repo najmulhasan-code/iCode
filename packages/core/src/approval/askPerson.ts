@@ -14,7 +14,13 @@ import {
   wholeCommand,
 } from '@icode/protocol';
 import { randomBytes } from 'node:crypto';
-import { type AboutToDo, isPlainYes, readAnswer, readRequest } from './answerReader.js';
+import {
+  type AboutToDo,
+  type PersonsMessage,
+  isPlainYes,
+  readAnswer,
+  readRequest,
+} from './answerReader.js';
 import type { Connection } from '../connection.js';
 import { type Turn, type Written, personsWords } from '../context/conversation.js';
 import type { ApprovalDecision, ApprovalRequest } from '../loop/agentLoop.js';
@@ -70,7 +76,7 @@ const theirWords = (decision: ApprovalDecision): string | undefined =>
   !decision.accept && (decision.said ?? '').trim() !== '' ? decision.said : undefined;
 
 /** What is asked about, for a reading. */
-function aboutOf({ change, command }: Shown): AboutToDo {
+function aboutOf({ change, command, mustAsk }: Shown): AboutToDo {
   if (command !== undefined) {
     return {
       command: command.command,
@@ -84,6 +90,7 @@ function aboutOf({ change, command }: Shown): AboutToDo {
     change: change.kind === 'create' ? 'new' : 'edited',
     removed: places.flatMap(({ removed }) => removed),
     added: places.flatMap(({ added }) => added),
+    guarded: mustAsk,
   };
 }
 
@@ -347,26 +354,29 @@ export function approvalsOf(
       const done = [...readBefore].findLast(
         ([key, before]) => before.line === line && facts.get(key)?.state === 'succeeded',
       );
-      // What can never be allowed for good, such as to publish, needs new words
-      // of theirs, whatever a reading would make of the old ones.
-      const needsNewWords = done !== undefined && command?.toAllow === undefined;
-      const meaningOf = async (written: readonly Written[]) => {
-        const messages = written.map(({ at, message }) =>
-          done?.[1].words.has(at) === true ? { ...message, done: true as const } : message,
+      const marked = (written: readonly Written[]): readonly PersonsMessage[] =>
+        written.map(({ at, message }) =>
+          done?.[1].words.has(at) === true ? { ...message, done: true } : message,
         );
-        return needsNewWords && messages.every((message) => message.done === true)
-          ? 'other'
-          : readRequest(model, messages, aboutOf(shown), signal, { log });
-      };
+      const reads = (messages: readonly PersonsMessage[]) =>
+        readRequest(model, messages, aboutOf(shown), signal, { log });
+      const told = marked(words);
+      const fresh = told.filter((message) => message.done !== true);
+      // A guarded file is never covered by what they allowed along with
+      // something that is done. And what can never be allowed for good, such
+      // as to publish, needs new words of theirs the second time.
+      const isGuarded = command === undefined && shown.mustAsk;
+      const counting = isGuarded ? fresh : told;
+      const needsNew = isGuarded || (done !== undefined && command?.toAllow === undefined);
       if (line !== undefined) {
         readBefore.set(asked.key, { line, words: new Set(words.map(({ at }) => at)) });
       }
-      let meant = await meaningOf(words);
-      // A message kept for later asks for nothing yet, but it can forbid:
-      // with its words back in their place, it must still be a yes.
-      const all = personsWords(whole, sent.kept, { taken: sent.taken });
-      if (meant === 'yes' && all.length > words.length) {
-        meant = await meaningOf(all);
+      let meant = needsNew && fresh.length === 0 ? 'other' : await reads(counting);
+      // What was left out, such as a message kept for later, asks for nothing,
+      // but it can forbid: with it back in its place, it must still be a yes.
+      const all = marked(personsWords(whole, sent.kept, { taken: sent.taken }));
+      if (meant === 'yes' && all.length > counting.length) {
+        meant = await reads(all);
       }
       // They wrote something meanwhile: the model hears that before anything is asked.
       if (command !== undefined && sent.waiting) {
